@@ -126,31 +126,41 @@ test("S52: stop_requested_at set elsewhere kills the group and keeps stop_reason
   assert.notEqual(code, 0);
   assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
   await until(() => !alive(pid));
+  const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
+  await until(() => !alive(grandchild));
 });
 
-test("S52: SIGHUP to the runner process kills the group", async () => {
+test("S52: SIGHUP to the runner process kills the whole group, including the worker's child", async () => {
   const s = setup({ sleep: "forever" });
   const runner = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), s.dbPath, "r1", "1"], { stdio: "inherit" });
   const exited = new Promise<void>((r) => runner.on("exit", () => r()));
   const pid = await until(() => s.store.getAttempt("r1", 1)!.pid);
   assert.ok(alive(pid));
+  const grandchild = await until(() => {
+    try { return Number(readFileSync(join(s.dir, "fake.child"), "utf8")); } catch { return undefined; }
+  });
   runner.kill("SIGHUP");
   await exited;
   await until(() => !alive(pid));
+  await until(() => !alive(grandchild));
   const a = s.store.getAttempt("r1", 1)!;
   assert.equal(typeof a.exit_code, "number");
   assert.equal(typeof a.stop_requested_at, "number");
 });
 
-test("S52: SIGINT to the runner process kills the worker group", async () => {
+test("S52: SIGINT to the runner process kills the whole worker group, including its child", async () => {
   const s = setup({ sleep: "forever" });
   const runner = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), s.dbPath, "r1", "1"], { stdio: "inherit" });
   const exited = new Promise<void>((r) => runner.on("exit", () => r()));
   const pid = await until(() => s.store.getAttempt("r1", 1)!.pid);
   assert.ok(alive(pid));
+  const grandchild = await until(() => {
+    try { return Number(readFileSync(join(s.dir, "fake.child"), "utf8")); } catch { return undefined; }
+  });
   runner.kill("SIGINT");
   await exited;
   await until(() => !alive(pid));
+  await until(() => !alive(grandchild));
   const a = s.store.getAttempt("r1", 1)!;
   assert.equal(typeof a.exit_code, "number");
   assert.equal(a.stop_reason, "signal:SIGINT");

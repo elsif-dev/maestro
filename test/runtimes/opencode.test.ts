@@ -52,6 +52,22 @@ test("write: empty config", () => {
   assert.deepEqual(cfg(opencode.command(base)), {});
 });
 
+test("S54: fresh x resume x every access level matches the spec's mapping", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "ses_9"] as const) {
+      const c = opencode.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      const permission = cfg(c).permission;
+      if (access === "read") assert.deepEqual(permission, { edit: "deny" });
+      else if (access === "docs") {
+        assert.deepEqual(permission.edit, { "*": "deny", "docs/**": "allow" });
+        assert.equal(permission.bash, "deny");
+      } else assert.deepEqual(permission, undefined);
+      assert.equal(c.argv.includes("-s"), resumeSession !== undefined);
+      if (resumeSession) assert.deepEqual(c.argv.slice(c.argv.indexOf("-s"), c.argv.indexOf("-s") + 2), ["-s", resumeSession]);
+    }
+  }
+});
+
 test("weakerConfinement is non-null for every access level", () => {
   for (const a of ["read", "docs", "write"] as const) assert.ok(opencode.weakerConfinement(a));
 });
@@ -63,6 +79,10 @@ test("parse success (v1): tokens, session, no export needed", () => {
   assert.equal(p.result, "ok");
   assert.deepEqual(p.tokens, { input: 12556, output: 42, cache_read: 0, cache_write: 0 });
   assert.equal(p.needsExport, undefined);
+});
+
+test("parse resume keeps the session id", () => {
+  assert.equal(opencode.parse(fixture("resume")).sessionId, "ses_f21084d44ffebzykvYTHjAMudm");
 });
 
 test("S59: tokens are summed across multi_step", () => {

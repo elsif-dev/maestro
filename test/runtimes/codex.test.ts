@@ -71,6 +71,31 @@ test("brief file: stdin tells the worker to read it", () => {
   assert.equal(codex.command({ ...base, briefFile: "/r/b.md" }).stdin, "You are a writer.\n\nRead your brief from /r/b.md.");
 });
 
+test("S54: fresh x resume x every access level matches the spec's mapping", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "sid-9"] as const) {
+      const { argv } = codex.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      if (resumeSession) assert.deepEqual(argv.slice(0, 4), ["codex", "exec", "resume", resumeSession]);
+      else assert.deepEqual(argv.slice(0, 2), ["codex", "exec"]);
+
+      if (access === "docs") {
+        // docs uses a permission profile (expressible docsPaths): no -s, no sandbox_mode, on fresh or resume alike.
+        assert.ok(!argv.includes("-s"));
+        assert.ok(!argv.some((a) => a.startsWith("sandbox_mode")));
+        assert.ok(argv.includes('default_permissions="docsonly"'));
+      } else if (resumeSession) {
+        assert.ok(!argv.includes("-s"));
+        assert.ok(argv.includes(`sandbox_mode=${access === "read" ? '"read-only"' : '"workspace-write"'}`));
+      } else {
+        assert.deepEqual(argv.slice(5, 7), ["-s", access === "read" ? "read-only" : "workspace-write"]);
+      }
+      if (access === "write") {
+        assert.ok(!argv.some((a) => a.startsWith("sandbox_workspace_write")), "no writable_roots without a writable grant");
+      }
+    }
+  }
+});
+
 test("canProvide: network under read is impossible", () => {
   assert.equal(codex.canProvide("read", { network: true, writable: [], hooks: false }), false);
   assert.equal(codex.canProvide("read", { network: false, writable: [], hooks: false }), true);
@@ -124,8 +149,10 @@ test("parse success: input minus cached, cache_read, session", () => {
   assert.equal(p.errorKind, undefined);
 });
 
-test("parse resume", () => {
-  assert.deepEqual(codex.parse(fixture("resume")).tokens, { input: 4746, output: 10, cache_read: 24064, cache_write: 0 });
+test("parse resume keeps the session id", () => {
+  const p = codex.parse(fixture("resume"));
+  assert.equal(p.sessionId, "01a0def7-433f-73e3-8812-1b823e13be3b");
+  assert.deepEqual(p.tokens, { input: 4746, output: 10, cache_read: 24064, cache_write: 0 });
 });
 
 test("parse model_unavailable", () => {

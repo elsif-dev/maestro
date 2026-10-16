@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import { procStart } from "../../src/runner/procs.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
@@ -76,6 +78,57 @@ test("S38: a run past its timeout is killed and reported as timeout", async () =
   assert.match(r.result, /timeout/);
   assert.equal(r.attempts.length, 1);
   assert.equal(r.attempts[0]!.outcome, "timeout");
+});
+
+test("S43: a detached run past its deadline is killed at wait time, with no runner process watching it", async () => {
+  const p = makeProject();
+  const now = Date.now();
+  const id = "20260101T000000-explorer-ffffff";
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now - 1000, created_at: now - 2000, status: "running",
+  });
+  // A real worker process stands in for a detached run whose runner subprocess
+  // is not polling its own deadline: only `wait` is watching it here.
+  const worker = spawn("sleep", ["1000"], { detached: true, stdio: "ignore" });
+  const pid = await until(() => worker.pid);
+  const start = await until(() => procStart(pid) ?? undefined);
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", argv: ["sleep", "1000"],
+    env: {}, mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`), launched_at: now - 2000,
+    pid, pgid: pid, pid_start: Number(start),
+  });
+  const ctx = p.ctx();
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "timeout");
+  assert.match(r.result, /timeout/);
+  assert.equal(p.store.getAttempt(id, 1)!.stop_reason, "timeout");
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.ok(!alive());
+});
+
+test("S46: a pane that refuses a rerun ends the attempt with that refusal as its reason", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const inner = noneMux({ runsDir: p.runsDir, store: p.store });
+  const mux: typeof inner = {
+    ...inner,
+    host(o) {
+      if (o.n === 2) return Promise.reject(new Error("pane busy"));
+      return inner.host(o);
+    },
+  };
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.result, "killed: host failed: pane busy");
+  assert.equal(r.attempts.length, 2);
+  assert.equal(r.attempts[1]!.outcome, "error");
+  assert.equal(p.store.getAttempt(id, 2)!.stop_reason, "host failed: pane busy");
 });
 
 test("S17/S23: model unavailable on the first model reruns on the tier's next model under the same run id", async () => {
@@ -201,6 +254,15 @@ test("S53 (none): a runner gone mid-run makes wait stop the worker's group and r
     try { process.kill(pid, 0); return false; } catch { return true; }
   };
   await until(() => gone(a.pid!));
+});
+
+test("S71: the pane is labelled role@tier: label", async () => {
+  const p = makeProject();
+  const mux = inertMux(true);
+  const ctx = p.ctx({ mux });
+  await dispatch(ctx, { role: "ts-writer", tier: "sonnet", brief: "b", cwd: p.root, label: "fix the thing", detach: true });
+  assert.equal(mux.hosts.length, 1);
+  assert.equal(mux.hosts[0]!.label, "ts-writer@sonnet: fix the thing");
 });
 
 test("S45: no pid 60 s after launch (fake clock) is never_started", async () => {
