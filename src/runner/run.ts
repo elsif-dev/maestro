@@ -23,6 +23,7 @@ class LiveView {
   private offset = 0;
   private rest = "";
   private dead: boolean;
+  private outputFailed = false;
   private readonly path: string;
   private readonly runtime: string;
   private readonly out?: NodeJS.WritableStream;
@@ -31,7 +32,12 @@ class LiveView {
     this.runtime = runtime;
     this.out = out;
     this.dead = !out;
-    out?.on("error", () => {});
+    out?.on("error", () => { this.outputFailed = true; this.dead = true; });
+  }
+
+  line(line: string): void {
+    if (!this.out || this.outputFailed) return;
+    try { this.out.write(line + "\n"); } catch { this.outputFailed = true; this.dead = true; }
   }
 
   pump(final = false): void {
@@ -90,6 +96,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const stdinData = stdinPath !== attempt.log_path && existsSync(stdinPath) ? readFileSync(stdinPath) : undefined;
   const logFd = openSync(attempt.log_path, "a");
   const view = new LiveView(attempt.log_path, attempt.runtime, o.view);
+  view.line(`── started: ${run.role}@${attempt.tier} (${attempt.runtime}/${attempt.model})`);
 
   let child: ChildProcess;
   try {
@@ -102,6 +109,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   } catch {
     closeSync(logFd);
     writeExit(SPAWN_FAILED);
+    view.line(`── exit: ${finalCode(SPAWN_FAILED)}`);
     return finalCode(SPAWN_FAILED);
   }
 
@@ -158,6 +166,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       closeSync(logFd);
       try { writeExit(code); } catch { /* resolved from whatever is stored */ }
       view.pump(true);
+      view.line(`── exit: ${finalCode(code)}`);
       resolve(finalCode(code));
     };
 
