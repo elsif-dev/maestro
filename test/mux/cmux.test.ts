@@ -8,13 +8,13 @@ import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 
-function setup(extraEnv: Record<string, string> = {}) {
+function setup(extraEnv: Record<string, string> = {}, o: { skipSocket?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "miestro-cmux-"));
   const fake = fakeCmux(join(dir, "bin"));
   const runtimeDir = join(dir, "runtime");
   mkdirSync(join(runtimeDir, "cmux-tui-" + process.getuid!()), { recursive: true });
   const socket = join(runtimeDir, "cmux-tui-" + process.getuid!(), "miestro.sock");
-  writeFileSync(socket, "");
+  if (!o.skipSocket) writeFileSync(socket, "");
   const store = openStore(join(dir, "miestro.db"));
   const env = {
     PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
@@ -144,6 +144,35 @@ test("Review Focus 1: every call uses --socket and carries none of CMUX_TUI_SOCK
     assert.equal(c.env.CLAUDE_CODE_ENTRYPOINT, undefined);
     assert.equal(c.env.HERDR_SESSION, undefined);
   }
+});
+
+test("with the server absent, it is started detached (setsid env -i HOME PATH TERM XDG_RUNTIME_DIR) before any --socket call succeeds", async () => {
+  const x = setup(
+    { CMUX_TUI_SOCKET: "leak-me", CMUX_MUX_SOCKET: "leak-me-too", CLAUDE_CODE_ENTRYPOINT: "cli", HERDR_SESSION: "s1" },
+    { skipSocket: true },
+  );
+  x.addRun("r1");
+  const ref: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l" });
+  assert.equal(typeof ref.workspace, "string"); // host succeeded once the server was up
+  const calls = x.logged();
+  const startupIndex = calls.findIndex((c) => c.argv.includes("--headless"));
+  assert.notEqual(startupIndex, -1, "the headless server is started");
+  const startup = calls[startupIndex]!;
+  assert.deepEqual(startup.argv, ["--headless", "--session", "miestro"]);
+  assert.ok(!startup.argv.includes("--socket"), "the headless server start carries no --socket");
+  assert.deepEqual(Object.keys(startup.env).sort(), ["HOME", "PATH", "TERM", "XDG_RUNTIME_DIR"]);
+  assert.equal(startup.env.HOME, x.env.HOME);
+  assert.equal(startup.env.PATH, x.env.PATH);
+  assert.equal(startup.env.TERM, x.env.TERM);
+  assert.equal(startup.env.XDG_RUNTIME_DIR, x.env.XDG_RUNTIME_DIR);
+  // Every other call is a --socket call: a failing ping before the server existed, then calls that succeed after.
+  const socketCalls = calls.filter((c) => c.argv.includes("--socket"));
+  assert.ok(socketCalls.length > 0);
+  assert.ok(socketCalls.every((c) => c.argv.slice(0, 2).join(" ") === `--socket ${x.socket}`));
+  // At least one ping preceded the headless start (the one that found no server), and one followed it (the one that found it up).
+  const pingIndices = calls.flatMap((c, i) => (c.argv.includes("ping") ? [i] : []));
+  assert.ok(pingIndices.some((i) => i < startupIndex));
+  assert.ok(pingIndices.some((i) => i > startupIndex));
 });
 
 test("the split path wraps the worker argv in env -i and closes the split's shell surface", async () => {
