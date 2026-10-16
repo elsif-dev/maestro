@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -35,7 +35,7 @@ test("live view renders tool, message, usage, start and exit while preserving wo
   assert.match(s.output(), /hello there/);
   assert.match(s.output(), /done: in 12/);
   assert.match(s.output(), /exit.*0/i);
-  assert.equal(readFileSync(s.log, "utf8"), events);
+  assert.deepEqual(readFileSync(s.log), Buffer.from(events));
 });
 
 test("unknown runtime displays only start and exit lines", async () => {
@@ -52,4 +52,20 @@ test("view write errors do not change worker exit code", async () => {
   const throwing = new Writable({ write() { throw new Error("view unavailable"); } });
   throwing.on("error", () => {});
   assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, view: throwing }), 7);
+});
+
+test("synchronous spawn failure still prints an exit line", async () => {
+  const s = setup("claude", "");
+  assert.ok(s.store.casAttempt("r1", 1, {}, { argv: [null as unknown as string] }));
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, view: s.view }), 127);
+  assert.match(s.output(), /exit.*127/i);
+});
+
+test("worker stdout with invalid UTF-8 is byte-identical in the log", async () => {
+  const s = setup("claude", "");
+  const fake = join(s.dir, "fake");
+  writeFileSync(fake, "#!/usr/bin/env node\nprocess.stdout.write(Buffer.from([0xff, 0x00, 0x80]));\n");
+  chmodSync(fake, 0o755);
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 0);
+  assert.deepEqual(readFileSync(s.log), Buffer.from([0xff, 0x00, 0x80]));
 });

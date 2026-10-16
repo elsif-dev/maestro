@@ -109,6 +109,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   } catch {
     closeSync(logFd);
     writeExit(SPAWN_FAILED);
+    view.line(`── exit: ${finalCode(SPAWN_FAILED)}`);
     return finalCode(SPAWN_FAILED);
   }
 
