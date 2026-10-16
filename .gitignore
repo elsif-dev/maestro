@@ -1,0 +1,4 @@
+.miestro/miestro.db*
+.miestro/runs/
+.miestro/config.local.yml
+node_modules/
