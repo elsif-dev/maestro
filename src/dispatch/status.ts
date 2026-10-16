@@ -1,0 +1,42 @@
+import { existsSync, readFileSync } from "node:fs";
+import { runtimeFor } from "../runtimes/index.ts";
+import type { Parsed } from "../runtimes/runtime.ts";
+import type { Attempt, RunStatus } from "../store/store.ts";
+import { UsageError, type Ctx } from "./launch.ts";
+import { buildReport, type Report } from "./report.ts";
+
+export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus };
+
+const parse = (a: Attempt): Parsed =>
+  runtimeFor(a.runtime).parse(existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "");
+
+/**
+ * Where runs stand, without waiting: a concluded run's stored report (minus
+ * `result`), else one built from its attempts so far with the live status.
+ * Unknown ids throw; with no ids, all runs (or the active ones).
+ */
+export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): StatusRow[] {
+  const { store, cfg } = ctx;
+  const runs = o.ids?.length
+    ? o.ids.map((id) => {
+        const r = store.getRun(id);
+        if (!r) throw new UsageError(`unknown run ${id}`);
+        return r;
+      })
+    : store.listRuns({ active: o.active });
+  return runs.flatMap((run) => {
+    const attempts = store.attempts(run.id);
+    if (!attempts.length) return [];
+    const report = run.concluded_at !== undefined && run.report !== undefined
+      ? (run.report as Report)
+      : buildReport(run, attempts, parse, cfg.mainCheckout, ctx.now());
+    const { result: _result, ...rest } = report;
+    if (run.concluded_at !== undefined) return [rest];
+    // In flight: a requested or finished stop shows as its outcome, else the run's own status.
+    const last = attempts[attempts.length - 1]!;
+    const ending = last.stop_requested_at !== undefined || last.exit_code !== undefined;
+    // `wait` is what flips pending to running, so a live pid counts too.
+    const live: RunStatus = run.status === "pending" && last.pid !== undefined ? "running" : run.status;
+    return [ending ? rest : { ...rest, status: live }];
+  });
+}
