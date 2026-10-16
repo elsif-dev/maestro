@@ -22,11 +22,11 @@ test("S6: existing tier fields replace; price replaced whole", () => {
   assert.equal(b.price.input, 5);
 });
 
-test("S7: after, before, default top, replace", () => {
+test("S7: after, before, default end (most expensive), replace", () => {
   assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", after: "a", ...NEW }] }).merged), ["a", "n", "b"]);
   assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", before: "b", ...NEW }] }).merged), ["a", "n", "b"]);
   assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", after: "b", ...NEW }] }).merged), ["a", "b", "n"]);
-  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", ...NEW }] }).merged), ["n", "a", "b"]);
+  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", ...NEW }] }).merged), ["a", "b", "n"]);
   const keep = mergeConfig(base(), { tiers: [{ name: "a", context: 7 }] });
   assert.deepEqual(names(keep.merged), ["a", "b"]);
   assert.equal((keep.merged as any).tiers[0].context, 7);
