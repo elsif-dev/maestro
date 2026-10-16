@@ -10,14 +10,14 @@ npm run build
 npm link        # puts `miestro` on PATH
 ```
 
-Each project needs `.miestro/config.yml`. This repo's own config is the reference example; `miestro init` writes a starter.
+Each project needs `.miestro/config.yml`. This repo's own config is the reference example. Create `.miestro/config.yml` by hand (copy this repo's `.miestro/config.yml` and adapt it), then validate it with `miestro config check`.
 
 ## Claude Code
 
-Install the plugin from this repo (it registers the MCP server and the `miestro-dispatch` skill):
+Load the plugin from this repo for a session (it registers the MCP server and the `miestro-dispatch` skill):
 
 ```
-claude plugin install ./plugin
+claude --plugin-dir ./plugin
 ```
 
 Or register only the server, with a project `.mcp.json`:
