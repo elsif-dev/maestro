@@ -19,6 +19,11 @@ function setup() {
   } };
 }
 
+function isGone(pid: number): boolean {
+  try { return readFileSync(`/proc/${pid}/stat`, "utf8").split(")").pop()!.trim().split(" ")[0] === "Z"; }
+  catch { return true; }
+}
+
 test("fake cmux ping and identify return observed JSON and log argv/env", () => {
   const x = setup();
   try {
@@ -65,18 +70,26 @@ test("layout and split create panes; closing the last pane removes its screen", 
   } finally { x.done(); }
 });
 
-test("run --pane adds a worker surface to the split pane; closing the shell surface keeps that pane", () => {
+test("run --pane adds a worker surface to the split pane; closing the shell surface keeps that pane", async () => {
   const x = setup();
   try {
     const root = JSON.parse(x.call("run", "--new-workspace", "--key", "123e4567-e89b-12d3-a456-426614174000", "--name", "w", "--cwd", x.dir, "--", "sleep", "10").stdout);
     const split = JSON.parse(x.call("split", "--pane", root.pane, "--dir", "right").stdout);
     const pane = Object.values(x.fake.state().panes).find((p) => p.surface === split.surface)!;
+    const shellPid = x.fake.state().surfaces[split.surface].pid;
     const worker = JSON.parse(x.call("run", "--pane", pane.id, "--cwd", x.dir, "--name", "worker", "--", process.execPath, "-e", "setTimeout(()=>{}, 5000)").stdout);
     assert.equal(worker.pane, pane.id);
     assert.notEqual(worker.surface, split.surface);
     assert.equal(x.call("close-surface", "--surface", split.surface).status, 0);
+    for (let i = 0; i < 50 && !isGone(shellPid); i++) await delay(20);
+    assert.ok(isGone(shellPid), "closing a surface terminates its process");
     assert.equal(x.call("process-info", "--surface", worker.surface).status, 0);
-    assert.ok(x.fake.state().panes[pane.id]);
+    const state = x.fake.state();
+    assert.ok(state.panes[pane.id]);
+    assert.equal(state.panes[pane.id].surface, worker.surface);
+    const listing = JSON.parse(x.call("list-workspaces").stdout);
+    const listedPane = listing.workspaces.flatMap((workspace: any) => workspace.screens).flatMap((screen: any) => screen.panes).find((item: any) => item.id === pane.id);
+    assert.equal(listedPane.surface, worker.surface);
   } finally { x.done(); }
 });
 
