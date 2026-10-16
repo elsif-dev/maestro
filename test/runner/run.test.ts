@@ -1,0 +1,222 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { Writable } from "node:stream";
+import { openStore } from "../../src/store/sqlite.ts";
+import type { Attempt, Run, Store } from "../../src/store/store.ts";
+import { runAttempt } from "../../src/runner/run.ts";
+import { procStart, signalGroup, stopAttempt } from "../../src/runner/procs.ts";
+import { fakeBin, type FakeConfig } from "../helpers/fake-bin.ts";
+
+type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
+
+function setup(cfg: FakeConfig, over: { run?: Partial<Run>; attempt?: Partial<Attempt> } = {}): Setup {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-runner-"));
+  const dbPath = join(dir, "miestro.db");
+  const store = openStore(dbPath);
+  fakeBin(dir, "fake", cfg);
+  const bin = join(dir, "fake");
+  const log = join(dir, "r1.1.jsonl");
+  store.insertRun({
+    id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
+    checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
+    status: "pending", ...over.run,
+  });
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin, "a", "b"],
+    env: { PATH: process.env.PATH ?? "", FOO: "bar" }, mux: "none", launched_at: Date.now(),
+    log_path: log, ...over.attempt,
+  });
+  return { dir, store, dbPath, bin, log };
+}
+
+const calls = (s: Setup) =>
+  readFileSync(join(s.dir, "fake.calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+async function until<T>(fn: () => T | undefined | false, ms = 5000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+test("S50: runs argv in cwd with exactly the attempt env, as group leader", async () => {
+  const s = setup({ stdout: "hello" });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(code, 0);
+  const [c] = calls(s);
+  assert.deepEqual(c.argv, ["a", "b"]);
+  assert.equal(c.cwd, s.dir);
+  assert.deepEqual(c.env, { PATH: process.env.PATH, FOO: "bar" });
+  assert.equal(c.pgid, c.pid);
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(a.pid, c.pid);
+  assert.equal(a.pgid, c.pid);
+  assert.equal(typeof a.pid_start, "number");
+  assert.equal(typeof a.started_at, "number");
+  assert.equal(a.exit_code, 0);
+  assert.equal(typeof a.ended_at, "number");
+});
+
+test("log bytes equal stdout", async () => {
+  const s = setup({ stdout: "out-bytes\n" });
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(readFileSync(s.log, "utf8"), "out-bytes\n");
+});
+
+test("nonzero exit code is recorded and returned", async () => {
+  const s = setup({ status: 7 });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
+});
+
+test("stdin file next to the log is piped to the child", async () => {
+  const s = setup({});
+  writeFileSync(join(s.dir, "r1.1.stdin"), "the brief");
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(calls(s)[0].stdin, "the brief");
+});
+
+test("no stdin file: stdin is empty", async () => {
+  const s = setup({});
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(calls(s)[0].stdin, "");
+});
+
+test("S48/S43: an elapsed deadline kills a TERM-trapping group within 1.5 s", async () => {
+  // The deadline is far enough out for the fake to install its trap and start its grandchild.
+  const deadline = Date.now() + 1500;
+  const s = setup({ sleep: "forever", trapTerm: true }, { run: { deadline_at: deadline } });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(Date.now() - deadline < 1500, `took ${Date.now() - deadline} ms past the deadline`);
+  assert.notEqual(code, 0);
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(a.stop_reason, "timeout");
+  assert.equal(typeof a.stop_requested_at, "number");
+  assert.equal(a.exit_code, code);
+  const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
+  await until(() => !alive(grandchild));
+});
+
+test("a deadline already in the past times out promptly", async () => {
+  const s = setup({ sleep: "forever" }, { run: { deadline_at: Date.now() - 1000 } });
+  const t0 = Date.now();
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(s.store.getAttempt("r1", 1)!.stop_reason, "timeout");
+});
+
+test("S52: stop_requested_at set elsewhere kills the group and keeps stop_reason", async () => {
+  const s = setup({ sleep: "forever" });
+  const other = openStore(s.dbPath);
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  const pid = await until(() => other.getAttempt("r1", 1)!.pid);
+  assert.ok(other.casAttempt("r1", 1, { stop_requested_at: undefined }, { stop_requested_at: Date.now(), stop_reason: "user" }));
+  const code = await done;
+  assert.notEqual(code, 0);
+  assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
+  await until(() => !alive(pid));
+});
+
+test("S52: SIGHUP to the runner process kills the group", async () => {
+  const s = setup({ sleep: "forever" });
+  const runner = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), s.dbPath, "r1", "1"], { stdio: "inherit" });
+  const exited = new Promise<void>((r) => runner.on("exit", () => r()));
+  const pid = await until(() => s.store.getAttempt("r1", 1)!.pid);
+  assert.ok(alive(pid));
+  runner.kill("SIGHUP");
+  await exited;
+  await until(() => !alive(pid));
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(typeof a.exit_code, "number");
+  assert.equal(typeof a.stop_requested_at, "number");
+});
+
+test("S49: a nonexistent binary records an exit_code and does not hang", async () => {
+  const s = setup({}, { attempt: { argv: ["/nonexistent/miestro-bin", "x"] } });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.notEqual(code, 0);
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(a.exit_code, code);
+  assert.equal(typeof a.ended_at, "number");
+});
+
+test("Review Focus 5: signalGroup with a wrong expectStart does not signal", async () => {
+  const child = spawn("sleep", ["1000"], { detached: true, stdio: "ignore" });
+  try {
+    const start = procStart(child.pid!)!;
+    assert.match(start, /^\d+$/);
+    assert.equal(signalGroup(child.pid!, "SIGKILL", String(Number(start) + 1)), false);
+    assert.ok(alive(child.pid!));
+    assert.equal(signalGroup(child.pid!, "SIGKILL", start), true);
+    await until(() => child.exitCode !== null || child.signalCode !== null);
+  } finally {
+    child.kill("SIGKILL");
+  }
+  assert.equal(procStart(999_999_999), null);
+});
+
+test("view stream gets toolLine output", async () => {
+  const ev = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { path: "/x" } }] } });
+  const s = setup({ stdout: ev + "\n" });
+  let out = "";
+  const view = new Writable({ write(chunk, _e, cb) { out += chunk; cb(); } });
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, view });
+  assert.match(out, /→ Read \{"path":"\/x"\}/);
+});
+
+test("a view stream that throws does not change the exit code", async () => {
+  const ev = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } });
+  const s = setup({ stdout: ev + "\n", status: 3 });
+  const view = new Writable({ write() { throw new Error("boom"); } });
+  view.on("error", () => {});
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, view });
+  assert.equal(code, 3);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 3);
+});
+
+test("stopAttempt: sets stop fields and kills a TERM-trapping group", async () => {
+  const s = setup({ sleep: "forever", trapTerm: true });
+  const other = openStore(s.dbPath);
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  const pid = await until(() => other.getAttempt("r1", 1)!.pid);
+  await stopAttempt(other, "r1", 1, "user", Date.now);
+  await done;
+  const a = other.getAttempt("r1", 1)!;
+  assert.equal(a.stop_reason, "user");
+  assert.equal(typeof a.exit_code, "number");
+  assert.ok(!alive(pid));
+});
+
+test("stopAttempt writes the exit itself after 2 s when no runner exists", async () => {
+  const s = setup({});
+  const t0 = Date.now();
+  await stopAttempt(s.store, "r1", 1, "user", Date.now);
+  const dt = Date.now() - t0;
+  assert.ok(dt >= 1900 && dt < 3000, `took ${dt} ms`);
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(a.stop_reason, "user");
+  assert.equal(typeof a.exit_code, "number");
+});
+
+test("stopAttempt never signals a pid whose start time differs", async () => {
+  const child = spawn("sleep", ["1000"], { detached: true, stdio: "ignore" });
+  try {
+    const s = setup({}, { attempt: { pid: child.pid, pgid: child.pid, pid_start: Number(procStart(child.pid!)) + 1 } });
+    await stopAttempt(s.store, "r1", 1, "user", Date.now);
+    assert.ok(alive(child.pid!));
+    assert.equal(typeof s.store.getAttempt("r1", 1)!.exit_code, "number");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
