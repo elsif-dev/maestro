@@ -88,33 +88,49 @@ function migrate(db: DatabaseSync): void {
 }
 
 const OPEN_DEADLINE_MS = 5000;
+const BUSY_TIMEOUT_MS = 5000;
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
 
 function isBusy(e: unknown): boolean {
   const err = e as { code?: string; errcode?: number; message?: string };
-  return err?.errcode === 5 || err?.errcode === 6 || err?.code === "SQLITE_BUSY" ||
+  const rc = typeof err?.errcode === "number" ? err.errcode & 0xff : undefined;
+  return rc === 5 || rc === 6 || err?.code === "SQLITE_BUSY" ||
     /database is locked|SQLITE_BUSY/i.test(err?.message ?? "");
 }
 
 // SQLite does not always invoke the busy handler (e.g. journal_mode changes on a fresh
 // database), so retry open-time steps on BUSY with a short backoff under a deadline.
-function retryBusy<T>(fn: () => T, deadline: number): T {
+// Each attempt's busy_timeout is clamped to the time left so the total stays within it.
+function retryBusy<T>(db: DatabaseSync, fn: () => T, deadline: number): T {
   for (let delay = 2; ; delay = Math.min(delay * 2, 50)) {
+    const left = Math.max(1, Math.min(BUSY_TIMEOUT_MS, Math.floor(deadline - Date.now())));
+    db.exec(`PRAGMA busy_timeout = ${left}`);
     try {
       return fn();
     } catch (e) {
       if (!isBusy(e) || Date.now() >= deadline) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay + Math.floor(Math.random() * delay));
+      Atomics.wait(SLEEP_CELL, 0, 0, delay + Math.floor(Math.random() * delay));
     }
   }
 }
 
-export function openStore(dbPath: string): Store {
+export interface OpenOptions {
+  /** Overall budget for open-time retries; defaults to 5000 ms. Mainly for tests. */
+  openDeadlineMs?: number;
+}
+
+export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
   const db = new DatabaseSync(dbPath);
-  const deadline = Date.now() + OPEN_DEADLINE_MS;
-  db.exec("PRAGMA busy_timeout = 5000");
-  retryBusy(() => db.exec("PRAGMA journal_mode = WAL"), deadline);
-  retryBusy(() => db.exec("PRAGMA synchronous = NORMAL"), deadline);
-  retryBusy(() => migrate(db), deadline);
+  const deadline = Date.now() + (opts.openDeadlineMs ?? OPEN_DEADLINE_MS);
+  try {
+    retryBusy(db, () => db.exec("PRAGMA journal_mode = WAL"), deadline);
+    retryBusy(db, () => db.exec("PRAGMA synchronous = NORMAL"), deadline);
+    retryBusy(db, () => migrate(db), deadline);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
   let depth = 0;
   const tx = <T>(fn: () => T): T => {
