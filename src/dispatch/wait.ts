@@ -122,10 +122,19 @@ function waiter(ctx: Ctx) {
     }
   };
 
-  const conclude = (run: Run): Report => {
-    const report = buildReport(run, store.attempts(run.id), parse, cfg.mainCheckout, ctx.now());
-    store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
-    return store.getRun(run.id)!.report as Report;
+  /**
+   * Concludes the run on attempt `judged`, unless another waiter recorded an
+   * attempt after it meanwhile: then it returns undefined and polling goes on.
+   */
+  const conclude = (run: Run, judged: number): Report | undefined => {
+    const ok = store.tx(() => {
+      const atts = store.attempts(run.id);
+      if (atts[atts.length - 1]?.n !== judged) return false;
+      const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
+      store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+      return true;
+    });
+    return ok ? (store.getRun(run.id)!.report as Report) : undefined;
   };
 
   /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
@@ -143,6 +152,8 @@ function waiter(ctx: Ctx) {
     if (!place) return null;
     return store.tx(() => {
       if (store.getRun(run.id)?.concluded_at !== undefined) return null;
+      // A stop on any attempt (e.g. one landing while the rerun was chosen) wins: no new attempt.
+      if (store.attempts(run.id).some((x) => x.stop_requested_at !== undefined)) return null;
       const existing = store.getAttempt(run.id, a.n + 1);
       if (existing) return existing;
       const next = buildAttempt(ctx, run, a.n + 1, place, role, brief, place.reason ?? undefined);
@@ -163,7 +174,7 @@ function waiter(ctx: Ctx) {
         return undefined;
       }
     }
-    return conclude(run);
+    return conclude(run, cur.n);
   };
 
   /** No pid yet: past the startup deadline, or with its pane gone, the worker never started. */
