@@ -132,22 +132,14 @@ export function cmuxMux(o: {
         });
       }
       const live = await byKey(key);
-      if (live) {
-        const workspace = String(live.id);
-        o.store.muxState.set("cmux", "workspace_id", JSON.stringify(live.id));
-        return workspace;
-      }
+      if (live) return String(live.id);
       try {
         const result = await call(["run", "--new-workspace", "--key", key, "--name", session, "--cwd", cwd, "--", "bash"]);
-        o.store.muxState.set("cmux", "workspace_id", JSON.stringify(result.workspace));
         return String(result.workspace);
       } catch (e) {
         if (e instanceof CmuxCallError && e.kind === "key-exists") {
           const workspace = await byKey(key);
-          if (workspace) {
-            o.store.muxState.set("cmux", "workspace_id", JSON.stringify(workspace.id));
-            return String(workspace.id);
-          }
+          if (workspace) return String(workspace.id);
           continue;
         }
         if (e instanceof CmuxCallError && /tombstoned|unknown workspace/i.test(e.message)) {
@@ -166,10 +158,10 @@ export function cmuxMux(o: {
   }
 
   /** A pane carries no `surface` field: surfaces live in `tabs[active_tab].surface`, falling back to the first tab. */
-  function activeSurface(pane: any): string | undefined {
+  function activeTab(pane: any): { surface: string; dead: boolean } | undefined {
     const tabs = pane.tabs ?? [];
     const tab = tabs[pane.active_tab] ?? tabs[0];
-    return tab === undefined ? undefined : String(tab.surface);
+    return tab === undefined ? undefined : { surface: String(tab.surface), dead: tab.dead === true };
   }
 
   async function findScreen(workspace: string, name: string): Promise<{ id: string; panes: Array<{ pane: string; surface: string }> } | undefined> {
@@ -178,12 +170,13 @@ export function cmuxMux(o: {
     const screen = ws?.screens?.find((s: any) => s.name === name);
     if (!screen) return undefined;
     const panes = (screen.panes ?? []).flatMap((p: any) => {
-      const surface = activeSurface(p);
-      return surface === undefined ? [] : [{ pane: String(p.id), surface }];
+      const tab = activeTab(p);
+      return tab === undefined ? [] : [{ pane: String(p.id), surface: tab.surface }];
     });
     return { id: String(screen.id), panes };
   }
 
+  /** Panes reusable by the registry: a dead active tab (a retained, finished command) is never reusable as a live pane. */
   async function listLive(workspace: string): Promise<LivePane[]> {
     const listing = await call(["list-workspaces"]);
     const ws = (listing.workspaces ?? []).find((w: any) => String(w.id) === workspace);
@@ -192,9 +185,9 @@ export function cmuxMux(o: {
     for (const screen of ws.screens ?? []) {
       if (!SCREEN.test(screen.name)) continue;
       for (const pane of screen.panes ?? []) {
-        const surface = activeSurface(pane);
-        if (surface === undefined) continue;
-        out.push({ ref: { workspace, screen: String(screen.id), pane: String(pane.id), surface }, screen: screen.name, createdAt: 0 });
+        const tab = activeTab(pane);
+        if (tab === undefined || tab.dead) continue;
+        out.push({ ref: { workspace, screen: String(screen.id), pane: String(pane.id), surface: tab.surface }, screen: screen.name, createdAt: 0 });
       }
     }
     return out;
@@ -238,15 +231,20 @@ export function cmuxMux(o: {
 
     async alive(ref: unknown): Promise<boolean> {
       if (!isRef(ref)) throw new MuxUnavailable("malformed cmux pane ref");
+      const surface = String(ref.surface);
       try {
-        await call(["process-info", "--surface", ref.surface]);
+        await call(["process-info", "--surface", surface]);
       } catch (e) {
         if (e instanceof CmuxCallError && e.kind === "gone") return false;
         throw e instanceof MuxUnavailable ? e : new MuxUnavailable(String(e));
       }
       // A finished command's tab can be retained (an attached client); process-info alone does not prove liveness.
-      const listing = await call(["list-workspaces"]);
-      const surface = String(ref.surface);
+      let listing: any;
+      try {
+        listing = await call(["list-workspaces"]);
+      } catch (e) {
+        throw e instanceof MuxUnavailable ? e : new MuxUnavailable(String(e));
+      }
       for (const w of listing.workspaces ?? []) {
         for (const screen of w.screens ?? []) {
           for (const pane of screen.panes ?? []) {
@@ -262,7 +260,7 @@ export function cmuxMux(o: {
     async close(ref: unknown): Promise<"closed" | "gone"> {
       if (!isRef(ref)) return "gone";
       try {
-        await call(["close-surface", "--surface", ref.surface]);
+        await call(["close-surface", "--surface", String(ref.surface)]);
         return "closed";
       } catch (e) {
         if (e instanceof CmuxCallError && e.kind === "gone") return "gone";
@@ -272,7 +270,7 @@ export function cmuxMux(o: {
 
     async label(ref: unknown, text: string): Promise<void> {
       if (!isRef(ref)) return;
-      try { await call(["rename-surface", "--surface", ref.surface, "--name", text]); } catch { /* swallowed */ }
+      try { await call(["rename-surface", "--surface", String(ref.surface), "--name", text]); } catch { /* swallowed */ }
     },
   };
 }

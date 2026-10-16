@@ -84,17 +84,6 @@ test("a second host on a different run reuses the workspace and adds a pane to t
   assert.equal(screens.length, 1);
 });
 
-test("a second sequential host finds its workspace by key when the stored numeric id is formatted differently", async () => {
-  const x = setup();
-  x.addRun("r1");
-  x.addRun("r2");
-  const ref1: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
-  x.store.muxState.set("cmux", "workspace_id", `${ref1.workspace}.0`);
-  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" });
-  assert.equal(ref2.workspace, ref1.workspace);
-  assert.equal(x.fake.state().workspaces.length, 1);
-});
-
 test("concurrent hosts using separate store handles converge on one workspace key", async () => {
   const x = setup();
   x.addRun("r1");
@@ -161,6 +150,24 @@ test("alive is false once process-info's tab is retained dead:true (an attached 
     await new Promise((r) => setTimeout(r, 20));
   }
   assert.equal(await x.mux.alive(ref), false, "process-info alone does not prove liveness: the tab is dead");
+});
+
+test("a host after dead-tab retention never reuses the dead pane; it splits a fresh live one", async () => {
+  const x = setup({}, { retainDeadTabs: true });
+  x.addRun("r1");
+  x.addRun("r2");
+  const shortLived = [process.execPath, "-e", "setTimeout(()=>{}, 300)"];
+  const ref1: any = await x.mux.host({ runId: "r1", n: 1, argv: shortLived, cwd: x.dir, env: {}, label: "l1" });
+  for (let i = 0; i < 50 && !x.fake.state().panes[ref1.pane]?.tabs.find((t) => String(t.surface) === ref1.surface)?.dead; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(x.fake.state().panes[ref1.pane]!.tabs.find((t: any) => String(t.surface) === ref1.surface)!.dead, true);
+  // r1's run concludes, so its pane row would normally be reusable were it still "live".
+  x.store.casRun("r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" });
+  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" });
+  assert.notEqual(ref2.pane, ref1.pane, "the dead-tab pane is not reused; a new one is created");
+  const calls = x.logged();
+  assert.ok(calls.some((c) => c.argv.includes("split")), "a fresh pane is split into the screen rather than reusing the dead one");
 });
 
 test("a workspace key tombstoned by a closed workspace is rotated and a new workspace is created", async () => {
@@ -273,6 +280,20 @@ test("the split path wraps the worker argv in env -i and closes the split's shel
   assert.ok(closeCall, "the split's shell surface is closed after the worker pane is running");
   const closedSurface = closeCall.argv[closeCall.argv.indexOf("--surface") + 1];
   assert.notEqual(closedSurface, ref2.surface, "the surface closed is the split's shell, not the new worker surface");
+});
+
+test("alive wraps a list-workspaces failure as MuxUnavailable, never a raw CmuxCallError", async () => {
+  const x = setup();
+  x.addRun("r1");
+  const ref: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l" });
+  const binPath = join(x.dir, "bin", "cmux");
+  const original = readFileSync(binPath, "utf8");
+  // process-info still succeeds; list-workspaces (consulted next, for dead-tab retention) fails with an ordinary server error.
+  writeFileSync(binPath, original.replace(
+    "if(verb==='list-workspaces')",
+    "if(verb==='list-workspaces')return {error:'boom',code:1};if(false)",
+  ));
+  await assert.rejects(x.mux.alive(ref), MuxUnavailable);
 });
 
 test("every call passes a 12 s timeout", async () => {
