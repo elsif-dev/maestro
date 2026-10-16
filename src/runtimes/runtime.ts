@@ -1,10 +1,9 @@
-// Types are defined locally because they are built in parallel elsewhere;
-// the controller dedupes them at merge.
-export type Runtime = "claude" | "codex" | "opencode";
-export type Access = "read" | "docs" | "write";
-export type Grants = { network: boolean; writable: string[]; hooks: boolean };
-export type Tokens = { input: number; output: number; cache_read: number; cache_write: number };
-export type ErrorKind = "model_unavailable" | "context_exceeded";
+import type { Access, Grants, Runtime } from "../config/schema.ts";
+import type { Tokens } from "../costs/price.ts";
+
+export type { Access, Grants, Runtime, Tokens };
+
+export type ErrorKind = "model_unavailable" | "context_exceeded" | "other";
 
 export type CommandSpec = {
   /** The role's system prompt. */

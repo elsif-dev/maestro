@@ -1,9 +1,8 @@
 import type { Config, Role, Tier } from "../config/schema.ts";
+import type { ErrorKind } from "../runtimes/runtime.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Probe } from "./probe.ts";
 import { type Adapters, type Placement, skipReason } from "./settle.ts";
-
-export type ErrorKind = "model_unavailable" | "context_exceeded" | "other";
 
 /**
  * The next placement after a failed attempt, or null when the run ends in error

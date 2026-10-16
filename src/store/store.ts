@@ -1,3 +1,6 @@
+import type { Tokens } from "../costs/price.ts";
+import type { ErrorKind } from "../runtimes/runtime.ts";
+
 export type RunStatus =
   | "pending"
   | "running"
@@ -7,9 +10,7 @@ export type RunStatus =
   | "timeout"
   | "never_started";
 
-export type Tokens = { input: number; output: number; cache_read: number; cache_write: number };
-
-export type ErrorKind = "model_unavailable" | "context_exceeded" | "other";
+export type { ErrorKind, Tokens };
 
 export type Run = {
   id: string;

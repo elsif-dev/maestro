@@ -26,6 +26,7 @@ export type Role = {
   default_tier?: string;
   prompt: string;
 };
+export type Access = Role["access"];
 export type Config = {
   version: 1;
   reference_tier?: string;
