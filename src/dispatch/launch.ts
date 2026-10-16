@@ -1,0 +1,176 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Config, Role, Tier } from "../config/schema.ts";
+import type { Multiplexer } from "../mux/mux.ts";
+import type { Probe } from "../routing/probe.ts";
+import { resolve, RoutingError } from "../routing/resolve.ts";
+import { settle } from "../routing/settle.ts";
+import { runtimeFor, workerEnv } from "../runtimes/index.ts";
+import type { CommandSpec } from "../runtimes/runtime.ts";
+import type { Attempt, Run, Store } from "../store/store.ts";
+import { newRunId } from "./ids.ts";
+import type { Report } from "./report.ts";
+import { wait } from "./wait.ts";
+
+export { RoutingError };
+
+/** A bad request (exit 2), such as a brief containing NUL. */
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UsageError";
+  }
+}
+
+export type Ctx = {
+  cfg: Config;
+  store: Store;
+  mux: Multiplexer;
+  probe: Probe;
+  now: () => number;
+  env: Record<string, string>;
+  /** The argv prefix that invokes miestro; the runner is `<self…> _run <run>/<n>`. */
+  self: string[];
+};
+
+export type DispatchOpts = {
+  role: string;
+  tier?: string;
+  brief: string;
+  label?: string;
+  tags?: Record<string, string>;
+  timeoutMin?: number;
+  cwd: string;
+  detach: boolean;
+};
+
+/** Briefs larger than this many bytes are passed as a file the worker is told to read. */
+export const BRIEF_FILE_BYTES = 100_000;
+
+export const runsDir = (cfg: Config): string => join(cfg.dir, "runs");
+
+/** The checkout `cwd` is in (a linked worktree's own root), else `cwd` itself. */
+function checkoutOf(cwd: string, env: Record<string, string>): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim() || cwd;
+  } catch {
+    return cwd;
+  }
+}
+
+/**
+ * Attempt `n` of `run` at `place`, not yet hosted (no `launched_at`). Builds the
+ * runtime command now: the runner runs exactly this argv and env, and pipes
+ * `<log minus .jsonl>.stdin` when the command has stdin.
+ */
+export function buildAttempt(
+  ctx: Ctx,
+  run: Run,
+  n: number,
+  place: { tier: Tier; model: string },
+  role: Role,
+  brief: string,
+  fallbackReason?: string,
+): Attempt {
+  const dir = runsDir(ctx.cfg);
+  mkdirSync(dir, { recursive: true });
+  const spec: CommandSpec = {
+    prompt: role.prompt,
+    brief,
+    model: place.model,
+    access: role.access,
+    grants: role.grants,
+    docsPaths: ctx.cfg.docs_paths,
+    checkout: run.checkout,
+  };
+  if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
+  const cmd = runtimeFor(place.tier.runtime).command(spec);
+  const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  const stdinPath = join(dir, `${run.id}.${n}.stdin`);
+  if (cmd.stdin !== undefined) writeFileSync(stdinPath, cmd.stdin);
+  else rmSync(stdinPath, { force: true });
+  const a: Attempt = {
+    run_id: run.id,
+    n,
+    tier: place.tier.name,
+    runtime: place.tier.runtime,
+    model: place.model,
+    argv: cmd.argv,
+    env: { ...workerEnv(ctx.env, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    mux: ctx.mux.name,
+    log_path,
+  };
+  if (fallbackReason !== undefined) a.fallback_reason = fallbackReason;
+  return a;
+}
+
+/**
+ * Hosts an unhosted attempt, exactly once: claiming `launched_at` is the
+ * compare-and-set, so concurrent callers start one runner. A host failure is
+ * recorded on the attempt as its exit, then rethrown.
+ */
+export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void> {
+  const { store } = ctx;
+  if (!store.casAttempt(run.id, a.n, { launched_at: undefined }, { launched_at: ctx.now() })) return;
+  try {
+    const ref = await ctx.mux.host({
+      runId: run.id,
+      n: a.n,
+      argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
+      cwd: run.cwd,
+      env: a.env,
+      label: `${run.role}@${a.tier}: ${run.label}`,
+    });
+    if (ref !== undefined && ref !== null) store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+  } catch (e) {
+    const at = ctx.now();
+    store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
+      stop_requested_at: at,
+      stop_reason: `host failed: ${e instanceof Error ? e.message : String(e)}`,
+      exit_code: 127,
+      ended_at: at,
+    });
+    throw e;
+  }
+}
+
+/** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
+export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report> {
+  const { cfg, store } = ctx;
+  if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
+  const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
+  if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
+  const requested = resolve(cfg, role, o.tier);
+  const place = await settle(cfg, role, requested, o.brief.length, ctx.probe);
+
+  const now = ctx.now();
+  const id = newRunId(role.name, now);
+  const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const run: Run = {
+    id,
+    role: role.name,
+    requested_tier: o.tier ?? requested.name,
+    label: o.label ?? "",
+    tags: o.tags ?? {},
+    brief_path: join(runsDir(cfg), `${id}.brief.md`),
+    checkout: checkoutOf(o.cwd, ctx.env),
+    cwd: o.cwd,
+    timeout_s,
+    deadline_at: now + timeout_s * 1000,
+    created_at: now,
+    status: "pending",
+  };
+  const first = store.tx(() => {
+    const a = buildAttempt(ctx, run, 1, place, role, o.brief, place.fellBack && place.reason ? place.reason : undefined);
+    writeFileSync(run.brief_path, o.brief);
+    store.insertRun(run);
+    store.insertAttempt(a);
+    return a;
+  });
+  await hostAttempt(ctx, run, first);
+  if (o.detach) return { run_id: id };
+  return (await wait(ctx, [id])).reports[0] as Report;
+}

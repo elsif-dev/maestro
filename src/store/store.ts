@@ -41,7 +41,8 @@ export type Attempt = {
   env: Record<string, string>;
   mux: string;
   pane_ref?: unknown;
-  launched_at: number;
+  /** Unset while the attempt is recorded but not yet hosted. */
+  launched_at?: number;
   pid?: number;
   pgid?: number;
   pid_start?: number;

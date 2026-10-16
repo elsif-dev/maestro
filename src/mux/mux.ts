@@ -1,0 +1,30 @@
+/** The multiplexer could not be reached or timed out. Never read as "gone". */
+export class MuxUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MuxUnavailable";
+  }
+}
+
+export type HostOpts = {
+  runId: string;
+  n: number;
+  /** The runner's argv: `<self…> _run <run>/<n>`. */
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  /** `<role>@<tier>: <label>`. */
+  label: string;
+};
+
+/** Hosts runners. It never decides run state: the store does. */
+export interface Multiplexer {
+  name: "none" | "cmux";
+  /** Starts the runner; resolves to a JSON-serialisable pane ref stored on the attempt. */
+  host(o: HostOpts): Promise<unknown>;
+  /** False only when the pane is definitely gone; throws MuxUnavailable when it cannot tell. */
+  alive(ref: unknown): Promise<boolean>;
+  close(ref: unknown): Promise<"closed" | "gone">;
+  /** Errors are swallowed. */
+  label(ref: unknown, text: string): Promise<void>;
+}
