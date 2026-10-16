@@ -50,7 +50,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
       continue;
     }
     const anchor = after ?? before;
-    let index = 0;
+    let index = tiers.length;
     if (anchor !== undefined) {
       const ai = tiers.findIndex((t) => t.name === anchor);
       if (ai < 0) {

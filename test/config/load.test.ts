@@ -50,6 +50,11 @@ test("local file can add a tier and set multiplexer", () => {
   assert.equal(cfg.multiplexer, "cmux");
 });
 
+test("local tier with no anchor goes on top of the ladder (end of list)", () => {
+  const cfg = loadConfig(repoWith(BASE, `tiers:\n  - {name: mine, runtime: codex, models: [x], context: 10}\n`));
+  assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus", "mine"]);
+});
+
 test("prompt_file is resolved relative to .miestro/", () => {
   const cfg = loadConfig(
     repoWith(BASE.replace("prompt: You explore.", "prompt_file: roles/explorer.md"), undefined, {
