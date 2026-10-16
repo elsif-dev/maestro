@@ -14,6 +14,27 @@ OPENCODE_CONFIG_CONTENT='{"permission":{"edit":"deny"}}' \
   opencode run --standalone --format json -m opencode/big-pickle "say ok"
 ```
 
+Second run (tool use and edit-refusal check), same cwd, same clean env:
+
+```
+cd <scratch>/work   # contains notes.txt
+env -i HOME=$HOME PATH=$PATH TERM=xterm \
+  OPENCODE_CONFIG_CONTENT='{"permission":{"edit":"deny"}}' \
+  timeout 180 opencode run --standalone --format json -m opencode/big-pickle \
+  "Do these in order using tools: 1) read notes.txt 2) run ls with bash 3) use the edit/write tool to create a file named created.txt containing hi. Then report what happened for each step in one line each."
+```
+
+The first run used the same `env -i ... OPENCODE_CONFIG_CONTENT=...` prefix
+with `timeout 120`. Session export (run in the same dir and clean env, with
+`<sid>` the `sessionID` from the first run's events; stdout saved as
+`session-export.json`):
+
+```
+env -i HOME=$HOME PATH=$PATH TERM=xterm opencode session export --standalone <sid>
+```
+
+(`opencode session export <sid> --format json` failed: unrecognized flag.)
+
 Free models (`opencode models`): `opencode/big-pickle`, `*-free` such as
 `opencode/glm-5.3-flash-free`, `opencode/deepseek-v4.1-flash-free`.
 
@@ -60,6 +81,11 @@ Fixtures: `test/fixtures/runtimes/opencode-v2/{success,tool_calls}.jsonl`,
 - The per-run MCP config (`mcp.servers...`) was not exercised [U].
 
 ## Claude flags [V help, D docs]
+
+Command run: `claude --help 2>&1 | grep -E -- "--(permission-prompts|tools|append-system-prompt|settings|allowedTools|allowed-tools|permission-mode|mcp-config|strict-mcp)"`
+(plus `claude --help | grep -A8 -- "--permission-prompts"`). No Claude model
+call and no live sandbox run was made: the sandbox JSON keys below are [D]
+(docs only), not verified by running.
 
 `claude --help` lists all of: `--permission-prompts <host|none>` (default
 `host`; `none` denies anything that would prompt under `--print`),
