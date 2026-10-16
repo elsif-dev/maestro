@@ -119,6 +119,12 @@ export const migrations: string[] = [
   );
   INSERT INTO panes SELECT * FROM panes_v3;
   DROP TABLE panes_v3;
+  DELETE FROM panes AS older
+  WHERE EXISTS (
+    SELECT 1 FROM panes AS newer
+    WHERE newer.mux = older.mux AND newer.run_id = older.run_id AND newer.n = older.n
+      AND (newer.claimed_at > older.claimed_at OR (newer.claimed_at = older.claimed_at AND newer.rowid > older.rowid))
+  );
   CREATE UNIQUE INDEX panes_claim ON panes (mux, run_id, n);
   `,
 ];

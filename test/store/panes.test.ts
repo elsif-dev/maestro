@@ -4,7 +4,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../../src/store/sqlite.ts";
+import { migrations } from "../../src/store/migrations.ts";
 import type { Run } from "../../src/store/store.ts";
 
 function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "miestro-panes-")), "db.sqlite"); }
@@ -97,10 +99,53 @@ test("snapshot reconciliation preserves a row registered after the snapshot bega
   store.close();
 });
 
+test("a pane completed after the snapshot is included in screen occupancy", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("claimer-a"));
+  store.insertRun(run("claimer-b"));
+  const baseLive = Array.from({ length: 3 }, (_, i) => ({ ref: `base-${i}`, screen: "workers", createdAt: i }));
+  let snapshotTaken!: () => void;
+  let continueSnapshot!: () => void;
+  const taken = new Promise<void>((resolve) => { snapshotTaken = resolve; });
+  const gate = new Promise<void>((resolve) => { continueSnapshot = resolve; });
+  const claimA = store.panes.claim("cmux", "claimer-a", 1, async () => {
+    snapshotTaken();
+    await gate;
+    return baseLive;
+  }, async (screen) => ({ ref: "pane-a", screen, createdAt: 10 }));
+  await taken;
+  const paneB = await store.panes.claim("cmux", "claimer-b", 1, async () => baseLive,
+    async (screen) => ({ ref: "pane-b", screen, createdAt: 11 }));
+  assert.equal(paneB.screen, "workers");
+  continueSnapshot();
+  const paneA = await claimA;
+  assert.equal(paneA.screen, "workers-2");
+  store.close();
+});
+
 test("create failure removes its reserved placeholder", async () => {
   const store = openStore(dbPath());
   store.insertRun(run("r"));
   await assert.rejects(store.panes.claim("cmux", "r", 1, async () => [], async () => { throw Error("create failed"); }), /create failed/);
   assert.deepEqual(store.paneRows("cmux"), []);
+  store.close();
+});
+
+test("v4 migration keeps the newest pane row when v3 has duplicate run attempts", () => {
+  const path = dbPath();
+  const db = new DatabaseSync(path);
+  db.exec(migrations[0]!);
+  db.exec("PRAGMA user_version = 1");
+  db.exec(migrations[1]!);
+  db.exec("PRAGMA user_version = 2");
+  db.exec(migrations[2]!);
+  db.exec("PRAGMA user_version = 3");
+  db.prepare("INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s, deadline_at, created_at, status) VALUES (?, 'w', 't', 'l', '{}', 'b', 'c', 'w', 1, 2, 1, 'running')").run("r");
+  const insert = db.prepare("INSERT INTO panes (mux, ref, screen, run_id, n, claimed_at) VALUES ('cmux', ?, 'workers', 'r', 1, ?)");
+  insert.run('"older"', 1);
+  insert.run('"newer"', 2);
+  db.close();
+  const store = openStore(path);
+  assert.deepEqual(store.paneRows("cmux").map((row) => row.ref), ["newer"]);
   store.close();
 });

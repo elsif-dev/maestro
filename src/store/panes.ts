@@ -38,13 +38,19 @@ export function createPaneRegistry(store: Store): PaneRegistry {
           return { pane };
         }
 
-        const occupancy = new Map<string, number>();
-        for (const pane of live) occupancy.set(pane.screen, (occupancy.get(pane.screen) ?? 0) + 1);
+        const occupancy = new Map<string, Set<string>>();
+        const addRef = (screen: string, ref: unknown): void => {
+          let refs = occupancy.get(screen);
+          if (!refs) { refs = new Set(); occupancy.set(screen, refs); }
+          refs.add(key(ref));
+        };
+        for (const pane of live) addRef(pane.screen, pane.ref);
         for (const row of store.paneRows(mux)) {
-          if (row.ref === null) occupancy.set(row.screen, (occupancy.get(row.screen) ?? 0) + 1);
+          if (row.ref === null) addRef(row.screen, `reservation:${row.run_id}/${row.n}`);
+          else addRef(row.screen, row.ref);
         }
         let screen = "workers";
-        for (let i = 1; (occupancy.get(screen) ?? 0) >= 4; i++) screen = `workers-${i + 1}`;
+        for (let i = 1; (occupancy.get(screen)?.size ?? 0) >= 4; i++) screen = `workers-${i + 1}`;
         store.reservePane({ mux, screen, run_id: runId, n, claimed_at: snapshotStartedAt });
         return { screen };
       });
