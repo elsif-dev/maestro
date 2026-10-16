@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -97,7 +97,10 @@ test("close-surface sends SIGHUP to the surface child", async () => {
   const x = setup();
   try {
     const marker = join(x.dir, "hup-received");
-    const result = JSON.parse(x.call("run", "--new-workspace", "--key", "123e4567-e89b-12d3-a456-426614174000", "--name", "w", "--cwd", x.dir, "--", process.execPath, "-e", `process.on('SIGHUP',()=>{require('fs').writeFileSync(${JSON.stringify(marker)},'hup');process.exit(0)});setInterval(()=>{},1000)`).stdout);
+    const ready = join(x.dir, "sighup-ready");
+    const result = JSON.parse(x.call("run", "--new-workspace", "--key", "123e4567-e89b-12d3-a456-426614174000", "--name", "w", "--cwd", x.dir, "--", process.execPath, "-e", `process.on('SIGHUP',()=>{require('fs').writeFileSync(${JSON.stringify(marker)},'hup');process.exit(0)});require('fs').writeFileSync(${JSON.stringify(ready)},'ready');setInterval(()=>{},1000)`).stdout);
+    for (let i = 0; i < 50 && !existsSync(ready); i++) await delay(20);
+    assert.ok(existsSync(ready), "child installs SIGHUP handler before we close the surface");
     assert.equal(x.call("close-surface", "--surface", result.surface).status, 0);
     for (let i = 0; i < 50 && !isGone(result.pid); i++) await delay(20);
     assert.ok(isGone(result.pid));
