@@ -219,9 +219,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {
-      return db.prepare("SELECT ref, screen, run_id, n FROM panes WHERE mux = ?").all(mux).map((row) => {
-        const value = row as { ref: string; screen: string; run_id: string; n: number };
-        return { ...value, ref: JSON.parse(value.ref) };
+      return db.prepare("SELECT ref, screen, run_id, n, claimed_at FROM panes WHERE mux = ?").all(mux).map((row) => {
+        const value = row as { ref: string | null; screen: string; run_id: string; n: number; claimed_at: number };
+        return { ...value, ref: value.ref === null ? null : JSON.parse(value.ref) };
       });
     },
     putPane(row) {
@@ -229,6 +229,18 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         .run(row.mux, JSON.stringify(row.ref), row.screen, row.run_id, row.n, row.claimed_at);
     },
     deletePane(mux, ref) { db.prepare("DELETE FROM panes WHERE mux = ? AND ref = ?").run(mux, JSON.stringify(ref)); },
+    reservePane(row) {
+      db.prepare("INSERT INTO panes (mux, ref, screen, run_id, n, claimed_at) VALUES (?, NULL, ?, ?, ?, ?)")
+        .run(row.mux, row.screen, row.run_id, row.n, row.claimed_at);
+    },
+    completePane(mux, runId, n, ref, claimedAt) {
+      const result = db.prepare("UPDATE panes SET ref = ?, claimed_at = ? WHERE mux = ? AND run_id = ? AND n = ? AND ref IS NULL")
+        .run(JSON.stringify(ref), claimedAt, mux, runId, n);
+      if (Number(result.changes) !== 1) throw new Error("pane reservation was lost");
+    },
+    deletePaneReservation(mux, runId, n) {
+      db.prepare("DELETE FROM panes WHERE mux = ? AND run_id = ? AND n = ? AND ref IS NULL").run(mux, runId, n);
+    },
     close: () => db.close(),
   };
   store.panes = createPaneRegistry(store);

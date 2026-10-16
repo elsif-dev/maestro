@@ -41,10 +41,15 @@ test("claims allocate four panes per screen and discard registered panes no long
     assert.equal(pane.screen, i < 4 ? "workers" : "workers-2");
     live.push(pane);
   }
+  store.insertRun(run("stale"));
+  await store.panes.claim("cmux", "stale", 1, async () => [], async (screen) => ({ ref: "stale-ref", screen, createdAt: 9 }));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await store.panes.claim("cmux", "r4", 2, async () => [], async (screen) => ({ ref: "replacement", screen, createdAt: 10 }));
+  assert.equal(store.paneRows("cmux").some((row) => row.ref === "stale-ref"), false);
   store.close();
 });
 
-test("five concurrent processes claim five distinct panes", async () => {
+test("six concurrent processes reserve no more than four panes per screen", async () => {
   const path = dbPath();
   const storeUrl = new URL("../../src/store/sqlite.ts", import.meta.url).href;
   const script = `
@@ -52,15 +57,50 @@ test("five concurrent processes claim five distinct panes", async () => {
     const s = openStore(process.argv[1]);
     const id = process.argv[2];
     s.insertRun({id, role:"w", requested_tier:"t", label:id, tags:{}, brief_path:"b", checkout:"c", cwd:"w", timeout_s:1, deadline_at:2, created_at:1, status:"running"});
-    const pane = await s.panes.claim("cmux", id, 1, async () => [], async (screen) => ({ref:id,screen,createdAt:Date.now()}));
+    const pane = await s.panes.claim("cmux", id, 1, async () => [], async (screen) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return {ref:id,screen,createdAt:Date.now()};
+    });
     process.stdout.write(JSON.stringify(pane)); s.close();
   `;
-  const results = await Promise.all(Array.from({ length: 5 }, (_, i) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+  const results = await Promise.all(Array.from({ length: 6 }, (_, i) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", script, path, `r${i}`]);
     let out = "", err = "";
     child.stdout.on("data", (d) => out += d); child.stderr.on("data", (d) => err += d);
     child.on("close", (code) => resolve({ code, out, err }));
   })));
   for (const result of results) assert.equal(result.code, 0, result.err);
-  assert.equal(new Set(results.map((result) => JSON.parse(result.out).ref)).size, 5);
+  const panes = results.map((result) => JSON.parse(result.out));
+  assert.equal(new Set(panes.map((pane) => pane.ref)).size, 6);
+  assert.deepEqual(panes.map((pane) => pane.screen).sort(), ["workers", "workers", "workers", "workers", "workers-2", "workers-2"]);
+});
+
+test("live unregistered earlier-session panes count toward screen capacity", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("r"));
+  const pane = await store.panes.claim("cmux", "r", 1,
+    async () => Array.from({ length: 4 }, (_, i) => ({ ref: `old-session-${i}`, screen: "workers", createdAt: i })),
+    async (screen) => ({ ref: "created", screen, createdAt: 2 }));
+  assert.equal(pane.screen, "workers-2");
+  store.close();
+});
+
+test("snapshot reconciliation preserves a row registered after the snapshot began", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("r"));
+  store.insertRun(run("newer"));
+  await store.panes.claim("cmux", "r", 1, async () => {
+    store.putPane({ mux: "cmux", ref: "newer-ref", screen: "workers", run_id: "newer", n: 1, claimed_at: Date.now() + 1000 });
+    return [];
+  }, async (screen) => ({ ref: "created", screen, createdAt: 2 }));
+  assert.equal(store.paneRows("cmux").some((row) => row.ref === "newer-ref"), true);
+  store.close();
+});
+
+test("create failure removes its reserved placeholder", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("r"));
+  await assert.rejects(store.panes.claim("cmux", "r", 1, async () => [], async () => { throw Error("create failed"); }), /create failed/);
+  assert.deepEqual(store.paneRows("cmux"), []);
+  store.close();
 });

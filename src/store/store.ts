@@ -78,8 +78,11 @@ export interface Store {
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */
-  paneRows(mux: string): { ref: unknown; screen: string; run_id: string; n: number }[];
+  paneRows(mux: string): { ref: unknown | null; screen: string; run_id: string; n: number; claimed_at: number }[];
   putPane(row: { mux: string; ref: unknown; screen: string; run_id: string; n: number; claimed_at: number }): void;
   deletePane(mux: string, ref: unknown): void;
+  reservePane(row: { mux: string; screen: string; run_id: string; n: number; claimed_at: number }): void;
+  completePane(mux: string, runId: string, n: number, ref: unknown, claimedAt: number): void;
+  deletePaneReservation(mux: string, runId: string, n: number): void;
   close(): void;
 }

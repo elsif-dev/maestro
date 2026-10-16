@@ -98,12 +98,27 @@ export const migrations: string[] = [
   `
   CREATE TABLE panes (
     mux        TEXT NOT NULL,
-    ref        TEXT NOT NULL,
+    ref        TEXT,
     screen     TEXT NOT NULL,
     run_id     TEXT NOT NULL REFERENCES runs (id),
     n          INTEGER NOT NULL,
     claimed_at INTEGER NOT NULL,
     PRIMARY KEY (mux, ref)
   );
+  `,
+  `
+  ALTER TABLE panes RENAME TO panes_v3;
+  CREATE TABLE panes (
+    mux        TEXT NOT NULL,
+    ref        TEXT,
+    screen     TEXT NOT NULL,
+    run_id     TEXT NOT NULL REFERENCES runs (id),
+    n          INTEGER NOT NULL,
+    claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (mux, ref)
+  );
+  INSERT INTO panes SELECT * FROM panes_v3;
+  DROP TABLE panes_v3;
+  CREATE UNIQUE INDEX panes_claim ON panes (mux, run_id, n);
   `,
 ];
