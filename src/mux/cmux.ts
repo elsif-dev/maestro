@@ -1,8 +1,9 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import type { Store } from "../store/store.ts";
 import type { LivePane } from "../store/panes.ts";
+import type { Store } from "../store/store.ts";
+import { classify, TIMEOUT_EXIT } from "./cmux-errors.ts";
 import { MuxUnavailable, type HostOpts, type Multiplexer } from "./mux.ts";
 
 const execFileAsync = promisify(execFile);
@@ -17,18 +18,31 @@ const isRef = (r: unknown): r is CmuxRef =>
   typeof (r as CmuxRef).pane === "string" &&
   typeof (r as CmuxRef).surface === "string";
 
-/** A server error (exit 1): a free-text message on stderr, e.g. "unknown surface 12". */
-class CmuxCallError extends Error {}
+/** A server error (exit 1), classified via `cmux-errors.classify`. */
+class CmuxCallError extends Error {
+  kind: "gone" | "error";
+  constructor(message: string, kind: "gone" | "error") {
+    super(message);
+    this.kind = kind;
+  }
+}
 
 const CALL_TIMEOUT_MS = 12_000;
 const SCREEN = /^workers(-\d+)?$/;
-const UNKNOWN_SURFACE = /^unknown surface \d+/;
 
-/** `CMUX_TUI_SOCKET` silently overrides `--session`, so it (and its sibling) are always stripped. */
+/**
+ * `CMUX_TUI_SOCKET` silently overrides `--session`, so it (and its sibling)
+ * are always stripped; a controller launched from inside an agent session
+ * also carries `CLAUDE_CODE_*`/`HERDR_*`, none of which belong in a cmux
+ * call's env (Review Focus 1).
+ */
 function cleanEnv(env: Record<string, string>): Record<string, string> {
-  const out = { ...env };
-  delete out.CMUX_TUI_SOCKET;
-  delete out.CMUX_MUX_SOCKET;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (k === "CMUX_TUI_SOCKET" || k === "CMUX_MUX_SOCKET") continue;
+    if (k.startsWith("CLAUDE_CODE_") || k.startsWith("HERDR_")) continue;
+    out[k] = v;
+  }
   return out;
 }
 
@@ -39,24 +53,36 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * workspace. See the spec's "Multiplexers" > "cmux" section for the exact
  * calls. The binary is resolved from `env.PATH`, never `process.env`.
  */
-export function cmuxMux(o: { env: Record<string, string>; store: Store; session?: string }): Multiplexer {
+export function cmuxMux(o: {
+  env: Record<string, string>;
+  store: Store;
+  bin?: string;
+  session?: string;
+  now?: () => number;
+}): Multiplexer {
   const session = o.session ?? "miestro";
+  const bin = o.bin ?? "cmux";
+  const now = o.now ?? Date.now;
   const env = cleanEnv(o.env);
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const socket = `${env.XDG_RUNTIME_DIR ?? "/tmp"}/cmux-tui-${uid}/${session}.sock`;
 
   async function call(args: string[]): Promise<any> {
     try {
-      const { stdout } = await execFileAsync("cmux", ["--socket", socket, "--json", ...args], {
+      const { stdout } = await execFileAsync(bin, ["--socket", socket, "--json", ...args], {
         env, timeout: CALL_TIMEOUT_MS, encoding: "utf8",
       });
       return stdout.trim() ? JSON.parse(stdout) : {};
     } catch (e: any) {
-      const message = (typeof e.stderr === "string" && e.stderr.trim()) || e.message || String(e);
-      if (e.killed || e.signal) throw new MuxUnavailable(`cmux ${args.join(" ")} timed out`);
-      if (e.code === 1) throw new CmuxCallError(message);
-      // code 3 (unreachable), 2 (usage, should not happen) or a spawn failure (ENOENT, …): all unreachable.
-      throw new MuxUnavailable(message);
+      const stderr = typeof e.stderr === "string" ? e.stderr.trim() : "";
+      const timedOut = Boolean(e.killed || e.signal);
+      // A spawn failure (ENOENT, EACCES, …) has a string e.code, not a numeric exit: treat it as unavailable too.
+      const exit = timedOut || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
+      const message = stderr || e.message || String(e);
+      const kind = classify(exit, stderr);
+      if (kind === "unavailable") throw new MuxUnavailable(timedOut ? `cmux ${args.join(" ")} timed out` : message);
+      if (kind === "gone") throw new CmuxCallError(message, "gone");
+      throw new CmuxCallError(message, "error");
     }
   }
 
@@ -71,16 +97,16 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; session?
     }
     const serverEnv: Record<string, string> = {};
     for (const k of ["HOME", "PATH", "TERM", "XDG_RUNTIME_DIR"]) if (env[k] !== undefined) serverEnv[k] = env[k];
-    const child = spawn("cmux", ["--headless", "--session", session], { env: serverEnv, detached: true, stdio: "ignore" });
+    const child = spawn(bin, ["--headless", "--session", session], { env: serverEnv, detached: true, stdio: "ignore" });
     child.on("error", () => {});
     child.unref();
-    const deadline = Date.now() + CALL_TIMEOUT_MS;
+    const deadline = now() + CALL_TIMEOUT_MS;
     for (;;) {
       try {
         await call(["ping"]);
         return;
       } catch (e) {
-        if (!(e instanceof MuxUnavailable) || Date.now() >= deadline) throw e;
+        if (!(e instanceof MuxUnavailable) || now() >= deadline) throw e;
         await sleep(200);
       }
     }
@@ -142,7 +168,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; session?
       const applied = await call(["apply-layout", "--workspace", workspace, "--name", screenName, "--layout", layout]);
       const p = applied.panes[0];
       try { await call(["rename-surface", "--surface", p.surface, "--name", h.label]); } catch { /* best-effort */ }
-      return { ref: { workspace, screen: applied.screen, pane: p.pane, surface: p.surface }, screen: screenName, createdAt: Date.now() };
+      return { ref: { workspace, screen: applied.screen, pane: p.pane, surface: p.surface }, screen: screenName, createdAt: now() };
     }
     const newest = found.panes[found.panes.length - 1]!;
     const split = await call(["split", "--pane", newest.pane, "--dir", "right"]);
@@ -150,7 +176,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; session?
     const newPane = after!.panes.find((p) => p.surface === split.surface)!;
     const ran = await call(["run", "--pane", newPane.pane, "--cwd", h.cwd, "--name", h.label, "--", ...argv]);
     try { await call(["close-surface", "--surface", split.surface]); } catch { /* best-effort */ }
-    return { ref: { workspace, screen: found.id, pane: newPane.pane, surface: ran.surface }, screen: screenName, createdAt: Date.now() };
+    return { ref: { workspace, screen: found.id, pane: newPane.pane, surface: ran.surface }, screen: screenName, createdAt: now() };
   }
 
   return {
@@ -173,7 +199,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; session?
         await call(["process-info", "--surface", ref.surface]);
         return true;
       } catch (e) {
-        if (e instanceof CmuxCallError && UNKNOWN_SURFACE.test(e.message)) return false;
+        if (e instanceof CmuxCallError && e.kind === "gone") return false;
         throw e instanceof MuxUnavailable ? e : new MuxUnavailable(String(e));
       }
     },
@@ -184,7 +210,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; session?
         await call(["close-surface", "--surface", ref.surface]);
         return "closed";
       } catch (e) {
-        if (e instanceof CmuxCallError && UNKNOWN_SURFACE.test(e.message)) return "gone";
+        if (e instanceof CmuxCallError && e.kind === "gone") return "gone";
         throw e instanceof MuxUnavailable ? e : new MuxUnavailable(String(e));
       }
     },

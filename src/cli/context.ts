@@ -14,7 +14,7 @@ export const MAIN_FILE = fileURLToPath(new URL(`./main${import.meta.url.endsWith
 
 /** The mux named `name`. */
 export function muxFor(name: "none" | "cmux", o: { runsDir: string; store: Store; env: Record<string, string> }): Multiplexer {
-  if (name === "cmux") return cmuxMux({ env: o.env, store: o.store });
+  if (name === "cmux") return cmuxMux({ env: o.env, store: o.store, now: Date.now });
   return noneMux(o);
 }
 

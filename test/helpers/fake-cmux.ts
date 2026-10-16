@@ -92,11 +92,12 @@ try{
       writeFileSync(statePath, JSON.stringify(s));
       return s;
     }),
+    // Real cmux only SIGHUPs the PTY child when a pane closes (its process group can survive); SIGTERM is reserved for an explicit stop.
     closePane: (id) => lock(lockPath, () => {
       const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeCmuxState;
       const pane = s.panes[id];
       if (pane) for (const surface of Object.values(s.surfaces)) if (surface.pane === id) {
-        try { if (surface.pid > 0) process.kill(surface.pid, "SIGTERM"); } catch {}
+        try { if (surface.pid > 0) process.kill(surface.pid, "SIGHUP"); } catch {}
       }
       delete s.panes[id];
       if (pane) for (const surface of Object.values(s.surfaces)) if (surface.pane === id) delete s.surfaces[surface.id];

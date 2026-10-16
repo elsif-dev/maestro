@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cmuxMux } from "../../src/mux/cmux.ts";
@@ -8,7 +8,7 @@ import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 
-function setup() {
+function setup(extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "miestro-cmux-"));
   const fake = fakeCmux(join(dir, "bin"));
   const runtimeDir = join(dir, "runtime");
@@ -21,6 +21,7 @@ function setup() {
     HOME: dir,
     TERM: "xterm",
     XDG_RUNTIME_DIR: runtimeDir,
+    ...extraEnv,
   };
   const mux = cmuxMux({ env, store, session: "miestro" });
   const addRun = (id: string, n = 1) => {
@@ -33,7 +34,9 @@ function setup() {
       log_path: join(dir, `${id}.${n}.jsonl`),
     });
   };
-  return { dir, fake, store, env, mux, socket, addRun };
+  const logged = (): Array<{ argv: string[]; env: Record<string, string> }> =>
+    readFileSync(join(dir, "bin", "state.json.calls"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  return { dir, fake, store, env, mux, socket, addRun, logged };
 }
 
 const SLEEP_ARGV = [process.execPath, "-e", "setTimeout(()=>{}, 10000)"];
@@ -126,4 +129,91 @@ test("label renames the surface; errors are swallowed", async () => {
   assert.equal(x.fake.state().surfaces[ref.surface].name, "new name");
   x.fake.freeze();
   await x.mux.label(ref, "ignored"); // does not throw
+});
+
+test("Review Focus 1: every call uses --socket and carries none of CMUX_TUI_SOCKET, CMUX_MUX_SOCKET, CLAUDE_CODE_* or HERDR_*", async () => {
+  const x = setup({ CMUX_TUI_SOCKET: "leak-me", CMUX_MUX_SOCKET: "leak-me-too", CLAUDE_CODE_ENTRYPOINT: "cli", HERDR_SESSION: "s1" });
+  x.addRun("r1");
+  await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l" });
+  const calls = x.logged();
+  assert.ok(calls.length > 0);
+  for (const c of calls) {
+    assert.deepEqual(c.argv.slice(0, 2), ["--socket", x.socket]);
+    assert.equal(c.env.CMUX_TUI_SOCKET, undefined);
+    assert.equal(c.env.CMUX_MUX_SOCKET, undefined);
+    assert.equal(c.env.CLAUDE_CODE_ENTRYPOINT, undefined);
+    assert.equal(c.env.HERDR_SESSION, undefined);
+  }
+});
+
+test("the split path wraps the worker argv in env -i and closes the split's shell surface", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
+  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: { A: "1", B: "2" }, label: "role@tier: l2" });
+  const calls = x.logged();
+  const splitCall = calls.find((c) => c.argv.includes("split"))!;
+  assert.ok(splitCall, "split is called to add a 2nd pane to an existing screen");
+  const splitIndex = calls.indexOf(splitCall);
+  const runCall = calls.find((c, i) => i > splitIndex && c.argv.includes("run") && c.argv.includes("--name") && c.argv[c.argv.indexOf("--name") + 1] === "role@tier: l2")!;
+  assert.ok(runCall, "run --pane ... --name <label> is called after the split");
+  const dashDash = runCall.argv.indexOf("--");
+  assert.deepEqual(runCall.argv.slice(dashDash + 1, dashDash + 3), ["env", "-i"]);
+  assert.ok(runCall.argv.includes("A=1") && runCall.argv.includes("B=2"), "the worker env is passed as K=V pairs to env -i");
+  assert.deepEqual(runCall.argv.slice(-SLEEP_ARGV.length), SLEEP_ARGV);
+  const runIndex = calls.indexOf(runCall);
+  const closeCall = calls.find((c, i) => i > runIndex && c.argv.includes("close-surface"))!;
+  assert.ok(closeCall, "the split's shell surface is closed after the worker pane is running");
+  const closedSurface = closeCall.argv[closeCall.argv.indexOf("--surface") + 1];
+  assert.notEqual(closedSurface, ref2.surface, "the surface closed is the split's shell, not the new worker surface");
+});
+
+test("every call passes a 12 s timeout", async () => {
+  const x = setup();
+  x.addRun("r1");
+  const ref: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l" });
+  const slowBin = join(x.dir, "bin", "cmux");
+  const original = readFileSync(slowBin, "utf8");
+  // Make the fake hang forever on every call, so the adapter's own timeout is what ends a single call.
+  writeFileSync(slowBin, original.replace("try{\n  const answer=locked", "setTimeout(()=>{},1<<30);try{\n  const answer=locked"));
+  const t0 = Date.now();
+  await assert.rejects(x.mux.alive(ref), MuxUnavailable);
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed >= 11_000 && elapsed < 20_000, `expected ~12s, took ${elapsed}ms`);
+});
+
+test("S53: closePane in the fake kills the runner's group; the run reports error with pane closed", async () => {
+  const { makeProject, until } = await import("../helpers/project.ts");
+  const { dispatch } = await import("../../src/dispatch/launch.ts");
+  const { wait } = await import("../../src/dispatch/wait.ts");
+
+  const p = makeProject();
+  p.bin("claude", { sleep: "forever" });
+  const fake = fakeCmux(join(p.root, "cmuxbin"));
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, "cmux-tui-" + process.getuid!()), { recursive: true });
+  writeFileSync(join(runtimeDir, "cmux-tui-" + process.getuid!(), "miestro.sock"), "");
+  const muxEnv = {
+    PATH: [dirname(fake.bin), p.ctx().env.PATH].join(":"),
+    HOME: p.root,
+    TERM: "xterm",
+    XDG_RUNTIME_DIR: runtimeDir,
+  };
+  const mux = cmuxMux({ env: muxEnv, store: p.store, session: "miestro" });
+  const ctx = p.ctx({ mux });
+
+  const d = (await dispatch(ctx, { role: "ts-writer", brief: "x", cwd: p.root, detach: true })) as { run_id: string };
+  const id = d.run_id;
+  const pid = await until(() => p.store.getAttempt(id, 1)?.pid);
+  const ref = p.store.getAttempt(id, 1)!.pane_ref as any;
+  fake.closePane(ref.pane);
+  const result = await wait(ctx, [id], 20);
+  assert.equal(result.pending.length, 0, "the run concluded within 20s");
+  const report = result.reports[0] as any;
+  assert.equal(report.status, "error");
+  assert.match(report.result, /pane closed/);
+  await until(() => {
+    try { process.kill(-pid, 0); return false; } catch { return true; }
+  });
 });
