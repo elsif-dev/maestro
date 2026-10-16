@@ -156,7 +156,7 @@ test("exit 2: usage, unknown command, bad flag, routing, config, cmux", async ()
   assert.match(role.stderr, /unknown role/);
   const cm = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "cmux"]);
   assert.equal(cm.code, 2);
-  assert.match(cm.stderr, /cmux multiplexer not available yet/);
+  assert.match(cm.stderr, /multiplexer unavailable/);
   assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "tmux"])).code, 2);
   assert.equal((await miestro(p, ["status", "ghost"])).code, 2);
   assert.equal((await miestro(p, ["config", "nope"])).code, 2);
@@ -189,13 +189,13 @@ test("config check reports reachability and weaker-confinement warnings", async 
   assert.match(bad.stderr, /config\.yml/);
 });
 
-test("multiplexer: cmux in the config exits 2", async () => {
+test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", async () => {
   const p = makeProject();
   const { appendFileSync } = await import("node:fs");
   appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
   const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
   assert.equal(r.code, 2);
-  assert.match(r.stderr, /cmux multiplexer not available yet/);
+  assert.match(r.stderr, /multiplexer unavailable/);
 });
 
 test("_run runs an attempt through the CLI and exits with its code", async () => {

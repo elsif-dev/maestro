@@ -80,12 +80,8 @@ async function configCheck(io: IO): Promise<number> {
         if (message) warnings.push({ tier: t.name, runtime: t.runtime, access, message });
       }
     }
-    let code = OK;
+    const code = OK;
     const errors: string[] = [];
-    if (cfg.multiplexer === "cmux") {
-      errors.push("cmux multiplexer not available yet");
-      code = USAGE_ERR;
-    }
     json(io, { ok: code === OK, multiplexer: cfg.multiplexer, tiers, warnings, errors });
     for (const e of errors) io.stderr.write(`miestro: ${e}\n`);
     return code;
