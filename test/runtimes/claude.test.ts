@@ -84,6 +84,17 @@ test("no briefFile: no --add-dir is granted", () => {
   assert.ok(!c.argv.includes("--add-dir"));
 });
 
+test("brief file runs directory is denied for filesystem and Edit/Write tools at every access level", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    const argv = claude.command({ ...base, access, briefFile: "/r/run.brief.md" }).argv;
+    const filesystem = settingsOf(argv).sandbox.filesystem;
+    assert.ok(filesystem.denyWrite.includes("/r"), `${access} denyWrite includes runs directory`);
+    assert.ok(argv.includes("--disallowedTools"), `${access} has tool deny rules`);
+    assert.deepEqual(argv.slice(argv.indexOf("--disallowedTools") + 1, argv.indexOf("--disallowedTools") + 3),
+      ["Edit(//r/**)", "Write(//r/**)"]);
+  }
+});
+
 /** Exact expected argv for an access level, built the same way sandboxSettings/accessFlags in src do. */
 function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
   const filesystem =
