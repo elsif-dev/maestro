@@ -74,6 +74,33 @@ test("large brief goes by file", () => {
   assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");
 });
 
+/** Exact expected argv for an access level, built the same way sandboxSettings/accessFlags in src do. */
+function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
+  const filesystem =
+    access === "write" ? { allowWrite: [base.checkout] }
+      : access === "docs" ? { allowWrite: ["docs"], denyWrite: [base.checkout] }
+        : { allowWrite: [], denyWrite: [base.checkout] };
+  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem } });
+  const accessFlags =
+    access === "read" ? ["--tools", "Read,Grep,Glob,Bash"]
+      : access === "docs" ? ["--tools", "Read,Grep,Glob,Bash,Edit,Write", "--allowedTools", "Edit(docs),Write(docs)"]
+        : ["--permission-mode", "acceptEdits"];
+  return [
+    "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
+    "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
+    "--settings", settings, ...accessFlags, ...(resumeSession ? ["--resume", resumeSession] : []),
+  ];
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "sid-9"] as const) {
+      const c = claude.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      assert.deepEqual(c.argv, expectedArgv(access, resumeSession));
+    }
+  }
+});
+
 test("adapter facts", () => {
   assert.equal(claude.name, "claude");
   assert.equal(claude.promptCountsTowardContext, true);

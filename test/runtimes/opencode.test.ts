@@ -52,6 +52,29 @@ test("write: empty config", () => {
   assert.deepEqual(cfg(opencode.command(base)), {});
 });
 
+/** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */
+function expectedArgv(resumeSession: string | undefined): string[] {
+  const head = ["opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto"];
+  const resume = resumeSession ? ["-s", resumeSession] : [];
+  const message = resumeSession ? "Fix the bug." : "You are a writer.\n\nFix the bug.";
+  return [...head, ...resume, "--", message];
+}
+function expectedEnv(access: "read" | "docs" | "write"): string {
+  if (access === "read") return JSON.stringify({ permission: { edit: "deny" } });
+  if (access === "docs") return JSON.stringify({ permission: { edit: { "*": "deny", "docs/**": "allow" }, bash: "deny", shell: "deny" } });
+  return "{}";
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "ses_9"] as const) {
+      const c = opencode.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      assert.deepEqual(c.argv, expectedArgv(resumeSession));
+      assert.deepEqual(c.env, { OPENCODE_CONFIG_CONTENT: expectedEnv(access) });
+    }
+  }
+});
+
 test("weakerConfinement is non-null for every access level", () => {
   for (const a of ["read", "docs", "write"] as const) assert.ok(opencode.weakerConfinement(a));
 });
@@ -63,6 +86,10 @@ test("parse success (v1): tokens, session, no export needed", () => {
   assert.equal(p.result, "ok");
   assert.deepEqual(p.tokens, { input: 12556, output: 42, cache_read: 0, cache_write: 0 });
   assert.equal(p.needsExport, undefined);
+});
+
+test("parse resume keeps the session id", () => {
+  assert.equal(opencode.parse(fixture("resume")).sessionId, "ses_f21084d44ffebzykvYTHjAMudm");
 });
 
 test("S59: tokens are summed across multi_step", () => {

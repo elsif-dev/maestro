@@ -71,6 +71,36 @@ test("brief file: stdin tells the worker to read it", () => {
   assert.equal(codex.command({ ...base, briefFile: "/r/b.md" }).stdin, "You are a writer.\n\nRead your brief from /r/b.md.");
 });
 
+/**
+ * Exact expected argv for an access level. The docs case uses the `docsonly`
+ * permission profile rather than plain `-s workspace-write`: that is a
+ * controller ruling verified against the real binary, not an implementation
+ * guess (docs/research/2026-10-16-runtime-verification.md, "Codex permission
+ * profiles [V]", lines ~120-150), and it applies the same on fresh and
+ * resume (no `-s`, no `sandbox_mode`, since `default_permissions` and
+ * `sandbox_mode`/`-s` cannot be combined).
+ */
+function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
+  const head = resumeSession ? ["codex", "exec", "resume", resumeSession, "--json", "-m", "gpt-6"] : ["codex", "exec", "--json", "-m", "gpt-6"];
+  const sandbox =
+    access === "docs"
+      ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"}}']
+      : resumeSession
+        ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
+        : ["-s", access === "read" ? "read-only" : "workspace-write"];
+  const rest = ["-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-"];
+  return [...head, ...sandbox, ...rest];
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "sid-9"] as const) {
+      const { argv } = codex.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      assert.deepEqual(argv, expectedArgv(access, resumeSession));
+    }
+  }
+});
+
 test("canProvide: network under read is impossible", () => {
   assert.equal(codex.canProvide("read", { network: true, writable: [], hooks: false }), false);
   assert.equal(codex.canProvide("read", { network: false, writable: [], hooks: false }), true);
@@ -124,8 +154,10 @@ test("parse success: input minus cached, cache_read, session", () => {
   assert.equal(p.errorKind, undefined);
 });
 
-test("parse resume", () => {
-  assert.deepEqual(codex.parse(fixture("resume")).tokens, { input: 4746, output: 10, cache_read: 24064, cache_write: 0 });
+test("parse resume keeps the session id", () => {
+  const p = codex.parse(fixture("resume"));
+  assert.equal(p.sessionId, "01a0def7-433f-73e3-8812-1b823e13be3b");
+  assert.deepEqual(p.tokens, { input: 4746, output: 10, cache_read: 24064, cache_write: 0 });
 });
 
 test("parse model_unavailable", () => {

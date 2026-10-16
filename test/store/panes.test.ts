@@ -33,6 +33,20 @@ test("pane claims reuse concluded runs and release deletes the registration", as
   store.close();
 });
 
+test("S66: a pane claimed by a run that has not concluded is never reused", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("active")); // still running: no concluded_at
+  const live = { ref: { pane: 1 }, screen: "workers", createdAt: 1 };
+  await store.panes.claim("cmux", "active", 1, async () => [], async () => live);
+  store.insertRun(run("claimer"));
+  let created = 0;
+  const pane = await store.panes.claim("cmux", "claimer", 1, async () => [live],
+    async (screen) => { created++; return { ref: { pane: 2 }, screen, createdAt: 2 }; });
+  assert.notDeepEqual(pane.ref, live.ref, "the active run's pane is not handed to another claimer");
+  assert.equal(created, 1);
+  store.close();
+});
+
 test("claims allocate four panes per screen and discard registered panes no longer live", async () => {
   const store = openStore(dbPath());
   const live: { ref: unknown; screen: string; createdAt: number }[] = [];
@@ -144,6 +158,22 @@ test("create failure removes its reserved placeholder", async () => {
   store.insertRun(run("r"));
   await assert.rejects(store.panes.claim("cmux", "r", 1, async () => [], async () => { throw Error("create failed"); }), /create failed/);
   assert.deepEqual(store.paneRows("cmux"), []);
+  store.close();
+});
+
+test("S70: a pane created but then failing to label still releases the reservation", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("r"));
+  // The pane itself was split and started; only the final labelling step failed.
+  const create = async (screen: string) => {
+    void screen;
+    throw Error("rename-surface: pane busy");
+  };
+  await assert.rejects(store.panes.claim("cmux", "r", 1, async () => [], create), /rename-surface: pane busy/);
+  assert.deepEqual(store.paneRows("cmux"), []);
+  // The pane is free for the next claim, not stuck reserved forever.
+  const made = await store.panes.claim("cmux", "r", 1, async () => [], async (screen) => ({ ref: "ok", screen, createdAt: 1 }));
+  assert.equal(made.ref, "ok");
   store.close();
 });
 

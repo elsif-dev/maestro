@@ -54,6 +54,20 @@ test("host creates a workspace and a workers screen, returns a JSON pane ref", a
   assert.ok(screens.some((s) => s.name === "workers"));
 });
 
+test("S65: a fresh workers screen runs the worker directly in its root pane, with no split", async () => {
+  const x = setup();
+  x.addRun("r1");
+  const ref: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: { A: "1" }, label: "role@tier: l" });
+  const screen = x.fake.state().screens.find((s) => s.name === "workers")!;
+  const pane = x.fake.state().panes[ref.pane]!;
+  assert.equal(pane._screen, screen.id, "the host's pane is the fresh screen's own pane, not a split-off one");
+  assert.equal(pane.tabs.length, 1, "the root pane carries only the one tab created by apply-layout");
+  assert.equal(String(pane.tabs[0]!.surface), ref.surface);
+  const proc = x.fake.state().procs[ref.surface]!;
+  assert.equal(proc.command, ["env", "-i", "A=1", ...SLEEP_ARGV].join(" "), "the worker argv runs straight in the layout's leaf, with no split/run indirection");
+  assert.ok(!x.logged().some((c) => c.argv.includes("split")), "a fresh screen needs no split call");
+});
+
 test("alive is true while the surface runs, false when the pane closes", async () => {
   const x = setup();
   x.addRun("r1");
@@ -168,6 +182,22 @@ test("a host after dead-tab retention never reuses the dead pane; it splits a fr
   assert.notEqual(ref2.pane, ref1.pane, "the dead-tab pane is not reused; a new one is created");
   const calls = x.logged();
   assert.ok(calls.some((c) => c.argv.includes("split")), "a fresh pane is split into the screen rather than reusing the dead one");
+});
+
+test("S73: a workers screen that has gone missing (its last pane closed) is recreated on the next host", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  const ref1: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
+  const originalScreen = x.fake.state().screens.find((s) => String(s.id) === ref1.screen)!;
+  assert.equal(originalScreen.name, "workers");
+  x.fake.closePane(Number(ref1.pane)); // the pane, and with it the now-empty workers screen, vanish
+  assert.ok(!x.fake.state().screens.some((s) => s.name === "workers"), "the screen is actually gone, not just its pane");
+  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" });
+  assert.equal(typeof ref2.pane, "string"); // host recovered rather than failing
+  const recreated = x.fake.state().screens.find((s) => s.name === "workers")!;
+  assert.notEqual(recreated.id, originalScreen.id, "a fresh workers screen is created, not the vanished one");
+  assert.equal(await x.mux.alive(ref2), true);
 });
 
 test("a workspace key tombstoned by a closed workspace is rotated and a new workspace is created", async () => {

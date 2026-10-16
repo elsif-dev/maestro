@@ -91,6 +91,24 @@ test("S8: validation messages", () => {
       BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: 0, output: 0, cache_read: 0}"),
       "config.yml: tiers.free.price: missing key cache_write",
     ],
+    [
+      "price unknown key",
+      BASE.replace(
+        "price: {input: 0, output: 0, cache_read: 0, cache_write: 0}",
+        "price: {input: 0, output: 0, cache_read: 0, cache_write: 0, bogus: 1}",
+      ),
+      "config.yml: tiers.free.price: unknown key bogus",
+    ],
+    [
+      "price non-numeric",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: 0, output: 0, cache_read: 0, cache_write: nope}"),
+      "config.yml: tiers.free.price.cache_write: must be a number >= 0",
+    ],
+    [
+      "price negative",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: -1, output: 0, cache_read: 0, cache_write: 0}"),
+      "config.yml: tiers.free.price.input: must be a number >= 0",
+    ],
     ["model singular", BASE.replace("models: [local/x]", "model: local/x\n    models: [local/x]"), "config.yml: tiers.free.model: not supported; use models: [local/x]"],
     ["version", BASE.replace("version: 1", "version: 2"), "config.yml: version: unsupported version 2; this miestro reads 1"],
     [
