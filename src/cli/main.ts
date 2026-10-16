@@ -10,6 +10,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
+import { runStdio } from "../mcp/server.ts";
 import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
@@ -99,6 +100,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   if (cmd === "config") {
     if (pos.length !== 1 || pos[0] !== "check") throw new UsageError("usage: miestro config check");
     return configCheck(io);
+  }
+
+  if (cmd === "mcp") {
+    if (pos.length) throw new UsageError("usage: miestro mcp");
+    await runStdio(() => buildCtx(io.cwd, io.env));
+    return OK;
   }
 
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
@@ -204,7 +211,7 @@ export async function main(argv: string[], io: IO): Promise<number> {
       (cmd === undefined ? io.stderr : io.stdout).write(USAGE + "\n");
       return cmd === undefined ? USAGE_ERR : OK;
     }
-    if (!isCommand(cmd) || cmd === "mcp") throw new UsageError(`unknown command ${cmd}`);
+    if (!isCommand(cmd)) throw new UsageError(`unknown command ${cmd}`);
     return await runCommand(cmd, rest, io);
   } catch (e) {
     if (e instanceof UsageError || e instanceof RoutingError) {

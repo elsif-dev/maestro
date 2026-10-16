@@ -41,6 +41,7 @@ const SPECS: Record<string, Spec> = {
     json: { type: "boolean" },
   },
   config: {},
+  mcp: {},
   _run: {},
 };
 

@@ -74,7 +74,7 @@ test("dispatch --detach prints run_id; wait, status, costs, stop work on it", as
 
   const st = await miestro(p, ["stop", id, "ghost", "--reason", "x"]);
   assert.equal(st.code, 0, st.stderr);
-  assert.deepEqual(st.json, { stopped: [], unknown: ["ghost"] });
+  assert.deepEqual(st.json, { stopped: [], unknown: ["ghost"], already_ended: [id] });
 });
 
 test("costs prints a table, --json gives rows, --tag filters", async () => {
@@ -133,7 +133,7 @@ test("exit 3: wait --for elapses with a run pending", async () => {
   assert.equal(w.code, 3, w.stderr);
   assert.deepEqual(w.json, { reports: [], pending: [id] });
   const st = await miestro(p, ["stop", id]);
-  assert.deepEqual(st.json, { stopped: [id], unknown: [] });
+  assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
   const w2 = await miestro(p, ["wait", id, "--for", "30"]);
   assert.equal(w2.json.reports[0].status, "stopped");
 });
@@ -146,7 +146,7 @@ test("exit 2: usage, unknown command, bad flag, routing, config, cmux", async ()
   assert.equal(bad.stdout, "");
   assert.equal((await miestro(p, [])).code, 2);
   assert.equal((await miestro(p, ["frobnicate"])).code, 2);
-  assert.equal((await miestro(p, ["mcp"])).code, 2);
+  
   assert.equal((await miestro(p, ["dispatch", "ts-writer"])).code, 2, "no brief");
   assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--timeout", "abc"])).code, 2);
   assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--tag", "nokv"])).code, 2);
