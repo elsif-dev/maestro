@@ -35,6 +35,7 @@ tiers:                             # cheapest first; models tried in listed orde
     runtime: claude
     models: [claude-sonnet-5]
     context: 200000
+    price: {input: 2.00, output: 10.00, cache_read: 0.20, cache_write: 2.50}
 roles:
   explorer:
     description: Read-only codebase questions.
@@ -53,7 +54,7 @@ roles:
 
 Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. Grants default off: `network` allows network access, `writable` lists additional relative writable paths (without `..`), and `hooks` enables Codex hooks. The `docs` access level uses `docs_paths`.
 
-An optional, git-ignored `.miestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement go first. It cannot move or remove tiers. Run `miestro config check` to validate the base and merged configuration and probe tier reachability.
+An optional, git-ignored `.miestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement are appended. It cannot move or remove tiers. Run `miestro config check` to validate the base and merged configuration and probe tier reachability.
 
 ## CLI
 
@@ -80,7 +81,7 @@ fell_back, fell_back_reason, session_id, result, tokens,
 cost_usd, duration_s, attempts, log
 ```
 
-`tokens` contains `input`, `output`, `cache_read`, and `cache_write`. Each attempt has `n`, `tier`, `model`, `outcome`, and `reason`. `cost_usd` is null when an attempt's price is unknown. Unknown run IDs return `{run_id, status: "error", result: "unknown run"}`.
+`tokens` contains `input`, `output`, `cache_read`, and `cache_write`. Each attempt has `n`, `tier`, `model`, `outcome`, and `reason`. `cost_usd` is null when an attempt's price is unknown. For an unknown run ID, `wait` returns `{run_id, status: "error", result: "unknown run"}`; `status` reports a usage error and `stop` lists unknown IDs in its result.
 
 ## MCP setup
 
@@ -88,9 +89,9 @@ cost_usd, duration_s, attempts, log
 
 ## Multiplexers and access
 
-Choose `none` or `cmux` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.miestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `miestro` workspace and workers screen. If cmux is unavailable or times out, Miestro reports a mux-unavailable error rather than treating the worker as gone.
+Choose `none` or `cmux` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.miestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `miestro` workspace and workers screen. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Miestro keeps waiting on the run store instead of treating the worker as gone.
 
-Miestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`, but its `docs` mode is weaker: `workspace-write` permits writes across the workspace, and some `docs_paths` patterns cannot be expressed as Codex profile paths. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `miestro config check` to see weaker-confinement warnings for configured roles and tiers.
+Miestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `miestro config check` to see weaker-confinement warnings for configured roles and tiers.
 
 ## Status
 
