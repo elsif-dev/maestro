@@ -1,0 +1,55 @@
+---
+name: miestro-dispatch
+description: Use when a task can be handed to a cheaper coding-agent worker (implementation, review, exploration, docs) through the miestro MCP tools instead of being done inline. Covers choosing a role and tier, dispatch then wait loops, reading reports and fallbacks, resume and stop.
+---
+
+# Dispatching work through Miestro
+
+Miestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `miestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`.
+
+## When to dispatch
+
+Dispatch when the work is self-contained and a brief can describe it: implementing a task, reviewing a diff, answering a codebase question, writing docs. Several independent tasks can run at once. Work inline when the task is a few tool calls, needs your conversation context, or is faster to do than to brief.
+
+Roles come from the project's `.miestro/config.yml`. Each role has an access level, a floor (the lowest tier it may run on) and sometimes a default tier.
+
+## Choosing a tier
+
+1. Pass `tier` explicitly when the task's plan names one. A role with no default tier requires it.
+2. Otherwise omit `tier` and the role's default applies.
+3. Pick the cheapest tier that can do the task. Cheap tiers fit exploration, mechanical edits and well-specified tasks; spend more for design judgment, tricky debugging and final review.
+4. A tier below the role's floor is rejected. Do not try to go under it.
+
+## The dispatch loop
+
+Always `dispatch`, then `wait`. `dispatch` returns `{run_id}` immediately.
+
+```
+dispatch {role, brief, tier?, label?, tags?, timeout_min?, cwd?}  ->  {run_id}
+wait     {ids: [run_id, ...], for?}                               ->  {reports, pending}
+```
+
+- Write a self-contained brief: goal, the files involved, constraints, how to verify, what to report.
+- `wait` blocks for at most `for` seconds (default 50, max 110) and may return before the runs finish. Loop: call `wait` again with the `pending` ids until `pending` is empty. Never assume a run finished because one `wait` returned.
+- Dispatch several runs first, then `wait` on all their ids together.
+- `status {ids?, active?}` shows where runs stand without blocking.
+
+## Reading a report
+
+Each report has `status` (`done`, `error`, ...), `result` (the worker's final message), `tier`, `model`, `tokens`, `cost_usd`, `session_id` and `log`.
+
+- `status: "error"`: read `result` and the file named by `log` before retrying.
+- `fell_back: true` means the run did not stay on the requested tier. `fell_back_reason` says why (for example the tier's health check failed or a model was unavailable). Compare `requested_tier` with `tier` and `model`. If the lower quality matters for the task, re-dispatch on the tier you want, or fix the cause the reason names.
+- Verify claimed results yourself (run the tests, read the diff) before relying on them.
+
+## Follow-ups: resume
+
+To continue a finished run with the same session context, call `resume {run_id, brief, timeout_min?}`. It starts a new run and returns `{run_id}`; `wait` on it like any other. Use it for review fixes and clarifications instead of re-briefing from scratch. A run that is still going cannot be resumed.
+
+## Stopping
+
+`stop {ids, reason?}` ends runs and returns `{stopped, unknown}`. Stop runs that are stuck, wrong, or no longer needed. Already-ended runs are reported rather than failing.
+
+## Costs
+
+`costs {since?, tags?, by?}` groups spend by `tier` (default), `model` or `tag:<key>`. Tag dispatches (`tags: {task: "13"}`) to attribute cost.
