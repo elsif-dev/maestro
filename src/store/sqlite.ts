@@ -87,12 +87,34 @@ function migrate(db: DatabaseSync): void {
   }
 }
 
+const OPEN_DEADLINE_MS = 5000;
+
+function isBusy(e: unknown): boolean {
+  const err = e as { code?: string; errcode?: number; message?: string };
+  return err?.errcode === 5 || err?.errcode === 6 || err?.code === "SQLITE_BUSY" ||
+    /database is locked|SQLITE_BUSY/i.test(err?.message ?? "");
+}
+
+// SQLite does not always invoke the busy handler (e.g. journal_mode changes on a fresh
+// database), so retry open-time steps on BUSY with a short backoff under a deadline.
+function retryBusy<T>(fn: () => T, deadline: number): T {
+  for (let delay = 2; ; delay = Math.min(delay * 2, 50)) {
+    try {
+      return fn();
+    } catch (e) {
+      if (!isBusy(e) || Date.now() >= deadline) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay + Math.floor(Math.random() * delay));
+    }
+  }
+}
+
 export function openStore(dbPath: string): Store {
   const db = new DatabaseSync(dbPath);
+  const deadline = Date.now() + OPEN_DEADLINE_MS;
   db.exec("PRAGMA busy_timeout = 5000");
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA synchronous = NORMAL");
-  migrate(db);
+  retryBusy(() => db.exec("PRAGMA journal_mode = WAL"), deadline);
+  retryBusy(() => db.exec("PRAGMA synchronous = NORMAL"), deadline);
+  retryBusy(() => migrate(db), deadline);
 
   let depth = 0;
   const tx = <T>(fn: () => T): T => {

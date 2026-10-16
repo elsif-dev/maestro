@@ -162,6 +162,26 @@ test("5 concurrent processes insert 250 runs without SQLITE_BUSY", async () => {
   s.close();
 });
 
+test("many processes opening a fresh database simultaneously all succeed", async () => {
+  const storeUrl = new URL("../../src/store/sqlite.ts", import.meta.url).href;
+  const script = `
+    import { openStore } from ${JSON.stringify(storeUrl)};
+    openStore(process.argv[1]).close();
+  `;
+  const rounds = Number(process.env.MIESTRO_STRESS_ROUNDS ?? 3);
+  const procs = Number(process.env.MIESTRO_STRESS_PROCS ?? 10);
+  for (let r = 0; r < rounds; r++) {
+    const p = tmpDb();
+    const results = await Promise.all(Array.from({ length: procs }, () => new Promise<{ code: number | null; err: string }>((resolve) => {
+      const c = spawn(process.execPath, ["--input-type=module", "-e", script, p]);
+      let err = "";
+      c.stderr.on("data", (d) => (err += d));
+      c.on("close", (code) => resolve({ code, err }));
+    })));
+    for (const x of results) assert.equal(x.code, 0, x.err);
+  }
+});
+
 test("v2: an attempt may be recorded without launched_at, and claiming it is a one-shot CAS", () => {
   const s = openStore(tmpDb());
   s.insertRun(run("r1"));
