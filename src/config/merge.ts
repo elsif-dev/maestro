@@ -1,0 +1,79 @@
+import type { Config } from "./schema.ts";
+
+export const LOCAL_FILE = "config.local.yml";
+
+type Obj = Record<string, any>;
+
+export function tierIndex(cfg: Pick<Config, "tiers">, name: string): number {
+  return cfg.tiers.findIndex((t) => t.name === name);
+}
+
+export function versionMismatch(base: Obj, local: Obj): string | undefined {
+  if (local.version === undefined || local.version === base.version) return undefined;
+  return `${LOCAL_FILE}: version: ${String(local.version)} does not match config.yml's ${String(base.version)}`;
+}
+
+/**
+ * Merge the (already shape-validated) local overlay onto the committed
+ * config. Pure: neither input is mutated. Returns the merged plain object
+ * and any placement errors, formatted `config.local.yml: <path>: <message>`.
+ */
+export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: string[] } {
+  const errors: string[] = [];
+  const err = (path: string, msg: string) => errors.push(`${LOCAL_FILE}: ${path}: ${msg}`);
+  const merged: Obj = structuredClone(base);
+
+  const mismatch = versionMismatch(base, local);
+  if (mismatch) errors.push(mismatch);
+  if (local.reference_tier !== undefined) merged.reference_tier = local.reference_tier;
+  if (local.multiplexer !== undefined) merged.multiplexer = local.multiplexer;
+  if (local.billing !== undefined) merged.billing = structuredClone(local.billing);
+
+  const tiers: Obj[] = Array.isArray(merged.tiers) ? merged.tiers : [];
+  for (const raw of (local.tiers ?? []) as Obj[]) {
+    const { name, after, before, ...fields } = structuredClone(raw);
+    const at = tiers.findIndex((t) => t.name === name);
+    if (at >= 0) {
+      if (after !== undefined || before !== undefined) {
+        err(`tiers.${name}`, "after/before can't move a tier config.yml already places; remove it to override fields");
+        continue;
+      }
+      tiers[at] = { ...tiers[at], ...fields };
+      continue;
+    }
+    if (after !== undefined && before !== undefined) {
+      err(`tiers.${name}`, "give after or before, not both");
+      continue;
+    }
+    if (fields.runtime === undefined || fields.models === undefined || fields.context === undefined) {
+      err(`tiers.${name}`, "a new tier needs runtime, models and context");
+      continue;
+    }
+    const anchor = after ?? before;
+    let index = 0;
+    if (anchor !== undefined) {
+      const ai = tiers.findIndex((t) => t.name === anchor);
+      if (ai < 0) {
+        err(`tiers.${name}`, `${after !== undefined ? "after" : "before"}: unknown tier ${anchor}`);
+        continue;
+      }
+      index = after !== undefined ? ai + 1 : ai;
+    }
+    tiers.splice(index, 0, { name, ...fields });
+  }
+  merged.tiers = tiers;
+
+  if (local.roles) {
+    const roles: Obj = { ...(merged.roles ?? {}) };
+    for (const [name, patch] of Object.entries(local.roles as Obj)) {
+      const next: Obj = { ...(roles[name] ?? {}), ...structuredClone(patch) };
+      if (roles[name]) {
+        if ("prompt" in patch && !("prompt_file" in patch)) delete next.prompt_file;
+        if ("prompt_file" in patch && !("prompt" in patch)) delete next.prompt;
+      }
+      roles[name] = next;
+    }
+    merged.roles = roles;
+  }
+  return { merged, errors };
+}

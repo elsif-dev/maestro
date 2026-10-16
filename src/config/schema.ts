@@ -1,0 +1,261 @@
+import { z } from "zod";
+
+export type Runtime = "claude" | "codex" | "opencode";
+export type Price = {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cache_write_1h?: number;
+};
+export type Tier = {
+  name: string;
+  runtime: Runtime;
+  models: string[];
+  context: number;
+  health?: string;
+  price?: Price;
+};
+export type Grants = { network: boolean; writable: string[]; hooks: boolean };
+export type Role = {
+  name: string;
+  description: string;
+  access: "read" | "docs" | "write";
+  grants: Grants;
+  floor?: string;
+  default_tier?: string;
+  prompt: string;
+};
+export type Config = {
+  version: 1;
+  reference_tier?: string;
+  multiplexer: "cmux" | "none";
+  docs_paths: string[];
+  env_passthrough: string[];
+  default_timeout_min: number;
+  tiers: Tier[];
+  roles: Record<string, Role>;
+  billing?: unknown;
+  mainCheckout: string;
+  dir: string;
+};
+
+export class ConfigError extends Error {
+  messages: string[];
+  constructor(messages: string[]) {
+    super(messages.join("\n"));
+    this.name = "ConfigError";
+    this.messages = messages;
+  }
+}
+
+export const RUNTIMES = ["claude", "codex", "opencode"] as const;
+export const ACCESS = ["read", "docs", "write"] as const;
+export const NAME_RE = /^[a-z][a-z0-9-]*$/;
+
+const NAME_MSG = "must match [a-z][a-z0-9-]*";
+const Name = z.string().regex(NAME_RE, NAME_MSG);
+const RATE_MSG = "must be a number >= 0";
+const Rate = z.number(RATE_MSG).nonnegative(RATE_MSG);
+const CTX_MSG = "must be a positive integer (tokens)";
+const RelPath = z
+  .string()
+  .refine(
+    (p) => !p.startsWith("/") && !/^[a-zA-Z]:/.test(p) && !p.split(/[\\/]/).includes(".."),
+    "must be a relative path inside the repository",
+  );
+
+const RuntimeEnum = z.enum(RUNTIMES, {
+  error: (i) => `unknown runtime ${String(i.input)}; known: ${RUNTIMES.join(", ")}`,
+});
+const AccessEnum = z.enum(ACCESS, {
+  error: (i) => `unknown access ${String(i.input)}; known: ${ACCESS.join(", ")}`,
+});
+
+const PriceSchema = z.strictObject({
+  input: Rate,
+  output: Rate,
+  cache_read: Rate,
+  cache_write: Rate,
+  cache_write_1h: Rate.optional(),
+});
+
+const TierName = Name.refine((n) => n !== "controller", 'name "controller" is reserved');
+
+const MODELS_MSG = "must list at least one model";
+const TierBody = {
+  runtime: RuntimeEnum,
+  models: z.array(z.string().min(1, MODELS_MSG), MODELS_MSG).min(1, MODELS_MSG),
+  context: z.number(CTX_MSG).int(CTX_MSG).positive(CTX_MSG),
+  health: z.url({ protocol: /^https?$/, error: "must be an http(s) URL" }).optional(),
+  price: PriceSchema.optional(),
+};
+
+export const TierSchema = z.strictObject({ name: TierName, ...TierBody }).superRefine((t, ctx) => {
+  const seen = new Set<string>();
+  for (const m of t.models ?? []) {
+    if (seen.has(m)) ctx.addIssue({ code: "custom", path: ["models"], message: `duplicate model ${m}` });
+    seen.add(m);
+  }
+});
+
+const BOOL_MSG = "must be true or false";
+const GrantsSchema = z.strictObject({
+  network: z.boolean(BOOL_MSG).default(false),
+  writable: z.array(RelPath).default([]),
+  hooks: z.boolean(BOOL_MSG).default(false),
+});
+
+export const RoleObject = z.strictObject({
+  description: z.string().min(1, "missing"),
+  access: AccessEnum,
+  grants: GrantsSchema.default({ network: false, writable: [], hooks: false }),
+  floor: Name.optional(),
+  default_tier: Name.optional(),
+  prompt: z.string().trim().min(1, "is empty").optional(),
+  prompt_file: z.string().min(1).optional(),
+});
+
+export const RoleSchema = RoleObject.superRefine((r, ctx) => {
+  if ((r.prompt !== undefined) === (r.prompt_file !== undefined)) {
+    ctx.addIssue({
+      code: "custom",
+      message: r.prompt !== undefined ? "give prompt or prompt_file, not both" : "missing prompt or prompt_file",
+    });
+  }
+  if (r.access === "read" && r.grants.writable.length) {
+    ctx.addIssue({ code: "custom", path: ["grants", "writable"], message: "only applies to docs or write access" });
+  }
+});
+
+export const BillingSchema = z.record(
+  z.string(),
+  z.strictObject({
+    mode: z.enum(["api", "subscription"], { error: "must be api or subscription" }),
+    plan: z.string().optional(),
+    fee: Rate.optional(),
+    as_of: z.union([z.iso.date(), z.date()]).optional(),
+  }),
+);
+
+const Multiplexer = z.enum(["cmux", "none"], {
+  error: (i) => `unknown multiplexer ${String(i.input)}; known: cmux, none`,
+});
+const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
+const TIMEOUT_MSG = "must be a positive integer (minutes)";
+
+export const ConfigSchema = z
+  .strictObject({
+    version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this miestro reads 1` }),
+    reference_tier: Name.optional(),
+    multiplexer: Multiplexer.default("none"),
+    docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
+    env_passthrough: z.array(z.string()).default([]),
+    default_timeout_min: z.number(TIMEOUT_MSG).int(TIMEOUT_MSG).positive(TIMEOUT_MSG).default(60),
+    tiers: z.array(TierSchema).min(1, "must list at least one tier"),
+    roles: z.record(RoleKey, RoleSchema).default({}),
+    billing: BillingSchema.optional(),
+  })
+  .superRefine((c, ctx) => {
+    const order = new Map<string, number>();
+    c.tiers.forEach((t, i) => {
+      if (order.has(t.name)) ctx.addIssue({ code: "custom", path: ["tiers", i, "name"], message: `duplicate tier ${t.name}` });
+      else order.set(t.name, i);
+    });
+    const ref = (path: (string | number)[], t?: string) => {
+      if (t && !order.has(t)) ctx.addIssue({ code: "custom", path, message: `unknown tier ${t}` });
+    };
+    ref(["reference_tier"], c.reference_tier);
+    if (c.reference_tier && order.has(c.reference_tier) && !c.tiers[order.get(c.reference_tier)!]?.price) {
+      ctx.addIssue({ code: "custom", path: ["reference_tier"], message: `tier ${c.reference_tier} has no price` });
+    }
+    for (const [name, r] of Object.entries(c.roles)) {
+      ref(["roles", name, "floor"], r.floor);
+      ref(["roles", name, "default_tier"], r.default_tier);
+      if (r.floor && r.default_tier && order.has(r.floor) && order.has(r.default_tier) && order.get(r.default_tier)! < order.get(r.floor)!) {
+        ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${r.default_tier} is below its floor ${r.floor}` });
+      }
+    }
+  });
+
+export const LocalTierSchema = z.strictObject({
+  name: TierName,
+  ...z.object(TierBody).partial().shape,
+  after: Name.optional(),
+  before: Name.optional(),
+});
+
+export const LocalConfigSchema = z.strictObject({
+  version: z.any().optional(),
+  reference_tier: Name.optional(),
+  multiplexer: Multiplexer.optional(),
+  tiers: z.array(LocalTierSchema).optional(),
+  roles: z.record(RoleKey, RoleObject.partial()).optional(),
+  billing: BillingSchema.optional(),
+});
+
+type Path = PropertyKey[];
+
+function getAt(data: unknown, path: Path): unknown {
+  let cur: any = data;
+  for (const k of path) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = cur[k as any];
+  }
+  return cur;
+}
+
+/** `tiers.<name>.x` when the tier has a valid name, else `tiers[i].x`. */
+export function renderPath(path: Path, data: unknown): string {
+  let out = "";
+  for (let i = 0; i < path.length; i++) {
+    const k = path[i]!;
+    if (typeof k !== "number") {
+      out += out ? `.${String(k)}` : String(k);
+      continue;
+    }
+    const name = path[i - 1] === "tiers" ? getAt(data, [...path.slice(0, i + 1), "name"]) : undefined;
+    if (path[i - 1] === "tiers" && path[i + 1] !== "name" && typeof name === "string" && NAME_RE.test(name)) {
+      out += `.${name}`;
+    } else out += `[${k}]`;
+  }
+  return out;
+}
+
+/** Map zod issues to `<file>: <path>: <message>` strings. */
+export function formatIssues(issues: z.core.$ZodIssue[], data: unknown, file: string): string[] {
+  const out: string[] = [];
+  const emit = (path: Path, msg: string) => {
+    const p = renderPath(path, data);
+    out.push(p ? `${file}: ${p}: ${msg}` : `${file}: ${msg}`);
+  };
+  for (const issue of issues) {
+    const path = issue.path;
+    const last = path[path.length - 1];
+    if (issue.code === "unrecognized_keys") {
+      for (const k of issue.keys) {
+        if (k === "model" && path[path.length - 2] === "tiers") {
+          const v = getAt(data, [...path, "model"]);
+          emit([...path, "model"], `not supported; use models: [${typeof v === "string" ? v : "<m>"}]`);
+        } else emit(path, `unknown key ${k}`);
+      }
+      continue;
+    }
+    const val = getAt(data, path);
+    if (val === undefined && issue.code !== "custom") {
+      if (path[path.length - 2] === "price" && typeof last === "string") emit(path.slice(0, -1), `missing key ${last}`);
+      else emit(path, "missing");
+      continue;
+    }
+    if (issue.code === "invalid_type" && last === "price") {
+      emit(path, "must be a mapping of input, output, cache_read, cache_write[, cache_write_1h]");
+    } else if (issue.code === "invalid_type" && path.length === 0) {
+      out.push(`${file}: top level must be a mapping`);
+    } else if (issue.code === "invalid_type") {
+      emit(path, /^Invalid input/.test(issue.message) ? `must be ${issue.expected}` : issue.message);
+    } else if (issue.code === "invalid_value" && last === "version") {
+      emit(path, `unsupported version ${String(val)}; this miestro reads 1`);
+    } else emit(path, issue.message);
+  }
+  return out;
+}
