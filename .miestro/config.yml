@@ -1,6 +1,6 @@
 version: 1
 reference_tier: sonnet
-multiplexer: none
+multiplexer: cmux
 docs_paths: ["docs/**", "**/*.md"]
 default_timeout_min: 60
 

@@ -36,6 +36,16 @@ const statePath=${JSON.stringify(statePath)}, lockPath=${JSON.stringify(lockPath
 function locked(fn){const a=new Int32Array(new SharedArrayBuffer(4));while(true){try{fs.mkdirSync(lockPath);break}catch(e){if(e.code!=='EEXIST')throw e;Atomics.wait(a,0,0,10)}}try{const s=JSON.parse(fs.readFileSync(statePath,'utf8'));s.surfaces??={};const r=fn(s);fs.writeFileSync(statePath,JSON.stringify(s));return r}finally{fs.rmSync(lockPath,{recursive:true,force:true})}}
 function prune(s){for(const sf of Object.values(s.surfaces)){let alive=true;try{const stat=fs.readFileSync('/proc/'+sf.pid+'/stat','utf8').split(')').pop().trim().split(' ');if(stat[0]==='Z')alive=false}catch{alive=false}if(!alive){delete s.surfaces[sf.id];const p=s.panes[sf.pane];if(p&&!Object.values(s.surfaces).some(x=>x.pane===p.id)){delete s.panes[p.id];if(!Object.values(s.panes).some(x=>x.screen===p.screen))s.screens=s.screens.filter(x=>x.id!==p.screen)}}}}
 const all=process.argv.slice(2);let socket;for(let i=0;i<all.length;i++)if(all[i]==='--socket')socket=all[i+1];
+if(all.includes('--headless')){
+  const sessionIdx=all.indexOf('--session');
+  const session=sessionIdx<0?'default':all[sessionIdx+1];
+  const uid=typeof process.getuid==='function'?process.getuid():0;
+  const runtimeDir=(process.env.XDG_RUNTIME_DIR||'/tmp')+'/cmux-tui-'+uid;
+  fs.mkdirSync(runtimeDir,{recursive:true});
+  fs.appendFileSync(calls,JSON.stringify({argv:all,env:process.env})+'\\n');
+  fs.writeFileSync(runtimeDir+'/'+session+'.sock','');
+  process.exit(0);
+}
 let verbIndex=all.findIndex(x=>['ping','identify','list-workspaces','run','apply-layout','split','close-surface','close-workspace','process-info','rename-surface','notify'].includes(x));
 const argv=all.slice(0,verbIndex<0?all.length:verbIndex+1).concat(verbIndex<0?[]:all.slice(verbIndex+1));
 const verb=verbIndex<0?'':all[verbIndex], args=verbIndex<0?[]:all.slice(verbIndex+1);
@@ -92,11 +102,12 @@ try{
       writeFileSync(statePath, JSON.stringify(s));
       return s;
     }),
+    // Real cmux only SIGHUPs the PTY child when a pane closes (its process group can survive); SIGTERM is reserved for an explicit stop.
     closePane: (id) => lock(lockPath, () => {
       const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeCmuxState;
       const pane = s.panes[id];
       if (pane) for (const surface of Object.values(s.surfaces)) if (surface.pane === id) {
-        try { if (surface.pid > 0) process.kill(surface.pid, "SIGTERM"); } catch {}
+        try { if (surface.pid > 0) process.kill(surface.pid, "SIGHUP"); } catch {}
       }
       delete s.panes[id];
       if (pane) for (const surface of Object.values(s.surfaces)) if (surface.pane === id) delete s.surfaces[surface.id];

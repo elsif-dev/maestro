@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync } from "node:fs";
 import { constants as osConstants } from "node:os";
+import { PANE_CLOSED } from "../dispatch/report.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { procStart, signalGroup } from "./procs.ts";
@@ -151,8 +152,9 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       } catch { /* a transient store error must not stop the supervisor */ }
     };
 
+    // A HUP means the hosting pane/terminal went away; SIGINT/SIGTERM are an explicit kill.
     const onSignal = (sig: NodeJS.Signals): void => {
-      try { requestStop(`signal:${sig}`); } catch { terminate(); }
+      try { requestStop(sig === "SIGHUP" ? PANE_CLOSED : `signal:${sig}`); } catch { terminate(); }
     };
     const handlers: [NodeJS.Signals, () => void][] = (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((s) => [s, () => onSignal(s)]);
     for (const [s, h] of handlers) process.on(s, h);
