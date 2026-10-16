@@ -55,7 +55,7 @@ roles:
     description: Implements TypeScript changes in src/** and test/** following AGENTS.md, test first.
     access: write
     floor: luna
-    grants: {network: false}
+    grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
     prompt_file: roles/ts-writer.md
   docs-writer:
     description: Edits docs/** and Markdown files only.

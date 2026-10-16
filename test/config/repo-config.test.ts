@@ -25,7 +25,7 @@ test("this repo's .miestro/config.yml loads with its four roles", () => {
   assert.equal(cfg.reference_tier, "sonnet");
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);
   assert.equal(cfg.roles["ts-writer"]!.default_tier, undefined);
-  assert.equal(cfg.roles["ts-writer"]!.grants.network, false);
+  assert.equal(cfg.roles["ts-writer"]!.grants.network, true);
   assert.equal(cfg.roles.reviewer!.default_tier, "sol");
 });
 
