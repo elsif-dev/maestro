@@ -19,7 +19,7 @@ test("registered in runtimeFor", () => {
 test("fresh argv has --standalone, role+brief as the message", () => {
   const c = opencode.command(base);
   assert.deepEqual(c.argv, [
-    "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto",
+    "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto", "--",
     "You are a writer.\n\nFix the bug.",
   ]);
   assert.equal(c.stdin, undefined);
@@ -27,13 +27,13 @@ test("fresh argv has --standalone, role+brief as the message", () => {
 
 test("resume adds -s <sid>", () => {
   const { argv } = opencode.command({ ...base, resumeSession: "ses_1" });
-  assert.deepEqual(argv.slice(8, 10), ["-s", "ses_1"]);
+  assert.deepEqual(argv.slice(8, 11), ["-s", "ses_1", "--"]);
   assert.equal(argv.at(-1), "Fix the bug.");
 });
 
 test("brief file uses -f", () => {
   const { argv } = opencode.command({ ...base, briefFile: "/r/b.md" });
-  assert.deepEqual(argv.slice(8, 10), ["-f", "/r/b.md"]);
+  assert.deepEqual(argv.slice(8, 11), ["-f", "/r/b.md", "--"]);
   assert.ok(!argv.join("\n").includes("Fix the bug."));
 });
 
@@ -117,4 +117,13 @@ test("view: tool_use and text", () => {
   assert.ok(lines.some((l) => l.startsWith("→ ")));
   assert.deepEqual(opencode.view({ type: "text", part: { text: "hi" } }), ["hi"]);
   assert.deepEqual(opencode.view({ type: "step_start" }), []);
+});
+
+test("a brief of --help is never a flag: message follows `--` (fresh, resume, file)", () => {
+  const hostile = { ...base, prompt: "", brief: "--help" };
+  assert.deepEqual(opencode.command(hostile).argv.slice(-2), ["--", "\n\n--help"]);
+  const resume = opencode.command({ ...hostile, resumeSession: "ses_1" }).argv;
+  assert.deepEqual(resume.slice(-4), ["-s", "ses_1", "--", "--help"]);
+  const file = opencode.command({ ...hostile, briefFile: "/r/b.md" }).argv;
+  assert.deepEqual(file.slice(-4, -1), ["-f", "/r/b.md", "--"]);
 });

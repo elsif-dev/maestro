@@ -165,3 +165,13 @@ Results (cwd = scratch dir with `docs/` and `src/`):
 - Claude docs level needs a live check of allowWrite/denyWrite precedence.
 - `@modelcontextprotocol/server` resolves on npm (2.3.1); installed.
 - TypeScript installed as 7.0.2 (`npm i -D typescript`); `tsc --noEmit` passes.
+
+## OpenCode message argv [V]
+
+One free-model run (`opencode/big-pickle`, `env -i HOME PATH TERM`, scratch dir):
+`opencode run --standalone --format json -m opencode/big-pickle --auto -f b.md -- "--help Read the attached file and say what it asks"`.
+It exited 0, ran a normal session, and the model answered about the attached
+`b.md`. So `--` ends flag parsing (a message starting with `--help` was not
+treated as a flag) and `-f <file>` does not swallow the message when `--`
+separates them. The adapter now always puts `--` before the message
+(fresh, resume and `-f`).
