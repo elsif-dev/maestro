@@ -57,4 +57,42 @@ export const migrations: string[] = [
     PRIMARY KEY (mux, key)
   );
   `,
+  // v2: launched_at becomes nullable. NULL marks an attempt recorded but not yet
+  // hosted; claiming it (NULL -> now) is the compare-and-set that hosts it once.
+  `
+  CREATE TABLE attempts_v2 (
+    run_id            TEXT NOT NULL REFERENCES runs (id),
+    n                 INTEGER NOT NULL,
+    tier              TEXT NOT NULL,
+    runtime           TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    argv              TEXT NOT NULL,
+    env               TEXT NOT NULL,
+    env_keys          TEXT NOT NULL,
+    mux               TEXT NOT NULL,
+    pane_ref          TEXT,
+    launched_at       INTEGER,
+    pid               INTEGER,
+    pgid              INTEGER,
+    pid_start         INTEGER,
+    started_at        INTEGER,
+    ended_at          INTEGER,
+    exit_code         INTEGER,
+    stop_requested_at INTEGER,
+    stop_reason       TEXT,
+    session_id        TEXT,
+    error_kind        TEXT,
+    fallback_reason   TEXT,
+    tok_input         INTEGER,
+    tok_output        INTEGER,
+    tok_cache_read    INTEGER,
+    tok_cache_write   INTEGER,
+    cost_usd          REAL,
+    log_path          TEXT NOT NULL,
+    PRIMARY KEY (run_id, n)
+  );
+  INSERT INTO attempts_v2 SELECT * FROM attempts;
+  DROP TABLE attempts;
+  ALTER TABLE attempts_v2 RENAME TO attempts;
+  `,
 ];

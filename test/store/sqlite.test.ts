@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../../src/store/sqlite.ts";
+import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
 
 function tmpDb(): string {
@@ -127,7 +128,7 @@ test("migrations set user_version and reopen is idempotent", () => {
   assert.ok(s.getRun("r1"));
   s.close();
   const db = new DatabaseSync(p);
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, migrations.length);
   assert.equal((db.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode, "wal");
   db.close();
 });
@@ -159,4 +160,28 @@ test("5 concurrent processes insert 250 runs without SQLITE_BUSY", async () => {
   const s = openStore(p);
   assert.equal(s.listRuns({}).length, 250);
   s.close();
+});
+
+test("v2: an attempt may be recorded without launched_at, and claiming it is a one-shot CAS", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("r1"));
+  const { launched_at: _, ...unhosted } = attempt("r1", 1);
+  s.insertAttempt(unhosted);
+  assert.equal(s.getAttempt("r1", 1)!.launched_at, undefined);
+  assert.equal(s.casAttempt("r1", 1, { launched_at: undefined }, { launched_at: 5 }), true);
+  assert.equal(s.casAttempt("r1", 1, { launched_at: undefined }, { launched_at: 6 }), false);
+  assert.equal(s.getAttempt("r1", 1)!.launched_at, 5);
+});
+
+test("v2 migration keeps v1 attempt rows", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  db.exec(migrations[0]!);
+  db.exec("PRAGMA user_version = 1");
+  db.exec(`INSERT INTO runs VALUES ('r1','impl','t','l','{}','b','c','w',1,2,3,'pending',NULL,NULL,NULL)`);
+  db.exec(`INSERT INTO attempts (run_id,n,tier,runtime,model,argv,env,env_keys,mux,launched_at,log_path)
+           VALUES ('r1',1,'t','codex','m','[]','{}','[]','none',7,'l')`);
+  db.close();
+  const s = openStore(p);
+  assert.equal(s.getAttempt("r1", 1)!.launched_at, 7);
 });

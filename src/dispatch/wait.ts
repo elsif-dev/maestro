@@ -1,0 +1,212 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { cost } from "../costs/price.ts";
+import { after } from "../routing/after.ts";
+import { opencode, runtimeFor } from "../runtimes/index.ts";
+import type { Parsed, Tokens } from "../runtimes/runtime.ts";
+import { stopAttempt } from "../runner/procs.ts";
+import type { Attempt, Run } from "../store/store.ts";
+import { buildAttempt, hostAttempt, type Ctx } from "./launch.ts";
+import {
+  buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
+} from "./report.ts";
+
+const POLL_MS = 100;
+const MUX_EVERY_MS = 2000;
+const STARTUP_LIMIT_MS = 60_000;
+const STARTUP_GRACE_MS = 10_000;
+const EXPORT_TIMEOUT_MS = 10_000;
+
+export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[] };
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Waits for runs to conclude. Reports come back in the order asked; with
+ * `forSec`, runs still going when it elapses (on `ctx.now`) are `pending`.
+ */
+export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<WaitResult> {
+  const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
+  const w = waiter(ctx);
+  const done = new Map<number, Report | UnknownRunReport>();
+  try {
+    for (;;) {
+      for (let i = 0; i < ids.length; i++) {
+        if (done.has(i)) continue;
+        const r = await w.step(ids[i]!);
+        if (r) done.set(i, r);
+      }
+      if (done.size === ids.length || ctx.now() >= until) break;
+      await sleep(POLL_MS);
+    }
+  } finally {
+    await w.settled();
+  }
+  return {
+    reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
+    pending: ids.filter((_, i) => !done.has(i)),
+  };
+}
+
+/** One wait call's state: when each pane was last asked about, and stops in flight. */
+function waiter(ctx: Ctx) {
+  const { cfg, store } = ctx;
+  const checked = new Map<string, number>();
+  const stops = new Map<string, Promise<void>>();
+  const key = (a: Attempt) => `${a.run_id}/${a.n}`;
+
+  const parse = (a: Attempt): Parsed => {
+    const log = existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "";
+    return runtimeFor(a.runtime).parse(log);
+  };
+
+  /** OpenCode v2 streams no token counts; its session export has them. */
+  const exported = (run: Run, a: Attempt, sessionId: string): Tokens | undefined => {
+    if (a.runtime !== "opencode") return undefined;
+    const cmd = opencode.exportTokens(sessionId);
+    try {
+      const out = execFileSync(cmd.argv[0]!, cmd.argv.slice(1), {
+        cwd: run.cwd,
+        env: { ...a.env, ...cmd.env },
+        timeout: EXPORT_TIMEOUT_MS,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      return opencode.parseExport(out);
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** Parses an ended attempt and records its tokens, cost, session and error kind (once). */
+  const record = (run: Run, a: Attempt): Parsed => {
+    const parsed = parse(a);
+    if (a.tokens === undefined && a.exit_code !== undefined) {
+      let tokens = parsed.tokens;
+      if (parsed.needsExport && parsed.sessionId) tokens = exported(run, a, parsed.sessionId) ?? tokens;
+      const price = cfg.tiers.find((t) => t.name === a.tier)?.price;
+      store.casAttempt(run.id, a.n, { tokens: undefined }, {
+        tokens,
+        cost_usd: cost(tokens, price) ?? undefined,
+        session_id: parsed.sessionId,
+        error_kind: parsed.isError ? (parsed.errorKind ?? "other") : undefined,
+      });
+    }
+    return parsed;
+  };
+
+  /** False only when the mux says the pane is definitely gone; checked at most every 2 s. */
+  const alive = async (a: Attempt): Promise<boolean> => {
+    if (a.pane_ref === undefined || a.mux !== ctx.mux.name) return true;
+    const last = checked.get(key(a));
+    if (last !== undefined && ctx.now() - last < MUX_EVERY_MS) return true;
+    checked.set(key(a), ctx.now());
+    try {
+      return await ctx.mux.alive(a.pane_ref);
+    } catch {
+      return true; // MuxUnavailable (or any failure) is not "gone": keep waiting on the store
+    }
+  };
+
+  const stop = (a: Attempt, reason: string): void => {
+    if (stops.has(key(a))) return;
+    stops.set(key(a), stopAttempt(store, a.run_id, a.n, reason, ctx.now).catch(() => {}));
+  };
+
+  const host = async (run: Run, a: Attempt): Promise<void> => {
+    try {
+      await hostAttempt(ctx, run, a);
+    } catch {
+      // recorded on the attempt as its exit; the next step concludes it
+    }
+  };
+
+  const conclude = (run: Run): Report => {
+    const report = buildReport(run, store.attempts(run.id), parse, cfg.mainCheckout, ctx.now());
+    store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+    return store.getRun(run.id)!.report as Report;
+  };
+
+  /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
+  const rerun = async (run: Run, a: Attempt, errorKind: "model_unavailable" | "context_exceeded"): Promise<Attempt | null> => {
+    const role = Object.hasOwn(cfg.roles, run.role) ? cfg.roles[run.role] : undefined;
+    const tier = cfg.tiers.find((t) => t.name === a.tier);
+    if (!role || !tier) return null;
+    let brief: string;
+    try {
+      brief = readFileSync(run.brief_path, "utf8");
+    } catch {
+      return null;
+    }
+    const place = await after(cfg, role, { tier, model: a.model, errorKind }, brief.length, ctx.probe);
+    if (!place) return null;
+    return store.tx(() => {
+      if (store.getRun(run.id)?.concluded_at !== undefined) return null;
+      const existing = store.getAttempt(run.id, a.n + 1);
+      if (existing) return existing;
+      const next = buildAttempt(ctx, run, a.n + 1, place, role, brief, place.reason ?? undefined);
+      store.insertAttempt(next);
+      return next;
+    });
+  };
+
+  const ended = async (run: Run, a: Attempt): Promise<Report | undefined> => {
+    const parsed = record(run, a);
+    const cur = store.getAttempt(run.id, a.n)!;
+    const outcome = outcomeOf(cur, parsed);
+    // Stopped, timed-out and killed attempts carry a stop reason, so their outcome is never one of these.
+    if ((outcome === "model_unavailable" || outcome === "context_exceeded") && run.parent_run_id === undefined) {
+      const next = await rerun(run, cur, outcome);
+      if (next) {
+        await host(run, next);
+        return undefined;
+      }
+    }
+    return conclude(run);
+  };
+
+  /** No pid yet: past the startup deadline, or with its pane gone, the worker never started. */
+  const unstarted = async (run: Run, a: Attempt): Promise<boolean> => {
+    const startedBy = Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
+    if (!(ctx.now() > startedBy) && (await alive(a))) return false;
+    // A runner that starts after this sees the stop request and ends at once.
+    return store.casAttempt(run.id, a.n, { pid: undefined, stop_requested_at: undefined, exit_code: undefined }, {
+      stop_requested_at: ctx.now(),
+      stop_reason: NEVER_STARTED,
+    });
+  };
+
+  return {
+    async step(id: string): Promise<Report | UnknownRunReport | undefined> {
+      const run = store.getRun(id);
+      if (!run) return unknownRun(id);
+      if (run.concluded_at !== undefined) return run.report as Report;
+      if (run.report !== undefined) {
+        // A report stored without its conclusion: finish concluding it.
+        store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() });
+        return store.getRun(id)!.report as Report;
+      }
+      const all = store.attempts(id);
+      const a = all[all.length - 1];
+      if (!a) throw new Error(`run ${id} has no attempts`);
+      if (a.launched_at === undefined) {
+        await host(run, a); // a rerun recorded by a controller that died before hosting it
+        return undefined;
+      }
+      if (a.exit_code !== undefined || a.stop_reason === NEVER_STARTED) return ended(run, a);
+      if (a.pid === undefined) {
+        return (await unstarted(run, a)) ? ended(run, store.getAttempt(id, a.n)!) : undefined;
+      }
+      store.casRun(id, { status: "pending" }, { status: "running" });
+      if (ctx.now() >= run.deadline_at) stop(a, "timeout");
+      else if (!(await alive(a)) && store.getAttempt(id, a.n)?.exit_code === undefined) stop(a, PANE_CLOSED);
+      return undefined;
+    },
+
+    /** Lets stops in flight finish (each is bounded at about 2 s). */
+    async settled(): Promise<void> {
+      await Promise.all(stops.values());
+    },
+  };
+}
