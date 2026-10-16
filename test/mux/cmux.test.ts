@@ -147,6 +147,27 @@ test("a workspace key tombstoned by a closed workspace is rotated and a new work
   assert.equal(x.fake.state().workspaces.length, 1);
 });
 
+test("concurrent hosts on separate stores reuse one rotated tombstone key", async () => {
+  const x = setup();
+  x.addRun("r0");
+  x.addRun("r1");
+  x.addRun("r2");
+  const initial: any = await x.mux.host({ runId: "r0", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l0" });
+  const { spawnSync } = await import("node:child_process");
+  const close = spawnSync(x.fake.bin, ["--socket", x.socket, "--json", "close-workspace", "--workspace", initial.workspace], { encoding: "utf8" });
+  assert.equal(close.status, 0);
+
+  const secondStore = openStore(join(x.dir, "miestro.db"));
+  const secondMux = cmuxMux({ env: x.env, store: secondStore, session: "miestro" });
+  const [one, two] = await Promise.all([
+    x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" }),
+    secondMux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" }),
+  ]) as any[];
+  assert.equal(one.workspace, two.workspace);
+  assert.equal(x.fake.state().workspaces.length, 1);
+  secondStore.close();
+});
+
 test("label renames the surface; errors are swallowed", async () => {
   const x = setup();
   x.addRun("r1");

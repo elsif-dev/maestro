@@ -148,8 +148,10 @@ export function cmuxMux(o: {
           continue;
         }
         if (e instanceof CmuxCallError && /tombstoned|unknown workspace/i.test(e.message)) {
+          const failedKey = key;
           key = o.store.tx(() => {
-            const next = randomUUID();
+            const saved = o.store.muxState.get("cmux", "workspace_key");
+            const next = saved && saved !== failedKey ? saved : randomUUID();
             o.store.muxState.set("cmux", "workspace_key", next);
             return next;
           });
