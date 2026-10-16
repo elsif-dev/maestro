@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
-import { buildAttempt, dispatch, RoutingError, UsageError } from "../../src/dispatch/launch.ts";
-import { REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
+import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
@@ -333,4 +333,95 @@ test("OpenCode v2: tokens come from session export after exit, and cost is per a
   assert.equal(a.cost_usd, 0);
   const exp = p.calls("opencode").find((c) => c.argv.includes("export"))!;
   assert.deepEqual(exp.argv, ["session", "export", "--standalone", "ses_eba42d064ffeOKgOGSMVibsA0l"]);
+});
+
+/** A copy of the project's config whose rungs above free-cloud need a (slow) health probe, and free-cloud one model. */
+function slowLadder(ctx: Ctx, healthy: boolean, delayMs: number): Pick<Ctx, "cfg" | "probe"> {
+  const tiers = ctx.cfg.tiers.map((t) =>
+    t.name === "free-cloud" ? { ...t, models: ["opencode/big-pickle"] }
+      : t.name === "free-local" ? t : { ...t, health: "http://127.0.0.1:9/health" });
+  const probe = { onPath: () => true, healthy: () => new Promise<boolean>((r) => setTimeout(() => r(healthy), delayMs)) };
+  return { cfg: { ...ctx.cfg, tiers }, probe };
+}
+
+const MU = { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } };
+
+test("fix 1a: a waiter whose rerun lookup failed does not conclude over another waiter's rerun", async () => {
+  const p = makeProject();
+  // Attempt 2 runs for 1.5 s, so it is still running when B finishes looking (4 rungs x 100 ms).
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { ...MU, "opencode/nemotron-free": { stdout: fixture("opencode", "success"), sleep: 1500 } },
+  });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctxA = p.ctx({ mux });
+  const ctxB = p.ctx({ mux, ...slowLadder(ctxA, false, 100) }); // B's after() finds nothing, slowly
+  const id = runIdOf(await dispatch(ctxA, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const b = wait(ctxB, [id]);
+  await new Promise((r) => setTimeout(r, 100)); // B is inside after()
+  const a = wait(ctxA, [id]); // A records and hosts attempt 2 meanwhile
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.deepEqual(ra, rb);
+  const r = ra.reports[0] as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((x) => x.outcome), ["model_unavailable", "done"]);
+  assert.deepEqual(mux.hosts, [`${id}/1`, `${id}/2`]);
+});
+
+test("fix 1b: hostAttempt does not host an attempt of a concluded run", async () => {
+  const p = makeProject();
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  const r = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false })) as Report;
+  const run = p.store.getRun(r.run_id)!;
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a2 = buildAttempt(ctx, run, 2, { tier, model: "opencode/nemotron-free" }, ctx.cfg.roles.explorer!, "b");
+  p.store.insertAttempt(a2);
+  await hostAttempt(ctx, run, a2);
+  assert.deepEqual(mux.hosts, [`${r.run_id}/1`]);
+  assert.equal(p.store.getAttempt(r.run_id, 2)!.launched_at, undefined);
+});
+
+test("stop ruling: a stop on an earlier attempt keeps a recorded rerun from being hosted", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: MU });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const run = p.store.getRun(id)!;
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  p.store.insertAttempt(buildAttempt(ctx, run, 2, { tier, model: "opencode/nemotron-free" }, ctx.cfg.roles.explorer!, "b", "model_unavailable"));
+  p.store.casAttempt(id, 1, {}, { stop_requested_at: Date.now(), stop_reason: "stop: tests flaky" }); // the stop lands now
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.deepEqual(mux.hosts, [`${id}/1`]);
+  assert.equal(r.status, "stopped");
+  assert.equal(r.result, "killed: tests flaky");
+  assert.equal(r.attempts[1]!.outcome, "stopped");
+});
+
+test("stop ruling: a stop landing while the rerun is being chosen wins", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: MU });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const base = p.ctx({ mux });
+  const ctx = p.ctx({ mux, ...slowLadder(base, true, 400) }); // after() climbs to luna, slowly
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const w = wait(ctx, [id]);
+  await new Promise((r) => setTimeout(r, 100));
+  p.store.casAttempt(id, 1, {}, { stop_requested_at: Date.now(), stop_reason: "stop: pane closed" }); // user text, not the mux reason
+  const r = (await w).reports[0] as Report;
+  assert.equal(p.store.attempts(id).length, 1);
+  assert.deepEqual(mux.hosts, [`${id}/1`]);
+  assert.equal(r.status, "stopped");
+});
+
+test("minor 3: a result never reads 'exit undefined'", () => {
+  const run = { id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const };
+  const a = { run_id: "r", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: "/c/x.jsonl" };
+  const r = buildReport(run, [a], () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
+  assert.doesNotMatch(r.result, /undefined/);
 });

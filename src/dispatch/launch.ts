@@ -114,7 +114,25 @@ export function buildAttempt(
  */
 export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void> {
   const { store } = ctx;
-  if (!store.casAttempt(run.id, a.n, { launched_at: undefined }, { launched_at: ctx.now() })) return;
+  const claimed = store.tx(() => {
+    // A concluded run never gets a new worker.
+    if (store.getRun(run.id)?.concluded_at !== undefined) return false;
+    // A stop on any attempt of the run wins over a rerun not yet hosted: end this one as stopped.
+    const stopped = store.attempts(run.id).find((x) => x.stop_requested_at !== undefined);
+    if (stopped) {
+      const at = ctx.now();
+      store.casAttempt(run.id, a.n, { launched_at: undefined }, {
+        launched_at: at,
+        stop_requested_at: at,
+        stop_reason: stopped.stop_reason ?? "stop",
+        exit_code: 137,
+        ended_at: at,
+      });
+      return false;
+    }
+    return store.casAttempt(run.id, a.n, { launched_at: undefined }, { launched_at: ctx.now() });
+  });
+  if (!claimed) return;
   try {
     const ref = await ctx.mux.host({
       runId: run.id,

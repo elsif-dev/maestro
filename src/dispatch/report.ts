@@ -47,9 +47,16 @@ export const unknownRun = (run_id: string): UnknownRunReport => ({ run_id, statu
 const brokenStop = (reason: string): boolean =>
   reason === PANE_CLOSED || reason.startsWith("signal:") || reason.startsWith("host failed");
 
+/** A user stop (Task 10's `stop`) is recorded as `stop` or `stop: <reason>`. */
+export const isUserStop = (reason: string): boolean => reason === "stop" || reason.startsWith("stop: ");
+
+/** The stop reason as the report shows it: a user stop without its `stop: ` prefix. */
+export const shownStopReason = (reason: string): string => (reason.startsWith("stop: ") ? reason.slice(6) : reason);
+
 /** How an ended attempt went. `parsed` is its log's parse (unused for stopped attempts). */
 export function outcomeOf(a: Attempt, parsed: Parsed): Outcome {
   if (a.stop_reason !== undefined) {
+    if (isUserStop(a.stop_reason)) return "stopped";
     if (a.stop_reason === NEVER_STARTED) return "never_started";
     if (a.stop_reason === "timeout") return "timeout";
     return brokenStop(a.stop_reason) ? "error" : "stopped";
@@ -65,9 +72,10 @@ export function statusOf(o: Outcome): FinalStatus {
 
 function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {
   if (outcome === "never_started") return "worker never started";
-  if (a.stop_reason !== undefined) return `killed: ${a.stop_reason}`;
+  if (a.stop_reason !== undefined) return `killed: ${shownStopReason(a.stop_reason)}`;
   if (parsed.result) return parsed.result;
-  return a.exit_code === 0 ? "" : `exit ${a.exit_code}`;
+  if (a.exit_code === undefined || a.exit_code === 0) return "";
+  return `exit ${a.exit_code}`;
 }
 
 const ZERO: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
