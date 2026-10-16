@@ -52,7 +52,7 @@ test("S47: stop with a reason ends stopped and the reason shows in the report; s
   assert.equal(status(ctx, { ids: [id] })[0]!.status, "running");
   assert.equal(status(ctx, { active: true }).length, 1);
   const out = await stop(ctx, [id, "ghost"], "no longer needed");
-  assert.deepEqual(out, { stopped: [id], unknown: ["ghost"] });
+  assert.deepEqual(out, { stopped: [id], unknown: ["ghost"], already_ended: [] });
   assert.equal(p.store.getAttempt(id, 1)!.stop_reason, "stop: no longer needed");
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.status, "stopped");
@@ -78,4 +78,17 @@ test("stop without a reason stores plain 'stop'; a user reason 'timeout' is not 
   assert.equal(p.store.getAttempt(b, 1)!.stop_reason, "stop: timeout");
   const reports = (await wait(ctx, [a, b])).reports as Report[];
   assert.deepEqual(reports.map((r) => r.status), ["stopped", "stopped"]);
+});
+
+test("stop reports already-ended runs; resume refuses a run that is still running", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const done = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
+  assert.deepEqual(await stop(ctx, [done.run_id]), { stopped: [], unknown: [], already_ended: [done.run_id] });
+  p.bin("opencode", { sleep: "forever" });
+  const { run_id: live } = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true })) as { run_id: string };
+  await until(() => p.store.getAttempt(live, 1)?.pid !== undefined);
+  await assert.rejects(() => resume(ctx, { runId: live, brief: "x", detach: true }), /still running/);
+  await stop(ctx, [live]);
+  await wait(ctx, [live]);
 });

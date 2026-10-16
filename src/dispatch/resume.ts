@@ -21,6 +21,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   const last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
+  if (last.exit_code === undefined) throw new UsageError(`run ${parent.id} is still running`);
   let session = last.session_id;
   if (session === undefined && existsSync(last.log_path)) {
     session = runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8")).sessionId;
