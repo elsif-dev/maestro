@@ -1,10 +1,6 @@
-export type Price = {
-  input: number;
-  output: number;
-  cache_read: number;
-  cache_write: number;
-  cache_write_1h?: number;
-};
+import type { Price } from "../config/schema.ts";
+
+export type { Price };
 
 export type Tokens = {
   input: number;
