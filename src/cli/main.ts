@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+import { readFileSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ConfigError } from "../config/schema.ts";
+import { costRows, costTable, type CostBy } from "../costs/table.ts";
+import { dispatch, RoutingError, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { resume } from "../dispatch/resume.ts";
+import { status } from "../dispatch/status.ts";
+import { stop } from "../dispatch/stop.ts";
+import { wait } from "../dispatch/wait.ts";
+import { MuxUnavailable } from "../mux/mux.ts";
+import { runAttempt } from "../runner/run.ts";
+import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
+import { runtimeFor } from "../runtimes/index.ts";
+import { isCommand, parseCommand, parseNumber, parseTags, USAGE } from "./args.ts";
+import { buildCtx } from "./context.ts";
+
+export { buildCtx };
+
+export type IO = {
+  stdout: NodeJS.WritableStream;
+  stderr: NodeJS.WritableStream;
+  env: Record<string, string>;
+  cwd: string;
+  /** Where `--brief -` reads; defaults to process.stdin. */
+  stdin?: NodeJS.ReadableStream;
+};
+
+const OK = 0;
+const ERROR = 1;
+const USAGE_ERR = 2;
+const PENDING = 3;
+
+const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
+
+async function readAll(s: NodeJS.ReadableStream): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of s) chunks.push(typeof c === "string" ? Buffer.from(c) : (c as Buffer));
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** `--brief FILE|-` or `--brief-text TEXT`; exactly one. */
+async function briefOf(io: IO, cwd: string, v: Record<string, unknown>): Promise<string> {
+  const file = v.brief as string | undefined;
+  const text = v["brief-text"] as string | undefined;
+  if ((file === undefined) === (text === undefined)) throw new UsageError("give exactly one of --brief FILE, --brief -, --brief-text TEXT");
+  if (text !== undefined) return text;
+  if (file === "-") return readAll(io.stdin ?? process.stdin);
+  try {
+    return readFileSync(resolve(cwd, file!), "utf8");
+  } catch (e) {
+    throw new UsageError(`cannot read brief ${file}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** Exit 1 unless the run finished `done`. */
+const reportCode = (r: { status: string }): number => (r.status === "done" ? OK : ERROR);
+
+async function configCheck(io: IO): Promise<number> {
+  const ctx = buildCtx(io.cwd, io.env, "none");
+  try {
+    const { cfg, probe } = ctx;
+    const tiers = [];
+    for (const t of cfg.tiers) {
+      let reachable = probe.onPath(t.runtime);
+      let reason: string | null = reachable ? null : `${t.runtime} is not on PATH`;
+      if (reachable && t.health !== undefined && !(await probe.healthy(t.health, HEALTH_TIMEOUT_MS))) {
+        reachable = false;
+        reason = `${t.health} is not healthy`;
+      }
+      tiers.push({ name: t.name, runtime: t.runtime, reachable, reason });
+    }
+    const accesses = [...new Set(Object.values(cfg.roles).map((r) => r.access))];
+    const warnings = [];
+    for (const t of cfg.tiers) {
+      for (const access of accesses) {
+        const message = runtimeFor(t.runtime).weakerConfinement(access, cfg.docs_paths);
+        if (message) warnings.push({ tier: t.name, runtime: t.runtime, access, message });
+      }
+    }
+    let code = OK;
+    const errors: string[] = [];
+    if (cfg.multiplexer === "cmux") {
+      errors.push("cmux multiplexer not available yet");
+      code = USAGE_ERR;
+    }
+    json(io, { ok: code === OK, multiplexer: cfg.multiplexer, tiers, warnings, errors });
+    for (const e of errors) io.stderr.write(`miestro: ${e}\n`);
+    return code;
+  } finally {
+    ctx.store.close();
+  }
+}
+
+async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> {
+  const { values: v, positionals: pos } = parseCommand(cmd, argv);
+
+  if (cmd === "config") {
+    if (pos.length !== 1 || pos[0] !== "check") throw new UsageError("usage: miestro config check");
+    return configCheck(io);
+  }
+
+  const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
+  let ctx: Ctx | undefined;
+  try {
+    switch (cmd) {
+      case "dispatch": {
+        if (pos.length !== 1) throw new UsageError("usage: miestro dispatch <role> ...");
+        const mux = v.mux as string | undefined;
+        if (mux !== undefined && mux !== "none" && mux !== "cmux") throw new UsageError(`bad --mux ${mux}; use none or cmux`);
+        const brief = await briefOf(io, io.cwd, v);
+        const timeoutMin = parseNumber("timeout", v.timeout);
+        const tags = parseTags(v.tag);
+        ctx = buildCtx(cwd, io.env, mux);
+        const out = await dispatch(ctx, {
+          role: pos[0]!,
+          brief,
+          tags,
+          cwd,
+          detach: v.detach === true,
+          ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
+          ...(typeof v.label === "string" ? { label: v.label } : {}),
+          ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+        });
+        json(io, out);
+        return "status" in out ? reportCode(out) : OK;
+      }
+      case "wait": {
+        if (pos.length < 1) throw new UsageError("usage: miestro wait <run>... [--for SEC]");
+        const forSec = parseNumber("for", v.for);
+        ctx = buildCtx(cwd, io.env);
+        const out = await wait(ctx, pos, forSec);
+        json(io, out);
+        if (out.pending.length) return PENDING;
+        return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
+      }
+      case "resume": {
+        if (pos.length !== 1) throw new UsageError("usage: miestro resume <run> (--brief …) [--detach]");
+        const brief = await briefOf(io, io.cwd, v);
+        const timeoutMin = parseNumber("timeout", v.timeout);
+        ctx = buildCtx(cwd, io.env);
+        const out = await resume(ctx, {
+          runId: pos[0]!,
+          brief,
+          detach: v.detach === true,
+          ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+        });
+        json(io, out);
+        return "status" in out ? reportCode(out) : OK;
+      }
+      case "stop": {
+        if (pos.length < 1) throw new UsageError("usage: miestro stop <run>... [--reason R]");
+        ctx = buildCtx(cwd, io.env);
+        json(io, await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined));
+        return OK;
+      }
+      case "status": {
+        ctx = buildCtx(cwd, io.env);
+        json(io, status(ctx, { ids: pos, active: v.active === true }));
+        return OK;
+      }
+      case "costs": {
+        const by = (typeof v.by === "string" ? v.by : "tier") as string;
+        if (by !== "tier" && by !== "model" && !(by.startsWith("tag:") && by.length > 4)) {
+          throw new UsageError(`bad --by ${by}; use tier, model or tag:K`);
+        }
+        const tags = parseTags(v.tag);
+        ctx = buildCtx(cwd, io.env);
+        const rows = costRows(ctx.cfg, ctx.store, {
+          by: by as CostBy,
+          tags: Object.keys(tags).length ? tags : undefined,
+          since: typeof v.since === "string" ? v.since : undefined,
+        });
+        if (v.json === true) json(io, rows);
+        else io.stdout.write(costTable(rows, ctx.cfg.billing) + "\n");
+        return OK;
+      }
+      case "_run": {
+        const spec = pos[0] ?? "";
+        const slash = spec.lastIndexOf("/");
+        const n = Number(spec.slice(slash + 1));
+        if (pos.length !== 1 || slash < 1 || !Number.isInteger(n) || n < 1) throw new UsageError("usage: miestro _run <run>/<n>");
+        ctx = buildCtx(cwd, io.env, "none"); // the runner only needs the store, whatever mux hosted it
+        const runId = spec.slice(0, slash);
+        if (!ctx.store.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
+        const view = (io.stdout as { isTTY?: boolean }).isTTY || io.env.MIESTRO_VIEW === "1" ? io.stdout : undefined;
+        const code = await runAttempt({ store: ctx.store, runId, n, now: ctx.now, ...(view ? { view } : {}) });
+        return code === 0 ? OK : ERROR;
+      }
+      default:
+        throw new UsageError(`unknown command ${cmd}`);
+    }
+  } finally {
+    ctx?.store.close();
+  }
+}
+
+/** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 wait pending). */
+export async function main(argv: string[], io: IO): Promise<number> {
+  const [cmd, ...rest] = argv;
+  try {
+    if (cmd === undefined || cmd === "--help" || cmd === "-h" || cmd === "help") {
+      (cmd === undefined ? io.stderr : io.stdout).write(USAGE + "\n");
+      return cmd === undefined ? USAGE_ERR : OK;
+    }
+    if (!isCommand(cmd) || cmd === "mcp") throw new UsageError(`unknown command ${cmd}`);
+    return await runCommand(cmd, rest, io);
+  } catch (e) {
+    if (e instanceof UsageError || e instanceof RoutingError) {
+      io.stderr.write(`miestro: ${e.message}\n`);
+      if (e instanceof UsageError) io.stderr.write(USAGE + "\n");
+      return USAGE_ERR;
+    }
+    if (e instanceof ConfigError) {
+      io.stderr.write(e.messages.map((m) => `miestro: ${m}\n`).join(""));
+      return USAGE_ERR;
+    }
+    if (e instanceof MuxUnavailable) {
+      io.stderr.write(`miestro: multiplexer unavailable: ${e.message}\n`);
+      return USAGE_ERR;
+    }
+    io.stderr.write(`miestro: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
+    return ERROR;
+  }
+}
+
+// Bootstrap: the one place the CLI reads process.env (the allowed boundary);
+// everything below receives `env` as an argument.
+const entry = process.argv[1];
+if (entry !== undefined && import.meta.url === pathToFileURL(realpathSync(entry)).href) {
+  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+  process.exitCode = await main(process.argv.slice(2), { stdout: process.stdout, stderr: process.stderr, env, cwd: process.cwd() });
+}
+

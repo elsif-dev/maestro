@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
+
+const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+
+const envs = new WeakMap<Project, Record<string, string>>();
+
+type Out = { code: number | null; stdout: string; stderr: string; json: any };
+
+function miestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
+  return new Promise((resolve, reject) => {
+    let base = envs.get(p);
+    if (!base) envs.set(p, (base = p.ctx().env));
+    const env = { ...base, ...o.env };
+    const c = spawn(process.execPath, [MAIN, ...args], { cwd: o.cwd ?? p.root, env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    c.stdout.on("data", (d) => (stdout += d));
+    c.stderr.on("data", (d) => (stderr += d));
+    c.on("error", reject);
+    c.on("close", (code) => {
+      let json: any;
+      try {
+        json = JSON.parse(stdout);
+      } catch {
+        json = undefined;
+      }
+      resolve({ code, stdout, stderr, json });
+    });
+    c.stdin.end(o.stdin ?? "");
+  });
+}
+
+test("dispatch prints the report and exits 0", async () => {
+  const p = makeProject();
+  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "do it"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.status, "done");
+  assert.equal(r.json.role, "ts-writer");
+  assert.equal(r.json.tier, "sonnet");
+  assert.equal(p.calls("claude").length, 1);
+});
+
+test("dispatch --detach prints run_id; wait, status, costs, stop work on it", async () => {
+  const p = makeProject();
+  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "look", "--detach", "--tag", "a=1", "--tag", "b=2", "--label", "L"]);
+  assert.equal(d.code, 0, d.stderr);
+  const id = d.json.run_id as string;
+  assert.match(id, /^\d{8}T\d{6}-explorer-[0-9a-f]{6}$/);
+
+  const w = await miestro(p, ["wait", id, "nope", "--for", "30"]);
+  assert.equal(w.code, 1, "an unknown run is an error report");
+  assert.deepEqual(w.json.pending, []);
+  assert.equal(w.json.reports[0].run_id, id);
+  assert.equal(w.json.reports[0].status, "done");
+  assert.deepEqual(w.json.reports[1], { run_id: "nope", status: "error", result: "unknown run" });
+
+  const run = p.store.getRun(id)!;
+  assert.deepEqual(run.tags, { a: "1", b: "2" });
+  assert.equal(run.label, "L");
+
+  const s = await miestro(p, ["status", id]);
+  assert.equal(s.code, 0, s.stderr);
+  assert.equal(s.json[0].run_id, id);
+  assert.equal("result" in s.json[0], false);
+  const all = await miestro(p, ["status"]);
+  assert.equal(all.json.length, 1);
+  const active = await miestro(p, ["status", "--active"]);
+  assert.deepEqual(active.json, []);
+
+  const st = await miestro(p, ["stop", id, "ghost", "--reason", "x"]);
+  assert.equal(st.code, 0, st.stderr);
+  assert.deepEqual(st.json, { stopped: [], unknown: ["ghost"] });
+});
+
+test("costs prints a table, --json gives rows, --tag filters", async () => {
+  const p = makeProject();
+  await miestro(p, ["dispatch", "explorer", "--brief-text", "x", "--tag", "k=v"]);
+  const t = await miestro(p, ["costs"]);
+  assert.equal(t.code, 0, t.stderr);
+  assert.equal(t.json, undefined);
+  assert.match(t.stdout, /group/);
+  assert.match(t.stdout, /free-cloud/);
+  const j = await miestro(p, ["costs", "--json", "--by", "tag:k"]);
+  assert.equal(j.json[0].group, "v");
+  const none = await miestro(p, ["costs", "--json", "--tag", "k=other"]);
+  assert.deepEqual(none.json, []);
+  const bad = await miestro(p, ["costs", "--since", "garbage"]);
+  assert.equal(bad.code, 2);
+});
+
+test("--brief - reads stdin, --brief FILE reads a file", async () => {
+  const p = makeProject();
+  const r = await miestro(p, ["dispatch", "ts-writer", "--brief", "-"], { stdin: "from stdin BRIEFMARK" });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(JSON.stringify(p.calls("claude")), /BRIEFMARK/);
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(p.root, "b.md"), "from file FILEMARK");
+  const f = await miestro(p, ["dispatch", "ts-writer", "--brief", "b.md"]);
+  assert.equal(f.code, 0, f.stderr);
+  assert.match(JSON.stringify(p.calls("claude")), /FILEMARK/);
+});
+
+test("resume continues a run's session", async () => {
+  const p = makeProject();
+  const d = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "one"]);
+  const r = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.notEqual(r.json.run_id, d.json.run_id);
+  assert.equal(p.calls("claude").length, 2);
+  assert.ok(p.calls("claude")[1]!.argv.includes("--resume"));
+});
+
+test("exit 1: a run that ended in error", async () => {
+  const p = makeProject();
+  p.bin("claude", { stdout: "", stderr: "boom", status: 1 });
+  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(r.json.status, "error");
+});
+
+test("exit 3: wait --for elapses with a run pending", async () => {
+  const p = makeProject();
+  p.bin("claude", { stdout: fixture("claude", "success"), sleep: "forever" });
+  const d = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--detach"]);
+  const id = d.json.run_id as string;
+  await until(() => p.store.getAttempt(id, 1)?.pid);
+  const w = await miestro(p, ["wait", id, "--for", "1"]);
+  assert.equal(w.code, 3, w.stderr);
+  assert.deepEqual(w.json, { reports: [], pending: [id] });
+  const st = await miestro(p, ["stop", id]);
+  assert.deepEqual(st.json, { stopped: [id], unknown: [] });
+  const w2 = await miestro(p, ["wait", id, "--for", "30"]);
+  assert.equal(w2.json.reports[0].status, "stopped");
+});
+
+test("exit 2: usage, unknown command, bad flag, routing, config, cmux", async () => {
+  const p = makeProject();
+  const bad = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--bogus"]);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /usage: miestro/);
+  assert.equal(bad.stdout, "");
+  assert.equal((await miestro(p, [])).code, 2);
+  assert.equal((await miestro(p, ["frobnicate"])).code, 2);
+  assert.equal((await miestro(p, ["mcp"])).code, 2);
+  assert.equal((await miestro(p, ["dispatch", "ts-writer"])).code, 2, "no brief");
+  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--timeout", "abc"])).code, 2);
+  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--tag", "nokv"])).code, 2);
+  assert.equal((await miestro(p, ["wait"])).code, 2);
+  const role = await miestro(p, ["dispatch", "nobody", "--brief-text", "x"]);
+  assert.equal(role.code, 2);
+  assert.match(role.stderr, /unknown role/);
+  const cm = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "cmux"]);
+  assert.equal(cm.code, 2);
+  assert.match(cm.stderr, /cmux multiplexer not available yet/);
+  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "tmux"])).code, 2);
+  assert.equal((await miestro(p, ["status", "ghost"])).code, 2);
+  assert.equal((await miestro(p, ["config", "nope"])).code, 2);
+
+  const { rmSync } = await import("node:fs");
+  rmSync(join(p.root, ".miestro", "config.yml"));
+  const c = await miestro(p, ["status"]);
+  assert.equal(c.code, 2);
+  assert.match(c.stderr, /config\.yml is missing/);
+});
+
+test("config check reports reachability and weaker-confinement warnings", async () => {
+  const p = makeProject();
+  const r = await miestro(p, ["config", "check"]);
+  assert.equal(r.code, 0, r.stderr);
+  const tiers = Object.fromEntries(r.json.tiers.map((t: any) => [t.name, t]));
+  assert.equal(tiers["sonnet"].reachable, true);
+  assert.equal(tiers["free-cloud"].reachable, true);
+  assert.ok(r.json.warnings.some((w: any) => w.runtime === "opencode"), JSON.stringify(r.json.warnings));
+  assert.equal(r.json.multiplexer, "none");
+
+  const none = await miestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
+  assert.equal(none.code, 0);
+  assert.equal(none.json.tiers.every((t: any) => t.reachable === false), true);
+
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(p.root, ".miestro", "config.yml"), "version: 2\n");
+  const bad = await miestro(p, ["config", "check"]);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /config\.yml/);
+});
+
+test("multiplexer: cmux in the config exits 2", async () => {
+  const p = makeProject();
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /cmux multiplexer not available yet/);
+});
+
+test("_run runs an attempt through the CLI and exits with its code", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: (await import("../helpers/project.ts")).inertMux() });
+  const { dispatch } = await import("../../src/dispatch/launch.ts");
+  const d = (await dispatch({ ...ctx, self: [process.execPath, MAIN] }, {
+    role: "ts-writer", brief: "x", cwd: p.root, detach: true,
+  })) as { run_id: string };
+  const r = await miestro(p, ["_run", `${d.run_id}/1`], { env: { MIESTRO_VIEW: "1" } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(p.store.getAttempt(d.run_id, 1)!.exit_code, 0);
+  assert.equal((await miestro(p, ["_run", "bad"])).code, 2);
+  assert.equal((await miestro(p, ["_run", "ghost/1"])).code, 2);
+});
