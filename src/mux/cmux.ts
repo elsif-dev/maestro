@@ -20,8 +20,8 @@ const isRef = (r: unknown): r is CmuxRef =>
 
 /** A server error (exit 1), classified via `cmux-errors.classify`. */
 class CmuxCallError extends Error {
-  kind: "gone" | "error";
-  constructor(message: string, kind: "gone" | "error") {
+  kind: "gone" | "key-exists" | "error";
+  constructor(message: string, kind: "gone" | "key-exists" | "error") {
     super(message);
     this.kind = kind;
   }
@@ -82,6 +82,7 @@ export function cmuxMux(o: {
       const kind = classify(exit, stderr);
       if (kind === "unavailable") throw new MuxUnavailable(timedOut ? `cmux ${args.join(" ")} timed out` : message);
       if (kind === "gone") throw new CmuxCallError(message, "gone");
+      if (kind === "key-exists") throw new CmuxCallError(message, "key-exists");
       throw new CmuxCallError(message, "error");
     }
   }
@@ -113,24 +114,47 @@ export function cmuxMux(o: {
   }
 
   async function ensureWorkspace(cwd: string): Promise<string> {
-    const existingId = o.store.muxState.get("cmux", "workspace_id");
-    if (existingId !== undefined) {
+    const byKey = async (key: string) => {
       const listing = await call(["list-workspaces"]);
-      if ((listing.workspaces ?? []).some((w: any) => w.id === existingId)) return existingId;
-    }
-    let key = o.store.muxState.get("cmux", "workspace_key");
+      return (listing.workspaces ?? []).find((w: any) => w.key === key);
+    };
+    let key: string | undefined;
     for (;;) {
       if (key === undefined) {
-        key = randomUUID();
-        o.store.muxState.set("cmux", "workspace_key", key);
+        key = o.store.tx(() => {
+          const saved = o.store.muxState.get("cmux", "workspace_key");
+          const next = saved ?? randomUUID();
+          o.store.muxState.set("cmux", "workspace_key", next);
+          return next;
+        });
+      }
+      const live = await byKey(key);
+      if (live) {
+        const workspace = String(live.id);
+        o.store.muxState.set("cmux", "workspace_id", JSON.stringify(live.id));
+        return workspace;
       }
       try {
         const result = await call(["run", "--new-workspace", "--key", key, "--name", session, "--cwd", cwd, "--", "bash"]);
-        o.store.muxState.set("cmux", "workspace_id", result.workspace);
-        return result.workspace;
+        o.store.muxState.set("cmux", "workspace_id", JSON.stringify(result.workspace));
+        return String(result.workspace);
       } catch (e) {
+        if (e instanceof CmuxCallError && e.kind === "key-exists") {
+          const workspace = await byKey(key);
+          if (workspace) {
+            o.store.muxState.set("cmux", "workspace_id", JSON.stringify(workspace.id));
+            return String(workspace.id);
+          }
+          continue;
+        }
         if (e instanceof CmuxCallError && /tombstoned|unknown workspace/i.test(e.message)) {
-          key = undefined;
+          const failedKey = key;
+          key = o.store.tx(() => {
+            const saved = o.store.muxState.get("cmux", "workspace_key");
+            const next = saved && saved !== failedKey ? saved : randomUUID();
+            o.store.muxState.set("cmux", "workspace_key", next);
+            return next;
+          });
           continue;
         }
         throw e;
@@ -140,7 +164,7 @@ export function cmuxMux(o: {
 
   async function findScreen(workspace: string, name: string): Promise<{ id: string; panes: Array<{ pane: string; surface: string }> } | undefined> {
     const listing = await call(["list-workspaces"]);
-    const ws = (listing.workspaces ?? []).find((w: any) => w.id === workspace);
+    const ws = (listing.workspaces ?? []).find((w: any) => String(w.id) === workspace);
     const screen = ws?.screens?.find((s: any) => s.name === name);
     if (!screen) return undefined;
     return { id: screen.id, panes: (screen.panes ?? []).map((p: any) => ({ pane: p.id, surface: p.surface })) };
@@ -148,7 +172,7 @@ export function cmuxMux(o: {
 
   async function listLive(workspace: string): Promise<LivePane[]> {
     const listing = await call(["list-workspaces"]);
-    const ws = (listing.workspaces ?? []).find((w: any) => w.id === workspace);
+    const ws = (listing.workspaces ?? []).find((w: any) => String(w.id) === workspace);
     if (!ws) return [];
     const out: LivePane[] = [];
     for (const screen of ws.screens ?? []) {

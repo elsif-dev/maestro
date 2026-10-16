@@ -11,6 +11,10 @@ test("exit 1 with an unknown surface message is gone", () => {
   assert.equal(classify(1, "unknown surface 7\n"), "gone");
 });
 
+test("a duplicate live workspace key is classified for recovery", () => {
+  assert.equal(classify(1, "workspace key already exists: abc"), "key-exists");
+});
+
 test("exit 1 with any other message is error", () => {
   assert.equal(classify(1, "tombstoned workspace key cannot be reused"), "error");
   assert.equal(classify(1, "unknown workspace 3"), "error");
