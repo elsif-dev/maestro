@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
@@ -180,6 +180,44 @@ test("many processes opening a fresh database simultaneously all succeed", async
     })));
     for (const x of results) assert.equal(x.code, 0, x.err);
   }
+});
+
+function holdExclusiveLock(p: string, ms: number): Promise<ChildProcess> {
+  const script = `
+    import { DatabaseSync } from "node:sqlite";
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec("BEGIN EXCLUSIVE");
+    console.log("locked");
+    setTimeout(() => { db.exec("ROLLBACK"); db.close(); }, Number(process.argv[2]));
+  `;
+  return new Promise((resolve, reject) => {
+    const c = spawn(process.execPath, ["--input-type=module", "-e", script, p, String(ms)]);
+    c.on("error", reject);
+    c.stdout.once("data", () => resolve(c));
+  });
+}
+
+const exited = (c: ChildProcess) => new Promise<void>((r) => (c.exitCode !== null ? r() : c.on("close", () => r())));
+
+test("openStore retries while another connection holds an exclusive lock, then succeeds", async () => {
+  const p = tmpDb();
+  const c = await holdExclusiveLock(p, 400);
+  const t0 = Date.now();
+  const s = openStore(p);
+  assert.ok(Date.now() - t0 >= 250, "open should have waited for the lock");
+  s.insertRun(run("r1"));
+  s.close();
+  await exited(c);
+});
+
+test("openStore rethrows a locked error within the deadline when the lock outlasts it", async () => {
+  const p = tmpDb();
+  const c = await holdExclusiveLock(p, 1500);
+  const t0 = Date.now();
+  assert.throws(() => openStore(p, { openDeadlineMs: 300 }), /locked|busy/i);
+  const dt = Date.now() - t0;
+  assert.ok(dt >= 250 && dt < 800, `elapsed ${dt}ms`);
+  await exited(c);
 });
 
 test("v2: an attempt may be recorded without launched_at, and claiming it is a one-shot CAS", () => {
