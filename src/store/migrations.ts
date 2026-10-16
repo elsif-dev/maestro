@@ -95,4 +95,15 @@ export const migrations: string[] = [
   DROP TABLE attempts;
   ALTER TABLE attempts_v2 RENAME TO attempts;
   `,
+  `
+  CREATE TABLE panes (
+    mux        TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    screen     TEXT NOT NULL,
+    run_id     TEXT NOT NULL REFERENCES runs (id),
+    n          INTEGER NOT NULL,
+    claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (mux, ref)
+  );
+  `,
 ];
