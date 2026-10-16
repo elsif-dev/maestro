@@ -123,6 +123,22 @@ test("a pane completed after the snapshot is included in screen occupancy", asyn
   store.close();
 });
 
+test("reservation identities cannot collide with real pane refs", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("reserved-run"));
+  store.insertRun(run("claimer"));
+  store.tx(() => store.reservePane({ mux: "cmux", screen: "workers", run_id: "reserved-run", n: 1, claimed_at: 1 }));
+  const live = [
+    { ref: "reservation:reserved-run/1", screen: "workers", createdAt: 1 },
+    { ref: "pane-2", screen: "workers", createdAt: 2 },
+    { ref: "pane-3", screen: "workers", createdAt: 3 },
+  ];
+  const pane = await store.panes.claim("cmux", "claimer", 1, async () => live,
+    async (screen) => ({ ref: "created", screen, createdAt: 4 }));
+  assert.equal(pane.screen, "workers-2");
+  store.close();
+});
+
 test("create failure removes its reserved placeholder", async () => {
   const store = openStore(dbPath());
   store.insertRun(run("r"));

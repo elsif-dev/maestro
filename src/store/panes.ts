@@ -39,6 +39,7 @@ export function createPaneRegistry(store: Store): PaneRegistry {
         }
 
         const occupancy = new Map<string, Set<string>>();
+        const reservations = new Map<string, number>();
         const addRef = (screen: string, ref: unknown): void => {
           let refs = occupancy.get(screen);
           if (!refs) { refs = new Set(); occupancy.set(screen, refs); }
@@ -46,11 +47,13 @@ export function createPaneRegistry(store: Store): PaneRegistry {
         };
         for (const pane of live) addRef(pane.screen, pane.ref);
         for (const row of store.paneRows(mux)) {
-          if (row.ref === null) addRef(row.screen, `reservation:${row.run_id}/${row.n}`);
+          if (row.ref === null) reservations.set(row.screen, (reservations.get(row.screen) ?? 0) + 1);
           else addRef(row.screen, row.ref);
         }
         let screen = "workers";
-        for (let i = 1; (occupancy.get(screen)?.size ?? 0) >= 4; i++) screen = `workers-${i + 1}`;
+        for (let i = 1; (occupancy.get(screen)?.size ?? 0) + (reservations.get(screen) ?? 0) >= 4; i++) {
+          screen = `workers-${i + 1}`;
+        }
         store.reservePane({ mux, screen, run_id: runId, n, claimed_at: snapshotStartedAt });
         return { screen };
       });
