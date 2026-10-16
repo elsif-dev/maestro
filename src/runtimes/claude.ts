@@ -1,0 +1,124 @@
+import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { toolLine } from "./view.ts";
+
+const MODEL_UNAVAILABLE = /issue with the selected model/i;
+const CONTEXT_EXCEEDED = /prompt is too long/i;
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function sandboxSettings(spec: CommandSpec): string {
+  // NOTE: Claude's sandbox makes the cwd writable by default, so `read` and
+  // `docs` must denyWrite the checkout. How allowWrite (docs_paths, inside
+  // the checkout) interacts with that denyWrite is UNVERIFIED; see
+  // docs/research/2026-10-16-runtime-verification.md ("Claude flags").
+  const filesystem: Record<string, string[]> =
+    spec.access === "write"
+      ? { allowWrite: [spec.checkout, ...spec.grants.writable] }
+      : spec.access === "docs"
+        ? { allowWrite: [...spec.docsPaths], denyWrite: [spec.checkout] }
+        : { allowWrite: [], denyWrite: [spec.checkout] };
+  const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
+  if (spec.grants.network) sandbox.network = { allowedDomains: ["*"] };
+  return JSON.stringify({ sandbox });
+}
+
+function accessFlags(spec: CommandSpec): string[] {
+  switch (spec.access) {
+    case "read":
+      return ["--tools", "Read,Grep,Glob,Bash"];
+    case "docs":
+      return [
+        "--tools", "Read,Grep,Glob,Bash,Edit,Write",
+        "--allowedTools", spec.docsPaths.flatMap((p) => [`Edit(${p})`, `Write(${p})`]).join(","),
+      ];
+    case "write":
+      return ["--permission-mode", "acceptEdits"];
+  }
+}
+
+function tokensFrom(usage: Json | undefined): Tokens {
+  if (!usage) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  return {
+    input: num(usage.input_tokens),
+    output: num(usage.output_tokens) + num(obj(usage.output_tokens_details)?.thinking_tokens),
+    cache_read: num(usage.cache_read_input_tokens),
+    cache_write: num(usage.cache_creation_input_tokens),
+  };
+}
+
+export const claude: RuntimeAdapter = {
+  name: "claude",
+  promptCountsTowardContext: true,
+
+  command(spec: CommandSpec): Command {
+    const argv = [
+      "claude", "-p", "--model", spec.model, "--output-format", "stream-json", "--verbose",
+      "--append-system-prompt", spec.prompt, "--permission-prompts", "none",
+      "--settings", sandboxSettings(spec), ...accessFlags(spec),
+    ];
+    if (spec.resumeSession) argv.push("--resume", spec.resumeSession);
+    const stdin = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
+    return { argv, env: {}, stdin };
+  },
+
+  parse(jsonl: string): Parsed {
+    let model: string | undefined;
+    let sessionId: string | undefined;
+    let isError = true;
+    let result = "";
+    let tokens = tokensFrom(undefined);
+    for (const line of jsonl.split("\n")) {
+      if (!line.trim()) continue;
+      let ev: Json | undefined;
+      try {
+        ev = obj(JSON.parse(line));
+      } catch {
+        continue; // truncated or corrupt line
+      }
+      if (!ev) continue;
+      if (ev.type === "system" && ev.subtype === "init") {
+        if (typeof ev.model === "string") model = ev.model;
+        if (typeof ev.session_id === "string") sessionId = ev.session_id;
+      } else if (ev.type === "result") {
+        if (typeof ev.session_id === "string") sessionId = ev.session_id;
+        isError = ev.is_error !== false;
+        result = typeof ev.result === "string" ? ev.result : "";
+        tokens = tokensFrom(obj(ev.usage));
+      }
+    }
+    let errorKind: ErrorKind | undefined;
+    if (isError) {
+      if (MODEL_UNAVAILABLE.test(result)) errorKind = "model_unavailable";
+      else if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
+    }
+    const out: Parsed = { isError, result, tokens };
+    if (model !== undefined) out.model = model;
+    if (sessionId !== undefined) out.sessionId = sessionId;
+    if (errorKind) out.errorKind = errorKind;
+    return out;
+  },
+
+  view(event: unknown): string[] {
+    const ev = obj(event);
+    if (ev?.type !== "assistant") return [];
+    const content = obj(ev.message)?.content;
+    if (!Array.isArray(content)) return [];
+    const lines: string[] = [];
+    for (const b of content) {
+      const block = obj(b);
+      if (block?.type === "text" && typeof block.text === "string") lines.push(block.text);
+      else if (block?.type === "tool_use" && typeof block.name === "string") lines.push(toolLine(block.name, block.input));
+    }
+    return lines;
+  },
+
+  canProvide(_access: Access, _grants: Grants): boolean {
+    return true; // sandbox covers every access level and the network grant
+  },
+
+  weakerConfinement(_access: Access): string | null {
+    return null;
+  },
+};
