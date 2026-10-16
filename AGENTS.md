@@ -17,7 +17,7 @@ Miestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 
 ## Dispatching work
 
-After milestone A, dispatch implementation and review tasks through Miestro (the `miestro` MCP tools or the `miestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.miestro/config.yml`). Use native subagents only for quick read-only exploration.
+After milestone A, dispatch implementation and review tasks through Miestro (the `miestro` MCP tools or the `miestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.miestro/config.yml`). Use native subagents only for read-only exploration under one minute.
 
 ## Commits
 

@@ -48,7 +48,7 @@ To continue a finished run with the same session context, call `resume {run_id, 
 
 ## Stopping
 
-`stop {ids, reason?}` ends runs and returns `{stopped, unknown}`. Stop runs that are stuck, wrong, or no longer needed. Already-ended runs are reported rather than failing.
+`stop {ids, reason?}` ends runs and returns `{stopped, unknown, already_ended}`: ids it stopped, ids it does not know, and ids that had already ended (nothing to stop). Stop runs that are stuck, wrong, or no longer needed.
 
 ## Costs
 
