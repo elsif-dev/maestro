@@ -74,6 +74,7 @@ export function buildAttempt(
   role: Role,
   brief: string,
   fallbackReason?: string,
+  resumeSession?: string,
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
@@ -86,6 +87,7 @@ export function buildAttempt(
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
   };
+  if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
   const cmd = runtimeFor(place.tier.runtime).command(spec);
   const log_path = join(dir, `${run.id}.${n}.jsonl`);

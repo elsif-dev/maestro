@@ -1,0 +1,62 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { runtimeFor } from "../runtimes/index.ts";
+import type { Run } from "../store/store.ts";
+import { newRunId } from "./ids.ts";
+import { buildAttempt, hostAttempt, runsDir, UsageError, type Ctx } from "./launch.ts";
+import type { Report } from "./report.ts";
+import { wait } from "./wait.ts";
+
+export type ResumeOpts = { runId: string; brief: string; detach: boolean; timeoutMin?: number };
+
+/**
+ * Continues a run's last session as a new run (`parent_run_id` set) on the
+ * same tier, runtime and model. Floor, context and reachability are not
+ * checked, and a resume is never rerun on another model.
+ */
+export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report> {
+  const { cfg, store } = ctx;
+  if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
+  const parent = store.getRun(o.runId);
+  if (!parent) throw new UsageError(`unknown run ${o.runId}`);
+  const last = store.attempts(parent.id).at(-1);
+  if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
+  let session = last.session_id;
+  if (session === undefined && existsSync(last.log_path)) {
+    session = runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8")).sessionId;
+  }
+  if (session === undefined) throw new UsageError(`run ${parent.id} has no session to resume`);
+  const role = Object.hasOwn(cfg.roles, parent.role) ? cfg.roles[parent.role] : undefined;
+  if (!role) throw new UsageError(`role ${parent.role} of run ${parent.id} is no longer configured`);
+  const tier = cfg.tiers.find((t) => t.name === last.tier);
+  if (!tier) throw new UsageError(`tier ${last.tier} of run ${parent.id} is no longer configured`);
+
+  const now = ctx.now();
+  const id = newRunId(role.name, now);
+  const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const run: Run = {
+    id,
+    role: role.name,
+    requested_tier: last.tier,
+    label: parent.label,
+    tags: parent.tags,
+    brief_path: join(runsDir(cfg), `${id}.brief.md`),
+    checkout: parent.checkout,
+    cwd: parent.cwd,
+    timeout_s,
+    deadline_at: now + timeout_s * 1000,
+    created_at: now,
+    status: "pending",
+    parent_run_id: parent.id,
+  };
+  const first = store.tx(() => {
+    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, o.brief, undefined, session);
+    writeFileSync(run.brief_path, o.brief);
+    store.insertRun(run);
+    store.insertAttempt(a);
+    return a;
+  });
+  await hostAttempt(ctx, run, first);
+  if (o.detach) return { run_id: id };
+  return (await wait(ctx, [id])).reports[0] as Report;
+}
