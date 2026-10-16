@@ -204,15 +204,29 @@ export function cmuxMux(o: {
       try { await call(["rename-surface", "--surface", surface, "--name", h.label]); } catch { /* best-effort */ }
       return { ref: { workspace, screen: String(applied.screen), pane: String(p.pane), surface }, screen: screenName, createdAt: now() };
     }
-    const newest = found.panes[found.panes.length - 1]!;
+    const newest = found.panes[found.panes.length - 1];
+    if (!newest) throw new MuxUnavailable(`cmux screen ${screenName} has no pane to split`);
     const split = await call(["split", "--pane", newest.pane, "--dir", "right"]);
     const splitSurface = String(split.surface);
     const after = await findScreen(workspace, screenName);
-    const newPane = after!.panes.find((p) => p.surface === splitSurface)!;
+    const newPane = after?.panes.find((p) => p.surface === splitSurface);
+    if (!newPane) {
+      try { await call(["close-surface", "--surface", splitSurface]); } catch { /* best-effort */ }
+      throw new MuxUnavailable(`cmux split into ${screenName} produced no surface`);
+    }
     const ran = await call(["run", "--pane", newPane.pane, "--cwd", h.cwd, "--name", h.label, "--", ...argv]);
     const surface = String(ran.surface);
     try { await call(["close-surface", "--surface", splitSurface]); } catch { /* best-effort */ }
     return { ref: { workspace, screen: found.id, pane: newPane.pane, surface }, screen: screenName, createdAt: now() };
+  }
+
+  /** Reuses a live, concluded-run pane: runs the new command in it directly, with a fresh surface. */
+  async function reusePane(pane: LivePane, h: HostOpts): Promise<LivePane> {
+    const ref = pane.ref as CmuxRef;
+    const argv = ["env", "-i", ...Object.entries(h.env).map(([k, v]) => `${k}=${v}`), ...h.argv];
+    const ran = await call(["run", "--pane", String(ref.pane), "--cwd", h.cwd, "--name", h.label, "--", ...argv]);
+    const surface = String(ran.surface);
+    return { ref: { workspace: String(ref.workspace), screen: String(ref.screen), pane: String(ref.pane), surface }, screen: pane.screen, createdAt: now() };
   }
 
   return {
@@ -225,6 +239,7 @@ export function cmuxMux(o: {
         "cmux", h.runId, h.n,
         () => listLive(workspace),
         (screenName) => createPane(workspace, screenName, h),
+        (livePane) => reusePane(livePane, h),
       );
       return pane.ref as CmuxRef;
     },

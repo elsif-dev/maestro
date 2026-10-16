@@ -14,7 +14,7 @@ import { runStdio } from "../mcp/server.ts";
 import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
-import { isCommand, parseCommand, parseNumber, parseTags, USAGE } from "./args.ts";
+import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
 export { buildCtx };
@@ -98,20 +98,20 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     return configCheck(io);
   }
 
-  if (cmd === "mcp") {
-    if (pos.length) throw new UsageError("usage: miestro mcp");
-    await runStdio(() => buildCtx(io.cwd, io.env));
-    return OK;
-  }
-
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
   let ctx: Ctx | undefined;
   try {
+    if (cmd === "mcp") {
+      if (pos.length) throw new UsageError("usage: miestro mcp");
+      // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
+      ctx = buildCtx(io.cwd, io.env);
+      await runStdio(() => ctx!);
+      return OK;
+    }
     switch (cmd) {
       case "dispatch": {
         if (pos.length !== 1) throw new UsageError("usage: miestro dispatch <role> ...");
-        const mux = v.mux as string | undefined;
-        if (mux !== undefined && mux !== "none" && mux !== "cmux") throw new UsageError(`bad --mux ${mux}; use none or cmux`);
+        const mux = parseMux(v.mux);
         const brief = await briefOf(io, io.cwd, v);
         const timeoutMin = parseNumber("timeout", v.timeout);
         const tags = parseTags(v.tag);
@@ -139,14 +139,16 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
       }
       case "resume": {
-        if (pos.length !== 1) throw new UsageError("usage: miestro resume <run> (--brief …) [--detach]");
+        if (pos.length !== 1) throw new UsageError("usage: miestro resume <run> (--brief …) [--mux none|cmux] [--detach]");
+        const mux = parseMux(v.mux);
         const brief = await briefOf(io, io.cwd, v);
         const timeoutMin = parseNumber("timeout", v.timeout);
-        ctx = buildCtx(cwd, io.env);
+        ctx = buildCtx(cwd, io.env, mux);
         const out = await resume(ctx, {
           runId: pos[0]!,
           brief,
           detach: v.detach === true,
+          ...(mux !== undefined ? { mux } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
         });
         json(io, out);

@@ -74,6 +74,16 @@ test("large brief goes by file", () => {
   assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");
 });
 
+test("Important 5: a brief by file grants --add-dir on the runs directory, so a worktree cwd can still read it", () => {
+  const c = claude.command({ ...base, brief: "x".repeat(200_000), briefFile: "/r/run.brief.md" });
+  assert.equal(c.argv[c.argv.indexOf("--add-dir") + 1], "/r");
+});
+
+test("no briefFile: no --add-dir is granted", () => {
+  const c = claude.command(base);
+  assert.ok(!c.argv.includes("--add-dir"));
+});
+
 /** Exact expected argv for an access level, built the same way sandboxSettings/accessFlags in src do. */
 function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
   const filesystem =

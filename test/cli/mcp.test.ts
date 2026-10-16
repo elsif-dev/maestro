@@ -1,11 +1,43 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { appendFileSync, readdirSync, readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { makeProject } from "../helpers/project.ts";
+import { fixture, makeProject } from "../helpers/project.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+
+/** A minimal JSON-RPC client over an `miestro mcp` child process's stdio. */
+function mcpClient(p: ReturnType<typeof makeProject>) {
+  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
+  const pending = new Map<number, (m: any) => void>();
+  let buf = "";
+  c.stdout.on("data", (d: Buffer) => {
+    buf += d.toString();
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (!line.trim()) continue;
+      const m = JSON.parse(line);
+      pending.get(m.id)?.(m);
+    }
+  });
+  let next = 1;
+  const req = (method: string, params: unknown): Promise<any> =>
+    new Promise((res) => {
+      const id = next++;
+      pending.set(id, res);
+      c.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  const call = (name: string, args: unknown) => req("tools/call", { name, arguments: args });
+  const init = async () => {
+    await req("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+    c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  };
+  const close = () => new Promise<void>((r) => { c.once("exit", () => r()); c.stdin.end(); });
+  return { child: c, req, call, init, close };
+}
 
 test("miestro mcp serves the six tools over stdio and routes _run through the CLI", async () => {
   const p = makeProject();
@@ -47,5 +79,46 @@ test("miestro mcp serves the six tools over stdio and routes _run through the CL
       c.once("exit", () => r());
       c.stdin.end();
     });
+  }
+});
+
+test("Important 3: repeated tool calls do not accumulate open handles on miestro.db", async () => {
+  const p = makeProject();
+  const client = mcpClient(p);
+  await client.init();
+  try {
+    const dbFds = () => {
+      const dir = `/proc/${client.child.pid}/fd`;
+      return readdirSync(dir).filter((fd) => {
+        try { return readlinkSync(join(dir, fd)).includes("miestro.db"); } catch { return false; }
+      }).length;
+    };
+    await client.call("status", {});
+    const after1 = await new Promise<number>((r) => setImmediate(() => r(dbFds())));
+    for (let i = 0; i < 8; i++) await client.call("status", {});
+    const after9 = dbFds();
+    assert.equal(after9, after1, `fds open on miestro.db grew from ${after1} to ${after9} across repeated tool calls`);
+  } finally {
+    await client.close();
+  }
+});
+
+test("Important 2: MCP dispatch's mux argument keeps a rerun on none even when the server's config default is cmux", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const client = mcpClient(p);
+  await client.init();
+  try {
+    const d = await client.call("dispatch", { role: "explorer", brief: "b", mux: "none" });
+    const id = d.result.structuredContent.run_id as string;
+    const w = await client.call("wait", { ids: [id], for: 30 });
+    assert.equal(w.result.structuredContent.reports[0].status, "done", JSON.stringify(w.result));
+    assert.equal(w.result.structuredContent.reports[0].attempts.length, 2);
+  } finally {
+    await client.close();
   }
 });

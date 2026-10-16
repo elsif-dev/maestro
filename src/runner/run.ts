@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, fstatSync } from "node:fs";
 import { constants as osConstants } from "node:os";
+import { join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
@@ -9,6 +10,34 @@ import { procStart, signalGroup } from "./procs.ts";
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
 const SPAWN_FAILED = 127;
+const STOP_EXIT_CODE = 137;
+
+/** Paths Claude's sandbox is known to leave behind as 0-byte stubs in the worker's cwd. */
+const CLAUDE_STUB_PATHS = [
+  ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile",
+  ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
+  ".idea", ".vscode",
+  ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
+  ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+];
+
+/** Stub paths that do not exist yet in `cwd`, snapshotted before the worker spawns. */
+function missingClaudeStubs(cwd: string): string[] {
+  return CLAUDE_STUB_PATHS.filter((p) => !existsSync(join(cwd, p)));
+}
+
+/** Removes any of `missing` that now exist as an empty file or an empty directory; never anything with content. */
+function removeEmptyClaudeStubs(cwd: string, missing: string[]): void {
+  for (const rel of missing) {
+    const p = join(cwd, rel);
+    let st;
+    try { st = lstatSync(p); } catch { continue; }
+    try {
+      if (st.isFile() && st.size === 0) rmSync(p);
+      else if (st.isDirectory() && readdirSync(p).length === 0) rmSync(p, { recursive: true });
+    } catch { /* best-effort cleanup */ }
+  }
+}
 
 export type RunOpts = {
   store: Store;
@@ -93,11 +122,21 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   };
   const finalCode = (fallback: number): number => store.getAttempt(runId, n)?.exit_code ?? fallback;
 
+  // A stop (or never-started) recorded before this runner ever spawned means it has
+  // nothing to do: starting the worker just to send it TERM a moment later is pointless.
+  if (attempt.exit_code !== undefined) return attempt.exit_code;
+  if (attempt.stop_requested_at !== undefined) {
+    writeExit(STOP_EXIT_CODE);
+    return finalCode(STOP_EXIT_CODE);
+  }
+
   const stdinPath = attempt.log_path.replace(/\.jsonl$/, ".stdin");
   const stdinData = stdinPath !== attempt.log_path && existsSync(stdinPath) ? readFileSync(stdinPath) : undefined;
   const logFd = openSync(attempt.log_path, "a");
   const view = new LiveView(attempt.log_path, attempt.runtime, o.view);
   view.line(`── started: ${run.role}@${attempt.tier} (${attempt.runtime}/${attempt.model})`);
+
+  const stubsMissing = attempt.runtime === "claude" ? missingClaudeStubs(run.cwd) : [];
 
   let child: ChildProcess;
   try {
@@ -167,6 +206,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       for (const [s, h] of handlers) process.off(s, h);
       closeSync(logFd);
       try { writeExit(code); } catch { /* resolved from whatever is stored */ }
+      if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
       view.pump(true);
       view.line(`── exit: ${finalCode(code)}`);
       resolve(finalCode(code));

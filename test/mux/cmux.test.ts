@@ -312,6 +312,60 @@ test("the split path wraps the worker argv in env -i and closes the split's shel
   assert.notEqual(closedSurface, ref2.surface, "the surface closed is the split's shell, not the new worker surface");
 });
 
+test("Important 1: host into a reused live pane runs the new command and returns a fresh surface", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  const ref1: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
+  // r1's run concludes in the store while its runner (the pane's own process) is still up:
+  // the exact gap the spec describes between `wait` concluding a run and its runner exiting.
+  x.store.casRun("r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" });
+  assert.equal(await x.mux.alive(ref1), true, "the pane's process is still running");
+
+  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: { A: "1" }, label: "role@tier: l2" });
+  assert.equal(ref2.pane, ref1.pane, "the concluded run's pane is reused, not split off");
+  assert.notEqual(ref2.surface, ref1.surface, "reuse hosts a fresh surface, not the stale one");
+  assert.equal(await x.mux.alive(ref2), true, "a runner now actually runs in the reused pane");
+
+  const calls = x.logged();
+  const runCall = calls.find((c) => c.argv.includes("run") && c.argv.includes("--pane") &&
+    c.argv[c.argv.indexOf("--pane") + 1] === String(ref1.pane) && c.argv.includes("--cwd"))!;
+  assert.ok(runCall, "run --pane <reused pane> --cwd ... is actually called");
+  const dashDash = runCall.argv.indexOf("--");
+  assert.deepEqual(runCall.argv.slice(dashDash + 1, dashDash + 3), ["env", "-i"]);
+  assert.ok(runCall.argv.includes("A=1"));
+  assert.ok(!calls.some((c) => c.argv.includes("split")), "a reuse never splits a new pane");
+
+  const rows = x.store.paneRows("cmux").filter((row) => row.ref !== null && (row.ref as any).pane === ref1.pane);
+  assert.equal(rows.length, 1, "the registry row is updated in place, not duplicated");
+  assert.equal(rows[0]!.run_id, "r2");
+  assert.equal((rows[0]!.ref as any).surface, ref2.surface);
+});
+
+test("minor: a split pane missing from the follow-up listing throws MuxUnavailable, not a raw TypeError, and closes the split's shell", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
+  const binPath = join(x.dir, "bin", "cmux");
+  const original = readFileSync(binPath, "utf8");
+  const brokenSplit = original.replace(
+    `if(verb==='split'){\n    const old=s.panes[Number(get('--pane'))];if(!old)return {error:'unknown surface '+(get('--pane')||''),code:1};\n    const pane=addPane(old._screen);const t=addTab(pane,process.env.HOME||process.cwd(),'shell',['sleep','3600']);\n    return {value:{surface:t.surface}};\n  }`,
+    `if(verb==='split'){ return {value:{surface: 999999}}; }`,
+  );
+  assert.notEqual(brokenSplit, original, "the split verb's source must match for this patch to apply");
+  writeFileSync(binPath, brokenSplit);
+  await assert.rejects(
+    x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" }),
+    MuxUnavailable,
+  );
+  const calls = x.logged();
+  assert.ok(
+    calls.some((c) => c.argv.includes("close-surface") && c.argv[c.argv.indexOf("--surface") + 1] === "999999"),
+    "the phantom split surface is closed rather than left behind",
+  );
+});
+
 test("alive wraps a list-workspaces failure as MuxUnavailable, never a raw CmuxCallError", async () => {
   const x = setup();
   x.addRun("r1");

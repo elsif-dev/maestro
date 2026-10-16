@@ -1,7 +1,7 @@
 version: 1
 reference_tier: sonnet
 multiplexer: cmux
-docs_paths: ["docs/**", "**/*.md"]
+docs_paths: ["docs/**"]
 default_timeout_min: 60
 
 # Cheapest first. Prices are USD per million tokens.

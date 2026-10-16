@@ -9,20 +9,24 @@ export interface PaneRegistry {
     n: number,
     listLive: () => Promise<LivePane[]>,
     create: (screen: string) => Promise<LivePane>,
+    /** Hosts the new attempt in an already-live pane being reused; resolves to its (possibly new) ref. */
+    reuse?: (pane: LivePane) => Promise<LivePane>,
   ): Promise<LivePane>;
   release(mux: string, ref: unknown): void;
 }
 
 const key = (ref: unknown): string => JSON.stringify(ref);
 
+type Decision = { reuse: LivePane } | { screen: string };
+
 export function createPaneRegistry(store: Store): PaneRegistry {
   return {
-    async claim(mux, runId, n, listLive, create) {
+    async claim(mux, runId, n, listLive, create, reuse) {
       const snapshotStartedAt = Date.now();
       // Multiplexer I/O is deliberately outside BEGIN IMMEDIATE.
       const live = await listLive();
       const liveByRef = new Map(live.map((pane) => [key(pane.ref), pane]));
-      const decision = store.tx(() => {
+      const decision = store.tx((): Decision => {
         const rows = store.paneRows(mux);
         for (const row of rows) {
           if (row.ref !== null && row.claimed_at < snapshotStartedAt && !liveByRef.has(key(row.ref))) {
@@ -34,8 +38,10 @@ export function createPaneRegistry(store: Store): PaneRegistry {
         );
         if (reusable) {
           const pane = liveByRef.get(key(reusable.ref))!;
+          // Claim the row now so a concurrent claimer never picks the same live pane; its
+          // ref is updated below once the new attempt is actually running in it.
           store.putPane({ mux, ref: pane.ref, screen: pane.screen, run_id: runId, n, claimed_at: snapshotStartedAt });
-          return { pane };
+          return { reuse: pane };
         }
 
         const occupancy = new Map<string, Set<string>>();
@@ -57,7 +63,23 @@ export function createPaneRegistry(store: Store): PaneRegistry {
         store.reservePane({ mux, screen, run_id: runId, n, claimed_at: snapshotStartedAt });
         return { screen };
       });
-      if (decision.pane) return decision.pane;
+
+      if ("reuse" in decision) {
+        const base = decision.reuse;
+        try {
+          const hosted = reuse ? await reuse(base) : base;
+          if (key(hosted.ref) !== key(base.ref)) {
+            store.tx(() => {
+              store.deletePane(mux, base.ref);
+              store.putPane({ mux, ref: hosted.ref, screen: hosted.screen, run_id: runId, n, claimed_at: snapshotStartedAt });
+            });
+          }
+          return hosted;
+        } catch (error) {
+          store.tx(() => store.deletePane(mux, base.ref));
+          throw error;
+        }
+      }
 
       let created: LivePane;
       try {

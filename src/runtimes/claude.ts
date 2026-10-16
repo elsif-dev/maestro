@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -58,6 +59,9 @@ export const claude: RuntimeAdapter = {
       "--append-system-prompt", spec.prompt, "--permission-prompts", "none",
       "--settings", sandboxSettings(spec), ...accessFlags(spec),
     ];
+    // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs
+    // directory its own (over-100 KB) brief file lives in.
+    if (spec.briefFile) argv.push("--add-dir", dirname(spec.briefFile));
     if (spec.resumeSession) argv.push("--resume", spec.resumeSession);
     const stdin = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
     return { argv, env: {}, stdin };

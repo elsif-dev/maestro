@@ -3,11 +3,19 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, hostAttempt, runsDir, UsageError, type Ctx } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, runsDir, UsageError, type Ctx } from "./launch.ts";
+import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 
-export type ResumeOpts = { runId: string; brief: string; detach: boolean; timeoutMin?: number };
+export type ResumeOpts = {
+  runId: string;
+  brief: string;
+  detach: boolean;
+  timeoutMin?: number;
+  /** Overrides the parent's last attempt's mux for this resume's first attempt. */
+  mux?: "none" | "cmux";
+};
 
 /**
  * Continues a run's last session as a new run (`parent_run_id` set) on the
@@ -21,7 +29,9 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   const last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
-  if (last.exit_code === undefined) throw new UsageError(`run ${parent.id} is still running`);
+  if (last.exit_code === undefined) {
+    throw new UsageError(last.stop_reason === NEVER_STARTED ? `run ${parent.id} never started` : `run ${parent.id} is still running`);
+  }
   let session = last.session_id;
   if (session === undefined && existsSync(last.log_path)) {
     session = runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8")).sessionId;
@@ -51,13 +61,19 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     parent_run_id: parent.id,
   };
   const first = store.tx(() => {
-    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, o.brief, undefined, session);
+    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, o.brief, undefined, session, o.mux ?? last.mux);
     writeFileSync(run.brief_path, o.brief);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
   });
-  await hostAttempt(ctx, run, first);
+  try {
+    await hostAttempt(ctx, run, first);
+  } catch (e) {
+    concludeHostFailure(ctx, run);
+    if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
+    throw e;
+  }
   if (o.detach) return { run_id: id };
   return (await wait(ctx, [id])).reports[0] as Report;
 }
