@@ -1,0 +1,123 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runtimeFor } from "../../src/runtimes/index.ts";
+import type { CommandSpec } from "../../src/runtimes/runtime.ts";
+
+const fixture = (n: string) => readFileSync(new URL(`../fixtures/runtimes/claude/${n}.jsonl`, import.meta.url), "utf8");
+const claude = runtimeFor("claude");
+const base: CommandSpec = {
+  prompt: "You are a writer.", brief: "Fix the bug.", model: "claude-sonnet-5", access: "write",
+  grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs"], checkout: "/w/repo",
+};
+const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1]!);
+
+test("fresh write run: exact argv, brief on stdin", () => {
+  const c = claude.command(base);
+  assert.deepEqual(c.argv, [
+    "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
+    "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
+    "--settings", JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+      filesystem: { allowWrite: ["/w/repo"] } } }),
+    "--permission-mode", "acceptEdits",
+  ]);
+  assert.equal(c.stdin, "Fix the bug.");
+  assert.deepEqual(c.env, {});
+});
+
+test("resume adds --resume", () => {
+  const c = claude.command({ ...base, resumeSession: "sid-1" });
+  assert.deepEqual(c.argv.slice(-2), ["--resume", "sid-1"]);
+});
+
+test("read: limited tools, no writes", () => {
+  const { argv } = claude.command({ ...base, access: "read" });
+  assert.deepEqual(argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2), ["--tools", "Read,Grep,Glob,Bash"]);
+  assert.ok(!argv.includes("--permission-mode"));
+  const s = settingsOf(argv);
+  assert.equal(s.sandbox.enabled, true);
+  assert.equal(s.sandbox.failIfUnavailable, true);
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, []);
+  assert.deepEqual(s.sandbox.filesystem.denyWrite, ["/w/repo"]);
+});
+
+test("docs: Edit/Write on docs_paths, sandbox writes only docs_paths", () => {
+  const { argv } = claude.command({ ...base, access: "docs", docsPaths: ["/w/repo/docs", "/w/repo/notes"] });
+  assert.equal(argv[argv.indexOf("--allowedTools") + 1],
+    "Edit(/w/repo/docs),Write(/w/repo/docs),Edit(/w/repo/notes),Write(/w/repo/notes)");
+  assert.equal(argv[argv.indexOf("--tools") + 1], "Read,Grep,Glob,Bash,Edit,Write");
+  const s = settingsOf(argv);
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["/w/repo/docs", "/w/repo/notes"]);
+  assert.deepEqual(s.sandbox.filesystem.denyWrite, ["/w/repo"]);
+});
+
+test("write: allowWrite is checkout plus writable", () => {
+  const s = settingsOf(claude.command({ ...base, grants: { network: false, writable: ["/x/.agents"], hooks: false } }).argv);
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["/w/repo", "/x/.agents"]);
+  assert.equal(s.sandbox.network, undefined);
+});
+
+test("network grant opens network access", () => {
+  const s = settingsOf(claude.command({ ...base, grants: { network: true, writable: [], hooks: false } }).argv);
+  assert.deepEqual(s.sandbox.network, { allowedDomains: ["*"] });
+});
+
+test("never bypasses permissions", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    const j = claude.command({ ...base, access }).argv.join(" ");
+    assert.ok(!/bypass|dangerously/i.test(j));
+  }
+});
+
+test("large brief goes by file", () => {
+  const c = claude.command({ ...base, brief: "x".repeat(200_000), briefFile: "/r/run.brief.md" });
+  assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");
+});
+
+test("adapter facts", () => {
+  assert.equal(claude.name, "claude");
+  assert.equal(claude.promptCountsTowardContext, true);
+  for (const a of ["read", "docs", "write"] as const) assert.equal(claude.canProvide(a, base.grants), true);
+  assert.equal(claude.weakerConfinement("docs"), null);
+});
+
+test("parse success", () => {
+  const p = claude.parse(fixture("success"));
+  assert.equal(p.result, "ok");
+  assert.equal(p.isError, false);
+  assert.equal(p.model, "claude-sonnet-5");
+  assert.equal(p.sessionId, "45e89dbc-14eb-46fc-9fa1-30983a29202c");
+  assert.deepEqual(p.tokens, { input: 2, output: 4, cache_read: 10221, cache_write: 14853 });
+  assert.equal(p.errorKind, undefined);
+});
+
+test("parse resume keeps the session id", () => {
+  assert.equal(claude.parse(fixture("resume")).sessionId, "45e89dbc-14eb-46fc-9fa1-30983a29202c");
+});
+
+test("parse model_unavailable", () => {
+  const p = claude.parse(fixture("model_unavailable"));
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "model_unavailable");
+});
+
+test("parse context_exceeded", () => {
+  const p = claude.parse(`{"type":"result","is_error":true,"result":"Prompt is too long","session_id":"s1"}\n`);
+  assert.equal(p.errorKind, "context_exceeded");
+});
+
+test("parse tolerates a truncated last line", () => {
+  const full = fixture("success").trimEnd();
+  const p = claude.parse(full.slice(0, full.length - 40));
+  assert.equal(p.isError, true);
+  assert.equal(p.sessionId, "45e89dbc-14eb-46fc-9fa1-30983a29202c");
+  assert.deepEqual(p.tokens, { input: 0, output: 0, cache_read: 0, cache_write: 0 });
+});
+
+test("recorded runs are not context_exceeded", () => {
+  for (const n of ["success", "resume", "model_unavailable"]) assert.notEqual(claude.parse(fixture(n)).errorKind, "context_exceeded");
+});
+
+test("runtimeFor throws on unknown", () => {
+  assert.throws(() => runtimeFor("nope"), /Unknown runtime: nope/);
+});
