@@ -30,6 +30,8 @@ export async function after(
   }
   for (let j = at + 1; j < cfg.tiers.length; j++) {
     const t = cfg.tiers[j]!;
+    // A rung with no more context would exceed it the same way.
+    if (prev.errorKind === "context_exceeded" && t.context <= current.context) continue;
     if ((await skipReason(role, t, briefChars, probe, adapters)) === null) {
       return { tier: t, model: t.models[0]!, fellBack: true, reason };
     }

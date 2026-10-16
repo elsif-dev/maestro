@@ -184,3 +184,18 @@ test("after: skips unreachable and grant-less rungs", async () => {
   assert.equal(g, null);
 });
 
+
+// Ruling: after context_exceeded the next rung must have a larger context.
+test("after: context_exceeded skips rungs that fit the estimate but are no larger", async () => {
+  const c = cfg([
+    tier("a", "claude", ["m"], 100000),
+    tier("b", "claude", ["m"], 50000),
+    tier("same", "claude", ["m"], 100000),
+    tier("d", "claude", ["m"], 200000),
+  ]);
+  const n = await after(c, role(), { tier: c.tiers[0]!, model: "m", errorKind: "context_exceeded" }, 1000, probe(), adapters());
+  assert.equal(n?.tier.name, "d");
+  // model_unavailable is not subject to the rule
+  const m = await after(c, role(), { tier: c.tiers[0]!, model: "m", errorKind: "model_unavailable" }, 1000, probe(), adapters());
+  assert.equal(m?.tier.name, "b");
+});
