@@ -198,6 +198,36 @@ test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", a
   assert.match(r.stderr, /multiplexer unavailable/);
 });
 
+test("Important 2: a detached dispatch --mux none keeps its rerun on none, even when a separate wait's config default is cmux", async () => {
+  const p = makeProject();
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "b", "--mux", "none", "--detach"]);
+  assert.equal(d.code, 0, d.stderr);
+  // A separate `wait` process builds its ctx from the config default (cmux, no real binary on PATH);
+  // without the fix, the rerun it hosts would try cmux and fail.
+  const r = await miestro(p, ["wait", d.json.run_id]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.reports[0].status, "done");
+  assert.equal(r.json.reports[0].attempts.length, 2);
+});
+
+test("resume --mux overrides the inherited mux", async () => {
+  const p = makeProject();
+  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "one"]);
+  assert.equal(d.code, 0, d.stderr);
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  const bad = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "tmux"]);
+  assert.equal(bad.code, 2);
+  const r = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "none"]);
+  assert.equal(r.code, 0, r.stderr); // the config's cmux (no real binary) would otherwise fail this
+});
+
 test("_run runs an attempt through the CLI and exits with its code", async () => {
   const p = makeProject();
   const ctx = p.ctx({ mux: (await import("../helpers/project.ts")).inertMux() });

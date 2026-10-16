@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
+import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
@@ -478,6 +480,75 @@ test("stop ruling: a stop landing while the rerun is being chosen wins", async (
   assert.equal(p.store.attempts(id).length, 1);
   assert.deepEqual(mux.hosts, [`${id}/1`]);
   assert.equal(r.status, "stopped");
+});
+
+test("Important 2: hostAttempt hosts an attempt on its own recorded mux, not ctx.mux", async () => {
+  const p = makeProject();
+  const throwing: Multiplexer = {
+    name: "cmux",
+    host: async () => { throw new Error("ctx.mux must not be used when the attempt's own mux differs"); },
+    alive: async () => true,
+    close: async () => "gone",
+    label: async () => {},
+  };
+  const ctx = p.ctx({ mux: throwing });
+  const run = {
+    id: "20260101T000000-explorer-aaaaaa", role: "explorer", requested_tier: "free-cloud", label: "", tags: {},
+    brief_path: join(p.runsDir, "x.brief.md"), checkout: p.root, cwd: p.root, timeout_s: 60,
+    deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" as const,
+  };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: "opencode/big-pickle" }, ctx.cfg.roles.explorer!, "b", undefined, undefined, "none");
+  p.store.insertRun(run);
+  p.store.insertAttempt(a);
+  await hostAttempt(ctx, run, a);
+  const hosted = p.store.getAttempt(run.id, 1)!;
+  assert.ok(hosted.pane_ref && typeof (hosted.pane_ref as { pid?: number }).pid === "number", "the real 'none' mux hosted it (a NoneRef), not ctx.mux");
+  await until(() => p.store.getAttempt(run.id, 1)?.exit_code !== undefined);
+});
+
+test("Important 2: wait() checks liveness on the attempt's own mux, not a mismatched ctx.mux", async () => {
+  const p = makeProject();
+  p.bin("opencode", { sleep: "forever" });
+  const id = runIdOf(await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const a = await until(() => {
+    const cur = p.store.getAttempt(id, 1);
+    return cur?.pid !== undefined && cur;
+  });
+  process.kill((a.pane_ref as { pid: number }).pid, "SIGKILL"); // the runner dies without recording an exit
+  // ctx.mux is named "cmux" and always claims alive: if wait() ever consulted it (instead of
+  // resolving the attempt's actual "none" mux) a dead runner would never be noticed.
+  const alwaysAlive: Multiplexer = {
+    name: "cmux", host: async () => { throw new Error("unused"); }, alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const waitCtx = p.ctx({ mux: alwaysAlive });
+  const r = (await wait(waitCtx, [id], 5)).reports[0] as Report | undefined;
+  assert.ok(r, "the run concluded promptly: the real per-attempt mux noticed the death");
+  assert.equal(r!.status, "error");
+  assert.match(r!.result, /pane closed/);
+});
+
+test("Important 4: a host failure on dispatch's first attempt concludes the run as error and names the run_id", async () => {
+  const p = makeProject();
+  const failing: Multiplexer = {
+    name: "none", host: async () => { throw new Error("boom: pane unavailable"); }, alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const ctx = p.ctx({ mux: failing });
+  let runId: string | undefined;
+  await assert.rejects(
+    dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }),
+    (e: Error) => {
+      assert.match(e.message, /boom: pane unavailable/);
+      const m = e.message.match(/run_id: (\S+)\)/);
+      assert.ok(m, `error message should name the run_id: ${e.message}`);
+      runId = m![1];
+      return true;
+    },
+  );
+  const run = p.store.getRun(runId!)!;
+  assert.notEqual(run.concluded_at, undefined, "the run is concluded, not left dangling forever");
+  assert.equal(run.status, "error");
+  assert.deepEqual(status(ctx, { active: true }), [], "it no longer shows up as active");
 });
 
 test("minor 3: a result never reads 'exit undefined'", () => {

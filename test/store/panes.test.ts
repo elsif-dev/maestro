@@ -161,6 +161,45 @@ test("create failure removes its reserved placeholder", async () => {
   store.close();
 });
 
+test("Important 1: reusing a live pane hosts the new attempt into it and updates the registry row to the new ref", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("old", 10));
+  const oldLive = { ref: { pane: 1, surface: "s1" }, screen: "workers", createdAt: 1 };
+  await store.panes.claim("cmux", "old", 1, async () => [], async () => oldLive);
+
+  store.insertRun(run("new")); // not concluded: this is the claimer
+  let reuseCalls = 0;
+  const reusedLive = { ref: { pane: 1, surface: "s2" }, screen: "workers", createdAt: 2 };
+  const result = await store.panes.claim(
+    "cmux", "new", 1,
+    async () => [oldLive],
+    async () => { throw new Error("create must not be called when a pane is reusable"); },
+    async (pane) => { reuseCalls++; assert.deepEqual(pane, oldLive); return reusedLive; },
+  );
+  assert.equal(reuseCalls, 1, "the reuse callback actually runs the new command into the pane");
+  assert.deepEqual(result, reusedLive, "the new, hosted surface is returned, not the stale one");
+  const rows = store.paneRows("cmux");
+  assert.equal(rows.length, 1, "the stale ref row is replaced, not duplicated");
+  assert.deepEqual(rows[0]!.ref, reusedLive.ref);
+  assert.equal(rows[0]!.run_id, "new");
+  store.close();
+});
+
+test("Important 1: a reuse failure releases the claim instead of leaving it stuck on the dead run", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("old", 10));
+  const oldLive = { ref: { pane: 1 }, screen: "workers", createdAt: 1 };
+  await store.panes.claim("cmux", "old", 1, async () => [], async () => oldLive);
+  store.insertRun(run("new"));
+  await assert.rejects(
+    store.panes.claim("cmux", "new", 1, async () => [oldLive], async () => { throw new Error("unreachable"); },
+      async () => { throw new Error("reuse failed"); }),
+    /reuse failed/,
+  );
+  assert.deepEqual(store.paneRows("cmux"), [], "the failed reuse leaves no stale claim behind");
+  store.close();
+});
+
 test("S70: a pane created but then failing to label still releases the reservation", async () => {
   const store = openStore(dbPath());
   store.insertRun(run("r"));

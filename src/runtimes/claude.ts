@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -13,12 +14,14 @@ function sandboxSettings(spec: CommandSpec): string {
   // `docs` must denyWrite the checkout. How allowWrite (docs_paths, inside
   // the checkout) interacts with that denyWrite is UNVERIFIED; see
   // docs/research/2026-10-16-runtime-verification.md ("Claude flags").
+  const runsDir = spec.briefFile ? dirname(spec.briefFile) : undefined;
+  const denyWrite = (paths: string[]) => runsDir ? [...paths, runsDir] : paths;
   const filesystem: Record<string, string[]> =
     spec.access === "write"
-      ? { allowWrite: [spec.checkout, ...spec.grants.writable] }
+      ? { allowWrite: [spec.checkout, ...spec.grants.writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
       : spec.access === "docs"
-        ? { allowWrite: [...spec.docsPaths], denyWrite: [spec.checkout] }
-        : { allowWrite: [], denyWrite: [spec.checkout] };
+        ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
+        : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
   const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
   if (spec.grants.network) sandbox.network = { allowedDomains: ["*"] };
   return JSON.stringify({ sandbox });
@@ -58,6 +61,14 @@ export const claude: RuntimeAdapter = {
       "--append-system-prompt", spec.prompt, "--permission-prompts", "none",
       "--settings", sandboxSettings(spec), ...accessFlags(spec),
     ];
+    // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs
+    // directory its own (over-100 KB) brief file lives in.
+    if (spec.briefFile) {
+      const runsDir = dirname(spec.briefFile);
+      const toolPath = `//${runsDir.replace(/^\//, "")}/**`;
+      argv.push("--disallowedTools", `Edit(${toolPath})`, `Write(${toolPath})`);
+      argv.push("--add-dir", runsDir);
+    }
     if (spec.resumeSession) argv.push("--resume", spec.resumeSession);
     const stdin = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
     return { argv, env: {}, stdin };

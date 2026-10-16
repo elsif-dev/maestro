@@ -74,6 +74,27 @@ test("large brief goes by file", () => {
   assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");
 });
 
+test("Important 5: a brief by file grants --add-dir on the runs directory, so a worktree cwd can still read it", () => {
+  const c = claude.command({ ...base, brief: "x".repeat(200_000), briefFile: "/r/run.brief.md" });
+  assert.equal(c.argv[c.argv.indexOf("--add-dir") + 1], "/r");
+});
+
+test("no briefFile: no --add-dir is granted", () => {
+  const c = claude.command(base);
+  assert.ok(!c.argv.includes("--add-dir"));
+});
+
+test("brief file runs directory is denied for filesystem and Edit/Write tools at every access level", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    const argv = claude.command({ ...base, access, briefFile: "/r/run.brief.md" }).argv;
+    const filesystem = settingsOf(argv).sandbox.filesystem;
+    assert.ok(filesystem.denyWrite.includes("/r"), `${access} denyWrite includes runs directory`);
+    assert.ok(argv.includes("--disallowedTools"), `${access} has tool deny rules`);
+    assert.deepEqual(argv.slice(argv.indexOf("--disallowedTools") + 1, argv.indexOf("--disallowedTools") + 3),
+      ["Edit(//r/**)", "Write(//r/**)"]);
+  }
+});
+
 /** Exact expected argv for an access level, built the same way sandboxSettings/accessFlags in src do. */
 function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
   const filesystem =

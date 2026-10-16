@@ -133,7 +133,7 @@ test("missing version, bad YAML, non-mapping, missing file", () => {
   assert.ok(errors(BASE.replace("version: 1\n", "")).includes("config.yml: version: missing"));
   assert.ok(errors("a: [\n").some((m) => /^config\.yml: not valid YAML: .* \(line \d+\)$/.test(m)));
   assert.deepEqual(errors("- 1\n"), ["config.yml: top level must be a mapping"]);
-  assert.deepEqual(errorsOf(makeRepo({})), [".miestro/config.yml is missing; run miestro init"]);
+  assert.deepEqual(errorsOf(makeRepo({})), [".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
 });
 
 test("all errors are collected together", () => {

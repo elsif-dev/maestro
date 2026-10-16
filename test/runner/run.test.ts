@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -168,6 +168,80 @@ test("S52: SIGINT to the runner process kills the whole worker group, including 
   const a = s.store.getAttempt("r1", 1)!;
   assert.equal(typeof a.exit_code, "number");
   assert.equal(a.stop_reason, "signal:SIGINT");
+});
+
+test("minor: the runner skips spawning when a stop is already recorded (e.g. never_started by `wait`)", async () => {
+  const s = setup({ sleep: "forever", trapTerm: true }, { attempt: { stop_requested_at: Date.now(), stop_reason: "never started" } });
+  const t0 = Date.now();
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(Date.now() - t0 < 500, `expected an immediate return, took ${Date.now() - t0}ms`);
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(join(s.dir, "fake.calls")), false, "the worker binary is never spawned");
+});
+
+test("minor: the runner returns a stored exit code without spawning when one is already recorded", async () => {
+  const s = setup({}, { attempt: { exit_code: 42 } });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(code, 42);
+  assert.equal(existsSync(join(s.dir, "fake.calls")), false);
+});
+
+test("Important 6: empty Claude sandbox stub files/dirs created by the worker are removed after it exits; non-empty ones survive", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-runner-"));
+  const dbPath = join(dir, "miestro.db");
+  const store = openStore(dbPath);
+  const bin = join(dir, "claude-fake");
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("fs");
+const path = require("path");
+fs.mkdirSync(".claude", { recursive: true });
+fs.writeFileSync(".bashrc", "");
+fs.writeFileSync(".gitconfig", "");
+fs.mkdirSync(".vscode", { recursive: true });
+fs.writeFileSync(path.join(".vscode", "settings.json"), "{}");
+fs.writeFileSync(".mcp.json", JSON.stringify({ real: true }));
+fs.mkdirSync(path.join(".claude", "commands"), { recursive: true });
+process.exit(0);
+`);
+  chmodSync(bin, 0o755);
+  store.insertRun({
+    id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
+    checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending",
+  });
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin],
+    env: { PATH: process.env.PATH ?? "" }, mux: "none", launched_at: Date.now(), log_path: join(dir, "r1.1.jsonl"),
+  });
+  await runAttempt({ store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(!existsSync(join(dir, ".bashrc")), "the empty stub file is removed");
+  assert.ok(!existsSync(join(dir, ".gitconfig")), "the empty stub file is removed");
+  assert.ok(!existsSync(join(dir, ".claude", "commands")), "the empty stub directory is removed");
+  assert.ok(existsSync(join(dir, ".vscode")), "a stub directory with content survives");
+  assert.equal(readFileSync(join(dir, ".vscode", "settings.json"), "utf8"), "{}");
+  assert.ok(existsSync(join(dir, ".mcp.json")), "a stub file with content survives");
+  assert.equal(readFileSync(join(dir, ".mcp.json"), "utf8"), JSON.stringify({ real: true }));
+  store.close();
+});
+
+test("Important 6: a pre-existing (non-stub) file at a stub path is never touched", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-runner-"));
+  writeFileSync(join(dir, ".gitconfig"), "[user]\nname = me\n");
+  const dbPath = join(dir, "miestro.db");
+  const store = openStore(dbPath);
+  const bin = join(dir, "claude-fake");
+  writeFileSync(bin, `#!/usr/bin/env node\nprocess.exit(0);\n`);
+  chmodSync(bin, 0o755);
+  store.insertRun({
+    id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
+    checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending",
+  });
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin],
+    env: { PATH: process.env.PATH ?? "" }, mux: "none", launched_at: Date.now(), log_path: join(dir, "r1.1.jsonl"),
+  });
+  await runAttempt({ store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(readFileSync(join(dir, ".gitconfig"), "utf8"), "[user]\nname = me\n", "a file that already existed before spawn is never touched");
+  store.close();
 });
 
 test("S49: a nonexistent binary records an exit_code and does not hang", async () => {

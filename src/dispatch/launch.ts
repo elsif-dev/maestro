@@ -1,16 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
 import type { Multiplexer } from "../mux/mux.ts";
+import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
 import { resolve, RoutingError } from "../routing/resolve.ts";
 import { settle } from "../routing/settle.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
-import type { CommandSpec } from "../runtimes/runtime.ts";
+import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import type { Report } from "./report.ts";
+import { buildReport, type Report } from "./report.ts";
 import { wait } from "./wait.ts";
 
 export { RoutingError };
@@ -43,7 +44,14 @@ export type DispatchOpts = {
   timeoutMin?: number;
   cwd: string;
   detach: boolean;
+  /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
+  mux?: "none" | "cmux";
 };
+
+/** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
+export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
+  return muxName === ctx.mux.name ? ctx.mux : muxFor(muxName as "none" | "cmux", { runsDir: runsDir(ctx.cfg), store: ctx.store, env: ctx.env });
+}
 
 /** Briefs larger than this many bytes are passed as a file the worker is told to read. */
 export const BRIEF_FILE_BYTES = 100_000;
@@ -75,6 +83,8 @@ export function buildAttempt(
   brief: string,
   fallbackReason?: string,
   resumeSession?: string,
+  /** Which mux hosts this attempt; defaults to ctx.mux.name. A rerun inherits the attempt before it. */
+  muxName?: string,
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
@@ -102,7 +112,7 @@ export function buildAttempt(
     model: place.model,
     argv: cmd.argv,
     env: { ...workerEnv(ctx.env, ctx.cfg.env_passthrough, run.id), ...cmd.env },
-    mux: ctx.mux.name,
+    mux: muxName ?? ctx.mux.name,
     log_path,
   };
   if (fallbackReason !== undefined) a.fallback_reason = fallbackReason;
@@ -136,7 +146,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
   });
   if (!claimed) return;
   try {
-    const ref = await ctx.mux.host({
+    const ref = await resolveMux(ctx, a.mux).host({
       runId: run.id,
       n: a.n,
       argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
@@ -155,6 +165,26 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
     });
     throw e;
   }
+}
+
+/** An ended attempt's parse, tolerant of a log that was never written. */
+function parseAttempt(a: Attempt): Parsed {
+  return runtimeFor(a.runtime).parse(existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "");
+}
+
+/**
+ * Concludes `run` as its attempts now stand (used when hosting its first
+ * attempt fails outright), so it never sits in `status --active` forever
+ * with no way for the caller to `wait` on it.
+ */
+export function concludeHostFailure(ctx: Ctx, run: Run): void {
+  const { store, cfg } = ctx;
+  store.tx(() => {
+    if (store.getRun(run.id)?.concluded_at !== undefined) return;
+    const atts = store.attempts(run.id);
+    const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
+    store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+  });
 }
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
@@ -184,13 +214,19 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     status: "pending",
   };
   const first = store.tx(() => {
-    const a = buildAttempt(ctx, run, 1, place, role, o.brief, place.fellBack && place.reason ? place.reason : undefined);
+    const a = buildAttempt(ctx, run, 1, place, role, o.brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux);
     writeFileSync(run.brief_path, o.brief);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
   });
-  await hostAttempt(ctx, run, first);
+  try {
+    await hostAttempt(ctx, run, first);
+  } catch (e) {
+    concludeHostFailure(ctx, run);
+    if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
+    throw e;
+  }
   if (o.detach) return { run_id: id };
   return (await wait(ctx, [id])).reports[0] as Report;
 }

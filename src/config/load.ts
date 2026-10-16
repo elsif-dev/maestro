@@ -82,7 +82,7 @@ export function loadConfig(cwd: string): Config {
   const mainCheckout = findMainCheckout(cwd);
   const dir = join(mainCheckout, ".miestro");
   const committedPath = join(dir, COMMITTED);
-  if (!existsSync(committedPath)) throw new ConfigError([".miestro/config.yml is missing; run miestro init"]);
+  if (!existsSync(committedPath)) throw new ConfigError([".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
 
   const base = readYaml(committedPath, COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);

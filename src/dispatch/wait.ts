@@ -6,7 +6,7 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
-import { buildAttempt, hostAttempt, type Ctx } from "./launch.ts";
+import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
 } from "./report.ts";
@@ -98,12 +98,12 @@ function waiter(ctx: Ctx) {
 
   /** False only when the mux says the pane is definitely gone; checked at most every 2 s. */
   const alive = async (a: Attempt): Promise<boolean> => {
-    if (a.pane_ref === undefined || a.mux !== ctx.mux.name) return true;
+    if (a.pane_ref === undefined) return true;
     const last = checked.get(key(a));
     if (last !== undefined && ctx.now() - last < MUX_EVERY_MS) return true;
     checked.set(key(a), ctx.now());
     try {
-      return await ctx.mux.alive(a.pane_ref);
+      return await resolveMux(ctx, a.mux).alive(a.pane_ref);
     } catch {
       return true; // MuxUnavailable (or any failure) is not "gone": keep waiting on the store
     }
@@ -156,7 +156,7 @@ function waiter(ctx: Ctx) {
       if (store.attempts(run.id).some((x) => x.stop_requested_at !== undefined)) return null;
       const existing = store.getAttempt(run.id, a.n + 1);
       if (existing) return existing;
-      const next = buildAttempt(ctx, run, a.n + 1, place, role, brief, place.reason ?? undefined);
+      const next = buildAttempt(ctx, run, a.n + 1, place, role, brief, place.reason ?? undefined, undefined, a.mux);
       store.insertAttempt(next);
       return next;
     });

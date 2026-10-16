@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
@@ -91,4 +92,40 @@ test("stop reports already-ended runs; resume refuses a run that is still runnin
   await assert.rejects(() => resume(ctx, { runId: live, brief: "x", detach: true }), /still running/);
   await stop(ctx, [live]);
   await wait(ctx, [live]);
+});
+
+test("Important 4: a resume whose hosting fails concludes the resumed run and names it in the error", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const first = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
+  const failing = {
+    name: "none" as const, host: async () => { throw new Error("boom"); }, alive: async () => true, close: async () => "gone" as const, label: async () => {},
+  };
+  const failingCtx = p.ctx({ mux: failing });
+  await assert.rejects(
+    resume(failingCtx, { runId: first.run_id, brief: "again", detach: true }),
+    (e: Error) => { assert.match(e.message, /boom/); assert.match(e.message, /run_id: /); return true; },
+  );
+  const child = p.store.listRuns({}).find((r) => r.parent_run_id === first.run_id)!;
+  assert.ok(child, "the resumed run was recorded");
+  assert.notEqual(child.concluded_at, undefined, "it is concluded rather than left dangling");
+  assert.equal(child.status, "error");
+  assert.deepEqual(status(failingCtx, { active: true }).map((r) => r.run_id), []);
+});
+
+test("minor: resuming a run whose worker never started reports 'never started', not 'still running'", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = "20260101T000000-explorer-ffffff";
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() - 1000, created_at: Date.now() - 2000, status: "never_started",
+  });
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", argv: [], env: {},
+    mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`), launched_at: Date.now() - 2000,
+    stop_requested_at: Date.now() - 1000, stop_reason: "never started",
+  });
+  await assert.rejects(() => resume(ctx, { runId: id, brief: "x", detach: true }), /never started/);
+  await assert.rejects(() => resume(ctx, { runId: id, brief: "x", detach: true }), (e: Error) => !/still running/.test(e.message));
 });

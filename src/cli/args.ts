@@ -5,7 +5,7 @@ export const USAGE = `usage: miestro <command> [options]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux] [--detach]
   wait <run>... [--for SEC]
-  resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--detach]
+  resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux] [--detach]
   stop <run>... [--reason R]
   status [<run>...] [--active]
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
@@ -30,6 +30,7 @@ const SPECS: Record<string, Spec> = {
     brief: { type: "string" },
     "brief-text": { type: "string" },
     timeout: { type: "string" },
+    mux: { type: "string" },
     detach: { type: "boolean" },
   },
   stop: { reason: { type: "string" } },
@@ -73,6 +74,13 @@ export function parseTags(tags: unknown): Record<string, string> {
     out[t.slice(0, i)] = t.slice(i + 1);
   }
   return out;
+}
+
+/** `--mux none|cmux`, or undefined to leave it to the config. */
+export function parseMux(v: unknown): "none" | "cmux" | undefined {
+  if (v === undefined) return undefined;
+  if (v !== "none" && v !== "cmux") throw new UsageError(`bad --mux ${String(v)}; use none or cmux`);
+  return v;
 }
 
 /** A non-negative number flag. */
