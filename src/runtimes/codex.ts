@@ -157,8 +157,9 @@ export const codex: RuntimeAdapter = {
     return !(access === "read" && grants.network);
   },
 
-  weakerConfinement(access: Access, docsPaths: string[] = []): string | null {
+  weakerConfinement(access: Access, docsPaths?: string[]): string | null {
     if (access !== "docs") return null;
+    if (!docsPaths) return "codex docs confinement depends on docs_paths; globs other than a trailing /** are not expressible and fall back to a writable workspace";
     const bad = unexpressible(docsPaths);
     if (bad.length === 0) return null;
     return `codex cannot confine docs to ${bad.map((p) => `"${p}"`).join(", ")} (not expressible in a permission profile); the whole workspace is writable`;

@@ -46,9 +46,10 @@ export const opencode: RuntimeAdapter & {
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
     const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec) };
     if (spec.briefFile) {
-      argv.push("-f", spec.briefFile, `${spec.prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
+      // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.
+      argv.push("-f", spec.briefFile, "--", `${spec.prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
     } else {
-      argv.push(spec.resumeSession ? spec.brief : `${spec.prompt}\n\n${spec.brief}`);
+      argv.push("--", spec.resumeSession ? spec.brief : `${spec.prompt}\n\n${spec.brief}`);
     }
     return { argv, env };
   },

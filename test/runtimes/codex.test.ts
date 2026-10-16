@@ -106,6 +106,10 @@ test("docs: an unexpressible glob falls back to workspace-write and warns naming
   assert.ok(w && w.includes("src/*.md") && !w.includes('"docs/**"'));
 });
 
+test("weakerConfinement for docs without docsPaths warns conservatively", () => {
+  assert.ok(codex.weakerConfinement("docs"));
+});
+
 test("weakerConfinement is null for read and write", () => {
   assert.equal(codex.weakerConfinement("read"), null);
   assert.equal(codex.weakerConfinement("write"), null);
