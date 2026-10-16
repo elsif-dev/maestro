@@ -29,6 +29,8 @@ export type Parsed = {
   result: string;
   tokens: Tokens;
   errorKind?: ErrorKind;
+  /** Set when the stream carried no token counts; run the adapter's export command after exit. */
+  needsExport?: boolean;
 };
 
 export interface RuntimeAdapter {
@@ -41,5 +43,5 @@ export interface RuntimeAdapter {
   canProvide(access: Access, grants: Grants): boolean;
   promptCountsTowardContext: boolean;
   /** Warning text for config check / report, or null when confinement is full. */
-  weakerConfinement(access: Access): string | null;
+  weakerConfinement(access: Access, docsPaths?: string[]): string | null;
 }
