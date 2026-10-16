@@ -95,4 +95,36 @@ export const migrations: string[] = [
   DROP TABLE attempts;
   ALTER TABLE attempts_v2 RENAME TO attempts;
   `,
+  `
+  CREATE TABLE panes (
+    mux        TEXT NOT NULL,
+    ref        TEXT,
+    screen     TEXT NOT NULL,
+    run_id     TEXT NOT NULL REFERENCES runs (id),
+    n          INTEGER NOT NULL,
+    claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (mux, ref)
+  );
+  `,
+  `
+  ALTER TABLE panes RENAME TO panes_v3;
+  CREATE TABLE panes (
+    mux        TEXT NOT NULL,
+    ref        TEXT,
+    screen     TEXT NOT NULL,
+    run_id     TEXT NOT NULL REFERENCES runs (id),
+    n          INTEGER NOT NULL,
+    claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (mux, ref)
+  );
+  INSERT INTO panes SELECT * FROM panes_v3;
+  DROP TABLE panes_v3;
+  DELETE FROM panes AS older
+  WHERE EXISTS (
+    SELECT 1 FROM panes AS newer
+    WHERE newer.mux = older.mux AND newer.run_id = older.run_id AND newer.n = older.n
+      AND (newer.claimed_at > older.claimed_at OR (newer.claimed_at = older.claimed_at AND newer.rowid > older.rowid))
+  );
+  CREATE UNIQUE INDEX panes_claim ON panes (mux, run_id, n);
+  `,
 ];

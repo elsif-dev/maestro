@@ -1,5 +1,6 @@
 import type { Tokens } from "../costs/price.ts";
 import type { ErrorKind } from "../runtimes/runtime.ts";
+import type { PaneRegistry } from "./panes.ts";
 
 export type RunStatus =
   | "pending"
@@ -75,5 +76,13 @@ export interface Store {
     get(mux: string, key: string): string | undefined;
     set(mux: string, key: string, value: string): void;
   };
+  panes: PaneRegistry;
+  /** Internal persistence operations used by PaneRegistry. */
+  paneRows(mux: string): { ref: unknown | null; screen: string; run_id: string; n: number; claimed_at: number }[];
+  putPane(row: { mux: string; ref: unknown; screen: string; run_id: string; n: number; claimed_at: number }): void;
+  deletePane(mux: string, ref: unknown): void;
+  reservePane(row: { mux: string; screen: string; run_id: string; n: number; claimed_at: number }): void;
+  completePane(mux: string, runId: string, n: number, ref: unknown, claimedAt: number): void;
+  deletePaneReservation(mux: string, runId: string, n: number): void;
   close(): void;
 }
