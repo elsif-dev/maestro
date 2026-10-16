@@ -1,0 +1,254 @@
+import { DatabaseSync } from "node:sqlite";
+import type { SQLInputValue } from "node:sqlite";
+import { migrations } from "./migrations.ts";
+import type { Attempt, Run, Store, Tokens } from "./store.ts";
+import { createPaneRegistry } from "./panes.ts";
+import type { PaneRegistry } from "./panes.ts";
+
+type Row = Record<string, unknown>;
+type Cell = SQLInputValue;
+
+const RUN_JSON = new Set(["tags", "report"]);
+const ATTEMPT_JSON = new Set(["argv", "env", "pane_ref"]);
+const TOKEN_COLS: Record<keyof Tokens, string> = {
+  input: "tok_input",
+  output: "tok_output",
+  cache_read: "tok_cache_read",
+  cache_write: "tok_cache_write",
+};
+const RUN_COLS = [
+  "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
+  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report",
+];
+const ATTEMPT_COLS = [
+  "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
+  "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
+  "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
+  ...Object.values(TOKEN_COLS), "cost_usd", "log_path",
+];
+
+function enc(v: unknown, json: boolean): Cell {
+  if (v === undefined || v === null) return null;
+  return (json ? JSON.stringify(v) : v) as Cell;
+}
+
+/** Flatten a Run/Attempt (or partial) into column -> cell. Undefined stays null. */
+function toCells(obj: Row, json: Set<string>, tokens: boolean): Map<string, Cell> {
+  const out = new Map<string, Cell>();
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "tokens" && tokens) {
+      const t = v as Tokens | undefined;
+      for (const [f, col] of Object.entries(TOKEN_COLS)) out.set(col, t ? t[f as keyof Tokens] : null);
+    } else if (k === "env" && tokens) {
+      out.set("env", enc(v, true));
+      out.set("env_keys", v === undefined ? null : JSON.stringify(Object.keys(v as object)));
+    } else {
+      out.set(k, enc(v, json.has(k)));
+    }
+  }
+  return out;
+}
+
+function fromRow(row: Row, json: Set<string>): Row {
+  const out: Row = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (v === null || v === undefined) continue;
+    if (k === "env_keys" || k.startsWith("tok_")) continue;
+    out[k] = json.has(k) ? JSON.parse(v as string) : v;
+  }
+  return out;
+}
+
+function attemptFromRow(row: Row): Attempt {
+  const a = fromRow(row, ATTEMPT_JSON);
+  if (row.tok_input != null) {
+    a.tokens = {
+      input: row.tok_input, output: row.tok_output,
+      cache_read: row.tok_cache_read, cache_write: row.tok_cache_write,
+    };
+  }
+  return a as unknown as Attempt;
+}
+
+const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
+
+function migrate(db: DatabaseSync): void {
+  const current = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  if (current() >= migrations.length) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // Re-read inside the write lock: another process may have migrated meanwhile.
+    for (let v = current(); v < migrations.length; v++) {
+      db.exec(migrations[v]!);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+    }
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+const OPEN_DEADLINE_MS = 5000;
+const BUSY_TIMEOUT_MS = 5000;
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+
+function isBusy(e: unknown): boolean {
+  const err = e as { code?: string; errcode?: number; message?: string };
+  const rc = typeof err?.errcode === "number" ? err.errcode & 0xff : undefined;
+  return rc === 5 || rc === 6 || err?.code === "SQLITE_BUSY" ||
+    /database is locked|SQLITE_BUSY/i.test(err?.message ?? "");
+}
+
+// SQLite does not always invoke the busy handler (e.g. journal_mode changes on a fresh
+// database), so retry open-time steps on BUSY with a short backoff under a deadline.
+// Each attempt's busy_timeout is clamped to the time left so the total stays within it.
+function retryBusy<T>(db: DatabaseSync, fn: () => T, deadline: number): T {
+  for (let delay = 2; ; delay = Math.min(delay * 2, 50)) {
+    const left = Math.max(1, Math.min(BUSY_TIMEOUT_MS, Math.floor(deadline - Date.now())));
+    db.exec(`PRAGMA busy_timeout = ${left}`);
+    try {
+      return fn();
+    } catch (e) {
+      if (!isBusy(e) || Date.now() >= deadline) throw e;
+      Atomics.wait(SLEEP_CELL, 0, 0, delay + Math.floor(Math.random() * delay));
+    }
+  }
+}
+
+export interface OpenOptions {
+  /** Overall budget for open-time retries; defaults to 5000 ms. Mainly for tests. */
+  openDeadlineMs?: number;
+}
+
+export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
+  const db = new DatabaseSync(dbPath);
+  const deadline = Date.now() + (opts.openDeadlineMs ?? OPEN_DEADLINE_MS);
+  try {
+    retryBusy(db, () => db.exec("PRAGMA journal_mode = WAL"), deadline);
+    retryBusy(db, () => db.exec("PRAGMA synchronous = NORMAL"), deadline);
+    retryBusy(db, () => migrate(db), deadline);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+
+  let depth = 0;
+  const tx = <T>(fn: () => T): T => {
+    if (depth > 0) return fn();
+    db.exec("BEGIN IMMEDIATE");
+    depth++;
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (e) {
+      try { db.exec("ROLLBACK"); } catch { /* connection already rolled back */ }
+      throw e;
+    } finally {
+      depth--;
+    }
+  };
+
+  function insert(table: string, allowed: string[], cells: Map<string, Cell>): void {
+    const cols = [...cells.keys()];
+    for (const c of cols) if (!allowed.includes(c)) throw new Error(`unknown column ${table}.${c}`);
+    db.prepare(`INSERT INTO ${table} (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(
+      ...cols.map((c) => cells.get(c)!),
+    );
+  }
+
+  function cas(
+    table: string, allowed: string[], key: [string, Cell][], where: Map<string, Cell>, set: Map<string, Cell>,
+  ): boolean {
+    if (set.size === 0) throw new Error("cas: empty set");
+    for (const c of [...where.keys(), ...set.keys()]) {
+      if (!allowed.includes(c)) throw new Error(`unknown column ${table}.${c}`);
+    }
+    const args: Cell[] = [...set.values()];
+    const conds: string[] = key.map(([c, v]) => { args.push(v); return `${c} = ?`; });
+    for (const [c, v] of where) {
+      if (v === null) conds.push(`${c} IS NULL`);
+      else { conds.push(`${c} = ?`); args.push(v); }
+    }
+    const sql = `UPDATE ${table} SET ${[...set.keys()].map((c) => `${c} = ?`).join(",")} WHERE ${conds.join(" AND ")}`;
+    return Number(db.prepare(sql).run(...args).changes) > 0;
+  }
+
+  const store: Store = {
+    tx,
+    insertRun: (r) => insert("runs", RUN_COLS, toCells(r, RUN_JSON, false)),
+    getRun(id) {
+      const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+      return row ? runFromRow(row) : undefined;
+    },
+    listRuns(f) {
+      const conds: string[] = [];
+      const args: Cell[] = [];
+      if (f.active) conds.push("concluded_at IS NULL");
+      if (f.since !== undefined) { conds.push("created_at >= ?"); args.push(f.since); }
+      for (const [k, v] of Object.entries(f.tags ?? {})) {
+        conds.push("json_extract(tags, ?) = ?");
+        args.push(`$.${JSON.stringify(k)}`, v);
+      }
+      const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+      return db.prepare(`SELECT * FROM runs ${where} ORDER BY created_at, id`).all(...args).map(runFromRow);
+    },
+    insertAttempt: (a) => insert("attempts", ATTEMPT_COLS, toCells(a, ATTEMPT_JSON, true)),
+    getAttempt(run, n) {
+      const row = db.prepare("SELECT * FROM attempts WHERE run_id = ? AND n = ?").get(run, n);
+      return row ? attemptFromRow(row) : undefined;
+    },
+    attempts: (run) => db.prepare("SELECT * FROM attempts WHERE run_id = ? ORDER BY n").all(run).map(attemptFromRow),
+    casAttempt: (run, n, where, set) =>
+      cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),
+    casRun: (id, where, set) =>
+      cas("runs", RUN_COLS, [["id", id]], toCells(where, RUN_JSON, false), skipUndefined(set, RUN_JSON)),
+    muxState: {
+      get(mux, key) {
+        const row = db.prepare("SELECT value FROM mux_state WHERE mux = ? AND key = ?").get(mux, key) as
+          | { value: string } | undefined;
+        return row?.value;
+      },
+      set(mux, key, value) {
+        db.prepare(
+          "INSERT INTO mux_state (mux, key, value) VALUES (?, ?, ?) ON CONFLICT (mux, key) DO UPDATE SET value = excluded.value",
+        ).run(mux, key, value);
+      },
+    },
+    panes: undefined as unknown as PaneRegistry,
+    paneRows(mux) {
+      return db.prepare("SELECT ref, screen, run_id, n, claimed_at FROM panes WHERE mux = ?").all(mux).map((row) => {
+        const value = row as { ref: string | null; screen: string; run_id: string; n: number; claimed_at: number };
+        return { ...value, ref: value.ref === null ? null : JSON.parse(value.ref) };
+      });
+    },
+    putPane(row) {
+      db.prepare("INSERT INTO panes (mux, ref, screen, run_id, n, claimed_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (mux, ref) DO UPDATE SET screen=excluded.screen, run_id=excluded.run_id, n=excluded.n, claimed_at=excluded.claimed_at")
+        .run(row.mux, JSON.stringify(row.ref), row.screen, row.run_id, row.n, row.claimed_at);
+    },
+    deletePane(mux, ref) { db.prepare("DELETE FROM panes WHERE mux = ? AND ref = ?").run(mux, JSON.stringify(ref)); },
+    reservePane(row) {
+      db.prepare("INSERT INTO panes (mux, ref, screen, run_id, n, claimed_at) VALUES (?, NULL, ?, ?, ?, ?)")
+        .run(row.mux, row.screen, row.run_id, row.n, row.claimed_at);
+    },
+    completePane(mux, runId, n, ref, claimedAt) {
+      const result = db.prepare("UPDATE panes SET ref = ?, claimed_at = ? WHERE mux = ? AND run_id = ? AND n = ? AND ref IS NULL")
+        .run(JSON.stringify(ref), claimedAt, mux, runId, n);
+      if (Number(result.changes) !== 1) throw new Error("pane reservation was lost");
+    },
+    deletePaneReservation(mux, runId, n) {
+      db.prepare("DELETE FROM panes WHERE mux = ? AND run_id = ? AND n = ? AND ref IS NULL").run(mux, runId, n);
+    },
+    close: () => db.close(),
+  };
+  store.panes = createPaneRegistry(store);
+  return store;
+
+  // In `set`, an undefined field means "leave unchanged", unlike `where`.
+  function skipUndefined(set: Partial<Attempt> | Partial<Run>, json: Set<string> = ATTEMPT_JSON): Map<string, Cell> {
+    const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
+    return toCells(defined, json, json === ATTEMPT_JSON);
+  }
+}

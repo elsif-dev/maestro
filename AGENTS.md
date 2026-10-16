@@ -1,0 +1,29 @@
+# Miestro
+
+Miestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Codex and OpenCode, with a cost-tier ladder. This repo is built with Miestro itself.
+
+- Spec: `docs/superpowers/specs/2026-10-16-miestro-core-design.md`
+- Plan: `docs/superpowers/plans/2026-10-16-miestro-core.md`
+
+## Rules
+
+- Node `>=24.16`, ESM (`"type": "module"`).
+- Source is erasable TypeScript only: no `enum`, `namespace` or parameter properties. Relative imports end in `.ts`.
+- Runtime dependencies are only `yaml`, `zod` and `@modelcontextprotocol/server`. Dev dependencies are only `typescript` and `@types/node`. No native modules.
+- Only `src/config/` and `src/runner/` read `process.env`; everything else gets `env`, a `Clock` and a `Probe` as arguments.
+- Tests never call a real model CLI or a real cmux session. Run them with `npm test`.
+- Work test first.
+- Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.
+
+## Dispatching work
+
+After milestone A, dispatch implementation and review tasks through Miestro (the `miestro` MCP tools or the `miestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.miestro/config.yml`). Use native subagents only for read-only exploration under one minute.
+
+## Commits
+
+Every commit message ends with:
+
+```
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d
+```

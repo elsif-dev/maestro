@@ -1,0 +1,560 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { newRunId } from "../../src/dispatch/ids.ts";
+import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
+import { status } from "../../src/dispatch/status.ts";
+import { wait } from "../../src/dispatch/wait.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
+import { noneMux } from "../../src/mux/none.ts";
+import { procStart } from "../../src/runner/procs.ts";
+import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
+
+const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
+
+test("newRunId: YYYYMMDDTHHMMSS-<role>-<hex6> in UTC", () => {
+  const id = newRunId("ts-writer", Date.UTC(2026, 9, 16, 7, 8, 9));
+  assert.match(id, /^20261016T070809-ts-writer-[0-9a-f]{6}$/);
+  assert.notEqual(newRunId("x", 0), newRunId("x", 0));
+});
+
+test("S36/S25: three detached runs, waited together, report in the order asked", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const ids: string[] = [];
+  for (const label of ["a", "b", "c"]) {
+    const r = await dispatch(ctx, { role: "explorer", brief: `brief ${label}`, label, cwd: p.root, detach: true });
+    assert.deepEqual(Object.keys(r), ["run_id"]);
+    ids.push(runIdOf(r));
+  }
+  const order = [ids[2]!, ids[0]!, ids[1]!];
+  const out = await wait(ctx, order);
+  assert.deepEqual(out.pending, []);
+  assert.deepEqual(out.reports.map((r) => r.run_id), order);
+  for (const r of out.reports as Report[]) {
+    assert.equal(r.status, "done");
+    assert.equal(r.tier, "free-cloud");
+    assert.equal(r.model, "opencode/big-pickle");
+    assert.equal(r.result, "ok");
+  }
+  // S25: the attempt row records what it ran, where, and when.
+  const run = p.store.getRun(ids[0]!)!;
+  const a = p.store.getAttempt(ids[0]!, 1)!;
+  assert.equal(run.cwd, p.root);
+  assert.equal(run.label, "a");
+  assert.equal(run.deadline_at, run.created_at + 5 * 60_000);
+  assert.equal(a.tier, "free-cloud");
+  assert.equal(a.model, "opencode/big-pickle");
+  assert.equal(a.argv[0], "opencode");
+  assert.ok(a.argv.includes("opencode/big-pickle"));
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_RUN_ID", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.equal(a.env.MIESTRO_RUN_ID, ids[0]);
+  assert.equal(typeof a.launched_at, "number");
+  assert.ok(a.pane_ref && typeof a.pane_ref === "object");
+  assert.equal(a.log_path, join(p.runsDir, `${ids[0]}.1.jsonl`));
+  assert.equal(readFileSync(join(p.runsDir, `${ids[0]}.brief.md`), "utf8"), "brief a");
+  assert.ok(existsSync(join(p.runsDir, `${ids[0]}.1.view.log`)));
+});
+
+test("S37: wait --for runs out with the run pending; the next wait finishes it", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: 2500 });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const first = await wait(ctx, [id], 1);
+  assert.deepEqual(first, { reports: [], pending: [id] });
+  const second = await wait(ctx, [id]);
+  assert.equal(second.reports[0]!.status, "done");
+  assert.deepEqual(second.pending, []);
+});
+
+test("S38: a run past its timeout is killed and reported as timeout", async () => {
+  const p = makeProject();
+  p.bin("opencode", { sleep: "forever" });
+  const ctx = p.ctx();
+  const r = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false, timeoutMin: 1 / 60 })) as Report;
+  assert.equal(r.status, "timeout");
+  assert.match(r.result, /timeout/);
+  assert.equal(r.attempts.length, 1);
+  assert.equal(r.attempts[0]!.outcome, "timeout");
+});
+
+test("S43: a detached run past its deadline is killed at wait time, with no runner process watching it", async () => {
+  const p = makeProject();
+  const now = Date.now();
+  const id = "20260101T000000-explorer-ffffff";
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now - 1000, created_at: now - 2000, status: "running",
+  });
+  // A real worker process stands in for a detached run whose runner subprocess
+  // is not polling its own deadline: only `wait` is watching it here.
+  const worker = spawn("sleep", ["1000"], { detached: true, stdio: "ignore" });
+  const pid = await until(() => worker.pid);
+  const start = await until(() => procStart(pid) ?? undefined);
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", argv: ["sleep", "1000"],
+    env: {}, mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`), launched_at: now - 2000,
+    pid, pgid: pid, pid_start: Number(start),
+  });
+  const ctx = p.ctx();
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "timeout");
+  assert.match(r.result, /timeout/);
+  assert.equal(p.store.getAttempt(id, 1)!.stop_reason, "timeout");
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.ok(!alive());
+});
+
+test("S46: a pane that refuses a rerun ends the attempt with that refusal as its reason", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const inner = noneMux({ runsDir: p.runsDir, store: p.store });
+  const mux: typeof inner = {
+    ...inner,
+    host(o) {
+      if (o.n === 2) return Promise.reject(new Error("pane busy"));
+      return inner.host(o);
+    },
+  };
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.result, "killed: host failed: pane busy");
+  assert.equal(r.attempts.length, 2);
+  assert.equal(r.attempts[1]!.outcome, "error");
+  assert.equal(p.store.getAttempt(id, 2)!.stop_reason, "host failed: pane busy");
+});
+
+test("S17/S23: model unavailable on the first model reruns on the tier's next model under the same run id", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.run_id, id);
+  assert.equal(r.status, "done");
+  assert.equal(r.attempts.length, 2);
+  assert.deepEqual(r.attempts.map((a) => [a.n, a.tier, a.model, a.outcome]), [
+    [1, "free-cloud", "opencode/big-pickle", "model_unavailable"],
+    [2, "free-cloud", "opencode/nemotron-free", "done"],
+  ]);
+  assert.equal(r.model, "opencode/nemotron-free");
+  assert.equal(r.fell_back, true);
+  assert.equal(r.fell_back_reason, "model_unavailable");
+  assert.equal(r.log, `.miestro/runs/${id}.2.jsonl`);
+  assert.equal(p.calls("opencode").length, 2); // each attempt ran once
+  // waiting on the run id again gives the same final outcome
+  assert.deepEqual((await wait(ctx, [id])).reports[0], r);
+});
+
+test("S18/S21: last model unavailable climbs to the next usable rung, skipping unreachable ones", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
+  // luna and sol are codex: make codex unreachable, so the rerun lands on sonnet.
+  const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
+  const ctx = p.ctx({ probe });
+  const r = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((a) => [a.tier, a.model]), [
+    ["free-cloud", "opencode/big-pickle"],
+    ["free-cloud", "opencode/nemotron-free"],
+    ["sonnet", "claude-sonnet-5"],
+  ]);
+  assert.equal(r.runtime, "claude");
+  assert.equal(r.fell_back_reason, "model_unavailable");
+});
+
+test("S19: model unavailable at the top of the ladder ends in error", async () => {
+  const p = makeProject();
+  p.bin("claude", { stdout: fixture("claude", "model_unavailable"), status: 1 });
+  const ctx = p.ctx();
+  const r = (await dispatch(ctx, { role: "top", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.attempts.length, 1);
+  assert.match(r.result, /issue with the selected model/);
+});
+
+test("S20: context exceeded reruns on the first rung above with more context", async () => {
+  const p = makeProject();
+  const tooLong = JSON.stringify({ type: "result", is_error: true, result: "Prompt is too long", session_id: "s1" }) + "\n";
+  p.bin("claude", { stdout: fixture("claude", "success"), byArgs: { "claude-sonnet-5": { stdout: tooLong, status: 1 } } });
+  const ctx = p.ctx();
+  const r = (await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((a) => [a.tier, a.outcome]), [["sonnet", "context_exceeded"], ["opus", "done"]]);
+  assert.equal(r.fell_back_reason, "context");
+});
+
+test("S22: a recorded but unhosted attempt is hosted exactly once by the next waits", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  // The controller "died" after recording attempt 2 and before hosting it.
+  const run = p.store.getRun(id)!;
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a2 = buildAttempt(ctx, run, 2, { tier, model: "opencode/nemotron-free" }, ctx.cfg.roles.explorer!, "b", "model_unavailable");
+  assert.equal(a2.launched_at, undefined);
+  p.store.insertAttempt(a2);
+  const [w1, w2] = await Promise.all([wait(ctx, [id]), wait(ctx, [id])]);
+  assert.deepEqual(w1, w2);
+  assert.deepEqual(mux.hosts, [`${id}/1`, `${id}/2`]);
+  assert.equal(p.store.attempts(id).length, 2);
+  assert.equal((w1.reports[0] as Report).status, "done");
+});
+
+test("S39: waiting twice gives one conclusion; a late exit changes nothing; a stored report is concluded", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const r1 = (await wait(ctx, [id])).reports[0];
+  const concludedAt = p.store.getRun(id)!.concluded_at;
+  assert.equal(typeof concludedAt, "number");
+  p.store.casAttempt(id, 1, {}, { exit_code: 9, ended_at: Date.now() + 1000 });
+  const r2 = (await wait(ctx, [id])).reports[0];
+  assert.deepEqual(r2, r1);
+  assert.equal(p.store.getRun(id)!.concluded_at, concludedAt);
+
+  // A run with a stored report but no conclusion (a controller killed in between).
+  const stored = { ...(r1 as Report), run_id: "20260101T000000-explorer-abcdef" };
+  p.store.insertRun({ ...p.store.getRun(id)!, id: stored.run_id, concluded_at: undefined, report: stored, status: "done" });
+  const r3 = (await wait(ctx, [stored.run_id])).reports[0];
+  assert.deepEqual(r3, stored);
+  assert.equal(typeof p.store.getRun(stored.run_id)!.concluded_at, "number");
+});
+
+test("S53 (none): a runner gone mid-run makes wait stop the worker's group and report 'pane closed'", async () => {
+  const p = makeProject();
+  p.bin("opencode", { sleep: "forever" });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const a = await until(() => {
+    const cur = p.store.getAttempt(id, 1);
+    return cur?.pid !== undefined && cur;
+  });
+  process.kill((a.pane_ref as { pid: number }).pid, "SIGKILL"); // the runner dies without recording an exit
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.result, "killed: pane closed");
+  const gone = (pid: number) => {
+    try { process.kill(pid, 0); return false; } catch { return true; }
+  };
+  await until(() => gone(a.pid!));
+});
+
+test("S71: the pane is labelled role@tier: label", async () => {
+  const p = makeProject();
+  const mux = inertMux(true);
+  const ctx = p.ctx({ mux });
+  await dispatch(ctx, { role: "ts-writer", tier: "sonnet", brief: "b", cwd: p.root, label: "fix the thing", detach: true });
+  assert.equal(mux.hosts.length, 1);
+  assert.equal(mux.hosts[0]!.label, "ts-writer@sonnet: fix the thing");
+});
+
+test("S45: no pid 60 s after launch (fake clock) is never_started", async () => {
+  const p = makeProject();
+  const clock = fakeClock();
+  const mux = inertMux(true);
+  const ctx = p.ctx({ mux, now: clock.now });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  assert.equal(mux.hosts.length, 1);
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id] });
+  clock.advance(59_000);
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id] });
+  clock.advance(2_000);
+  const r = (await wait(ctx, [id], 0)).reports[0] as Report;
+  assert.equal(r.status, "never_started");
+  assert.equal(r.result, "worker never started");
+  assert.equal(p.store.getAttempt(id, 1)!.stop_reason, "never started");
+});
+
+test("S44: no pid and the pane is gone is never_started at once", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux(false), now: fakeClock().now });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const r = (await wait(ctx, [id], 0)).reports[0] as Report;
+  assert.equal(r.status, "never_started");
+});
+
+test("S24: the report has exactly the spec's keys, in order", async () => {
+  assert.deepEqual(REPORT_KEYS, [
+    "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
+    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log",
+  ]);
+  const p = makeProject();
+  const ctx = p.ctx();
+  const r = (await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.deepEqual(Object.keys(r), REPORT_KEYS);
+  assert.deepEqual(Object.keys(r.tokens), ["input", "output", "cache_read", "cache_write"]);
+  assert.deepEqual(Object.keys(r.attempts[0]!), ["n", "tier", "model", "outcome", "reason"]);
+  assert.equal(r.requested_tier, "sonnet");
+  assert.equal(r.fell_back, false);
+  assert.equal(r.fell_back_reason, null);
+  assert.equal(typeof r.session_id, "string");
+  assert.equal(typeof r.cost_usd, "number");
+  assert.ok(r.cost_usd! > 0);
+  assert.equal(typeof r.duration_s, "number");
+});
+
+test("S15: a pre-launch fallback is reported with the requested tier and reason", async () => {
+  const p = makeProject();
+  const probe = { ...upProbe, onPath: (b: string) => b !== "opencode" };
+  const r = (await dispatch(p.ctx({ probe }), { role: "explorer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(r.requested_tier, "free-cloud");
+  assert.equal(r.tier, "luna");
+  assert.equal(r.fell_back, true);
+  assert.equal(r.fell_back_reason, "unreachable");
+});
+
+test("S26: a brief over 100 KB is passed by file", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const brief = "x".repeat(100_001);
+  const r = (await dispatch(ctx, { role: "ts-writer", brief, cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "done");
+  const briefPath = join(p.runsDir, `${r.run_id}.brief.md`);
+  assert.equal(readFileSync(briefPath, "utf8"), brief);
+  const [call] = p.calls("claude");
+  assert.equal(call!.stdin, `Read your brief from ${briefPath}.`);
+  assert.ok(!call!.argv.some((a) => a.includes(brief)));
+});
+
+test("a brief of exactly 100,000 bytes goes on stdin", async () => {
+  const p = makeProject();
+  const brief = "y".repeat(100_000);
+  await dispatch(p.ctx(), { role: "ts-writer", brief, cwd: p.root, detach: false });
+  assert.equal(p.calls("claude")[0]!.stdin, brief);
+});
+
+test("S27: an unknown id gives 'unknown run'", async () => {
+  const p = makeProject();
+  assert.deepEqual(await wait(p.ctx(), ["nope"]), {
+    reports: [{ run_id: "nope", status: "error", result: "unknown run" }],
+    pending: [],
+  });
+});
+
+test("S9: an unknown role throws before anything is hosted", async () => {
+  const p = makeProject();
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  await assert.rejects(dispatch(p.ctx({ mux }), { role: "ghost", brief: "b", cwd: p.root, detach: true }), RoutingError);
+  assert.deepEqual(mux.hosts, []);
+  assert.deepEqual(p.store.listRuns({}), []);
+});
+
+test("an unknown tier throws RoutingError", async () => {
+  const p = makeProject();
+  await assert.rejects(dispatch(p.ctx(), { role: "explorer", tier: "nope", brief: "b", cwd: p.root, detach: true }), RoutingError);
+});
+
+test("Review Focus 4: a NUL in the brief is a UsageError; a leading -- reaches the worker only on stdin", async () => {
+  const p = makeProject();
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  await assert.rejects(dispatch(ctx, { role: "ts-writer", brief: "a\0b", cwd: p.root, detach: true }), UsageError);
+  assert.deepEqual(mux.hosts, []);
+  assert.deepEqual(p.store.listRuns({}), []);
+
+  const brief = "--dangerously-skip-permissions do it";
+  const r = (await dispatch(ctx, { role: "ts-writer", brief, cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "done");
+  const [call] = p.calls("claude");
+  assert.ok(!call!.argv.some((a) => a.includes(brief)), "brief must not be in argv");
+  assert.equal(call!.stdin, brief);
+  // Review Focus 1: the controller's agent-session env does not reach the worker.
+  assert.equal(call!.env.CLAUDE_CODE_ENTRYPOINT, undefined);
+});
+
+test("OpenCode v2: tokens come from session export after exit, and cost is per attempt", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode-v2", "success"),
+    byArgs: { "session export": { stdout: fixture("opencode-v2", "session-export", "json") } },
+  });
+  const ctx = p.ctx();
+  const r = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.tokens, { input: 5187, output: 31, cache_read: 4032, cache_write: 0 });
+  assert.equal(r.cost_usd, 0);
+  const a = p.store.getAttempt(r.run_id, 1)!;
+  assert.deepEqual(a.tokens, r.tokens);
+  assert.equal(a.cost_usd, 0);
+  const exp = p.calls("opencode").find((c) => c.argv.includes("export"))!;
+  assert.deepEqual(exp.argv, ["session", "export", "--standalone", "ses_eba42d064ffeOKgOGSMVibsA0l"]);
+});
+
+/** A copy of the project's config whose rungs above free-cloud need a (slow) health probe, and free-cloud one model. */
+function slowLadder(ctx: Ctx, healthy: boolean, delayMs: number): Pick<Ctx, "cfg" | "probe"> {
+  const tiers = ctx.cfg.tiers.map((t) =>
+    t.name === "free-cloud" ? { ...t, models: ["opencode/big-pickle"] }
+      : t.name === "free-local" ? t : { ...t, health: "http://127.0.0.1:9/health" });
+  const probe = { onPath: () => true, healthy: () => new Promise<boolean>((r) => setTimeout(() => r(healthy), delayMs)) };
+  return { cfg: { ...ctx.cfg, tiers }, probe };
+}
+
+const MU = { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } };
+
+test("fix 1a: a waiter whose rerun lookup failed does not conclude over another waiter's rerun", async () => {
+  const p = makeProject();
+  // Attempt 2 runs for 1.5 s, so it is still running when B finishes looking (4 rungs x 100 ms).
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { ...MU, "opencode/nemotron-free": { stdout: fixture("opencode", "success"), sleep: 1500 } },
+  });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctxA = p.ctx({ mux });
+  const ctxB = p.ctx({ mux, ...slowLadder(ctxA, false, 100) }); // B's after() finds nothing, slowly
+  const id = runIdOf(await dispatch(ctxA, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const b = wait(ctxB, [id]);
+  await new Promise((r) => setTimeout(r, 100)); // B is inside after()
+  const a = wait(ctxA, [id]); // A records and hosts attempt 2 meanwhile
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.deepEqual(ra, rb);
+  const r = ra.reports[0] as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((x) => x.outcome), ["model_unavailable", "done"]);
+  assert.deepEqual(mux.hosts, [`${id}/1`, `${id}/2`]);
+});
+
+test("fix 1b: hostAttempt does not host an attempt of a concluded run", async () => {
+  const p = makeProject();
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  const r = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false })) as Report;
+  const run = p.store.getRun(r.run_id)!;
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a2 = buildAttempt(ctx, run, 2, { tier, model: "opencode/nemotron-free" }, ctx.cfg.roles.explorer!, "b");
+  p.store.insertAttempt(a2);
+  await hostAttempt(ctx, run, a2);
+  assert.deepEqual(mux.hosts, [`${r.run_id}/1`]);
+  assert.equal(p.store.getAttempt(r.run_id, 2)!.launched_at, undefined);
+});
+
+test("stop ruling: a stop on an earlier attempt keeps a recorded rerun from being hosted", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: MU });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const run = p.store.getRun(id)!;
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  p.store.insertAttempt(buildAttempt(ctx, run, 2, { tier, model: "opencode/nemotron-free" }, ctx.cfg.roles.explorer!, "b", "model_unavailable"));
+  p.store.casAttempt(id, 1, {}, { stop_requested_at: Date.now(), stop_reason: "stop: tests flaky" }); // the stop lands now
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.deepEqual(mux.hosts, [`${id}/1`]);
+  assert.equal(r.status, "stopped");
+  assert.equal(r.result, "killed: tests flaky");
+  assert.equal(r.attempts[1]!.outcome, "stopped");
+});
+
+test("stop ruling: a stop landing while the rerun is being chosen wins", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: MU });
+  const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
+  const base = p.ctx({ mux });
+  const ctx = p.ctx({ mux, ...slowLadder(base, true, 400) }); // after() climbs to luna, slowly
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const w = wait(ctx, [id]);
+  await new Promise((r) => setTimeout(r, 100));
+  p.store.casAttempt(id, 1, {}, { stop_requested_at: Date.now(), stop_reason: "stop: pane closed" }); // user text, not the mux reason
+  const r = (await w).reports[0] as Report;
+  assert.equal(p.store.attempts(id).length, 1);
+  assert.deepEqual(mux.hosts, [`${id}/1`]);
+  assert.equal(r.status, "stopped");
+});
+
+test("Important 2: hostAttempt hosts an attempt on its own recorded mux, not ctx.mux", async () => {
+  const p = makeProject();
+  const throwing: Multiplexer = {
+    name: "cmux",
+    host: async () => { throw new Error("ctx.mux must not be used when the attempt's own mux differs"); },
+    alive: async () => true,
+    close: async () => "gone",
+    label: async () => {},
+  };
+  const ctx = p.ctx({ mux: throwing });
+  const run = {
+    id: "20260101T000000-explorer-aaaaaa", role: "explorer", requested_tier: "free-cloud", label: "", tags: {},
+    brief_path: join(p.runsDir, "x.brief.md"), checkout: p.root, cwd: p.root, timeout_s: 60,
+    deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" as const,
+  };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: "opencode/big-pickle" }, ctx.cfg.roles.explorer!, "b", undefined, undefined, "none");
+  p.store.insertRun(run);
+  p.store.insertAttempt(a);
+  await hostAttempt(ctx, run, a);
+  const hosted = p.store.getAttempt(run.id, 1)!;
+  assert.ok(hosted.pane_ref && typeof (hosted.pane_ref as { pid?: number }).pid === "number", "the real 'none' mux hosted it (a NoneRef), not ctx.mux");
+  await until(() => p.store.getAttempt(run.id, 1)?.exit_code !== undefined);
+});
+
+test("Important 2: wait() checks liveness on the attempt's own mux, not a mismatched ctx.mux", async () => {
+  const p = makeProject();
+  p.bin("opencode", { sleep: "forever" });
+  const id = runIdOf(await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const a = await until(() => {
+    const cur = p.store.getAttempt(id, 1);
+    return cur?.pid !== undefined && cur;
+  });
+  process.kill((a.pane_ref as { pid: number }).pid, "SIGKILL"); // the runner dies without recording an exit
+  // ctx.mux is named "cmux" and always claims alive: if wait() ever consulted it (instead of
+  // resolving the attempt's actual "none" mux) a dead runner would never be noticed.
+  const alwaysAlive: Multiplexer = {
+    name: "cmux", host: async () => { throw new Error("unused"); }, alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const waitCtx = p.ctx({ mux: alwaysAlive });
+  const r = (await wait(waitCtx, [id], 5)).reports[0] as Report | undefined;
+  assert.ok(r, "the run concluded promptly: the real per-attempt mux noticed the death");
+  assert.equal(r!.status, "error");
+  assert.match(r!.result, /pane closed/);
+});
+
+test("Important 4: a host failure on dispatch's first attempt concludes the run as error and names the run_id", async () => {
+  const p = makeProject();
+  const failing: Multiplexer = {
+    name: "none", host: async () => { throw new Error("boom: pane unavailable"); }, alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const ctx = p.ctx({ mux: failing });
+  let runId: string | undefined;
+  await assert.rejects(
+    dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }),
+    (e: Error) => {
+      assert.match(e.message, /boom: pane unavailable/);
+      const m = e.message.match(/run_id: (\S+)\)/);
+      assert.ok(m, `error message should name the run_id: ${e.message}`);
+      runId = m![1];
+      return true;
+    },
+  );
+  const run = p.store.getRun(runId!)!;
+  assert.notEqual(run.concluded_at, undefined, "the run is concluded, not left dangling forever");
+  assert.equal(run.status, "error");
+  assert.deepEqual(status(ctx, { active: true }), [], "it no longer shows up as active");
+});
+
+test("minor 3: a result never reads 'exit undefined'", () => {
+  const run = { id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const };
+  const a = { run_id: "r", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: "/c/x.jsonl" };
+  const r = buildReport(run, [a], () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
+  assert.doesNotMatch(r.result, /undefined/);
+});

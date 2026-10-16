@@ -1,0 +1,167 @@
+import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { toolLine } from "./view.ts";
+
+const MODEL_UNAVAILABLE = /is not supported/i;
+const CONTEXT_EXCEEDED = /context_length_exceeded|out of room in the model's context window/i;
+const PROFILE = "docsonly";
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+// A JSON string is also a valid TOML basic string, so quotes and backslashes cannot break out.
+const q = (s: string): string => JSON.stringify(s);
+
+/** A docs_paths entry as a profile filesystem key, or null when it is not expressible (a glob other than a trailing `/**`). */
+function normalizeDocsPath(p: string): string | null {
+  let s = p.replace(/(\/\*\*(\/\*)?)+$/, "").replace(/\/+$/, "");
+  if (s.startsWith("./")) s = s.slice(2);
+  if (s === "" || s === "." || /[*?[\]{}]/.test(s) || s.split("/").includes("..")) return null;
+  return s;
+}
+
+const unexpressible = (paths: string[]): string[] => paths.filter((p) => normalizeDocsPath(p) === null);
+
+/** `mode` is the sandbox mode, or null when a permission profile (in `overrides`) replaces it. */
+function sandboxFlags(spec: CommandSpec): { mode: string | null; overrides: string[] } {
+  if (spec.access === "read") return { mode: "read-only", overrides: [] };
+  if (spec.access === "docs" && unexpressible(spec.docsPaths).length === 0) {
+    const rel: string[] = [];
+    const abs: string[] = [];
+    for (const p of spec.docsPaths) {
+      const n = normalizeDocsPath(p)!;
+      (n.startsWith("/") ? abs : rel).push(n);
+    }
+    abs.push(...spec.grants.writable);
+    const entries: string[] = [];
+    if (rel.length) entries.push(`":workspace_roots"={${rel.map((p) => `${q(p)}="write"`).join(",")}}`);
+    for (const p of abs) entries.push(`${q(p)}="write"`);
+    const overrides = [
+      "-c", `default_permissions=${q(PROFILE)}`,
+      "-c", `permissions.${PROFILE}.extends=":read-only"`,
+      "-c", `permissions.${PROFILE}.filesystem={${entries.join(",")}}`,
+    ];
+    // UNVERIFIED: the profile's network key; only the no-network case was run (verification notes).
+    if (spec.grants.network) overrides.push("-c", `permissions.${PROFILE}.network.enabled=true`);
+    return { mode: null, overrides };
+  }
+  return { mode: "workspace-write", overrides: [] };
+}
+
+function grantFlags(grants: Grants): string[] {
+  const out: string[] = [];
+  if (grants.network) out.push("-c", "sandbox_workspace_write.network_access=true");
+  if (grants.writable.length) out.push("-c", `sandbox_workspace_write.writable_roots=[${grants.writable.map(q).join(", ")}]`);
+  return out;
+}
+
+function tokensFrom(usage: Json | undefined): Tokens {
+  if (!usage) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const cacheRead = num(usage.cached_input_tokens);
+  const cacheWrite = num(usage.cache_write_input_tokens);
+  return {
+    input: num(usage.input_tokens) - cacheRead - cacheWrite,
+    output: num(usage.output_tokens) + num(usage.reasoning_output_tokens),
+    cache_read: cacheRead,
+    cache_write: cacheWrite,
+  };
+}
+
+export const codex: RuntimeAdapter = {
+  name: "codex",
+  promptCountsTowardContext: true,
+
+  command(spec: CommandSpec): Command {
+    const { mode, overrides } = sandboxFlags(spec);
+    const sandbox = mode === null ? overrides : spec.resumeSession ? ["-c", `sandbox_mode=${q(mode)}`] : ["-s", mode];
+    const rest = [
+      // Grants render only under sandbox_workspace_write; a profile carries its own.
+      ...(mode === null ? [] : grantFlags(spec.grants)),
+      "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check",
+      ...(spec.grants.hooks ? ["--enable", "hooks", "--dangerously-bypass-hook-trust"] : []),
+      "-",
+    ];
+    const brief = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
+    if (spec.resumeSession) {
+      return { argv: ["codex", "exec", "resume", spec.resumeSession, "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: brief };
+    }
+    return { argv: ["codex", "exec", "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: `${spec.prompt}\n\n${brief}` };
+  },
+
+  parse(jsonl: string): Parsed {
+    let sessionId: string | undefined;
+    let isError = true;
+    let result = "";
+    let tokens = tokensFrom(undefined);
+    for (const line of jsonl.split("\n")) {
+      if (!line.trim()) continue;
+      let ev: Json | undefined;
+      try {
+        ev = obj(JSON.parse(line));
+      } catch {
+        continue; // truncated or corrupt line
+      }
+      if (!ev) continue;
+      switch (ev.type) {
+        case "thread.started":
+          if (typeof ev.thread_id === "string") sessionId = ev.thread_id;
+          break;
+        case "item.completed": {
+          const item = obj(ev.item);
+          if (item?.type === "agent_message" && typeof item.text === "string") result = item.text;
+          break;
+        }
+        case "turn.completed":
+          isError = false;
+          tokens = tokensFrom(obj(ev.usage));
+          break;
+        case "error":
+          isError = true;
+          if (typeof ev.message === "string") result = ev.message;
+          break;
+        case "turn.failed": {
+          isError = true;
+          const m = obj(ev.error)?.message;
+          if (!result && typeof m === "string") result = m;
+          break;
+        }
+      }
+    }
+    let errorKind: ErrorKind | undefined;
+    if (isError) {
+      if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
+      else if (MODEL_UNAVAILABLE.test(result)) errorKind = "model_unavailable";
+    }
+    const out: Parsed = { isError, result, tokens };
+    if (sessionId !== undefined) out.sessionId = sessionId;
+    if (errorKind) out.errorKind = errorKind;
+    return out;
+  },
+
+  view(event: unknown): string[] {
+    const ev = obj(event);
+    const item = obj(ev?.item);
+    if (!ev || !item) return [];
+    if (ev.type === "item.completed" && item.type === "agent_message") {
+      return typeof item.text === "string" ? [item.text] : [];
+    }
+    if (ev.type !== "item.started" || typeof item.type !== "string") return [];
+    if (item.type === "command_execution") return [toolLine("shell", item.command)];
+    if (item.type === "file_change") {
+      const changes = Array.isArray(item.changes) ? item.changes : [];
+      return [toolLine("patch", changes.map((c) => `${obj(c)?.kind} ${obj(c)?.path}`).join(", "))];
+    }
+    return [toolLine(item.type, item.command)];
+  },
+
+  canProvide(access: Access, grants: Grants): boolean {
+    return !(access === "read" && grants.network);
+  },
+
+  weakerConfinement(access: Access, docsPaths?: string[]): string | null {
+    if (access !== "docs") return null;
+    if (!docsPaths) return "codex docs confinement depends on docs_paths; globs other than a trailing /** are not expressible and fall back to a writable workspace";
+    const bad = unexpressible(docsPaths);
+    if (bad.length === 0) return null;
+    return `codex cannot confine docs to ${bad.map((p) => `"${p}"`).join(", ")} (not expressible in a permission profile); the whole workspace is writable`;
+  },
+};

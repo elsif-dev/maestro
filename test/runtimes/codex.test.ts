@@ -1,0 +1,207 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runtimeFor } from "../../src/runtimes/index.ts";
+import type { CommandSpec } from "../../src/runtimes/runtime.ts";
+
+const fixture = (n: string) => readFileSync(new URL(`../fixtures/runtimes/codex/${n}.jsonl`, import.meta.url), "utf8");
+const codex = runtimeFor("codex");
+const base: CommandSpec = {
+  prompt: "You are a writer.", brief: "Fix the bug.", model: "gpt-6", access: "write",
+  grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs"], checkout: "/w/repo",
+};
+
+test("fresh write run: -s, brief on stdin, no hook bypass, no grants", () => {
+  const c = codex.command(base);
+  assert.deepEqual(c.argv, [
+    "codex", "exec", "--json", "-m", "gpt-6", "-s", "workspace-write",
+    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+  ]);
+  assert.equal(c.stdin, "You are a writer.\n\nFix the bug.");
+  assert.deepEqual(c.env, {});
+});
+
+test("read uses -s read-only", () => {
+  const { argv } = codex.command({ ...base, access: "read" });
+  assert.deepEqual(argv.slice(5, 7), ["-s", "read-only"]);
+});
+
+test("resume: exec resume <sid>, sandbox_mode via -c, no -s, brief only", () => {
+  const c = codex.command({ ...base, resumeSession: "sid-1" });
+  assert.deepEqual(c.argv, [
+    "codex", "exec", "resume", "sid-1", "--json", "-m", "gpt-6", "-c", 'sandbox_mode="workspace-write"',
+    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+  ]);
+  assert.ok(!c.argv.includes("-s"));
+  assert.equal(c.stdin, "Fix the bug.");
+});
+
+test("grants render as -c overrides, with escaping", () => {
+  const { argv } = codex.command({ ...base, grants: { network: true, writable: ['/w/a"b\\c/.agents'], hooks: false } });
+  assert.ok(argv.includes("sandbox_workspace_write.network_access=true"));
+  assert.ok(argv.includes('sandbox_workspace_write.writable_roots=["/w/a\\"b\\\\c/.agents"]'));
+});
+
+test("grants are kept on resume", () => {
+  const { argv } = codex.command({ ...base, resumeSession: "s", grants: { network: true, writable: ["/w/.agents"], hooks: false } });
+  assert.ok(argv.includes("sandbox_workspace_write.network_access=true"));
+  assert.ok(argv.includes('sandbox_workspace_write.writable_roots=["/w/.agents"]'));
+});
+
+test("empty grants add nothing", () => {
+  const { argv } = codex.command(base);
+  assert.ok(!argv.some((a) => a.startsWith("sandbox_workspace_write")));
+});
+
+test("hooks flags only with the hooks grant", () => {
+  assert.ok(!codex.command(base).argv.includes("--dangerously-bypass-hook-trust"));
+  const { argv } = codex.command({ ...base, grants: { ...base.grants, hooks: true } });
+  const i = argv.indexOf("--enable");
+  assert.deepEqual(argv.slice(i, i + 3), ["--enable", "hooks", "--dangerously-bypass-hook-trust"]);
+});
+
+test("never danger-full-access or the global bypass", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    const s = codex.command({ ...base, access }).argv.join(" ");
+    assert.ok(!s.includes("danger-full-access") && !s.includes("dangerously-bypass-approvals"));
+  }
+});
+
+test("brief file: stdin tells the worker to read it", () => {
+  assert.equal(codex.command({ ...base, briefFile: "/r/b.md" }).stdin, "You are a writer.\n\nRead your brief from /r/b.md.");
+});
+
+/**
+ * Exact expected argv for an access level. The docs case uses the `docsonly`
+ * permission profile rather than plain `-s workspace-write`: that is a
+ * controller ruling verified against the real binary, not an implementation
+ * guess (docs/research/2026-10-16-runtime-verification.md, "Codex permission
+ * profiles [V]", lines ~120-150), and it applies the same on fresh and
+ * resume (no `-s`, no `sandbox_mode`, since `default_permissions` and
+ * `sandbox_mode`/`-s` cannot be combined).
+ */
+function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
+  const head = resumeSession ? ["codex", "exec", "resume", resumeSession, "--json", "-m", "gpt-6"] : ["codex", "exec", "--json", "-m", "gpt-6"];
+  const sandbox =
+    access === "docs"
+      ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"}}']
+      : resumeSession
+        ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
+        : ["-s", access === "read" ? "read-only" : "workspace-write"];
+  const rest = ["-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-"];
+  return [...head, ...sandbox, ...rest];
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "sid-9"] as const) {
+      const { argv } = codex.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      assert.deepEqual(argv, expectedArgv(access, resumeSession));
+    }
+  }
+});
+
+test("canProvide: network under read is impossible", () => {
+  assert.equal(codex.canProvide("read", { network: true, writable: [], hooks: false }), false);
+  assert.equal(codex.canProvide("read", { network: false, writable: [], hooks: false }), true);
+  assert.equal(codex.canProvide("write", { network: true, writable: [], hooks: false }), true);
+});
+
+test("docs: permission profile, no -s, no sandbox_mode", () => {
+  const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["docs/**", "notes"] });
+  assert.ok(argv.includes('default_permissions="docsonly"'));
+  assert.ok(argv.includes('permissions.docsonly.extends=":read-only"'));
+  assert.ok(argv.includes('permissions.docsonly.filesystem={":workspace_roots"={"docs"="write","notes"="write"}}'));
+  assert.ok(!argv.includes("-s"));
+  assert.ok(!argv.some((a) => a.startsWith("sandbox_mode") || a.startsWith("sandbox_workspace_write")));
+  assert.equal(codex.weakerConfinement("docs", ["docs/**", "notes"]), null);
+});
+
+test("docs on resume uses the same profile", () => {
+  const { argv } = codex.command({ ...base, access: "docs", resumeSession: "s" });
+  assert.ok(argv.includes('default_permissions="docsonly"'));
+  assert.ok(!argv.some((a) => a.startsWith("sandbox_mode")));
+});
+
+test("docs: absolute path and writable grants go in the table as absolute keys", () => {
+  const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["/w/repo/docs"], grants: { network: false, writable: ["/w/.agents"], hooks: false } });
+  assert.ok(argv.includes('permissions.docsonly.filesystem={"/w/repo/docs"="write","/w/.agents"="write"}'));
+});
+
+test("docs: an unexpressible glob falls back to workspace-write and warns naming the path", () => {
+  const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["docs/**", "src/*.md"] });
+  assert.deepEqual(argv.slice(5, 7), ["-s", "workspace-write"]);
+  assert.ok(!argv.some((a) => a.includes("default_permissions")));
+  const w = codex.weakerConfinement("docs", ["docs/**", "src/*.md"]);
+  assert.ok(w && w.includes("src/*.md") && !w.includes('"docs/**"'));
+});
+
+test("weakerConfinement for docs without docsPaths warns conservatively", () => {
+  assert.ok(codex.weakerConfinement("docs"));
+});
+
+test("weakerConfinement is null for read and write", () => {
+  assert.equal(codex.weakerConfinement("read"), null);
+  assert.equal(codex.weakerConfinement("write"), null);
+});
+
+test("parse success: input minus cached, cache_read, session", () => {
+  const p = codex.parse(fixture("success"));
+  assert.equal(p.sessionId, "01a0def7-433f-73e3-8812-1b823e13be3b");
+  assert.equal(p.isError, false);
+  assert.equal(p.result, "ok");
+  assert.deepEqual(p.tokens, { input: 2958, output: 5, cache_read: 11008, cache_write: 0 });
+  assert.equal(p.errorKind, undefined);
+});
+
+test("parse resume keeps the session id", () => {
+  const p = codex.parse(fixture("resume"));
+  assert.equal(p.sessionId, "01a0def7-433f-73e3-8812-1b823e13be3b");
+  assert.deepEqual(p.tokens, { input: 4746, output: 10, cache_read: 24064, cache_write: 0 });
+});
+
+test("parse model_unavailable", () => {
+  const p = codex.parse(fixture("model_unavailable"));
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "model_unavailable");
+});
+
+test("parse context_length_exceeded", () => {
+  const msg = JSON.stringify({ type: "error", error: { code: "context_length_exceeded" } });
+  const p = codex.parse(`{"type":"thread.started","thread_id":"t"}\n${JSON.stringify({ type: "error", message: msg })}\n`);
+  assert.equal(p.errorKind, "context_exceeded");
+});
+
+test("parse: reasoning tokens count as output", () => {
+  const p = codex.parse('{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":5,"reasoning_output_tokens":9}}\n');
+  assert.deepEqual(p.tokens, { input: 80, output: 14, cache_read: 20, cache_write: 0 });
+});
+
+test("parse: truncated last line is tolerated and the run is an error", () => {
+  const text = fixture("success").trimEnd();
+  const p = codex.parse(text.slice(0, text.length - 20));
+  assert.equal(p.isError, true);
+  assert.deepEqual(p.tokens, { input: 0, output: 0, cache_read: 0, cache_write: 0 });
+});
+
+test("parse: non-object JSON lines are skipped", () => {
+  const p = codex.parse([
+    '{"type":"thread.started","thread_id":"t1"}', "false", "true", "null", "42", '"text"', "[]",
+    '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}',
+    '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":5}}',
+  ].join("\n"));
+  assert.equal(p.sessionId, "t1");
+  assert.equal(p.result, "ok");
+  assert.equal(p.isError, false);
+});
+
+test("view: agent message, command and patch starts only", () => {
+  const events = fixture("tool_calls").trim().split("\n").map((l) => JSON.parse(l));
+  const lines = events.flatMap((e) => codex.view(e));
+  assert.equal(lines[0], "I’ll run the two commands separately, then apply the one-line edit with the patch tool.");
+  assert.ok(lines.includes("→ shell /usr/bin/bash -lc 'cat notes.txt'"));
+  assert.ok(lines.some((l) => l.startsWith("→ patch update /tmp/")));
+  assert.equal(lines.at(-1), "ok");
+  assert.deepEqual(codex.view({ type: "turn.completed" }), []);
+  assert.deepEqual(codex.view(null), []);
+});

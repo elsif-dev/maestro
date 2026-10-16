@@ -1,0 +1,16 @@
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import type { Ctx } from "../dispatch/launch.ts";
+import { createServer } from "./tools.ts";
+
+export { createServer };
+
+/** Serves the Miestro tools over stdio until the client closes the connection. */
+export async function runStdio(getCtx: () => Ctx): Promise<void> {
+  const server = createServer(getCtx);
+  const closed = new Promise<void>((resolve) => {
+    server.server.onclose = () => resolve();
+    process.stdin.once("end", () => resolve());
+  });
+  await server.connect(new StdioServerTransport());
+  await closed;
+}

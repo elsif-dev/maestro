@@ -1,0 +1,65 @@
+version: 1
+reference_tier: sonnet
+multiplexer: cmux
+docs_paths: ["docs/**"]
+default_timeout_min: 60
+
+# Cheapest first. Prices are USD per million tokens.
+tiers:
+  - name: free-local
+    runtime: opencode
+    models: [local/qwen3.6-35b-a3b]
+    context: 65536
+    health: http://127.0.0.1:8080/v1/models
+    price: {input: 0, output: 0, cache_read: 0, cache_write: 0}
+  - name: free-cloud
+    runtime: opencode
+    models: [opencode/big-pickle, opencode/nemotron-3-ultra-free]
+    context: 131072
+    price: {input: 0, output: 0, cache_read: 0, cache_write: 0}
+  - name: luna
+    runtime: codex
+    models: [gpt-6-luna]
+    context: 200000
+    price: {input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125}
+  - name: sonnet
+    runtime: claude
+    models: [claude-sonnet-5]
+    context: 200000
+    price: {input: 2.00, output: 10.00, cache_read: 0.20, cache_write: 2.50, cache_write_1h: 4.00}
+  - name: sol
+    runtime: codex
+    models: [gpt-6-sol]
+    context: 200000
+    price: {input: 2.00, output: 10.00, cache_read: 0.20, cache_write: 2.50}
+  - name: opus
+    runtime: claude
+    models: [claude-opus-5-5]
+    context: 200000
+    price: {input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00, cache_write_1h: 8.00}
+
+roles:
+  explorer:
+    description: Read-only codebase questions, answered with file:line references.
+    access: read
+    floor: free-cloud
+    default_tier: free-cloud
+    prompt_file: roles/explorer.md
+  reviewer:
+    description: Read-only code review; reports findings with file:line and never edits.
+    access: read
+    floor: luna
+    default_tier: sol
+    prompt_file: roles/reviewer.md
+  ts-writer:
+    description: Implements TypeScript changes in src/** and test/** following AGENTS.md, test first.
+    access: write
+    floor: luna
+    grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
+    prompt_file: roles/ts-writer.md
+  docs-writer:
+    description: Edits docs/** and Markdown files only.
+    access: docs
+    floor: free-cloud
+    default_tier: luna
+    prompt_file: roles/docs-writer.md

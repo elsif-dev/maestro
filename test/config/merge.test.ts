@@ -1,0 +1,76 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mergeConfig } from "../../src/config/merge.ts";
+
+const base = () => ({
+  version: 1,
+  tiers: [
+    { name: "a", runtime: "claude", models: ["m"], context: 1 },
+    { name: "b", runtime: "claude", models: ["m"], context: 2, price: { input: 1, output: 1, cache_read: 1, cache_write: 1 } },
+  ],
+  roles: { r: { description: "d", access: "read", grants: { network: true }, prompt_file: "p.md" } },
+});
+const names = (m: any) => m.tiers.map((t: any) => t.name);
+const NEW = { runtime: "codex", models: ["x"], context: 5 };
+
+test("S6: existing tier fields replace; price replaced whole", () => {
+  const r = mergeConfig(base(), { tiers: [{ name: "b", context: 9, price: { input: 5, output: 5, cache_read: 5, cache_write: 5 } }] });
+  assert.deepEqual(r.errors, []);
+  const b = (r.merged as any).tiers[1];
+  assert.equal(b.context, 9);
+  assert.deepEqual(b.models, ["m"]);
+  assert.equal(b.price.input, 5);
+});
+
+test("S7: after, before, default end (most expensive), replace", () => {
+  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", after: "a", ...NEW }] }).merged), ["a", "n", "b"]);
+  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", before: "b", ...NEW }] }).merged), ["a", "n", "b"]);
+  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", after: "b", ...NEW }] }).merged), ["a", "b", "n"]);
+  assert.deepEqual(names(mergeConfig(base(), { tiers: [{ name: "n", ...NEW }] }).merged), ["a", "b", "n"]);
+  const keep = mergeConfig(base(), { tiers: [{ name: "a", context: 7 }] });
+  assert.deepEqual(names(keep.merged), ["a", "b"]);
+  assert.equal((keep.merged as any).tiers[0].context, 7);
+});
+
+test("S7: error cases", () => {
+  assert.deepEqual(
+    mergeConfig(base(), { tiers: [{ name: "n", after: "zz", ...NEW }] }).errors,
+    ["config.local.yml: tiers.n: after: unknown tier zz"],
+  );
+  assert.deepEqual(
+    mergeConfig(base(), { tiers: [{ name: "n", before: "zz", ...NEW }] }).errors,
+    ["config.local.yml: tiers.n: before: unknown tier zz"],
+  );
+  assert.deepEqual(
+    mergeConfig(base(), { tiers: [{ name: "a", after: "b" }] }).errors,
+    ["config.local.yml: tiers.a: after/before can't move a tier config.yml already places; remove it to override fields"],
+  );
+  assert.deepEqual(
+    mergeConfig(base(), { tiers: [{ name: "n", after: "a", before: "b", ...NEW }] }).errors,
+    ["config.local.yml: tiers.n: give after or before, not both"],
+  );
+  assert.deepEqual(
+    mergeConfig(base(), { tiers: [{ name: "n", runtime: "codex" }] }).errors,
+    ["config.local.yml: tiers.n: a new tier needs runtime, models and context"],
+  );
+});
+
+test("roles: fields replace, grants whole, prompt swaps prompt_file", () => {
+  const r: any = mergeConfig(base(), { roles: { r: { grants: { hooks: true }, prompt: "inline" }, q: { description: "x" } } }).merged;
+  assert.deepEqual(r.roles.r.grants, { hooks: true });
+  assert.equal(r.roles.r.prompt, "inline");
+  assert.equal("prompt_file" in r.roles.r, false);
+  assert.deepEqual(r.roles.q, { description: "x" });
+  const s: any = mergeConfig(base(), { roles: { r: { prompt_file: "z.md" } } }).merged;
+  assert.equal(s.roles.r.prompt_file, "z.md");
+});
+
+test("scalars and billing; inputs not mutated", () => {
+  const b = base();
+  const snapshot = structuredClone(b);
+  const m: any = mergeConfig(b, { reference_tier: "b", multiplexer: "cmux", billing: { claude: { mode: "api" } } }).merged;
+  assert.equal(m.reference_tier, "b");
+  assert.equal(m.multiplexer, "cmux");
+  assert.deepEqual(m.billing, { claude: { mode: "api" } });
+  assert.deepEqual(b, snapshot);
+});

@@ -1,0 +1,142 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { parseDocument } from "yaml";
+import { findMainCheckout } from "./checkout.ts";
+import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
+import {
+  ConfigError,
+  ConfigSchema,
+  LocalConfigSchema,
+  formatIssues,
+  type Config,
+  type Role,
+  type Tier,
+} from "./schema.ts";
+
+type Obj = Record<string, any>;
+const COMMITTED = "config.yml";
+
+function readYaml(path: string, file: string): { data?: Obj; errors: string[] } {
+  const doc = parseDocument(readFileSync(path, "utf8"));
+  if (doc.errors.length) {
+    const e = doc.errors[0]!;
+    const line = e.linePos?.[0]?.line;
+    const msg = e.message.split("\n")[0]!.replace(/ at line \d+, column \d+:?$/, "");
+    return { errors: [`${file}: not valid YAML: ${msg}${line ? ` (line ${line})` : ""}`] };
+  }
+  const data = doc.toJS({ maxAliasCount: 100 }) as unknown;
+  if (data === null || data === undefined) return { data: {}, errors: [] };
+  if (typeof data !== "object" || Array.isArray(data)) return { errors: [`${file}: top level must be a mapping`] };
+  return { data: data as Obj, errors: [] };
+}
+
+/** prompt_file checks: relative to .miestro/, must stay inside the repo, must exist. */
+function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: string) => string): string[] {
+  const out: string[] = [];
+  for (const [name, role] of Object.entries((data.roles ?? {}) as Obj)) {
+    const pf = role?.prompt_file;
+    if (typeof pf !== "string" || pf === "") continue;
+    const at = `${fileFor(name)}: roles.${name}.prompt_file`;
+    const abs = resolve(dir, pf);
+    const rel = relative(root, abs);
+    if (isAbsolute(pf) || rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+      out.push(`${at}: must be relative and inside the repository`);
+    } else if (!existsSync(abs) || !statSync(abs).isFile()) {
+      out.push(`${at}: ${pf} not found`);
+    }
+  }
+  return out;
+}
+
+/** Which file introduced the value at `path` in the merged result. */
+function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): string {
+  if (!local) return COMMITTED;
+  const [head, key] = path;
+  if (head === "reference_tier" || head === "multiplexer" || head === "billing") {
+    return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
+  }
+  if (head === "tiers" && typeof key === "number") {
+    const name = merged.tiers?.[key]?.name;
+    return (local.tiers ?? []).some((t: Obj) => t.name === name) ? LOCAL_FILE : COMMITTED;
+  }
+  if (head === "roles" && typeof key === "string") {
+    return local.roles && key in local.roles ? LOCAL_FILE : COMMITTED;
+  }
+  return COMMITTED;
+}
+
+function validate(data: Obj, file: string, local: Obj | undefined, dir: string, root: string) {
+  const parsed = ConfigSchema.safeParse(data);
+  const errors: string[] = [];
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      const f = file === COMMITTED ? COMMITTED : attribute(issue.path, data, local);
+      errors.push(...formatIssues([issue], data, f));
+    }
+  }
+  errors.push(...checkPromptFiles(data, dir, root, (role) => (file === COMMITTED ? COMMITTED : attribute(["roles", role], data, local))));
+  return { parsed: parsed.success ? parsed.data : undefined, errors };
+}
+
+export function loadConfig(cwd: string): Config {
+  const mainCheckout = findMainCheckout(cwd);
+  const dir = join(mainCheckout, ".miestro");
+  const committedPath = join(dir, COMMITTED);
+  if (!existsSync(committedPath)) throw new ConfigError([".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
+
+  const base = readYaml(committedPath, COMMITTED);
+  if (!base.data) throw new ConfigError(base.errors);
+  const first = validate(base.data, COMMITTED, undefined, dir, mainCheckout);
+  if (first.errors.length) throw new ConfigError(first.errors);
+
+  let final = first.parsed!;
+  const localPath = join(dir, LOCAL_FILE);
+  if (existsSync(localPath)) {
+    const loc = readYaml(localPath, LOCAL_FILE);
+    if (!loc.data) throw new ConfigError(loc.errors);
+    const shape = LocalConfigSchema.safeParse(loc.data);
+    const errors: string[] = shape.success ? [] : formatIssues(shape.error.issues, loc.data, LOCAL_FILE);
+    if (!shape.success) {
+      const mismatch = versionMismatch(base.data, loc.data);
+      if (mismatch) errors.push(mismatch);
+    } else {
+      const { merged, errors: mergeErrors } = mergeConfig(base.data, loc.data);
+      errors.push(...mergeErrors);
+      if (errors.length === 0) {
+        const second = validate(merged, LOCAL_FILE, loc.data, dir, mainCheckout);
+        errors.push(...second.errors);
+        if (second.parsed) final = second.parsed;
+      }
+    }
+    if (errors.length) throw new ConfigError(errors);
+  }
+
+  const tiers: Tier[] = final.tiers.map((t) => {
+    const tier: Tier = { name: t.name, runtime: t.runtime, models: t.models, context: t.context };
+    if (t.health !== undefined) tier.health = t.health;
+    if (t.price !== undefined) tier.price = t.price;
+    return tier;
+  });
+  const roles: Record<string, Role> = {};
+  for (const [name, r] of Object.entries(final.roles)) {
+    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
+    const role: Role = { name, description: r.description, access: r.access, grants: r.grants, prompt };
+    if (r.floor !== undefined) role.floor = r.floor;
+    if (r.default_tier !== undefined) role.default_tier = r.default_tier;
+    roles[name] = role;
+  }
+  const cfg: Config = {
+    version: 1,
+    multiplexer: final.multiplexer,
+    docs_paths: final.docs_paths,
+    env_passthrough: final.env_passthrough,
+    default_timeout_min: final.default_timeout_min,
+    tiers,
+    roles,
+    mainCheckout,
+    dir,
+  };
+  if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
+  if (final.billing !== undefined) cfg.billing = final.billing;
+  return cfg;
+}

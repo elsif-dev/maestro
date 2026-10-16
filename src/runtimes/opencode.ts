@@ -1,0 +1,160 @@
+import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { toolLine } from "./view.ts";
+
+const CONTEXT_EXCEEDED = /context size has been exceeded/i;
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function permissionJson(spec: CommandSpec): string {
+  switch (spec.access) {
+    case "read":
+      return JSON.stringify({ permission: { edit: "deny" } });
+    case "docs": {
+      const edit: Record<string, string> = { "*": "deny" };
+      for (const p of spec.docsPaths) edit[p] = "allow";
+      // v2 names the shell tool `shell`; v1 called it `bash`. Deny both.
+      return JSON.stringify({ permission: { edit, bash: "deny", shell: "deny" } });
+    }
+    case "write":
+      return "{}";
+  }
+}
+
+/** Token counts in OpenCode's shape: `{input, output, reasoning, cache: {read, write}}`. */
+function tokensFrom(t: Json | undefined): Tokens {
+  const cache = obj(t?.cache);
+  return {
+    input: num(t?.input),
+    output: num(t?.output) + num(t?.reasoning),
+    cache_read: num(cache?.read),
+    cache_write: num(cache?.write),
+  };
+}
+
+export const opencode: RuntimeAdapter & {
+  /** The command that prints the session's JSON export; run after exit when `parse` set `needsExport`. */
+  exportTokens(sessionId: string): Command;
+  parseExport(json: string | unknown): Tokens;
+} = {
+  name: "opencode",
+  promptCountsTowardContext: true,
+
+  command(spec: CommandSpec): Command {
+    const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
+    if (spec.resumeSession) argv.push("-s", spec.resumeSession);
+    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec) };
+    if (spec.briefFile) {
+      // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.
+      argv.push("-f", spec.briefFile, "--", `${spec.prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
+    } else {
+      argv.push("--", spec.resumeSession ? spec.brief : `${spec.prompt}\n\n${spec.brief}`);
+    }
+    return { argv, env };
+  },
+
+  parse(jsonl: string): Parsed {
+    let sessionId: string | undefined;
+    let seenStep = false;
+    let errored = false;
+    let finished = false;
+    let sawText = false;
+    let sawTokens = false;
+    let result = "";
+    let errorMessage = "";
+    let errorBeforeStep = false;
+    const tokens: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+    for (const line of jsonl.split("\n")) {
+      if (!line.trim()) continue;
+      let ev: Json | undefined;
+      try {
+        ev = obj(JSON.parse(line));
+      } catch {
+        continue; // truncated or corrupt line
+      }
+      if (!ev) continue;
+      if (sessionId === undefined && typeof ev.sessionID === "string") sessionId = ev.sessionID;
+      const part = obj(ev.part);
+      switch (ev.type) {
+        case "step_start":
+          seenStep = true;
+          break;
+        case "text":
+          if (typeof part?.text === "string") {
+            result = part.text;
+            sawText = true;
+          }
+          break;
+        case "step_finish": {
+          finished = true;
+          const t = obj(part?.tokens);
+          if (t) {
+            sawTokens = true;
+            const s = tokensFrom(t);
+            tokens.input += s.input;
+            tokens.output += s.output;
+            tokens.cache_read += s.cache_read;
+            tokens.cache_write += s.cache_write;
+          }
+          break;
+        }
+        case "error": {
+          errored = true;
+          if (!seenStep) errorBeforeStep = true;
+          const err = obj(ev.error);
+          const m = obj(err?.data)?.message ?? err?.message;
+          if (typeof m === "string") errorMessage = m;
+          break;
+        }
+      }
+    }
+    // v2 emits no step_finish for the final step, so a reply with no error also counts as finished.
+    const isError = errored || !(finished || sawText);
+    if (errored && errorMessage) result = errorMessage;
+    let errorKind: ErrorKind | undefined;
+    if (isError) {
+      if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
+      else if (errorBeforeStep) errorKind = "model_unavailable";
+    }
+    const out: Parsed = { isError, result, tokens };
+    if (sessionId !== undefined) out.sessionId = sessionId;
+    if (errorKind) out.errorKind = errorKind;
+    if (!isError && !sawTokens) out.needsExport = true;
+    return out;
+  },
+
+  view(event: unknown): string[] {
+    const ev = obj(event);
+    const part = obj(ev?.part);
+    if (ev?.type === "tool_use" && typeof part?.tool === "string") return [toolLine(part.tool, obj(part.state)?.input)];
+    if (ev?.type === "text" && typeof part?.text === "string") return [part.text];
+    return [];
+  },
+
+  canProvide(_access: Access, _grants: Grants): boolean {
+    return true; // no sandbox to refuse a grant; the network grant is a no-op
+  },
+
+  weakerConfinement(access: Access): string | null {
+    return access === "write"
+      ? "opencode has no OS sandbox: tool rules only"
+      : `opencode has no OS sandbox: access "${access}" is enforced by tool rules only${access === "read" ? ", and read can still write through the shell" : ""}`;
+  },
+
+  exportTokens(sessionId: string): Command {
+    return { argv: ["opencode", "session", "export", "--standalone", sessionId], env: {} };
+  },
+
+  parseExport(json: string | unknown): Tokens {
+    let data: unknown = json;
+    if (typeof json === "string") {
+      try {
+        data = JSON.parse(json);
+      } catch {
+        data = undefined;
+      }
+    }
+    return tokensFrom(obj(obj(data)?.info)?.tokens as Json | undefined);
+  },
+};

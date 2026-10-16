@@ -1,0 +1,94 @@
+import { parseArgs } from "node:util";
+import { UsageError } from "../dispatch/launch.ts";
+
+export const USAGE = `usage: miestro <command> [options]
+  dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux] [--detach]
+  wait <run>... [--for SEC]
+  resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux] [--detach]
+  stop <run>... [--reason R]
+  status [<run>...] [--active]
+  costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
+  config check`;
+
+type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
+
+const SPECS: Record<string, Spec> = {
+  dispatch: {
+    tier: { type: "string" },
+    brief: { type: "string" },
+    "brief-text": { type: "string" },
+    label: { type: "string" },
+    tag: { type: "string", multiple: true },
+    timeout: { type: "string" },
+    cwd: { type: "string" },
+    mux: { type: "string" },
+    detach: { type: "boolean" },
+  },
+  wait: { for: { type: "string" } },
+  resume: {
+    brief: { type: "string" },
+    "brief-text": { type: "string" },
+    timeout: { type: "string" },
+    mux: { type: "string" },
+    detach: { type: "boolean" },
+  },
+  stop: { reason: { type: "string" } },
+  status: { active: { type: "boolean" } },
+  costs: {
+    since: { type: "string" },
+    tag: { type: "string", multiple: true },
+    by: { type: "string" },
+    json: { type: "boolean" },
+  },
+  config: {},
+  mcp: {},
+  _run: {},
+};
+
+export type Parsed = {
+  values: Record<string, string | boolean | (string | boolean)[] | undefined>;
+  positionals: string[];
+};
+
+export const isCommand = (cmd: string): boolean => Object.hasOwn(SPECS, cmd);
+
+/** Parses a command's flags strictly; an unknown flag or missing value is a UsageError. */
+export function parseCommand(cmd: string, argv: string[]): Parsed {
+  const spec = SPECS[cmd];
+  if (!spec) throw new UsageError(`unknown command ${cmd}`);
+  try {
+    const { values, positionals } = parseArgs({ args: argv, options: spec, allowPositionals: true, strict: true });
+    return { values, positionals };
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** `--tag k=v` (repeatable) into a record. */
+export function parseTags(tags: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const t of (tags as string[] | undefined) ?? []) {
+    const i = t.indexOf("=");
+    if (i < 1) throw new UsageError(`bad --tag ${t}; use k=v`);
+    out[t.slice(0, i)] = t.slice(i + 1);
+  }
+  return out;
+}
+
+/** `--mux none|cmux`, or undefined to leave it to the config. */
+export function parseMux(v: unknown): "none" | "cmux" | undefined {
+  if (v === undefined) return undefined;
+  if (v !== "none" && v !== "cmux") throw new UsageError(`bad --mux ${String(v)}; use none or cmux`);
+  return v;
+}
+
+/** A non-negative number flag. */
+export function parseNumber(name: string, v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (typeof v !== "string" || v.trim() === "" || !Number.isFinite(n) || n < 0) {
+    throw new UsageError(`bad --${name} ${String(v)}; use a number`);
+  }
+  return n;
+}

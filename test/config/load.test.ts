@@ -1,0 +1,153 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadConfig } from "../../src/config/load.ts";
+import { tierIndex } from "../../src/config/merge.ts";
+import { ConfigError } from "../../src/config/schema.ts";
+import { BASE, makeRepo, repoWith } from "./helpers.ts";
+
+function errorsOf(repo: string): string[] {
+  try {
+    loadConfig(repo);
+  } catch (e) {
+    assert.ok(e instanceof ConfigError, String(e));
+    return e.messages;
+  }
+  assert.fail("expected ConfigError");
+}
+
+function errors(config: string, local?: string, extra?: Record<string, string>): string[] {
+  return errorsOf(repoWith(config, local, extra));
+}
+
+test("S5: loads with defaults and preserves tier order", () => {
+  const cfg = loadConfig(repoWith(BASE));
+  assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus"]);
+  assert.equal(cfg.multiplexer, "none");
+  assert.deepEqual(cfg.docs_paths, ["docs/**", "**/*.md"]);
+  assert.deepEqual(cfg.env_passthrough, []);
+  assert.equal(cfg.default_timeout_min, 60);
+  assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false });
+  assert.equal(cfg.roles.explorer?.prompt, "You explore.");
+  assert.equal(cfg.roles.explorer?.name, "explorer");
+  assert.equal(tierIndex(cfg, "opus"), 2);
+  assert.equal(tierIndex(cfg, "nope"), -1);
+  assert.ok(cfg.dir.endsWith(".miestro"));
+});
+
+test("S6: local file overrides one field of a tier", () => {
+  const cfg = loadConfig(repoWith(BASE, `tiers:\n  - name: sonnet\n    context: 1000\n`));
+  const t = cfg.tiers.find((x) => x.name === "sonnet")!;
+  assert.equal(t.context, 1000);
+  assert.deepEqual(t.models, ["claude-sonnet-5"]);
+  assert.equal(t.price?.input, 2);
+});
+
+test("local file can add a tier and set multiplexer", () => {
+  const cfg = loadConfig(
+    repoWith(BASE, `multiplexer: cmux\ntiers:\n  - {name: mine, runtime: codex, models: [x], context: 10, before: free}\n`),
+  );
+  assert.deepEqual(cfg.tiers.map((t) => t.name), ["mine", "free", "sonnet", "opus"]);
+  assert.equal(cfg.multiplexer, "cmux");
+});
+
+test("local tier with no anchor goes on top of the ladder (end of list)", () => {
+  const cfg = loadConfig(repoWith(BASE, `tiers:\n  - {name: mine, runtime: codex, models: [x], context: 10}\n`));
+  assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus", "mine"]);
+});
+
+test("prompt_file is resolved relative to .miestro/", () => {
+  const cfg = loadConfig(
+    repoWith(BASE.replace("prompt: You explore.", "prompt_file: roles/explorer.md"), undefined, {
+      "roles/explorer.md": "File prompt text\n",
+    }),
+  );
+  assert.equal(cfg.roles.explorer?.prompt, "File prompt text\n");
+});
+
+test("S8: validation messages", () => {
+  const cases: [string, string, string][] = [
+    ["unknown floor", BASE.replace("floor: free", "floor: nope"), "config.yml: roles.explorer.floor: unknown tier nope"],
+    ["unknown default", BASE.replace("default_tier: sonnet", "default_tier: nope"), "config.yml: roles.explorer.default_tier: unknown tier nope"],
+    ["default below floor", BASE.replace("floor: free", "floor: opus"), "config.yml: roles.explorer.default_tier: sonnet is below its floor opus"],
+    ["both prompts", BASE.replace("prompt: You explore.", "prompt: x\n    prompt_file: a.md"), "config.yml: roles.explorer: give prompt or prompt_file, not both"],
+    ["no prompt", BASE.replace("    prompt: You explore.\n", ""), "config.yml: roles.explorer: missing prompt or prompt_file"],
+    ["bad access", BASE.replace("access: read", "access: root"), "config.yml: roles.explorer.access: unknown access root; known: read, docs, write"],
+    ["root unknown key", BASE + "bogus: 1\n", "config.yml: unknown key bogus"],
+    ["tier unknown key", BASE.replace("context: 65536", "context: 65536\n    colour: red"), "config.yml: tiers.free: unknown key colour"],
+    ["controller tier", BASE.replace("name: free", "name: controller"), 'config.yml: tiers[0].name: name "controller" is reserved'],
+    [
+      "dotdot writable",
+      BASE.replace("prompt: You explore.", "prompt: x\n    grants: {writable: [../etc]}").replace("access: read", "access: write"),
+      "config.yml: roles.explorer.grants.writable[0]: must be a relative path inside the repository",
+    ],
+    ["bad runtime", BASE.replace("runtime: opencode", "runtime: gpt"), "config.yml: tiers.free.runtime: unknown runtime gpt; known: claude, codex, opencode"],
+    [
+      "price pair",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: [1, 2]"),
+      "config.yml: tiers.free.price: must be a mapping of input, output, cache_read, cache_write[, cache_write_1h]",
+    ],
+    [
+      "price missing key",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: 0, output: 0, cache_read: 0}"),
+      "config.yml: tiers.free.price: missing key cache_write",
+    ],
+    [
+      "price unknown key",
+      BASE.replace(
+        "price: {input: 0, output: 0, cache_read: 0, cache_write: 0}",
+        "price: {input: 0, output: 0, cache_read: 0, cache_write: 0, bogus: 1}",
+      ),
+      "config.yml: tiers.free.price: unknown key bogus",
+    ],
+    [
+      "price non-numeric",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: 0, output: 0, cache_read: 0, cache_write: nope}"),
+      "config.yml: tiers.free.price.cache_write: must be a number >= 0",
+    ],
+    [
+      "price negative",
+      BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: {input: -1, output: 0, cache_read: 0, cache_write: 0}"),
+      "config.yml: tiers.free.price.input: must be a number >= 0",
+    ],
+    ["model singular", BASE.replace("models: [local/x]", "model: local/x\n    models: [local/x]"), "config.yml: tiers.free.model: not supported; use models: [local/x]"],
+    ["version", BASE.replace("version: 1", "version: 2"), "config.yml: version: unsupported version 2; this miestro reads 1"],
+    [
+      "ref no price",
+      BASE.replace("    price: {input: 2, output: 10, cache_read: 0.2, cache_write: 2.5}\n", ""),
+      "config.yml: reference_tier: tier sonnet has no price",
+    ],
+    ["prompt_file not found", BASE.replace("prompt: You explore.", "prompt_file: nope.md"), "config.yml: roles.explorer.prompt_file: nope.md not found"],
+    [
+      "prompt_file escape",
+      BASE.replace("prompt: You explore.", "prompt_file: ../../../../etc/passwd"),
+      "config.yml: roles.explorer.prompt_file: must be relative and inside the repository",
+    ],
+  ];
+  for (const [label, cfg, expected] of cases) {
+    const msgs = errors(cfg);
+    assert.ok(msgs.includes(expected), `${label}: wanted "${expected}" in ${JSON.stringify(msgs)}`);
+  }
+});
+
+test("missing version, bad YAML, non-mapping, missing file", () => {
+  assert.ok(errors(BASE.replace("version: 1\n", "")).includes("config.yml: version: missing"));
+  assert.ok(errors("a: [\n").some((m) => /^config\.yml: not valid YAML: .* \(line \d+\)$/.test(m)));
+  assert.deepEqual(errors("- 1\n"), ["config.yml: top level must be a mapping"]);
+  assert.deepEqual(errorsOf(makeRepo({})), [".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
+});
+
+test("all errors are collected together", () => {
+  const cfg = BASE.replace("floor: free", "floor: a").replace("default_tier: sonnet", "default_tier: b") + "bogus: 1\n";
+  assert.ok(errors(cfg).length >= 3);
+});
+
+test("local errors are prefixed with config.local.yml", () => {
+  const msgs = errors(BASE, "bogus: 1\nversion: 3\n");
+  assert.ok(msgs.includes("config.local.yml: unknown key bogus"), JSON.stringify(msgs));
+  assert.ok(msgs.includes("config.local.yml: version: 3 does not match config.yml's 1"), JSON.stringify(msgs));
+});
+
+test("merged-result errors are attributed to the local file", () => {
+  const msgs = errors(BASE, "roles:\n  explorer:\n    floor: opus\n");
+  assert.ok(msgs.includes("config.local.yml: roles.explorer.default_tier: sonnet is below its floor opus"), JSON.stringify(msgs));
+});

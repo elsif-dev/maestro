@@ -1,0 +1,7 @@
+{
+  "name": "miestro",
+  "description": "Dispatch coding-agent workers across a cost-tier ladder through the miestro MCP server",
+  "version": "0.1.0",
+  "license": "MIT",
+  "keywords": ["dispatch", "agents", "mcp", "cost"]
+}

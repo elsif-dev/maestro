@@ -1,0 +1,157 @@
+import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { costRows } from "../costs/table.ts";
+import { dispatch, RoutingError, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { resume } from "../dispatch/resume.ts";
+import { status } from "../dispatch/status.ts";
+import { stop } from "../dispatch/stop.ts";
+import { wait, type WaitResult } from "../dispatch/wait.ts";
+import { VERSION } from "../version.ts";
+
+export const WAIT_DEFAULT_SEC = 50;
+export const WAIT_MAX_SEC = 110;
+export const PROGRESS_EVERY_SEC = 10;
+
+/** The `for` of an MCP `wait`: default 50 s, at most 110 s, never negative. */
+export function clampFor(sec?: number): number {
+  if (sec === undefined || Number.isNaN(sec)) return WAIT_DEFAULT_SEC;
+  return Math.min(WAIT_MAX_SEC, Math.max(0, sec));
+}
+
+type ToolResult = {
+  content: { type: "text"; text: string }[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
+
+const ok = (value: unknown): ToolResult => ({
+  content: [{ type: "text", text: JSON.stringify(value) }],
+  structuredContent: (Array.isArray(value) ? { items: value } : value) as Record<string, unknown>,
+});
+
+const fail = (message: string): ToolResult => ({ content: [{ type: "text", text: message }], isError: true });
+
+/** Runs `fn`; a bad request or routing failure becomes a tool error rather than a protocol one. */
+async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult> {
+  try {
+    return ok(await fn());
+  } catch (e) {
+    if (e instanceof UsageError || e instanceof RoutingError) return fail(e.message);
+    throw e;
+  }
+}
+
+const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/value pairs");
+
+/**
+ * The Miestro MCP server. `getCtx` is called per tool call, so the context
+ * (store, config) is opened lazily and by whoever owns the environment.
+ */
+export function createServer(getCtx: () => Ctx): McpServer {
+  const server = new McpServer({ name: "miestro", version: VERSION });
+
+  server.registerTool("dispatch", {
+    description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
+    inputSchema: z.object({
+      role: z.string().describe("Role name from the config"),
+      brief: z.string().describe("The task brief for the worker"),
+      tier: z.string().optional().describe("Tier name; defaults to the role's default tier"),
+      label: z.string().optional(),
+      tags,
+      timeout_min: z.number().positive().optional().describe("Per-run timeout in minutes"),
+      cwd: z.string().optional().describe("Directory the worker runs in; defaults to the server's cwd"),
+      mux: z.enum(["none", "cmux"]).optional().describe("Multiplexer override; defaults to the config's"),
+    }),
+  }, (a) => guarded(() => {
+    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
+    if (a.tier !== undefined) o.tier = a.tier;
+    if (a.label !== undefined) o.label = a.label;
+    if (a.tags !== undefined) o.tags = a.tags;
+    if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
+    if (a.mux !== undefined) o.mux = a.mux;
+    return dispatch(getCtx(), o);
+  }));
+
+  server.registerTool("wait", {
+    description: `Wait up to \`for\` seconds (default ${WAIT_DEFAULT_SEC}, max ${WAIT_MAX_SEC}) for runs to conclude. Returns {reports, pending}; call again with the pending ids.`,
+    inputSchema: z.object({
+      ids: z.array(z.string()).min(1).describe("Run ids"),
+      for: z.number().optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}, capped at ${WAIT_MAX_SEC}`),
+    }),
+  }, async (a, ctx) => {
+    const token = ctx.mcpReq._meta?.progressToken;
+    const c = getCtx();
+    const end = c.now() + clampFor(a.for) * 1000;
+    const byId = new Map<string, WaitResult["reports"][number]>();
+    let pending = [...new Set(a.ids)];
+    let tick = 0;
+    try {
+      for (;;) {
+        const left = Math.max(0, (end - c.now()) / 1000);
+        const r = await wait(c, pending, Math.min(PROGRESS_EVERY_SEC, left));
+        for (const rep of r.reports) byId.set(rep.run_id, rep);
+        pending = r.pending;
+        if (!pending.length || c.now() >= end) break;
+        tick++;
+        if (token !== undefined) {
+          await ctx.mcpReq.notify({
+            method: "notifications/progress",
+            params: { progressToken: token, progress: tick, message: `${pending.length} run(s) still going` },
+          });
+        }
+      }
+    } catch (e) {
+      if (e instanceof UsageError || e instanceof RoutingError) return fail(e.message);
+      throw e;
+    }
+    const reports = [...new Set(a.ids)].flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+    return ok({ reports, pending });
+  });
+
+  server.registerTool("resume", {
+    description: "Continue a finished run's session with a follow-up brief, as a new run; returns {run_id}.",
+    inputSchema: z.object({
+      run_id: z.string(),
+      brief: z.string(),
+      timeout_min: z.number().positive().optional(),
+      mux: z.enum(["none", "cmux"]).optional().describe("Overrides the parent run's mux for this resume"),
+    }),
+  }, (a) => guarded(() => {
+    const o: Parameters<typeof resume>[1] = { runId: a.run_id, brief: a.brief, detach: true };
+    if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
+    if (a.mux !== undefined) o.mux = a.mux;
+    return resume(getCtx(), o);
+  }));
+
+  server.registerTool("stop", {
+    description: "Stop runs; returns {stopped, unknown, already_ended}.",
+    inputSchema: z.object({ ids: z.array(z.string()).min(1), reason: z.string().optional() }),
+  }, (a) => guarded(() => stop(getCtx(), a.ids, a.reason)));
+
+  server.registerTool("status", {
+    description: "Where runs stand, without waiting. With no ids, all runs (or only the active ones).",
+    inputSchema: z.object({ ids: z.array(z.string()).optional(), active: z.boolean().optional() }),
+  }, (a) => guarded(() => {
+    const o: Parameters<typeof status>[1] = {};
+    if (a.ids !== undefined) o.ids = a.ids;
+    if (a.active !== undefined) o.active = a.active;
+    return status(getCtx(), o);
+  }));
+
+  server.registerTool("costs", {
+    description: "Token and cost rows over runs, grouped by tier, model, or tag:<key>.",
+    inputSchema: z.object({
+      since: z.string().optional().describe("A date such as 2026-10-01"),
+      tags,
+      by: z.string().regex(/^(tier|model|tag:.+)$/).optional().describe("tier (default), model, or tag:<key>"),
+    }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    const o: Parameters<typeof costRows>[2] = { by: (a.by ?? "tier") as "tier" };
+    if (a.since !== undefined) o.since = a.since;
+    if (a.tags !== undefined) o.tags = a.tags;
+    return { rows: costRows(c.cfg, c.store, o) };
+  }));
+
+  return server;
+}

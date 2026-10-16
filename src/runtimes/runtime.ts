@@ -1,0 +1,46 @@
+import type { Access, Grants, Runtime } from "../config/schema.ts";
+import type { Tokens } from "../costs/price.ts";
+
+export type { Access, Grants, Runtime, Tokens };
+
+export type ErrorKind = "model_unavailable" | "context_exceeded" | "other";
+
+export type CommandSpec = {
+  /** The role's system prompt. */
+  prompt: string;
+  brief: string;
+  /** Set when the brief is over 100 KB; the worker is told to read it from here. */
+  briefFile?: string;
+  model: string;
+  access: Access;
+  grants: Grants;
+  resumeSession?: string;
+  docsPaths: string[];
+  checkout: string;
+};
+
+export type Command = { argv: string[]; env: Record<string, string>; stdin?: string };
+
+export type Parsed = {
+  model?: string;
+  sessionId?: string;
+  isError: boolean;
+  result: string;
+  tokens: Tokens;
+  errorKind?: ErrorKind;
+  /** Set when the stream carried no token counts; run the adapter's export command after exit. */
+  needsExport?: boolean;
+};
+
+export interface RuntimeAdapter {
+  name: Runtime;
+  /** `env` holds runtime-specific additions only. */
+  command(spec: CommandSpec): Command;
+  /** Tolerant of a truncated last line. */
+  parse(jsonl: string): Parsed;
+  view(event: unknown): string[];
+  canProvide(access: Access, grants: Grants): boolean;
+  promptCountsTowardContext: boolean;
+  /** Warning text for config check / report, or null when confinement is full. */
+  weakerConfinement(access: Access, docsPaths?: string[]): string | null;
+}

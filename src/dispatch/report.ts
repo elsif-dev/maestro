@@ -1,0 +1,133 @@
+import { relative } from "node:path";
+import type { Parsed } from "../runtimes/runtime.ts";
+import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
+
+export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "stopped" | "timeout" | "never_started";
+export type FinalStatus = Exclude<RunStatus, "pending" | "running">;
+
+export type AttemptSummary = { n: number; tier: string; model: string; outcome: Outcome; reason: string | null };
+
+/** The spec's Report JSON, keys in the spec's order. */
+export type Report = {
+  run_id: string;
+  status: FinalStatus;
+  role: string;
+  requested_tier: string;
+  tier: string;
+  runtime: string;
+  model: string;
+  fell_back: boolean;
+  fell_back_reason: string | null;
+  session_id: string | null;
+  result: string;
+  tokens: Tokens;
+  /** null when any attempt's price is unknown. */
+  cost_usd: number | null;
+  duration_s: number;
+  attempts: AttemptSummary[];
+  /** The last attempt's log, relative to the main checkout. */
+  log: string;
+};
+
+export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
+
+export const REPORT_KEYS: (keyof Report)[] = [
+  "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
+  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log",
+];
+
+/** The stop reason recorded on an attempt whose worker never started. */
+export const NEVER_STARTED = "never started";
+/** The stop reason recorded when the pane is definitely gone mid-run. */
+export const PANE_CLOSED = "pane closed";
+
+export const unknownRun = (run_id: string): UnknownRunReport => ({ run_id, status: "error", result: "unknown run" });
+
+/** Stops that mean the run broke rather than that someone ended it. */
+const brokenStop = (reason: string): boolean =>
+  reason === PANE_CLOSED || reason.startsWith("signal:") || reason.startsWith("host failed");
+
+/** A user stop (Task 10's `stop`) is recorded as `stop` or `stop: <reason>`. */
+export const isUserStop = (reason: string): boolean => reason === "stop" || reason.startsWith("stop: ");
+
+/** The stop reason as the report shows it: a user stop without its `stop: ` prefix. */
+export const shownStopReason = (reason: string): string => (reason.startsWith("stop: ") ? reason.slice(6) : reason);
+
+/** How an ended attempt went. `parsed` is its log's parse (unused for stopped attempts). */
+export function outcomeOf(a: Attempt, parsed: Parsed): Outcome {
+  if (a.stop_reason !== undefined) {
+    if (isUserStop(a.stop_reason)) return "stopped";
+    if (a.stop_reason === NEVER_STARTED) return "never_started";
+    if (a.stop_reason === "timeout") return "timeout";
+    return brokenStop(a.stop_reason) ? "error" : "stopped";
+  }
+  if (a.exit_code === 0 && !parsed.isError) return "done";
+  if (parsed.errorKind === "model_unavailable" || parsed.errorKind === "context_exceeded") return parsed.errorKind;
+  return "error";
+}
+
+export function statusOf(o: Outcome): FinalStatus {
+  return o === "model_unavailable" || o === "context_exceeded" ? "error" : o;
+}
+
+function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {
+  if (outcome === "never_started") return "worker never started";
+  if (a.stop_reason !== undefined) return `killed: ${shownStopReason(a.stop_reason)}`;
+  if (parsed.result) return parsed.result;
+  if (a.exit_code === undefined || a.exit_code === 0) return "";
+  return `exit ${a.exit_code}`;
+}
+
+const ZERO: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+
+/**
+ * The report a run concludes with, built from the store alone. `parse` gives an
+ * attempt's parsed log; `mainCheckout` makes the log path relative.
+ */
+export function buildReport(
+  run: Run,
+  attempts: Attempt[],
+  parse: (a: Attempt) => Parsed,
+  mainCheckout: string,
+  now: number,
+): Report {
+  const last = attempts[attempts.length - 1]!;
+  const parsed = attempts.map(parse);
+  const lastParsed = parsed[parsed.length - 1]!;
+  const summaries: AttemptSummary[] = attempts.map((a, i) => ({
+    n: a.n,
+    tier: a.tier,
+    model: a.model,
+    outcome: outcomeOf(a, parsed[i]!),
+    reason: a.fallback_reason ?? null,
+  }));
+  const outcome = summaries[summaries.length - 1]!.outcome;
+  const tokens = { ...ZERO };
+  let cost: number | null = 0;
+  for (const a of attempts) {
+    for (const k of Object.keys(ZERO) as (keyof Tokens)[]) tokens[k] += a.tokens?.[k] ?? 0;
+    // An attempt that never produced tokens costs nothing; one with tokens but no cost has an unknown price.
+    if (a.tokens === undefined) continue;
+    cost = cost === null || a.cost_usd === undefined ? null : cost + a.cost_usd;
+  }
+  const fellBack = [...attempts].reverse().find((a) => a.fallback_reason !== undefined);
+  const end = last.ended_at ?? now;
+  return {
+    run_id: run.id,
+    status: statusOf(outcome),
+    role: run.role,
+    requested_tier: run.requested_tier,
+    tier: last.tier,
+    runtime: last.runtime,
+    model: last.model,
+    fell_back: fellBack !== undefined,
+    fell_back_reason: fellBack?.fallback_reason ?? null,
+    session_id: last.session_id ?? lastParsed.sessionId ?? null,
+    result: resultOf(last, lastParsed, outcome),
+    tokens,
+    cost_usd: cost,
+    duration_s: Math.max(0, Math.round((end - run.created_at) / 100) / 10),
+    attempts: summaries,
+    log: relative(mainCheckout, last.log_path),
+  };
+}

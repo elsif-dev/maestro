@@ -1,0 +1,156 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runtimeFor, opencode } from "../../src/runtimes/index.ts";
+import type { CommandSpec } from "../../src/runtimes/runtime.ts";
+
+const read = (p: string) => readFileSync(new URL(`../fixtures/runtimes/${p}`, import.meta.url), "utf8");
+const fixture = (n: string) => read(`opencode/${n}.jsonl`);
+const base: CommandSpec = {
+  prompt: "You are a writer.", brief: "Fix the bug.", model: "opencode/big-pickle", access: "write",
+  grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs/**"], checkout: "/w/repo",
+};
+const cfg = (c: { env: Record<string, string> }) => JSON.parse(c.env.OPENCODE_CONFIG_CONTENT!);
+
+test("registered in runtimeFor", () => {
+  assert.equal(runtimeFor("opencode"), opencode);
+});
+
+test("fresh argv has --standalone, role+brief as the message", () => {
+  const c = opencode.command(base);
+  assert.deepEqual(c.argv, [
+    "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto", "--",
+    "You are a writer.\n\nFix the bug.",
+  ]);
+  assert.equal(c.stdin, undefined);
+});
+
+test("resume adds -s <sid>", () => {
+  const { argv } = opencode.command({ ...base, resumeSession: "ses_1" });
+  assert.deepEqual(argv.slice(8, 11), ["-s", "ses_1", "--"]);
+  assert.equal(argv.at(-1), "Fix the bug.");
+});
+
+test("brief file uses -f", () => {
+  const { argv } = opencode.command({ ...base, briefFile: "/r/b.md" });
+  assert.deepEqual(argv.slice(8, 11), ["-f", "/r/b.md", "--"]);
+  assert.ok(!argv.join("\n").includes("Fix the bug."));
+});
+
+test("read: edit denied", () => {
+  assert.deepEqual(cfg(opencode.command({ ...base, access: "read" })), { permission: { edit: "deny" } });
+});
+
+test("docs: edit denied except docs paths; bash and shell denied", () => {
+  const c = cfg(opencode.command({ ...base, access: "docs", docsPaths: ["docs/**", "notes/**"] }));
+  assert.deepEqual(c.permission.edit, { "*": "deny", "docs/**": "allow", "notes/**": "allow" });
+  assert.equal(c.permission.bash, "deny");
+  assert.equal(c.permission.shell, "deny");
+});
+
+test("write: empty config", () => {
+  assert.deepEqual(cfg(opencode.command(base)), {});
+});
+
+/** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */
+function expectedArgv(resumeSession: string | undefined): string[] {
+  const head = ["opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto"];
+  const resume = resumeSession ? ["-s", resumeSession] : [];
+  const message = resumeSession ? "Fix the bug." : "You are a writer.\n\nFix the bug.";
+  return [...head, ...resume, "--", message];
+}
+function expectedEnv(access: "read" | "docs" | "write"): string {
+  if (access === "read") return JSON.stringify({ permission: { edit: "deny" } });
+  if (access === "docs") return JSON.stringify({ permission: { edit: { "*": "deny", "docs/**": "allow" }, bash: "deny", shell: "deny" } });
+  return "{}";
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
+  for (const access of ["read", "docs", "write"] as const) {
+    for (const resumeSession of [undefined, "ses_9"] as const) {
+      const c = opencode.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
+      assert.deepEqual(c.argv, expectedArgv(resumeSession));
+      assert.deepEqual(c.env, { OPENCODE_CONFIG_CONTENT: expectedEnv(access) });
+    }
+  }
+});
+
+test("weakerConfinement is non-null for every access level", () => {
+  for (const a of ["read", "docs", "write"] as const) assert.ok(opencode.weakerConfinement(a));
+});
+
+test("parse success (v1): tokens, session, no export needed", () => {
+  const p = opencode.parse(fixture("success"));
+  assert.equal(p.sessionId, "ses_f21084d44ffebzykvYTHjAMudm");
+  assert.equal(p.isError, false);
+  assert.equal(p.result, "ok");
+  assert.deepEqual(p.tokens, { input: 12556, output: 42, cache_read: 0, cache_write: 0 });
+  assert.equal(p.needsExport, undefined);
+});
+
+test("parse resume keeps the session id", () => {
+  assert.equal(opencode.parse(fixture("resume")).sessionId, "ses_f21084d44ffebzykvYTHjAMudm");
+});
+
+test("S59: tokens are summed across multi_step", () => {
+  const p = opencode.parse(fixture("multi_step"));
+  assert.equal(p.result, "done");
+  assert.deepEqual(p.tokens, { input: 12716, output: 84, cache_read: 25200, cache_write: 100 });
+});
+
+test("S61: error before any step_start is model_unavailable; after one it is not", () => {
+  const p = opencode.parse(fixture("model_unavailable"));
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "model_unavailable");
+  const later = opencode.parse(
+    '{"type":"step_start","sessionID":"s"}\n{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error."}}}\n');
+  assert.equal(later.isError, true);
+  assert.equal(later.errorKind, undefined);
+});
+
+test("context overflow is context_exceeded, never model_unavailable", () => {
+  const p = opencode.parse('{"type":"error","sessionID":"s","error":{"data":{"message":"Context size has been exceeded."}}}\n');
+  assert.equal(p.errorKind, "context_exceeded");
+});
+
+test("v2 success with no step_finish: zero tokens and needsExport", () => {
+  const p = opencode.parse(read("opencode-v2/success.jsonl"));
+  assert.equal(p.isError, false);
+  assert.equal(p.result, "ok");
+  assert.deepEqual(p.tokens, { input: 0, output: 0, cache_read: 0, cache_write: 0 });
+  assert.equal(p.needsExport, true);
+});
+
+test("truncated last line is tolerated", () => {
+  const text = fixture("success").trimEnd();
+  const p = opencode.parse(text.slice(0, text.length - 10));
+  assert.equal(p.sessionId, "ses_f21084d44ffebzykvYTHjAMudm");
+  assert.equal(p.needsExport, true);
+});
+
+test("no events at all is an error", () => {
+  assert.equal(opencode.parse("").isError, true);
+});
+
+test("exportTokens command and parseExport", () => {
+  assert.deepEqual(opencode.exportTokens("ses_x"), { argv: ["opencode", "session", "export", "--standalone", "ses_x"], env: {} });
+  const t = opencode.parseExport(read("opencode-v2/session-export.json"));
+  assert.deepEqual(t, { input: 5187, output: 31, cache_read: 4032, cache_write: 0 });
+  assert.deepEqual(opencode.parseExport("not json"), { input: 0, output: 0, cache_read: 0, cache_write: 0 });
+});
+
+test("view: tool_use and text", () => {
+  const lines = read("opencode-v2/tool_calls.jsonl").trim().split("\n").flatMap((l) => opencode.view(JSON.parse(l)));
+  assert.ok(lines.some((l) => l.startsWith("→ ")));
+  assert.deepEqual(opencode.view({ type: "text", part: { text: "hi" } }), ["hi"]);
+  assert.deepEqual(opencode.view({ type: "step_start" }), []);
+});
+
+test("a brief of --help is never a flag: message follows `--` (fresh, resume, file)", () => {
+  const hostile = { ...base, prompt: "", brief: "--help" };
+  assert.deepEqual(opencode.command(hostile).argv.slice(-2), ["--", "\n\n--help"]);
+  const resume = opencode.command({ ...hostile, resumeSession: "ses_1" }).argv;
+  assert.deepEqual(resume.slice(-4), ["-s", "ses_1", "--", "--help"]);
+  const file = opencode.command({ ...hostile, briefFile: "/r/b.md" }).argv;
+  assert.deepEqual(file.slice(-4, -1), ["-f", "/r/b.md", "--"]);
+});
