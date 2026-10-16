@@ -93,6 +93,18 @@ test("run --pane adds a worker surface to the split pane; closing the shell surf
   } finally { x.done(); }
 });
 
+test("close-surface sends SIGHUP to the surface child", async () => {
+  const x = setup();
+  try {
+    const marker = join(x.dir, "hup-received");
+    const result = JSON.parse(x.call("run", "--new-workspace", "--key", "123e4567-e89b-12d3-a456-426614174000", "--name", "w", "--cwd", x.dir, "--", process.execPath, "-e", `process.on('SIGHUP',()=>{require('fs').writeFileSync(${JSON.stringify(marker)},'hup');process.exit(0)});setInterval(()=>{},1000)`).stdout);
+    assert.equal(x.call("close-surface", "--surface", result.surface).status, 0);
+    for (let i = 0; i < 50 && !isGone(result.pid); i++) await delay(20);
+    assert.ok(isGone(result.pid));
+    assert.equal(readFileSync(marker, "utf8"), "hup");
+  } finally { x.done(); }
+});
+
 test("exited commands are reaped, and their last pane removes the screen", async () => {
   const x = setup();
   try {
