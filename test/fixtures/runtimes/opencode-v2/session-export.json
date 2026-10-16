@@ -1,0 +1,93 @@
+{
+  "info": {
+    "id": "ses_eba42d064ffeOKgOGSMVibsA0l",
+    "projectID": "72fb709bd4f2a4a677cac02719df691ae2fe4fb9",
+    "model": {
+      "id": "big-pickle",
+      "providerID": "opencode",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 5187,
+      "output": 3,
+      "reasoning": 28,
+      "cache": {
+        "read": 4032,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1792171389311,
+      "updated": 1792171391736,
+      "idle": 1792171391739
+    },
+    "location": {
+      "directory": "/tmp/claude-1000/-home-fugufish-Code-miestro/b5b3e5ba-31ac-426a-be06-01f52e4e994c/scratchpad/oc/work"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_145bd31cb0018SXMBzJX6Z5V6X",
+      "time": {
+        "created": 1792171389536
+      },
+      "text": "\"say ok\"",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_145bd3275001LRATKg3E81icW4",
+      "time": {
+        "created": 1792171389570,
+        "streamed": 1792171391734,
+        "completed": 1792171391736
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "big-pickle",
+        "providerID": "opencode",
+        "variant": "default"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "The user says \"say ok\". This is a trivial message. Skills check: no skill applies to saying \"ok\". Just respond.",
+          "state": {
+            "reasoningField": "reasoning_content"
+          },
+          "time": {
+            "created": 1792171391280,
+            "completed": 1792171391728
+          }
+        },
+        {
+          "type": "text",
+          "text": "ok"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0,
+      "tokens": {
+        "input": 5187,
+        "output": 3,
+        "reasoning": 28,
+        "cache": {
+          "read": 4032,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_145bd3afb0015dFSW7e0m01sPB",
+      "time": {
+        "created": 1792171391739
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

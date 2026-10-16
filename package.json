@@ -1,0 +1,29 @@
+{
+  "name": "miestro",
+  "version": "0.1.0",
+  "description": "Dispatcher for coding-agent workers on Claude Code, Codex and OpenCode",
+  "type": "module",
+  "engines": {
+    "node": ">=24.16"
+  },
+  "bin": {
+    "miestro": "dist/cli/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.3.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2"
+  }
+}

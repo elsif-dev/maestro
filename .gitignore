@@ -3,3 +3,4 @@
 .miestro/config.local.yml
 node_modules/
 .superpowers/
+dist/
