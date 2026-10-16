@@ -142,6 +142,20 @@ test("S52: SIGHUP to the runner process kills the group", async () => {
   assert.equal(typeof a.stop_requested_at, "number");
 });
 
+test("S52: SIGINT to the runner process kills the worker group", async () => {
+  const s = setup({ sleep: "forever" });
+  const runner = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), s.dbPath, "r1", "1"], { stdio: "inherit" });
+  const exited = new Promise<void>((r) => runner.on("exit", () => r()));
+  const pid = await until(() => s.store.getAttempt("r1", 1)!.pid);
+  assert.ok(alive(pid));
+  runner.kill("SIGINT");
+  await exited;
+  await until(() => !alive(pid));
+  const a = s.store.getAttempt("r1", 1)!;
+  assert.equal(typeof a.exit_code, "number");
+  assert.equal(a.stop_reason, "signal:SIGINT");
+});
+
 test("S49: a nonexistent binary records an exit_code and does not hang", async () => {
   const s = setup({}, { attempt: { argv: ["/nonexistent/miestro-bin", "x"] } });
   const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });

@@ -27,6 +27,15 @@ test("onPath finds executables on env.PATH only", () => {
   assert.equal(realProbe({}).onPath("fakebin"), false);
 });
 
+test("S14: a tier without a health URL is reachable only when its binary is on PATH", () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-path-only-"));
+  writeFileSync(join(dir, "worker"), "#!/bin/sh\n");
+  chmodSync(join(dir, "worker"), 0o755);
+  const p = realProbe({ PATH: dir });
+  assert.equal(p.onPath("worker"), true);
+  assert.equal(p.onPath("missing"), false);
+});
+
 test("healthy: 200 true, 500 false, refused false", async () => {
   const ok = await serve((_q, s) => s.end("{}"));
   const bad = await serve((_q, s) => ((s.statusCode = 500), s.end("no")));
