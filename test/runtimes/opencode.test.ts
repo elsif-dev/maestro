@@ -52,18 +52,25 @@ test("write: empty config", () => {
   assert.deepEqual(cfg(opencode.command(base)), {});
 });
 
-test("S54: fresh x resume x every access level matches the spec's mapping", () => {
+/** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */
+function expectedArgv(resumeSession: string | undefined): string[] {
+  const head = ["opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto"];
+  const resume = resumeSession ? ["-s", resumeSession] : [];
+  const message = resumeSession ? "Fix the bug." : "You are a writer.\n\nFix the bug.";
+  return [...head, ...resume, "--", message];
+}
+function expectedEnv(access: "read" | "docs" | "write"): string {
+  if (access === "read") return JSON.stringify({ permission: { edit: "deny" } });
+  if (access === "docs") return JSON.stringify({ permission: { edit: { "*": "deny", "docs/**": "allow" }, bash: "deny", shell: "deny" } });
+  return "{}";
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
   for (const access of ["read", "docs", "write"] as const) {
     for (const resumeSession of [undefined, "ses_9"] as const) {
       const c = opencode.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
-      const permission = cfg(c).permission;
-      if (access === "read") assert.deepEqual(permission, { edit: "deny" });
-      else if (access === "docs") {
-        assert.deepEqual(permission.edit, { "*": "deny", "docs/**": "allow" });
-        assert.equal(permission.bash, "deny");
-      } else assert.deepEqual(permission, undefined);
-      assert.equal(c.argv.includes("-s"), resumeSession !== undefined);
-      if (resumeSession) assert.deepEqual(c.argv.slice(c.argv.indexOf("-s"), c.argv.indexOf("-s") + 2), ["-s", resumeSession]);
+      assert.deepEqual(c.argv, expectedArgv(resumeSession));
+      assert.deepEqual(c.env, { OPENCODE_CONFIG_CONTENT: expectedEnv(access) });
     }
   }
 });

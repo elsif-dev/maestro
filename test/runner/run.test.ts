@@ -121,12 +121,16 @@ test("S52: stop_requested_at set elsewhere kills the group and keeps stop_reason
   const other = openStore(s.dbPath);
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
   const pid = await until(() => other.getAttempt("r1", 1)!.pid);
+  // Wait for the grandchild to exist before requesting the stop, so the group
+  // kill is guaranteed to have something to kill (matches the SIGHUP/SIGINT cases).
+  const grandchild = await until(() => {
+    try { return Number(readFileSync(join(s.dir, "fake.child"), "utf8")); } catch { return undefined; }
+  });
   assert.ok(other.casAttempt("r1", 1, { stop_requested_at: undefined }, { stop_requested_at: Date.now(), stop_reason: "user" }));
   const code = await done;
   assert.notEqual(code, 0);
   assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
   await until(() => !alive(pid));
-  const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
   await until(() => !alive(grandchild));
 });
 

@@ -71,27 +71,32 @@ test("brief file: stdin tells the worker to read it", () => {
   assert.equal(codex.command({ ...base, briefFile: "/r/b.md" }).stdin, "You are a writer.\n\nRead your brief from /r/b.md.");
 });
 
-test("S54: fresh x resume x every access level matches the spec's mapping", () => {
+/**
+ * Exact expected argv for an access level. The docs case uses the `docsonly`
+ * permission profile rather than plain `-s workspace-write`: that is a
+ * controller ruling verified against the real binary, not an implementation
+ * guess (docs/research/2026-10-16-runtime-verification.md, "Codex permission
+ * profiles [V]", lines ~120-150), and it applies the same on fresh and
+ * resume (no `-s`, no `sandbox_mode`, since `default_permissions` and
+ * `sandbox_mode`/`-s` cannot be combined).
+ */
+function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
+  const head = resumeSession ? ["codex", "exec", "resume", resumeSession, "--json", "-m", "gpt-6"] : ["codex", "exec", "--json", "-m", "gpt-6"];
+  const sandbox =
+    access === "docs"
+      ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"}}']
+      : resumeSession
+        ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
+        : ["-s", access === "read" ? "read-only" : "workspace-write"];
+  const rest = ["-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-"];
+  return [...head, ...sandbox, ...rest];
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
   for (const access of ["read", "docs", "write"] as const) {
     for (const resumeSession of [undefined, "sid-9"] as const) {
       const { argv } = codex.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
-      if (resumeSession) assert.deepEqual(argv.slice(0, 4), ["codex", "exec", "resume", resumeSession]);
-      else assert.deepEqual(argv.slice(0, 2), ["codex", "exec"]);
-
-      if (access === "docs") {
-        // docs uses a permission profile (expressible docsPaths): no -s, no sandbox_mode, on fresh or resume alike.
-        assert.ok(!argv.includes("-s"));
-        assert.ok(!argv.some((a) => a.startsWith("sandbox_mode")));
-        assert.ok(argv.includes('default_permissions="docsonly"'));
-      } else if (resumeSession) {
-        assert.ok(!argv.includes("-s"));
-        assert.ok(argv.includes(`sandbox_mode=${access === "read" ? '"read-only"' : '"workspace-write"'}`));
-      } else {
-        assert.deepEqual(argv.slice(5, 7), ["-s", access === "read" ? "read-only" : "workspace-write"]);
-      }
-      if (access === "write") {
-        assert.ok(!argv.some((a) => a.startsWith("sandbox_workspace_write")), "no writable_roots without a writable grant");
-      }
+      assert.deepEqual(argv, expectedArgv(access, resumeSession));
     }
   }
 });

@@ -74,23 +74,29 @@ test("large brief goes by file", () => {
   assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");
 });
 
-test("S54: fresh x resume x every access level matches the spec's mapping", () => {
+/** Exact expected argv for an access level, built the same way sandboxSettings/accessFlags in src do. */
+function expectedArgv(access: "read" | "docs" | "write", resumeSession: string | undefined): string[] {
+  const filesystem =
+    access === "write" ? { allowWrite: [base.checkout] }
+      : access === "docs" ? { allowWrite: ["docs"], denyWrite: [base.checkout] }
+        : { allowWrite: [], denyWrite: [base.checkout] };
+  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem } });
+  const accessFlags =
+    access === "read" ? ["--tools", "Read,Grep,Glob,Bash"]
+      : access === "docs" ? ["--tools", "Read,Grep,Glob,Bash,Edit,Write", "--allowedTools", "Edit(docs),Write(docs)"]
+        : ["--permission-mode", "acceptEdits"];
+  return [
+    "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
+    "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
+    "--settings", settings, ...accessFlags, ...(resumeSession ? ["--resume", resumeSession] : []),
+  ];
+}
+
+test("S54: fresh x resume x every access level matches the spec's mapping (complete argv)", () => {
   for (const access of ["read", "docs", "write"] as const) {
     for (const resumeSession of [undefined, "sid-9"] as const) {
       const c = claude.command({ ...base, access, ...(resumeSession ? { resumeSession } : {}) });
-      const s = settingsOf(c.argv);
-      if (access === "read") {
-        assert.deepEqual(c.argv.slice(c.argv.indexOf("--tools"), c.argv.indexOf("--tools") + 2), ["--tools", "Read,Grep,Glob,Bash"]);
-        assert.deepEqual(s.sandbox.filesystem.allowWrite, []);
-      } else if (access === "docs") {
-        assert.equal(c.argv[c.argv.indexOf("--allowedTools") + 1], "Edit(docs),Write(docs)");
-        assert.deepEqual(s.sandbox.filesystem.allowWrite, ["docs"]);
-      } else {
-        assert.ok(c.argv.includes("--permission-mode") && c.argv[c.argv.indexOf("--permission-mode") + 1] === "acceptEdits");
-        assert.deepEqual(s.sandbox.filesystem.allowWrite, [base.checkout]);
-      }
-      assert.equal(c.argv.slice(-2).includes("--resume"), resumeSession !== undefined);
-      if (resumeSession) assert.deepEqual(c.argv.slice(-2), ["--resume", resumeSession]);
+      assert.deepEqual(c.argv, expectedArgv(access, resumeSession));
     }
   }
 });

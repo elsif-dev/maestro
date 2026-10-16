@@ -39,7 +39,7 @@ with its reason.
 | S26 | large brief by file | `test/dispatch/launch-wait.test.ts:323` — S26: a brief over 100 KB is passed by file | covered |
 | S27 | unknown run | `test/dispatch/launch-wait.test.ts:343` — S27: an unknown id gives 'unknown run' | covered |
 | S28 | price validation | `test/config/load.test.ts:67` — S8: validation messages (price pair/shape, price missing key, price unknown key, price non-numeric, price negative cases); `test/costs/price.test.ts:28` — undefined price yields null; `:32` — negative price yields null; `:36` — NaN price yields null; `:40` — non-number price yields null | covered |
-| S29 | token cost and cache fallback | `test/costs/price.test.ts:7` — cost sums tokens times per-million prices; `:18` — missing token kinds count as zero; `:49` — optional cache_write_1h rate is accepted; `:53` — negative optional cache_write_1h rate yields null | covered, with a note |
+| S29 | token cost and cache fallback | n/a: `src/costs/price.ts:5-12` — `Tokens` has only `input`/`output`/`cache_read`/`cache_write`; no runtime adapter produces a distinct `cache_write_1h` count, so the "falls back to cache_write" rate lookup is unreachable. Related: `test/costs/price.test.ts:7` — cost sums tokens times per-million prices; `:18` — missing token kinds count as zero; `:49` — optional cache_write_1h rate is accepted; `:53` — negative optional cache_write_1h rate yields null | n/a |
 | S30 | free and tier pricing | `test/costs/table.test.ts:30` — S30/S31/S35: free tier costs 0; saving is the reference price minus cost; rows per tier+model | covered |
 | S31 | reference comparison/blank absent | `test/costs/table.test.ts:30` — S30/S31/S35; `:52` — S31: no reference price gives a blank saving | covered |
 | S32 | unknown cost display | `test/costs/table.test.ts:60` — S32: an unknown price or tier shows 'unknown' | covered |
@@ -64,7 +64,7 @@ with its reason.
 | S51 | TERM trap group grace | `test/runner/run.test.ts:96` — S48/S43: elapsed deadline kills a TERM-trapping group within 1.5 s | covered |
 | S52 | stop, Ctrl-C/HUP kills group | `test/runner/run.test.ts:119` — S52: stop_requested_at set elsewhere kills the group and keeps stop_reason (asserts the grandchild dies too); `:133` — S52: SIGHUP to the runner process kills the whole group, including the worker's child; `:151` — S52: SIGINT to the runner process kills the whole worker group, including its child | covered |
 | S53 | pane closes mid-run | `test/mux/cmux.test.ts:343` — S53: closePane kills runner group; `test/dispatch/launch-wait.test.ts:240` — S53 (none): runner gone mid-run reports pane closed | covered |
-| S54 | runtime argv/access/grant mapping | `test/runtimes/claude.test.ts:77` — S54: fresh x resume x every access level matches the spec's mapping; `test/runtimes/codex.test.ts:74` — S54: fresh x resume x every access level matches the spec's mapping (plus `:39` grants render as -c overrides, with escaping; `:51` empty grants add nothing); `test/runtimes/opencode.test.ts:55` — S54: fresh x resume x every access level matches the spec's mapping | covered |
+| S54 | runtime argv/access/grant mapping | `test/runtimes/claude.test.ts:77` — S54: fresh x resume x every access level matches the spec's mapping (complete argv), `deepEqual` on the whole argv array; `test/runtimes/codex.test.ts:74` — same, complete argv (plus `:39` grants render as -c overrides, with escaping; `:51` empty grants add nothing); `test/runtimes/opencode.test.ts:55` — same, complete argv and env | covered |
 | S55 | unknown runtime lookup | `test/runtimes/claude.test.ts:142` — runtimeFor throws on unknown | covered |
 | S56 | exact worker env allowlist | `test/runtimes/env.test.ts:5` — worker env keeps allowlist and passthrough, drops agent-session vars; `:15` — every allowlisted name passes; `:23` — passthrough cannot override run id | covered |
 | S57 | Claude parse success/session/tokens | `test/runtimes/claude.test.ts:105` — parse success; `:115` — parse resume keeps the session id | covered |
@@ -80,7 +80,7 @@ with its reason.
 | S67 | four panes then workers-2 | `test/mux/cmux.test.ts:116` — a 5th pane rolls over to workers-2; `test/store/panes.test.ts:50` — four panes per screen | covered |
 | S68 | earlier-session busy panes/drop stale | `test/store/panes.test.ts:94` — live unregistered earlier-session panes count toward capacity; `:50` — discard panes no longer live | covered |
 | S69 | concurrent distinct claims | `test/store/panes.test.ts:68` — six concurrent processes reserve no more than four panes; `test/mux/cmux.test.ts:101` — concurrent hosts converge | covered |
-| S70 | label failure releases pane | `test/store/panes.test.ts:164` — S70: a pane created but then failing to label still releases the reservation; `test/mux/cmux.test.ts:238` — label renames the surface; errors are swallowed (shows cmux itself never lets a label failure propagate) | covered |
+| S70 | label failure releases pane | n/a: in Miestro, label errors are swallowed (spec "Multiplexers": label errors are swallowed) and the pane stays claimed by the run; there is no release-on-label-failure path to exercise. Related: `test/store/panes.test.ts:164` — a pane created but then failing to label still releases the reservation (the generic `PaneRegistry.claim` failure path, not label-specific); `test/mux/cmux.test.ts:238` — label renames the surface; errors are swallowed | n/a |
 | S71 | pane label format | `test/dispatch/launch-wait.test.ts:259` — S71: the pane is labelled role@tier: label | covered |
 | S72 | alive false only not-found | `test/mux/cmux.test.ts:71` — alive true/false on surface; `:131` — transport unreachable throws MuxUnavailable | covered |
 | S73 | cmux socket/env/key/exit/screen recovery | `test/mux/cmux.test.ts:248` — socket and environment scrubbed; `:217` — tombstoned key rotated; `test/mux/cmux-errors.test.ts:23` — exit 3 unavailable; `test/mux/cmux.test.ts:187` — S73: a workers screen that has gone missing (its last pane closed) is recreated on the next host | covered |
@@ -111,7 +111,7 @@ half of S29 is fully covered as shown.
   "price non-numeric" and "price negative" cases to `test/config/load.test.ts`'s
   S8 test, alongside the pre-existing shape ("price pair") and missing-key
   cases; citation now includes both the schema-level and cost()-level tests.
-- **S29**: corrected the claim — see the note above.
+- **S29**: marked `n/a` per controller ruling — see the note above.
 - **S37**: added the missing `test/cli/cli.test.ts:126` citation (the CLI's
   own exit-3 test was already covering this but was never cited).
 - **S42**: `test/runtimes/codex.test.ts`'s "parse resume" test and
@@ -127,18 +127,29 @@ half of S29 is fully covered as shown.
 - **S49**: fixed the citation to the actual test
   (`test/runner/run.test.ts:169`, not the SIGINT test).
 - **S52**: the SIGHUP/SIGINT/stop_requested_at tests now also assert the
-  worker's grandchild process dies, not just the worker itself.
+  worker's grandchild process dies, not just the worker itself. Round 2: fixed
+  a race in the `stop_requested_at` test (`test/runner/run.test.ts` ~line 119)
+  — it now waits for the grandchild's pid file to exist (bounded) before
+  requesting the stop, matching the SIGHUP/SIGINT cases, so the group kill is
+  never racing the grandchild's own startup.
 - **S54**: added a `fresh x resume x access` matrix test to each runtime's
   test file, checked against the spec's "Runtime adapters" table
-  (lines 319-330).
+  (lines 319-330). Round 2: the matrix tests now assert `deepEqual` on the
+  *complete* argv array (and, for OpenCode, env) for every combo, not a
+  handful of slice/includes checks. The Codex docs case asserts the verified
+  `docsonly` permission profile (controller ruling, recorded in
+  `docs/research/2026-10-16-runtime-verification.md`, "Codex permission
+  profiles [V]"), not plain `workspace-write`; the test's helper comments
+  cite that ruling.
 - **S65**: strengthened the existing host test to assert the worker argv runs
   directly in the fresh screen's one root pane (no `split` call).
 - **S66**: added a test proving a pane claimed by a run that has not
   concluded is never handed to another claimer.
-- **S70**: added a dedicated `PaneRegistry.claim` test modelling a label
-  failure during creation, proving the reservation is released; the cmux
-  adapter's own `label` test already shows cmux never lets that failure
-  propagate (it always swallows `rename-surface` errors).
+- **S70**: marked `n/a` per controller ruling — see the row above. Miestro's
+  spec has label errors swallowed, with the pane staying claimed by the run;
+  there is no release-on-label-failure behavior to test. The round-1 dedicated
+  `PaneRegistry.claim` test (`test/store/panes.test.ts:164`) and the cmux
+  `label` test are kept as-is and cited as related, not as proof of this row.
 - **S71**: added a test asserting dispatch's own generated
   `<role>@<tier>: <label>` string reaches the mux, rather than a hand-supplied
   label string.
