@@ -84,6 +84,32 @@ test("a second host on a different run reuses the workspace and adds a pane to t
   assert.equal(screens.length, 1);
 });
 
+test("a second sequential host finds its workspace by key when the stored numeric id is formatted differently", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  const ref1: any = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" });
+  x.store.muxState.set("cmux", "workspace_id", `${ref1.workspace}.0`);
+  const ref2: any = await x.mux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" });
+  assert.equal(ref2.workspace, ref1.workspace);
+  assert.equal(x.fake.state().workspaces.length, 1);
+});
+
+test("concurrent hosts using separate store handles converge on one workspace key", async () => {
+  const x = setup();
+  x.addRun("r1");
+  x.addRun("r2");
+  const secondStore = openStore(join(x.dir, "miestro.db"));
+  const secondMux = cmuxMux({ env: x.env, store: secondStore, session: "miestro" });
+  const [one, two] = await Promise.all([
+    x.mux.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l1" }),
+    secondMux.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "l2" }),
+  ]) as any[];
+  assert.equal(one.workspace, two.workspace);
+  assert.equal(x.fake.state().workspaces.length, 1);
+  secondStore.close();
+});
+
 test("a 5th pane rolls over to a new workers-2 screen", async () => {
   const x = setup();
   const refs: any[] = [];
