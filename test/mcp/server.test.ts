@@ -1,0 +1,151 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { clampFor } from "../../src/mcp/tools.ts";
+import { fixture, makeProject, type Project } from "../helpers/project.ts";
+
+const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
+
+type Msg = { id?: number; method?: string; result?: any; error?: any; params?: any };
+
+class Client {
+  child: ChildProcessWithoutNullStreams;
+  notes: Msg[] = [];
+  private pending = new Map<number, (m: Msg) => void>();
+  private nextId = 1;
+  constructor(p: Project) {
+    this.child = spawn(process.execPath, [ENTRY, p.root], {
+      cwd: p.root,
+      env: { ...process.env, MCP_TEST_ENV: JSON.stringify(p.ctx().env) },
+    });
+    let buf = "";
+    this.child.stdout.on("data", (d: Buffer) => {
+      buf += d.toString();
+      for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line) as Msg;
+        if (m.id !== undefined && this.pending.has(m.id)) this.pending.get(m.id)!(m);
+        else this.notes.push(m);
+      }
+    });
+  }
+  request(method: string, params: unknown): Promise<Msg> {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.pending.set(id, resolve);
+      this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+  async init(): Promise<void> {
+    const r = await this.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "test", version: "0" },
+    });
+    assert.ok(r.result, JSON.stringify(r));
+    this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  }
+  async call(name: string, args: unknown, meta?: unknown): Promise<any> {
+    const r = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) });
+    assert.ok(r.result, JSON.stringify(r));
+    return r.result;
+  }
+  close(): Promise<void> {
+    return new Promise((resolve) => {
+      this.child.once("exit", () => resolve());
+      this.child.stdin.end();
+    });
+  }
+}
+
+test("clampFor: default 50, cap 110, floor 0", () => {
+  assert.equal(clampFor(undefined), 50);
+  assert.equal(clampFor(500), 110);
+  assert.equal(clampFor(110), 110);
+  assert.equal(clampFor(30), 30);
+  assert.equal(clampFor(-5), 0);
+  assert.equal(clampFor(0), 0);
+});
+
+test("tools/list returns exactly the six tools", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const r = await c.request("tools/list", {});
+    assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
+      "costs", "dispatch", "resume", "status", "stop", "wait",
+    ]);
+  } finally {
+    await c.close();
+  }
+});
+
+test("dispatch -> wait -> costs -> status over stdio", async () => {
+  const p = makeProject();
+  const c = new Client(p);
+  try {
+    await c.init();
+    const d = await c.call("dispatch", { role: "explorer", brief: "find it", label: "x" });
+    assert.match(d.structuredContent.run_id, /-explorer-/);
+    assert.deepEqual(JSON.parse(d.content[0].text), d.structuredContent);
+
+    const w = await c.call("wait", { ids: [d.structuredContent.run_id], for: 30 });
+    assert.deepEqual(w.structuredContent.pending, []);
+    assert.equal(w.structuredContent.reports[0].status, "done");
+    assert.deepEqual(JSON.parse(w.content[0].text), w.structuredContent);
+
+    const costs = await c.call("costs", {});
+    assert.ok(costs.structuredContent.rows.length >= 1);
+
+    const s = await c.call("status", { ids: [d.structuredContent.run_id] });
+    assert.equal(s.structuredContent.items[0].status, "done");
+
+    const bad = await c.call("dispatch", { role: "nope", brief: "x" });
+    assert.equal(bad.isError, true);
+  } finally {
+    await c.close();
+  }
+});
+
+test("wait sends a progress notification every 10 s when the client gave a progress token", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const c = new Client(p);
+  try {
+    await c.init();
+    const id = (await c.call("dispatch", { role: "explorer", brief: "slow" })).structuredContent.run_id as string;
+    const w = await c.call("wait", { ids: [id], for: 11 }, { progressToken: "tok" });
+    assert.deepEqual(w.structuredContent.pending, [id]);
+    const prog = c.notes.filter((m) => m.method === "notifications/progress");
+    assert.equal(prog.length, 1);
+    assert.equal(prog[0]!.params.progressToken, "tok");
+    await c.call("stop", { ids: [id] });
+    await c.call("wait", { ids: [id], for: 30 });
+  } finally {
+    await c.close();
+  }
+});
+
+test("wait: a sleeping run is pending after `for`, with progress notifications and stop", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const c = new Client(p);
+  try {
+    await c.init();
+    const d = await c.call("dispatch", { role: "explorer", brief: "slow" });
+    const id = d.structuredContent.run_id as string;
+    const w = await c.call("wait", { ids: [id], for: 1 }, { progressToken: "t1" });
+    assert.deepEqual(w.structuredContent.pending, [id]);
+    assert.deepEqual(w.structuredContent.reports, []);
+    const st = await c.call("stop", { ids: [id], reason: "test" });
+    assert.deepEqual(st.structuredContent.stopped, [id]);
+    const w2 = await c.call("wait", { ids: [id], for: 30 });
+    assert.equal(w2.structuredContent.reports[0].status, "stopped");
+  } finally {
+    await c.close();
+  }
+});
