@@ -11,6 +11,7 @@ import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { runStdio } from "../mcp/server.ts";
+import { runWorkerStdio } from "../mcp/worker.ts";
 import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
@@ -102,7 +103,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   let ctx: Ctx | undefined;
   try {
     if (cmd === "mcp") {
-      if (pos.length) throw new UsageError("usage: miestro mcp");
+      if (pos.length) throw new UsageError("usage: miestro mcp [--worker]");
+      if (v.worker === true) {
+        ctx = buildCtx(io.cwd, io.env, "none");
+        await runWorkerStdio({ store: ctx.store, token: io.env.MIESTRO_RUN_TOKEN, now: ctx.now });
+        return OK;
+      }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
       ctx = buildCtx(io.cwd, io.env);
       await runStdio(() => ctx!);

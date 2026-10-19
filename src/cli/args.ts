@@ -9,7 +9,8 @@ export const USAGE = `usage: miestro <command> [options]
   stop <run>... [--reason R]
   status [<run>...] [--active]
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
-  config check`;
+  config check
+  mcp [--worker]`;
 
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 
@@ -42,7 +43,7 @@ const SPECS: Record<string, Spec> = {
     json: { type: "boolean" },
   },
   config: {},
-  mcp: {},
+  mcp: { worker: { type: "boolean" } },
   _run: {},
 };
 
