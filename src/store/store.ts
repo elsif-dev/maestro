@@ -5,6 +5,7 @@ import type { PaneRegistry } from "./panes.ts";
 export type RunStatus =
   | "pending"
   | "running"
+  | "input_required"
   | "done"
   | "error"
   | "stopped"
@@ -60,6 +61,15 @@ export type Attempt = {
   log_path: string;
 };
 
+export type MessageKind = "question" | "answer" | "note" | "fix-request" | "stop";
+export type Message = {
+  id: string; kind: MessageKind; run_scope: string; sender: string; recipient: string;
+  reply_to?: string; body: string; body_path?: string; deadline_at?: number; created_at: number;
+};
+export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
+export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string };
+export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
+
 export interface Store {
   /** Runs fn inside BEGIN IMMEDIATE; nested calls join the outer transaction. */
   tx<T>(fn: () => T): T;
@@ -84,5 +94,13 @@ export interface Store {
   reservePane(row: { mux: string; screen: string; run_id: string; n: number; claimed_at: number }): void;
   completePane(mux: string, runId: string, n: number, ref: unknown, claimedAt: number): void;
   deletePaneReservation(mux: string, runId: string, n: number): void;
+  insertMessage(m: Message, recipients: string[]): void;
+  getMessage(id: string): Message | undefined;
+  deliveries(f: { recipient?: string; run_scope?: string; kind?: MessageKind; states?: DeliveryState[] }): Array<Delivery & { message: Message }>;
+  casDelivery(messageId: string, recipient: string, fromStates: DeliveryState[], set: Partial<Delivery>): boolean;
+  insertToken(t: TokenRow): void;
+  findToken(hash: string): TokenRow | undefined;
+  revokeTokens(runId: string, at: number): void;
+  dataVersion(): number;
   close(): void;
 }

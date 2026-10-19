@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrations } from "./migrations.ts";
-import type { Attempt, Run, Store, Tokens } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, Run, Store, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -26,6 +26,8 @@ const ATTEMPT_COLS = [
   "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
   ...Object.values(TOKEN_COLS), "cost_usd", "log_path",
 ];
+const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
+const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by"];
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -69,6 +71,9 @@ function attemptFromRow(row: Row): Attempt {
   }
   return a as unknown as Attempt;
 }
+
+function messageFromRow(row: Row): Message { return fromRow(row, new Set()) as unknown as Message; }
+function deliveryFromRow(row: Row): Delivery { return fromRow(row, new Set()) as unknown as Delivery; }
 
 const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
 
@@ -241,6 +246,59 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     deletePaneReservation(mux, runId, n) {
       db.prepare("DELETE FROM panes WHERE mux = ? AND run_id = ? AND n = ? AND ref IS NULL").run(mux, runId, n);
     },
+    insertMessage(m, recipients) {
+      tx(() => {
+        insert("messages", MESSAGE_COLS, toCells(m, new Set(), false));
+        const stmt = db.prepare("INSERT INTO deliveries (message_id, recipient, state) VALUES (?, ?, 'sent')");
+        for (const recipient of recipients) stmt.run(m.id, recipient);
+      });
+    },
+    getMessage(id) {
+      const row = db.prepare("SELECT * FROM messages WHERE id = ?").get(id);
+      return row ? messageFromRow(row) : undefined;
+    },
+    deliveries(f) {
+      const conditions: string[] = []; const args: Cell[] = [];
+      if (f.recipient !== undefined) { conditions.push("d.recipient = ?"); args.push(f.recipient); }
+      if (f.run_scope !== undefined) { conditions.push("m.run_scope = ?"); args.push(f.run_scope); }
+      if (f.kind !== undefined) { conditions.push("m.kind = ?"); args.push(f.kind); }
+      if (f.states !== undefined) {
+        if (f.states.length === 0) return [];
+        conditions.push(`d.state IN (${f.states.map(() => "?").join(",")})`); args.push(...f.states);
+      }
+      const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+      return db.prepare(`SELECT d.message_id, d.recipient, d.state, d.delivered_at, d.answered_by, m.id AS msg_id, m.kind, m.run_scope, m.sender, m.recipient AS msg_recipient, m.reply_to, m.body, m.body_path, m.deadline_at, m.created_at FROM deliveries d JOIN messages m ON m.id = d.message_id ${where} ORDER BY m.created_at, m.id`).all(...args).map((raw) => {
+        const row = raw as Row;
+        const message: Row = { id: row.msg_id, kind: row.kind, run_scope: row.run_scope, sender: row.sender,
+          recipient: row.msg_recipient, reply_to: row.reply_to, body: row.body, body_path: row.body_path,
+          deadline_at: row.deadline_at, created_at: row.created_at };
+        const delivery: Row = { message_id: row.message_id, recipient: row.recipient, state: row.state,
+          delivered_at: row.delivered_at, answered_by: row.answered_by };
+        return { ...deliveryFromRow(delivery), message: messageFromRow(message) };
+      });
+    },
+    casDelivery(messageId, recipient, fromStates, set) {
+      if (fromStates.length === 0) return false;
+      const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
+      const cells = toCells(defined, new Set(), false);
+      if (cells.size === 0) throw new Error("cas: empty set");
+      for (const c of cells.keys()) if (!DELIVERY_COLS.includes(c)) throw new Error(`unknown column deliveries.${c}`);
+      const result = db.prepare(`UPDATE deliveries SET ${[...cells.keys()].map((c => `${c} = ?`)).join(",")} WHERE message_id = ? AND recipient = ? AND state IN (${fromStates.map(() => "?").join(",")})`)
+        .run(...[...cells.values(), messageId, recipient, ...fromStates]);
+      return Number(result.changes) > 0;
+    },
+    insertToken(t) {
+      db.prepare("INSERT INTO tokens (hash, run_id, scopes, issued_at, revoked_at) VALUES (?, ?, ?, ?, ?)")
+        .run(t.hash, t.run_id, JSON.stringify(t.scopes), t.issued_at, t.revoked_at ?? null);
+    },
+    findToken(hash) {
+      const row = db.prepare("SELECT hash, run_id, scopes, issued_at, revoked_at FROM tokens WHERE hash = ?").get(hash) as
+        { hash: string; run_id: string; scopes: string; issued_at: number; revoked_at: number | null } | undefined;
+      return row ? { hash: row.hash, run_id: row.run_id, scopes: JSON.parse(row.scopes) as string[], issued_at: row.issued_at,
+        ...(row.revoked_at === null ? {} : { revoked_at: row.revoked_at }) } : undefined;
+    },
+    revokeTokens(runId, at) { db.prepare("UPDATE tokens SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL").run(at, runId); },
+    dataVersion() { return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version; },
     close: () => db.close(),
   };
   store.panes = createPaneRegistry(store);
