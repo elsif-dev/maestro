@@ -10,6 +10,7 @@ export type FakeCmuxState = {
   replay: Record<string, { workspace_id: string; screen_id?: string; pane_id?: string; tab_id?: string; terminal_id?: string; kind?: string }>;
   screenReplay: Record<string, { workspace_id: string; screen_id: string; pane_id: string; tab_id: string; terminal_id: string }>; screens: FakeScreen[]; panes: Record<string, FakePane>;
   procs: Record<string, { pid: number; pane: string; tab: string; cwd: string; name: string; command: string; dead: boolean }>;
+  agents: Record<string, { id: string; terminal_id: string; state: string; source: string; updated_at_ms: number }>;
 };
 
 function lock<T>(path: string, fn: () => T): T {
@@ -23,7 +24,7 @@ export function fakeCmux(dir: string, opts: { retainDeadTabs?: boolean } = {}): 
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "cmux"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock");
-  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, retainDeadTabs: opts.retainDeadTabs ?? false, workspaces: [], replay: {}, screenReplay: {}, screens: [], panes: {}, procs: {} }));
+  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, retainDeadTabs: opts.retainDeadTabs ?? false, workspaces: [], replay: {}, screenReplay: {}, screens: [], panes: {}, procs: {}, agents: {} }));
   const script = `#!/usr/bin/env node
 const fs=require('fs'), cp=require('child_process');
 const statePath=${JSON.stringify(statePath)}, lockPath=${JSON.stringify(lockPath)}, calls=${JSON.stringify(statePath + ".calls")};
@@ -54,6 +55,8 @@ function value(s){const [scope,selector,action,...rest]=args;const cwd=get('--cw
  if(scope==='tab'&&action==='rename'){for(const p of Object.values(s.panes)){const t=p.tabs.find(x=>x.id===selector);if(t){t.name=get('--name')||'';s.procs[t.terminal].name=t.name;return mutation({})}}return gone('tab',selector)}
  if(scope==='terminal'&&action==='show'){const p=s.procs[selector];if(!p)return gone('terminal',selector);return {id:selector,tab_id:p.tab,tab_ids:[p.tab],cwd:p.cwd,lifecycle:p.dead?'exited':'running',running:!p.dead,title:p.name,cols:80,rows:24}}
  if(scope==='terminal'&&action==='close'){if(!s.procs[selector])return gone('terminal',selector);remove(s,selector,true);prune(s);return mutation({})}
+ if(scope==='agent'&&selector==='report'){const terminal=get('--terminal'),state=get('--state'),source=get('--source');if(!['working','blocked','idle','done','unknown'].includes(state||''))return {error:{code:'usage.invalid',details:{},message:'--state must be one of working, blocked, idle, done, unknown',retryable:false},exit:1};if(!['hook','socket'].includes(source||''))return {error:{code:'usage.invalid',details:{},message:'--source must be one of hook, socket',retryable:false},exit:1};if(!s.procs[terminal||''])return gone('terminal',terminal||'');s.agents[terminal]={id:'agent_'+terminal,terminal_id:terminal,state,source,updated_at_ms:Date.now()};return mutation({})}
+ if(scope==='agent'&&selector==='list')return Object.values(s.agents).map(a=>({id:a.id,terminal_id:a.terminal_id,state:a.state,source:a.source,updated_at_ms:a.updated_at_ms}));
  return usage()}
 try{const result=locked(s=>{prune(s);fs.appendFileSync(calls,JSON.stringify({argv:all,env:process.env})+'\\n');if(args[0]==='server'&&args[1]==='ensure'){if(socket||args.includes('--socket'))return error('server.unavailable','the detached session owner did not become ready',3);const session=get('--session');if(!session||json)return usage();const uid=typeof process.getuid==='function'?process.getuid():0;const target=(process.env.XDG_RUNTIME_DIR||'/tmp')+'/cmux-tui-'+uid+'/'+session+'.sock';fs.mkdirSync(require('path').dirname(target),{recursive:true});fs.writeFileSync(target,'');s.frozen=false;return mutation({})}if(!socket||!json)return usage();if(s.frozen||!fs.existsSync(socket))return error('server.unavailable','cannot connect to session socket '+socket,3);return value(s)});if(result.error){process.stderr.write(JSON.stringify(result.error)+'\\n');process.exitCode=result.exit}else process.stdout.write(JSON.stringify(result)+'\\n')}catch(e){process.stderr.write(JSON.stringify({code:'internal.error',details:{},message:String(e),retryable:false})+'\\n');process.exitCode=1}
 `;

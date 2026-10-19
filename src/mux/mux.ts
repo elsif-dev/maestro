@@ -6,6 +6,8 @@ export class MuxUnavailable extends Error {
   }
 }
 
+export type AgentState = "working" | "blocked" | "idle" | "done" | "unknown";
+
 export type HostOpts = {
   runId: string;
   n: number;
@@ -27,4 +29,6 @@ export interface Multiplexer {
   close(ref: unknown): Promise<"closed" | "gone">;
   /** Errors are swallowed. */
   label(ref: unknown, text: string): Promise<void>;
+  /** Registers `ref` as an agent in state `state` with the multiplexer. Errors are swallowed. */
+  reportAgent?(ref: unknown, state: AgentState): Promise<void>;
 }

@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./cmux-errors.ts";
-import { MuxUnavailable, type HostOpts, type Multiplexer } from "./mux.ts";
+import { MuxUnavailable, type AgentState, type HostOpts, type Multiplexer } from "./mux.ts";
 
 const execFileAsync = promisify(execFile);
 export type CmuxRef = { workspace: string; screen: string; pane: string; surface: string; tab?: string };
@@ -146,6 +146,10 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
     async label(value, text) {
       if (!isRef(value)) return;
       try { const tab = value.tab ?? (await call(["terminal", value.surface, "show"])).tab_id; await call(["tab", tab, "rename", "--name", text]); } catch { /* labelling is best effort */ }
+    },
+    async reportAgent(value, state: AgentState) {
+      if (!isRef(value)) return;
+      try { await call(["agent", "report", "--terminal", value.surface, "--state", state, "--source", "socket"]); } catch { /* registration is best effort */ }
     },
   };
 }

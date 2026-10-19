@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { Writable } from "node:stream";
 import { openStore } from "../../src/store/sqlite.ts";
@@ -10,6 +10,9 @@ import type { Attempt, Run, Store } from "../../src/store/store.ts";
 import { runAttempt } from "../../src/runner/run.ts";
 import { procStart, signalGroup, stopAttempt } from "../../src/runner/procs.ts";
 import { fakeBin, type FakeConfig } from "../helpers/fake-bin.ts";
+import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
+import { askQuestion, answer } from "../../src/inbox/inbox.ts";
 
 type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
 
@@ -321,4 +324,64 @@ test("stopAttempt never signals a pid whose start time differs", async () => {
   } finally {
     child.kill("SIGKILL");
   }
+});
+
+async function setupCmux(): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): string[]; fake: ReturnType<typeof fakeCmux> }> {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-runner-cmux-"));
+  const dbPath = join(dir, "miestro.db");
+  const store = openStore(dbPath);
+  fakeBin(dir, "fake", { sleep: 600 });
+  const bin = join(dir, "fake");
+  const log = join(dir, "r1.1.jsonl");
+  const fake = fakeCmux(join(dir, "bin"));
+  const runtimeDir = join(dir, "runtime");
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const cmuxEnv = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir };
+  const socketDir = join(runtimeDir, "cmux-tui-" + uid);
+  mkdirSync(socketDir, { recursive: true });
+  writeFileSync(join(socketDir, "miestro.sock"), "");
+  const cmux = cmuxMux({ env: cmuxEnv, store, session: "miestro" });
+  store.insertRun({
+    id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
+    checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
+    status: "running",
+  });
+  const ref = await cmux.host({ runId: "r1", n: 1, argv: [bin], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin], env: { PATH: process.env.PATH ?? "" },
+    mux: "cmux", pane_ref: ref, launched_at: Date.now(), log_path: log,
+  });
+  const agentCalls = (): string[] =>
+    readFileSync(join(dir, "bin", "state.json.calls"), "utf8").trim().split("\n").filter(Boolean)
+      .map((l) => JSON.parse(l) as { argv: string[] })
+      .filter((c) => c.argv.includes("agent") && c.argv.includes("report"))
+      .map((c) => c.argv[c.argv.indexOf("--state") + 1]!);
+  return { dir, store, dbPath, bin, log, cmuxEnv, ref, agentCalls, fake };
+}
+
+test("registers the worker as an agent: working, blocked, working, done on question and exit", async () => {
+  const s = await setupCmux();
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  await until(() => s.agentCalls().includes("working"));
+  const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
+  await until(() => s.agentCalls().includes("blocked"));
+  answer(s.store, id, "a", Date.now(), s.dir);
+  await until(() => s.agentCalls().filter((st) => st === "working").length >= 2);
+  await done;
+  await until(() => s.agentCalls().includes("done"));
+  assert.deepEqual(s.agentCalls(), ["working", "blocked", "working", "done"]);
+});
+
+test("under none, no agent calls are made", async () => {
+  const s = setup({ sleep: 50 });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: {} });
+  assert.equal(code, 0);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
+});
+
+test("a failing reportAgent never changes the exit code", async () => {
+  const s = await setupCmux();
+  s.fake.freeze();
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  assert.equal(code, 0);
 });

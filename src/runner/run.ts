@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, fstatSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
+import type { AgentState, Multiplexer } from "../mux/mux.ts";
+import { muxFor } from "../mux/select.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { procStart, signalGroup } from "./procs.ts";
@@ -46,7 +48,14 @@ export type RunOpts = {
   now: () => number;
   /** Where the live view goes (the runner's stdout under a mux). */
   view?: NodeJS.WritableStream;
+  /** Used only to build the attempt's own mux from `attempt.mux` for agent registration; defaults to `process.env`. */
+  env?: Record<string, string>;
 };
+
+/** `process.env` with its `string | undefined` values narrowed to defined ones. */
+function definedEnv(): Record<string, string> {
+  return Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+}
 
 /** Reads new complete lines from the log and renders them; any failure disables the view. */
 class LiveView {
@@ -130,6 +139,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     return finalCode(STOP_EXIT_CODE);
   }
 
+  const mux: Multiplexer = muxFor(attempt.mux === "cmux" ? "cmux" : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
+  let agentState: AgentState | undefined;
+  const reportAgent = (ref: unknown, state: AgentState): void => {
+    if (!mux.reportAgent || state === agentState) return;
+    agentState = state;
+    mux.reportAgent(ref, state).catch(() => { /* swallowed by the mux; this is just a guard */ });
+  };
+
   const stdinPath = attempt.log_path.replace(/\.jsonl$/, ".stdin");
   const stdinData = stdinPath !== attempt.log_path && existsSync(stdinPath) ? readFileSync(stdinPath) : undefined;
   const logFd = openSync(attempt.log_path, "a");
@@ -187,6 +204,10 @@ export async function runAttempt(o: RunOpts): Promise<number> {
         const cur = store.getAttempt(runId, n);
         if (cur?.stop_requested_at !== undefined) terminate();
         else if (now() >= run.deadline_at) requestStop("timeout");
+        if (cur?.pane_ref !== undefined) {
+          const curRun = store.getRun(runId);
+          reportAgent(cur.pane_ref, curRun?.status === "input_required" ? "blocked" : "working");
+        }
         view.pump();
       } catch { /* a transient store error must not stop the supervisor */ }
     };
@@ -205,6 +226,8 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       clearTimeout(killTimer);
       for (const [s, h] of handlers) process.off(s, h);
       closeSync(logFd);
+      const ref = store.getAttempt(runId, n)?.pane_ref;
+      if (ref !== undefined) reportAgent(ref, "done");
       try { writeExit(code); } catch { /* resolved from whatever is stored */ }
       if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
       view.pump(true);
