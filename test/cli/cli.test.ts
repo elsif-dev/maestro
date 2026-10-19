@@ -284,12 +284,15 @@ test("Task 7: inbox, answer, send, wait exit 4, and status shows input_required/
   assert.equal(inbox2.json.length, 2);
   const byKind = Object.fromEntries(inbox2.json.map((m: any) => [m.kind, m]));
   assert.equal(byKind.note.id, noteFromWorkerId);
-  assert.match(byKind.note.framed, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
-  assert.match(byKind.note.framed, /&lt;\/miestro-message/);
-  assert.doesNotMatch(byKind.note.framed, /\u0007/);
+  // Important 3: the controller sees the framed body, never the raw one, same as wait.questions and the worker inbox tool.
+  assert.equal(Object.hasOwn(byKind.note, "framed"), false);
+  assert.match(byKind.note.body, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+  assert.match(byKind.note.body, /&lt;\/miestro-message/);
+  assert.doesNotMatch(byKind.note.body, /\u0007/);
   assert.equal(byKind["fix-request"].id, fixId);
-  assert.match(byKind["fix-request"].framed, new RegExp(`kind="fix-request" from="${id}"`));
-  assert.doesNotMatch(byKind["fix-request"].framed, /‮/);
+  assert.equal(Object.hasOwn(byKind["fix-request"], "framed"), false);
+  assert.match(byKind["fix-request"].body, new RegExp(`kind="fix-request" from="${id}"`));
+  assert.doesNotMatch(byKind["fix-request"].body, /‮/);
 
   const stopSend = await miestro(p, ["send", id, "--kind", "stop", "--text", "done here"]);
   assert.equal(stopSend.code, 0, stopSend.stderr);

@@ -180,6 +180,30 @@ test("a missing split pane is reported as MuxUnavailable and its shell closed", 
   assert.ok(x.logged().some((c) => c.argv.includes("term_missing") && c.argv.includes("close")));
 });
 
+test("a timed-out pane run's error message redacts env -i K=V argv values", async () => {
+  const x = setup(); x.addRun("r1");
+  const path = join(x.dir, "bin", "cmux"), original = readFileSync(path, "utf8");
+  const broken = original.replace(
+    "if(scope==='pane'&&action==='run'){",
+    "if(scope==='pane'&&action==='run'){setTimeout(()=>{},1<<30);",
+  );
+  assert.notEqual(broken, original);
+  writeFileSync(path, broken);
+  try {
+    await assert.rejects(
+      host(x, "r1", SLEEP_ARGV, { SECRET: "do-not-leak" }),
+      (e: any) => {
+        assert.ok(e instanceof MuxUnavailable);
+        assert.equal(e.message.includes("do-not-leak"), false);
+        assert.match(e.message, /env -i SECRET=\*+/);
+        return true;
+      },
+    );
+  } finally {
+    writeFileSync(path, original);
+  }
+});
+
 test("every call has a 12 s timeout", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
   const path = join(x.dir, "bin", "cmux"), original = readFileSync(path, "utf8");

@@ -60,7 +60,7 @@ test("end to end: a fake worker asks, the controller answers, and the worker's r
   assert.match(w2.json.reports[0].result, /sqlite/);
 });
 
-test("send --kind stop mid-run stops it, and the resume digest carries the message it never read", async () => {
+test("send --kind stop mid-run stops it; the resume digest excludes the stop the runner already acted on", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
 
@@ -79,10 +79,10 @@ test("send --kind stop mid-run stops it, and the resume digest carries the messa
   assert.equal(r.code, 0, r.stderr);
   const resumedId = r.json.run_id as string;
 
+  // Ruling: the runner already acted on the stop, so it doesn't belong in the resume digest.
   const brief = readFileSync(join(p.runsDir, `${resumedId}.brief.md`), "utf8");
-  assert.match(brief, /Messages received while you were away/);
-  assert.match(brief, /stand down/);
-  assert.match(brief, /continue the look-around/);
+  assert.equal(brief, "continue the look-around");
+  assert.doesNotMatch(brief, /stand down/);
 
   await miestro(p, ["stop", resumedId]);
 });

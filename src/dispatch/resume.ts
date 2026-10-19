@@ -63,7 +63,10 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   };
   const first = store.tx(() => {
     const deliveries = store.deliveries({ recipient: parent.id, states: ["sent"] });
-    const digest = deliveries.length === 0 ? "" : `Messages received while you were away:\n${deliveries.map(({ message }) =>
+    // A stop is excluded from the digest: the runner already acted on it, so replaying it would
+    // read as a fresh instruction to stand down right above the brief telling the worker to continue.
+    const digestDeliveries = deliveries.filter(({ message }) => message.kind !== "stop");
+    const digest = digestDeliveries.length === 0 ? "" : `Messages received while you were away:\n${digestDeliveries.map(({ message }) =>
       frame({ id: message.id, kind: message.kind, from: message.sender, body: message.body }),
     ).join("\n")}\n\n`;
     for (const delivery of deliveries) {

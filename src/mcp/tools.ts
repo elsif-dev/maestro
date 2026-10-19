@@ -6,7 +6,7 @@ import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
-import { answer, InboxError, readInbox, send } from "../inbox/inbox.ts";
+import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { VERSION } from "../version.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
@@ -167,7 +167,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
     const o: Parameters<typeof readInbox>[3] = {};
     if (a.run !== undefined) o.run = a.run;
     if (a.all !== undefined) o.all = a.all;
-    return { messages: readInbox(c.store, { kind: "controller" }, c.now(), o) };
+    return { messages: presentInbox(readInbox(c.store, { kind: "controller" }, c.now(), o)) };
   }));
 
   server.registerTool("answer", {

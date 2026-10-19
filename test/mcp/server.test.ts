@@ -133,12 +133,15 @@ test("Task 7: MCP inbox/answer/send tools, wait questions, and error exits", asy
     assert.equal(inbox2.structuredContent.messages.length, 2);
     const byKind = Object.fromEntries(inbox2.structuredContent.messages.map((m: any) => [m.kind, m]));
     assert.equal(byKind.note.id, noteFromWorkerId);
-    assert.match(byKind.note.framed, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
-    assert.match(byKind.note.framed, /&lt;\/miestro-message/);
-    assert.doesNotMatch(byKind.note.framed, /\u0007/);
+    // Important 3: the controller sees the framed body, never the raw one, same as wait.questions and the worker inbox tool.
+    assert.equal(Object.hasOwn(byKind.note, "framed"), false);
+    assert.match(byKind.note.body, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+    assert.match(byKind.note.body, /&lt;\/miestro-message/);
+    assert.doesNotMatch(byKind.note.body, /\u0007/);
     assert.equal(byKind["fix-request"].id, fixId);
-    assert.match(byKind["fix-request"].framed, new RegExp(`kind="fix-request" from="${id}"`));
-    assert.doesNotMatch(byKind["fix-request"].framed, /‮/);
+    assert.equal(Object.hasOwn(byKind["fix-request"], "framed"), false);
+    assert.match(byKind["fix-request"].body, new RegExp(`kind="fix-request" from="${id}"`));
+    assert.doesNotMatch(byKind["fix-request"].body, /‮/);
 
     const stopSend = await c.call("send", { run_id: id, kind: "stop", text: "wrap it up" });
     assert.equal(typeof stopSend.structuredContent.id, "string");
