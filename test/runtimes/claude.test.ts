@@ -167,10 +167,13 @@ test("recorded runs are not context_exceeded", () => {
   for (const n of ["success", "resume", "model_unavailable"]) assert.notEqual(claude.parse(fixture(n)).errorKind, "context_exceeded");
 });
 
-test("Task 6: inbox injects the worker MCP server, --strict-mcp-config and the tool allowlist, and the prompt ends with ROLE_PREAMBLE", () => {
-  const { argv } = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
-  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
-  assert.deepEqual(config, {
+test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
+  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const prompt = `You are a writer.\n\n${ROLE_PREAMBLE}`;
+  const settings = JSON.stringify({
+    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
+  });
+  const mcpConfig = JSON.stringify({
     mcpServers: {
       miestro: {
         command: "/usr/bin/node",
@@ -179,13 +182,16 @@ test("Task 6: inbox injects the worker MCP server, --strict-mcp-config and the t
       },
     },
   });
-  assert.ok(argv.includes("--strict-mcp-config"));
-  const i = argv.indexOf("--allowedTools");
-  assert.deepEqual(argv.slice(i, i + 4), ["--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send"]);
-  const prompt = argv[argv.indexOf("--append-system-prompt") + 1]!;
-  assert.ok(prompt.endsWith(ROLE_PREAMBLE));
-  // MIESTRO_RUN_TOKEN appears only by reference, never as a literal value, since CommandSpec.inbox carries no token.
-  for (const a of argv) if (a !== argv[argv.indexOf("--mcp-config") + 1]) assert.ok(!a.includes("MIESTRO_RUN_TOKEN"));
+  assert.deepEqual(c.argv, [
+    "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
+    "--append-system-prompt", prompt, "--permission-prompts", "none",
+    "--settings", settings,
+    "--permission-mode", "acceptEdits",
+    "--mcp-config", mcpConfig, "--strict-mcp-config",
+    "--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send",
+  ]);
+  assert.deepEqual(c.env, {});
+  assert.equal(c.stdin, "Fix the bug.");
 });
 
 test("Task 6: without inbox, argv and prompt are unchanged", () => {

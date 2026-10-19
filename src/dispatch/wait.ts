@@ -198,7 +198,10 @@ function waiter(ctx: Ctx) {
       if (run.concluded_at !== undefined) return run.report as Report;
       if (run.report !== undefined) {
         // A report stored without its conclusion: finish concluding it.
-        store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() });
+        if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
+          store.revokeTokens(id, ctx.now());
+          expireOverdue(store, ctx.now());
+        }
         return store.getRun(id)!.report as Report;
       }
       const all = store.attempts(id);

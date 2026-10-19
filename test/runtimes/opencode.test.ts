@@ -76,23 +76,27 @@ test("S54: fresh x resume x every access level matches the spec's mapping (compl
   }
 });
 
-test("Task 6: inbox merges mcp.servers.miestro (v2, codemode) into OPENCODE_CONFIG_CONTENT; the prompt gets ROLE_PREAMBLE plus the execute-tool hint", () => {
+test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
   const c = opencode.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
-  const config = cfg(c);
-  assert.deepEqual(config.mcp, {
-    servers: {
-      miestro: {
-        type: "local", codemode: true,
-        command: ["/usr/bin/node", "/w/main.js", "mcp", "--worker"],
-        environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+  const executeHint = 'In OpenCode, call these tools through the execute tool, e.g. `await tools.miestro.ask({ body: "..." })`.';
+  const message = `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${executeHint}\n\nFix the bug.`;
+  assert.deepEqual(c.argv, [
+    "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto", "--", message,
+  ]);
+  assert.deepEqual(c.env, {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      mcp: {
+        servers: {
+          miestro: {
+            type: "local", codemode: true,
+            command: ["/usr/bin/node", "/w/main.js", "mcp", "--worker"],
+            environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+          },
+        },
       },
-    },
+    }),
   });
-  const message = c.argv.at(-1)!;
-  assert.ok(message.includes(ROLE_PREAMBLE));
-  assert.ok(message.includes("call these tools through the execute tool"));
-  assert.ok(message.endsWith("Fix the bug."));
-  assert.ok(!JSON.stringify(c.env).includes("MIESTRO_RUN_TOKEN=") && c.env.OPENCODE_CONFIG_CONTENT!.includes("{env:MIESTRO_RUN_TOKEN}"));
+  assert.equal(c.stdin, undefined);
 });
 
 test("Task 6: without inbox, no mcp key is added and the prompt is unchanged", () => {

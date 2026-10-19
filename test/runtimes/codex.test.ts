@@ -196,15 +196,18 @@ test("parse: non-object JSON lines are skipped", () => {
   assert.equal(p.isError, false);
 });
 
-test("Task 6: inbox injects mcp_servers.miestro with the approval override, and the prompt ends with ROLE_PREAMBLE", () => {
-  const { argv, stdin } = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
-  assert.ok(argv.includes('mcp_servers.miestro.command="/usr/bin/node"'));
-  assert.ok(argv.includes('mcp_servers.miestro.args=["/w/main.js","mcp","--worker"]'));
-  assert.ok(argv.includes('mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]'));
-  assert.ok(argv.includes('mcp_servers.miestro.default_tools_approval_mode="approve"'));
-  assert.equal(stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\nFix the bug.`);
-  // MIESTRO_RUN_TOKEN is forwarded by name only (env_vars), never as a literal value in argv.
-  for (const a of argv) if (!a.includes("env_vars=")) assert.ok(!a.includes("MIESTRO_RUN_TOKEN"));
+test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
+  const c = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  assert.deepEqual(c.argv, [
+    "codex", "exec", "--json", "-m", "gpt-6", "-s", "workspace-write",
+    "-c", 'mcp_servers.miestro.command="/usr/bin/node"',
+    "-c", 'mcp_servers.miestro.args=["/w/main.js","mcp","--worker"]',
+    "-c", 'mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]',
+    "-c", 'mcp_servers.miestro.default_tools_approval_mode="approve"',
+    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+  ]);
+  assert.deepEqual(c.env, {});
+  assert.equal(c.stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\nFix the bug.`);
 });
 
 test("Task 6: inbox on resume keeps the same injection flags; no prompt is resent", () => {

@@ -10,7 +10,7 @@ import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
-import { resolveToken } from "../../src/inbox/tokens.ts";
+import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { procStart } from "../../src/runner/procs.ts";
@@ -603,6 +603,27 @@ test("Task 6: on conclusion the run's token is revoked and its open question exp
   const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
   askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
   await wait(ctx, [id]);
+  assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
+  assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
+});
+
+test("Fix round 1 Important: the stored-report-without-conclusion recovery path also revokes the token and expires open questions", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  // A run with a stored report but no conclusion (a controller killed in between), per the S39 pattern.
+  const id = "20260101T000000-explorer-abcdef";
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
+    status: "done", concluded_at: undefined,
+    report: { run_id: id, status: "done", role: "explorer", requested_tier: "free-cloud", tier: "free-cloud", runtime: "opencode",
+      model: "opencode/big-pickle", fell_back: false, fell_back_reason: null, session_id: null, result: "ok",
+      tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, cost_usd: 0, duration_s: 0, attempts: [], log: "x", inbox: "ok" },
+  });
+  const token = mintToken(p.store, id, Date.now());
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.run_id, id);
   assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
   assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
 });
