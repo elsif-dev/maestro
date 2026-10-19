@@ -188,7 +188,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
   }, (a) => guarded(async () => {
     const c = getCtx();
     const out = send(c.store, { kind: "controller" }, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
-    if (a.kind === "stop") await stop(c, [a.run_id], `stop: ${a.text}`);
+    if (a.kind === "stop") await stop(c, [a.run_id], a.text);
     return out;
   }));
 

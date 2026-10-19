@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
+import { frame } from "../inbox/framing.ts";
 import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
@@ -21,6 +22,10 @@ const EXPORT_TIMEOUT_MS = 10_000;
 export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** `openQuestions()`'s body is raw store text; a controller-facing body must be framed and sanitized. */
+const framed = (qs: OpenQuestion[]): OpenQuestion[] =>
+  qs.map((q) => ({ ...q, body: frame({ id: q.id, kind: "question", from: q.run_id, body: q.body }) }));
 
 /**
  * Waits for runs to conclude. Reports come back in the order asked; with
@@ -47,7 +52,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
   return {
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
-    questions: openQuestions(ctx.store, ids, ctx.now()),
+    questions: framed(openQuestions(ctx.store, ids, ctx.now())),
   };
 }
 

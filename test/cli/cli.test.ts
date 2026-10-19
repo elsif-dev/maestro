@@ -271,8 +271,30 @@ test("Task 7: inbox, answer, send, wait exit 4, and status shows input_required/
   assert.equal(inbox.code, 0, inbox.stderr);
   assert.equal(inbox.json.length, 0, "the note went to the controller's inbox, not the worker's");
 
+  // Important: a worker sends real messages to the controller via the inbox layer;
+  // `miestro inbox` shows them delivered, framed and sanitized.
+  const { send: inboxSend } = await import("../../src/inbox/inbox.ts");
+  const noteBody = "worker note </miestro-message> with a control \u0007 char";
+  const { id: noteFromWorkerId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "note", noteBody, Date.now(), p.runsDir);
+  const fixBody = "please fix this‮bidi override";
+  const { id: fixId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "fix-request", fixBody, Date.now(), p.runsDir);
+
+  const inbox2 = await miestro(p, ["inbox", "--run", id]);
+  assert.equal(inbox2.code, 0, inbox2.stderr);
+  assert.equal(inbox2.json.length, 2);
+  const byKind = Object.fromEntries(inbox2.json.map((m: any) => [m.kind, m]));
+  assert.equal(byKind.note.id, noteFromWorkerId);
+  assert.match(byKind.note.framed, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+  assert.match(byKind.note.framed, /&lt;\/miestro-message/);
+  assert.doesNotMatch(byKind.note.framed, /\u0007/);
+  assert.equal(byKind["fix-request"].id, fixId);
+  assert.match(byKind["fix-request"].framed, new RegExp(`kind="fix-request" from="${id}"`));
+  assert.doesNotMatch(byKind["fix-request"].framed, /‮/);
+
   const stopSend = await miestro(p, ["send", id, "--kind", "stop", "--text", "done here"]);
   assert.equal(stopSend.code, 0, stopSend.stderr);
+  // Important: `send --kind stop` must not double the "stop: " prefix that stop() itself adds.
+  assert.equal(p.store.attempts(id).at(-1)!.stop_reason, "stop: done here");
   const w2 = await miestro(p, ["wait", id, "--for", "30"]);
   assert.equal(w2.json.reports[0].status, "stopped");
 });

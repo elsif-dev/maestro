@@ -222,7 +222,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env);
         try {
           const out = send(ctx.store, { kind: "controller" }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
-          if (kind === "stop") await stop(ctx, [pos[0]!], `stop: ${text}`);
+          if (kind === "stop") await stop(ctx, [pos[0]!], text);
           json(io, out);
           return OK;
         } catch (e) {
