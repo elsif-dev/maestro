@@ -1,12 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
+import { frame } from "../../src/inbox/framing.ts";
 import { fixture, makeProject, until } from "../helpers/project.ts";
 
 const downProbe = { onPath: () => false, healthy: async () => false };
@@ -29,6 +31,30 @@ test("S40: a resume keeps tier, runtime and model, resumes the session, ignores 
   assert.equal(call.argv[call.argv.indexOf("-s") + 1], first.session_id);
   const d = await resume(down, { runId: first.run_id, brief: "x", detach: true });
   assert.deepEqual(Object.keys(d), ["run_id"]);
+});
+
+test("resume prepends sent parent messages oldest first and delivers them", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const first = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
+  const bodies = ["first note", "second note", "third note"];
+  const messages = bodies.map((body, i) => {
+    const id = `m_00000000000${i}`;
+    p.store.insertMessage({ id, kind: "note", run_scope: first.run_id, sender: "controller", recipient: first.run_id, body, created_at: ctx.now() + i }, [first.run_id]);
+    return { id };
+  });
+
+  const resumed = (await resume(ctx, { runId: first.run_id, brief: "original brief", detach: true })) as { run_id: string };
+  const child = p.store.getRun(resumed.run_id)!;
+  const expected = `Messages received while you were away:\n${messages.map((message, i) => {
+    const body = bodies[i]!;
+    return frame({ id: message.id, kind: "note", from: "controller", body });
+  }).join("\n")}\n\noriginal brief`;
+  assert.equal(readFileSync(child.brief_path, "utf8"), expected);
+  assert.deepEqual(messages.map(({ id }) => p.store.deliveries({ recipient: first.run_id }).find((d) => d.message_id === id)?.state), ["delivered", "delivered", "delivered"]);
+
+  const noMessages = (await resume(ctx, { runId: first.run_id, brief: "plain brief", detach: true })) as { run_id: string };
+  assert.equal(readFileSync(p.store.getRun(noMessages.run_id)!.brief_path, "utf8"), "plain brief");
 });
 
 test("S41: resuming an unknown run throws; a resume that hits model unavailable is not rerun", async () => {
