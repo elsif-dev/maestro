@@ -4,8 +4,9 @@ import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
 import { runsDir as runsDirOf } from "../dispatch/launch.ts";
 import {
-  InboxError, askQuestion, askStatus, readInbox, send as sendMessage, waitAnswer, type Who,
+  InboxError, askQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
 } from "../inbox/inbox.ts";
+import { frame } from "../inbox/framing.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import type { Store } from "../store/store.ts";
 import { VERSION } from "../version.ts";
@@ -39,9 +40,17 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
 type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string };
 
 /** Resolves the token fresh on every call, so a revocation in the store takes effect immediately. */
-function whoFor(d: Deps): Who {
+function whoFor(d: Deps): { kind: "worker"; runId: string } {
   const { runId } = resolveToken(d.store, d.token);
   return { kind: "worker", runId };
+}
+
+/** An answered status carries the raw reply text; wrap it in the untrusted message frame before it reaches the worker. */
+function framedAnswer(d: Deps, runId: string, status: AskStatus): AskStatus {
+  if (status.status !== "answered") return status;
+  const reply = d.store.deliveries({ recipient: runId, kind: "answer" }).find((del) => del.message.reply_to === status.id);
+  if (!reply) return status;
+  return { ...status, answer: frame({ id: reply.message.id, kind: reply.message.kind, from: reply.message.sender, body: reply.message.body }) };
 }
 
 /** The per-run worker MCP server: `ask`, `inbox` and `send`, scoped to the run behind `token`. */
@@ -51,20 +60,17 @@ export function createWorkerServer(d: Deps): McpServer {
   server.registerTool("ask", {
     description:
       `${FRAMING_PREAMBLE} Ask the controller a question, or resume waiting on one. Give exactly one of ` +
-      "`body` (to open a new question) or `id` (to resume waiting on an open one). Resuming blocks for up " +
-      "to 50 s for an answer.",
+      "`body` (to open a new question) or `id` (to resume waiting on an open one). Either way, blocks for " +
+      "up to 50 s for an answer; call again with the same `id` if it comes back pending.",
     inputSchema: z.object({
       body: z.string().optional().describe("The question text; give this to open a new question"),
       deadline_s: z.number().positive().optional().describe("Seconds until the question expires; default 1800, capped at the run's own deadline"),
       id: z.string().optional().describe("An open question's id; give this to resume waiting on it"),
     }).refine((a) => (a.body !== undefined) !== (a.id !== undefined), { message: "give exactly one of body or id" }),
-  }, (a) => guarded(() => {
+  }, (a) => guarded(async () => {
     const who = whoFor(d);
-    if (a.body !== undefined) {
-      const { id } = askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir);
-      return askStatus(d.store, who, id, d.now());
-    }
-    return waitAnswer(d.store, who, a.id!, d.now);
+    const id = a.body !== undefined ? askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir).id : a.id!;
+    return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now));
   }));
 
   server.registerTool("inbox", {

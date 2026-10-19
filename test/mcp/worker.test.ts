@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { answer, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
+import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
-import { makeProject, type Project } from "../helpers/project.ts";
+import { makeProject, until, type Project } from "../helpers/project.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
@@ -69,22 +69,65 @@ test("tools/list returns exactly ask, inbox and send, each with the framing prea
   }
 });
 
-test("ask {body} is pending; after the controller answers, ask {id} returns the answer", async () => {
+test("Important: ask {body} waits through waitAnswer, returning the framed answer if one arrives during the call", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
   const c = workerClient(p, token);
   await c.init();
   try {
-    const asked = await c.call("ask", { body: "which approach?" });
-    assert.equal(asked.result.structuredContent.status, "pending");
-    const qid = asked.result.structuredContent.id as string;
+    const askPromise = c.call("ask", { body: "which approach?" });
+    const q = await until(() => openQuestions(p.store, ["r1"], Date.now())[0]);
+    answer(p.store, q.id, "approach B", Date.now(), p.runsDir);
 
-    answer(p.store, qid, "approach B", Date.now(), p.runsDir);
+    const asked = await askPromise;
+    assert.equal(asked.result.structuredContent.status, "answered");
+    assert.equal(asked.result.structuredContent.id, q.id);
+    assert.match(
+      asked.result.structuredContent.answer,
+      /^<miestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/miestro-message>$/,
+    );
+  } finally {
+    await c.close();
+  }
+});
 
+test("Important: ask {id} resuming an already-answered question returns the framed answer", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const { id: qid } = askQuestion(p.store, { kind: "worker", runId: "r1" }, "which approach?", undefined, Date.now(), p.runsDir);
+  answer(p.store, qid, "approach B", Date.now(), p.runsDir);
+
+  const c = workerClient(p, token);
+  await c.init();
+  try {
     const resumed = await c.call("ask", { id: qid });
     assert.equal(resumed.result.structuredContent.status, "answered");
-    assert.equal(resumed.result.structuredContent.answer, "approach B");
+    assert.match(
+      resumed.result.structuredContent.answer,
+      /^<miestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/miestro-message>$/,
+    );
+  } finally {
+    await c.close();
+  }
+});
+
+test("Minor: ask {id} on an expired question returns expired at the tool boundary, without hanging", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1", { deadline_at: Date.now() + 100 }));
+  const token = mintToken(p.store, "r1", Date.now());
+  const { id: qid } = askQuestion(p.store, { kind: "worker", runId: "r1" }, "stale?", 0.05, Date.now(), p.runsDir);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const started = Date.now();
+    const resumed = await c.call("ask", { id: qid });
+    assert.ok(Date.now() - started < 5000, "an expired question must not wait out the poll loop");
+    assert.equal(resumed.result.structuredContent.status, "expired");
+    assert.equal(resumed.result.structuredContent.id, qid);
   } finally {
     await c.close();
   }
