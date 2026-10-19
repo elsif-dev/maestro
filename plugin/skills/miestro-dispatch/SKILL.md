@@ -5,7 +5,7 @@ description: Use when a task can be handed to a cheaper coding-agent worker (imp
 
 # Dispatching work through Miestro
 
-Miestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `miestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`.
+Miestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `miestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
 
 ## When to dispatch
 
@@ -33,6 +33,7 @@ wait     {ids: [run_id, ...], for?}                               ->  {reports, 
 - `wait` blocks for at most `for` seconds (default 50, max 110) and may return before the runs finish. Loop: call `wait` again with the `pending` ids until `pending` is empty. Never assume a run finished because one `wait` returned.
 - Dispatch several runs first, then `wait` on all their ids together.
 - `status {ids?, active?}` shows where runs stand without blocking.
+- A worker can block on a question mid-run. When `wait` returns a non-empty `questions` (each `{id, body, run_id, ...}`), the run is `input_required`, not done: `answer {id, text}` each one, then `wait` again on the same ids. Use `send {run_id, kind: "fix-request", text}` to push a correction without waiting to be asked, or `send {run_id, kind: "stop", text}` to end a run early.
 
 ## Reading a report
 
