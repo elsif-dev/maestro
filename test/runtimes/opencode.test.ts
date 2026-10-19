@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
 import { runtimeFor, opencode } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
@@ -73,6 +74,35 @@ test("S54: fresh x resume x every access level matches the spec's mapping (compl
       assert.deepEqual(c.env, { OPENCODE_CONFIG_CONTENT: expectedEnv(access) });
     }
   }
+});
+
+test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
+  const c = opencode.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const executeHint = 'In OpenCode, call these tools through the execute tool, e.g. `await tools.miestro.ask({ body: "..." })`.';
+  const message = `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${executeHint}\n\nFix the bug.`;
+  assert.deepEqual(c.argv, [
+    "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto", "--", message,
+  ]);
+  assert.deepEqual(c.env, {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      mcp: {
+        servers: {
+          miestro: {
+            type: "local", codemode: true,
+            command: ["/usr/bin/node", "/w/main.js", "mcp", "--worker"],
+            environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+          },
+        },
+      },
+    }),
+  });
+  assert.equal(c.stdin, undefined);
+});
+
+test("Task 6: without inbox, no mcp key is added and the prompt is unchanged", () => {
+  const config = cfg(opencode.command(base));
+  assert.equal(config.mcp, undefined);
+  assert.equal(opencode.command(base).argv.at(-1), "You are a writer.\n\nFix the bug.");
 });
 
 test("weakerConfinement is non-null for every access level", () => {
