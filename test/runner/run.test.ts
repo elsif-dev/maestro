@@ -419,16 +419,20 @@ test("Important: reports are serialized in transition order even when a call is 
   assert.deepEqual(s.agentCalls(), ["working", "blocked", "working", "done"]);
 });
 
-test("Important: a worker that exits before pane_ref is stored still reports working then done once the ref arrives", async () => {
-  const s = await setupCmux({ withoutPaneRef: true, sleepMs: 80 });
-  setTimeout(() => s.setPaneRef(), 35);
-  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+test("Important: the ref stored AFTER the worker has already exited still reports working then done", async () => {
+  const s = await setupCmux({ withoutPaneRef: true, sleepMs: 30 });
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  // The fake worker (sleepMs: 30) is long gone by the time this fires ~200 ms later,
+  // simulating the dispatcher's pane_ref write lagging behind a very fast exit.
+  await new Promise((r) => setTimeout(r, 200));
+  s.setPaneRef();
+  const code = await done;
   assert.equal(code, 0);
   await until(() => s.agentCalls().includes("done"));
   assert.deepEqual(s.agentCalls(), ["working", "done"]);
 });
 
-test("a worker whose pane_ref never arrives reports nothing (never reports working or done)", async () => {
+test("a worker whose pane_ref never arrives within the wait window reports nothing", async () => {
   const s = await setupCmux({ withoutPaneRef: true, sleepMs: 50 });
   const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   assert.equal(code, 0);
@@ -442,8 +446,7 @@ test("reportCrash reports unknown when the mux has the agent capability and a re
     async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
     async reportAgent(ref: unknown, state: string) { calls.push([ref, state]); },
   } as unknown as Multiplexer;
-  reportCrash(mux, { surface: "x" });
-  await new Promise((r) => setImmediate(r));
+  await reportCrash(mux, { surface: "x" });
   assert.deepEqual(calls, [[{ surface: "x" }, "unknown"]]);
 });
 
@@ -453,9 +456,8 @@ test("reportCrash is a no-op without the agent capability or without a ref", asy
     name: "none", async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
     async reportAgent() { called = true; },
   };
-  reportCrash({ ...base, capabilities: new Set() } as unknown as Multiplexer, { surface: "x" });
-  reportCrash({ ...base, capabilities: new Set(["agent"]) } as unknown as Multiplexer, undefined);
-  await new Promise((r) => setImmediate(r));
+  await reportCrash({ ...base, capabilities: new Set() } as unknown as Multiplexer, { surface: "x" });
+  await reportCrash({ ...base, capabilities: new Set(["agent"]) } as unknown as Multiplexer, undefined);
   assert.equal(called, false);
 });
 
@@ -465,6 +467,14 @@ test("reportCrash swallows a rejecting reportAgent", async () => {
     async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
     async reportAgent() { throw new Error("boom"); },
   } as unknown as Multiplexer;
-  assert.doesNotThrow(() => reportCrash(mux, { surface: "x" }));
-  await new Promise((r) => setImmediate(r));
+  await assert.doesNotReject(reportCrash(mux, { surface: "x" }));
+});
+
+test("Important: installCrashHandlers awaits the unknown report (capped) before exiting 1", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-crash-"));
+  const marker = join(dir, "reported.marker");
+  const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker], { stdio: "ignore" });
+  const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
+  assert.equal(code, 1);
+  assert.equal(readFileSync(marker, "utf8"), "reported");
 });
