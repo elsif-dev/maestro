@@ -13,9 +13,10 @@ const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
 const SPAWN_FAILED = 127;
 const STOP_EXIT_CODE = 137;
-/** How long to wait for a late-arriving `pane_ref` at exit, and the crash report's own cap. */
-const PANE_REF_WAIT_MS = 2000;
+/** How long to wait for a late-arriving `pane_ref` at exit: a fixed poll count on real
+ *  timers, never the injected clock, so a stalled or backwards `now()` cannot hang it. */
 const PANE_REF_POLL_MS = 50;
+const PANE_REF_MAX_POLLS = 40;
 const CRASH_REPORT_CAP_MS = 1000;
 
 /** Paths Claude's sandbox is known to leave behind as 0-byte stubs in the worker's cwd. */
@@ -275,11 +276,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
 
     // Resolves once the pane_ref is known, polling briefly for one that arrives just
     // after the worker exits (the dispatcher's own write can lag a very fast exit).
+    // Bounded by a fixed poll count on real timers, not `now()`: a frozen or backwards
+    // injected clock must never make this (and so the attempt's recorded exit) hang.
     const waitForPaneRef = (): Promise<unknown> => new Promise((res) => {
-      const deadline = now() + PANE_REF_WAIT_MS;
+      let polls = 0;
       const check = (): void => {
         const ref = store.getAttempt(runId, n)?.pane_ref;
-        if (ref !== undefined || now() >= deadline) { res(ref); return; }
+        if (ref !== undefined || polls >= PANE_REF_MAX_POLLS) { res(ref); return; }
+        polls += 1;
         setTimeout(check, PANE_REF_POLL_MS);
       };
       check();

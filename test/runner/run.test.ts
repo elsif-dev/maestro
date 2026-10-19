@@ -439,6 +439,17 @@ test("a worker whose pane_ref never arrives within the wait window reports nothi
   assert.deepEqual(s.agentCalls(), []);
 });
 
+test("Important: a frozen now() cannot hang the pane_ref wait; the exit is still recorded and nothing is reported", async () => {
+  const s = await setupCmux({ withoutPaneRef: true, sleepMs: 50 });
+  const frozen = Date.now();
+  const t0 = Date.now();
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: () => frozen, env: s.cmuxEnv });
+  assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
+  assert.equal(code, 0);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
+  assert.deepEqual(s.agentCalls(), []);
+});
+
 test("reportCrash reports unknown when the mux has the agent capability and a ref is known", async () => {
   const calls: Array<[unknown, string]> = [];
   const mux = {
