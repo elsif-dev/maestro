@@ -213,6 +213,36 @@ server, the plan task records the minimum fix, such as a writable grant
 limited to the DB directory. That fix is a ruling for the developer, not a
 silent loosening.
 
+## Mux agent registration
+
+Added 2026-10-19 at the developer's request: Miestro registers each
+dispatched worker as an agent with the multiplexer, when the multiplexer
+supports it.
+
+- **Interface.** `Multiplexer` gains an optional `reportAgent(ref, state)`,
+  where `state` is one of `working | blocked | idle | done | unknown`,
+  and a `"agent"` capability.
+  - `none` does not implement it.
+  - cmux implements it as `cmux agent report --terminal <ref.surface>
+    --state <state> --source socket`. These are the values the noun-first
+    CLI accepts, verified 2026-10-19; any other value gives
+    `usage.invalid`.
+  - Errors are swallowed, as for `label`. Registration never fails a run.
+- **Who reports.** The runner, which lives in the worker's pane for the
+  whole run and already polls the store. It builds the attempt's own mux
+  from `attempt.mux` and reports only on a change:
+
+  | Event | State reported |
+  |---|---|
+  | Worker spawned | `working` |
+  | Run becomes `input_required` | `blocked` |
+  | Question answered or expired | `working` |
+  | Worker exits | `done` |
+  | Runner crashes before the exit is recorded | `unknown` (best effort) |
+
+- **Out of scope.** Runtime-hook states (`cmux agent hook emit`) stay in
+  spec 3.
+
 ## Errors
 
 | Case | Result |
