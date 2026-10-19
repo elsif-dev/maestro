@@ -18,7 +18,7 @@ export interface TokenStore {
   revokeTokens(runId: string, at: number): void;
 }
 
-const INVALID_TOKEN = "inbox: invalid or revoked token";
+export const INVALID_TOKEN = "inbox: invalid or revoked token";
 
 function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");

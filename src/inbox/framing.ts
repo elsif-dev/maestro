@@ -2,8 +2,8 @@ export const ROLE_PREAMBLE = "You can reach your controller through the `miestro
 
 export function frame(message: { id: string; kind: string; from: string; body: string }): string {
   const body = message.body
-    .replace(/<\/miestro-message/gu, "&lt;/miestro-message")
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "")
-    .replace(/[\u202a-\u202e\u2066-\u2069]/gu, "");
+    .replace(/[\u202a-\u202e\u2066-\u2069]/gu, "")
+    .replace(/<\/miestro-message/giu, "&lt;/miestro-message");
   return `<miestro-message id="${message.id}" kind="${message.kind}" from="${message.from}" untrusted="true">\n${body}\n</miestro-message>`;
 }

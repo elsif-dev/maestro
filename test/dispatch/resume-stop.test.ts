@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
@@ -55,6 +55,31 @@ test("resume prepends sent parent messages oldest first and delivers them", asyn
 
   const noMessages = (await resume(ctx, { runId: first.run_id, brief: "plain brief", detach: true })) as { run_id: string };
   assert.equal(readFileSync(p.store.getRun(noMessages.run_id)!.brief_path, "utf8"), "plain brief");
+});
+
+test("Important 2: an answer already returned to the worker via ask is excluded from the resume digest", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const ctx = p.ctx();
+  const firstId = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: true })) as { run_id: string };
+  await until(() => p.store.getAttempt(firstId.run_id, 1)?.pid);
+  await until(() => {
+    const path = p.store.getAttempt(firstId.run_id, 1)!.log_path;
+    return existsSync(path) && readFileSync(path, "utf8").includes("sessionID");
+  });
+  const { askQuestion, askStatus, answer } = await import("../../src/inbox/inbox.ts");
+  const { id: qid } = askQuestion(p.store, { kind: "worker", runId: firstId.run_id }, "q?", undefined, ctx.now(), p.runsDir);
+  answer(p.store, qid, "the answer", ctx.now(), p.runsDir);
+  // the worker reads the answer through ask before resuming.
+  const status = askStatus(p.store, { kind: "worker", runId: firstId.run_id }, qid, ctx.now());
+  assert.equal(status.status, "answered");
+  await stop(ctx, [firstId.run_id]);
+  await wait(ctx, [firstId.run_id]);
+
+  const resumed = (await resume(ctx, { runId: firstId.run_id, brief: "continue", detach: true })) as { run_id: string };
+  const brief = readFileSync(p.store.getRun(resumed.run_id)!.brief_path, "utf8");
+  assert.equal(brief, "continue");
+  assert.doesNotMatch(brief, /the answer/);
 });
 
 test("S41: resuming an unknown run throws; a resume that hits model unavailable is not rerun", async () => {

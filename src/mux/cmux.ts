@@ -14,6 +14,22 @@ class CmuxCallError extends Error { kind: "gone" | "error"; constructor(message:
 const CALL_TIMEOUT_MS = 12_000;
 const SCREEN = /^workers(-\d+)?$/;
 
+/** Blanks out `env -i K=V ...` values in a cmux error message, which otherwise leaks passthrough secrets (and the worker token, if ever re-added). */
+function redactEnvArgs(text: string): string {
+  const marker = "env -i ";
+  const idx = text.indexOf(marker);
+  if (idx < 0) return text;
+  const before = text.slice(0, idx + marker.length);
+  const tokens = text.slice(idx + marker.length).split(" ");
+  let i = 0;
+  const redacted: string[] = [];
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!)) {
+    redacted.push(tokens[i]!.replace(/=.*/, "=***"));
+    i++;
+  }
+  return before + [...redacted, ...tokens.slice(i)].join(" ");
+}
+
 function cleanEnv(env: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
@@ -37,7 +53,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
       const timedOut = Boolean(e.killed || e.signal);
       const exit = timedOut || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
       const kind = classify(exit, stderr);
-      const message = timedOut ? `cmux ${args.join(" ")} timed out` : stderr || e.message || String(e);
+      const message = redactEnvArgs(timedOut ? `cmux ${args.join(" ")} timed out` : stderr || e.message || String(e));
       if (kind === "unavailable") throw new MuxUnavailable(message);
       throw new CmuxCallError(message, kind === "gone" ? "gone" : "error");
     }

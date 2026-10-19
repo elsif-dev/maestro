@@ -571,6 +571,44 @@ test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP
   assert.equal(r.inbox, "ok");
 });
 
+test("Fix 2: the worker's token stays out of host()'s env; the runner spawns the worker with it from the store", async () => {
+  const p = makeProject();
+  const mux = inertMux(true);
+  const ctx = p.ctx({ mux });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const a = p.store.getAttempt(id, 1)!;
+  const token = a.env.MIESTRO_RUN_TOKEN!;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(mux.hosts.length, 1);
+  assert.equal(Object.hasOwn(mux.hosts[0]!.env, "MIESTRO_RUN_TOKEN"), false, "host() must not receive the worker's token");
+});
+
+test("Fix 2: a host failure's rejection and stop_reason never carry the token, even if the mux echoes its env", async () => {
+  const p = makeProject();
+  const echoing: Multiplexer = {
+    name: "none",
+    host: async (o) => { throw new Error(`boom env=${JSON.stringify(o.env)}`); },
+    alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const ctx = p.ctx({ mux: echoing });
+  let runId: string | undefined;
+  let message = "";
+  await assert.rejects(
+    dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }),
+    (e: Error) => {
+      message = e.message;
+      const m = e.message.match(/run_id: (\S+)\)/);
+      assert.ok(m, `error message should name the run_id: ${e.message}`);
+      runId = m![1];
+      return true;
+    },
+  );
+  const token = p.store.getAttempt(runId!, 1)!.env.MIESTRO_RUN_TOKEN!;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.equal(message.includes(token), false, "the dispatch rejection must not carry the token");
+  assert.equal(p.store.getAttempt(runId!, 1)!.stop_reason?.includes(token), false, "the attempt's stop_reason must not carry the token");
+});
+
 test("Task 6: a runtime that leaves no injection evidence reports inbox 'unavailable'", () => {
   const run = {
     id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",

@@ -93,6 +93,7 @@ export function askStatus(store: Store, who: Who, id: string, now: number): AskS
     if (!delivery || delivery.state === "expired") return { status: "expired", id };
     if (delivery.state === "answered") {
       const reply = store.deliveries({ recipient: msg.sender, kind: "answer" }).find((d) => d.message.reply_to === id);
+      if (reply) store.casDelivery(reply.message_id, msg.sender, ["sent"], { state: "delivered", delivered_at: now });
       return { status: "answered", id, answer: reply?.message.body ?? "" };
     }
     return { status: "pending", id };
@@ -100,25 +101,37 @@ export function askStatus(store: Store, who: Who, id: string, now: number): AskS
 }
 
 export function waitAnswer(
-  store: Store, who: Who, id: string, now: () => number, maxMs = MAX_WAIT_MS, pollMs = POLL_MS,
+  store: Store, who: Who, id: string, now: () => number, maxMs = MAX_WAIT_MS, pollMs = POLL_MS, signal?: AbortSignal,
 ): Promise<AskStatus> {
   return new Promise((resolve) => {
     const start = now();
     let status = askStatus(store, who, id, now());
     if (status.status !== "pending") { resolve(status); return; }
     let lastVersion = store.dataVersion();
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (s: AskStatus): void => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(s);
+    };
+    const onAbort = (): void => {
+      if (timer) clearTimeout(timer);
+      finish({ status: "pending", id });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const tick = (): void => {
+      if (signal?.aborted) return;
       if (now() - start >= maxMs) {
         // One last re-read: the question's own deadline may have passed with no other write to notice it.
-        resolve(askStatus(store, who, id, now()));
+        finish(askStatus(store, who, id, now()));
         return;
       }
-      setTimeout(() => {
+      timer = setTimeout(() => {
+        if (signal?.aborted) return;
         const version = store.dataVersion();
         if (version !== lastVersion) {
           lastVersion = version;
           status = askStatus(store, who, id, now());
-          if (status.status !== "pending") { resolve(status); return; }
+          if (status.status !== "pending") { finish(status); return; }
         }
         tick();
       }, pollMs);
@@ -204,6 +217,13 @@ export function readInbox(store: Store, who: Who, now: number, opts: { all?: boo
       };
     });
   });
+}
+
+export type ControllerInboxItem = { id: string; kind: MessageKind; from: string; body: string; reply_to?: string; deadline_at?: number };
+
+/** A controller-facing inbox: the framed body stands in for the raw one, like `wait.questions` and the worker inbox tool. */
+export function presentInbox(items: InboxItem[]): ControllerInboxItem[] {
+  return items.map(({ framed, body: _body, ...rest }) => ({ ...rest, body: framed }));
 }
 
 export type OpenQuestion = { id: string; run_id: string; role: string; body: string; deadline_at?: number };

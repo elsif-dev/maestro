@@ -150,12 +150,15 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
   });
   if (!claimed) return;
   try {
+    // The runner spawns the worker itself with `a.env` from the store; host() only needs
+    // to start the runner, so the worker's token stays out of its argv, logs and reports.
+    const { MIESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
     const ref = await resolveMux(ctx, a.mux).host({
       runId: run.id,
       n: a.n,
       argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
       cwd: run.cwd,
-      env: a.env,
+      env: hostEnv,
       label: `${run.role}@${a.tier}: ${run.label}`,
     });
     if (ref !== undefined && ref !== null) store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });

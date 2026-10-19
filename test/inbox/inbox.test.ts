@@ -187,6 +187,20 @@ test("waitAnswer resolves pending after maxMs with a fake clock", async () => {
   assert.deepEqual(result, { status: "pending", id });
 });
 
+test("Important 2: askStatus marks a returned answer delivered, so it does not stay 'sent' forever", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
+  answer(store, id, "here!", 1100, runsDir);
+  // Before the worker reads the status, the answer delivery to it is still 'sent'.
+  assert.equal(store.deliveries({ recipient: "r1", kind: "answer", states: ["sent"] }).length, 1);
+  const status = askStatus(store, { kind: "worker", runId: "r1" }, id, 1200);
+  assert.deepEqual(status, { status: "answered", id, answer: "here!" });
+  // askStatus returning the answer must deliver it: a later read should not see it as new, or sent-but-unread.
+  assert.equal(store.deliveries({ recipient: "r1", kind: "answer", states: ["sent"] }).length, 0);
+  assert.equal(readInbox(store, { kind: "worker", runId: "r1" }, 1300).length, 0);
+});
+
 test("waitAnswer resolves answered as soon as another connection answers", async () => {
   const dbPath = tmpDb();
   const runsDir = tmpDir("miestro-inbox-runs-");
@@ -212,6 +226,22 @@ test("waitAnswer resolves expired when the deadline passes during the wait, with
   // deadline is at 1000 + 1_000 = 2000ms; maxMs is well past that, pollMs is small.
   const result = await waitAnswer(store, { kind: "worker", runId: "r1" }, id, now, 5000, 5);
   assert.deepEqual(result, { status: "expired", id });
+});
+
+test("Minor: waitAnswer stops polling once its signal aborts, so a closed store is never touched afterward", async () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1", { deadline_at: Date.now() + 1_000_000 }));
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), runsDir);
+  const controller = new AbortController();
+  const now = Date.now;
+  const promise = waitAnswer(store, { kind: "worker", runId: "r1" }, id, now, 10_000, 5, controller.signal);
+  await new Promise((r) => setTimeout(r, 20));
+  controller.abort();
+  store.close();
+  // If waitAnswer still polled after the abort, the next tick's dataVersion() call on the
+  // closed store would throw inside a setTimeout callback, an uncaught exception.
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(await promise, { status: "pending", id });
 });
 
 test("a worker sending to anything but controller is refused", () => {

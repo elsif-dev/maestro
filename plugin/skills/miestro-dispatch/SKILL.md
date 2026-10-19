@@ -26,7 +26,7 @@ Always `dispatch`, then `wait`. `dispatch` returns `{run_id}` immediately.
 
 ```
 dispatch {role, brief, tier?, label?, tags?, timeout_min?, cwd?}  ->  {run_id}
-wait     {ids: [run_id, ...], for?}                               ->  {reports, pending}
+wait     {ids: [run_id, ...], for?}                               ->  {reports, pending, questions}
 ```
 
 - Write a self-contained brief: goal, the files involved, constraints, how to verify, what to report.

@@ -9,7 +9,7 @@ import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
-import { answer, InboxError, readInbox, send } from "../inbox/inbox.ts";
+import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
@@ -194,7 +194,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           all: v.all === true,
           ...(typeof v.run === "string" ? { run: v.run } : {}),
         });
-        json(io, items);
+        json(io, presentInbox(items));
         return OK;
       }
       case "answer": {

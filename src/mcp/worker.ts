@@ -7,7 +7,7 @@ import {
   InboxError, askQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
 } from "../inbox/inbox.ts";
 import { frame } from "../inbox/framing.ts";
-import { resolveToken } from "../inbox/tokens.ts";
+import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
 import type { Store } from "../store/store.ts";
 import { VERSION } from "../version.ts";
 
@@ -37,11 +37,12 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   }
 }
 
-type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number };
+type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal };
 
-/** Resolves the token fresh on every call, so a revocation in the store takes effect immediately. */
-function whoFor(d: Deps): { kind: "worker"; runId: string } {
-  const { runId } = resolveToken(d.store, d.token);
+/** Resolves the token fresh on every call, so a revocation in the store takes effect immediately; refuses a token lacking `scope`. */
+function whoFor(d: Deps, scope: string): { kind: "worker"; runId: string } {
+  const { runId, scopes } = resolveToken(d.store, d.token);
+  if (!scopes.includes(scope)) throw new InboxError(INVALID_TOKEN);
   return { kind: "worker", runId };
 }
 
@@ -68,16 +69,16 @@ export function createWorkerServer(d: Deps): McpServer {
       id: z.string().optional().describe("An open question's id; give this to resume waiting on it"),
     }).refine((a) => (a.body !== undefined) !== (a.id !== undefined), { message: "give exactly one of body or id" }),
   }, (a) => guarded(async () => {
-    const who = whoFor(d);
+    const who = whoFor(d, "ask");
     const id = a.body !== undefined ? askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir).id : a.id!;
-    return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now, d.askWaitMs));
+    return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now, d.askWaitMs, undefined, d.signal));
   }));
 
   server.registerTool("inbox", {
     description: `${FRAMING_PREAMBLE} Messages delivered to this run, oldest first; marks them delivered.`,
     inputSchema: z.object({}),
   }, () => guarded(() => {
-    const who = whoFor(d);
+    const who = whoFor(d, "inbox");
     const items = readInbox(d.store, who, d.now());
     return {
       messages: items.map((m) => ({
@@ -90,7 +91,7 @@ export function createWorkerServer(d: Deps): McpServer {
     description: `${FRAMING_PREAMBLE} Send a short progress note to the controller.`,
     inputSchema: z.object({ body: z.string() }),
   }, (a) => guarded(() => {
-    const who = whoFor(d);
+    const who = whoFor(d, "send:controller");
     return sendMessage(d.store, who, "controller", "note", a.body, d.now(), d.runsDir);
   }));
 
@@ -104,8 +105,10 @@ export async function runWorkerStdio(
   o: { store: Store; token: string | undefined; now: () => number; askWaitMs?: number },
 ): Promise<void> {
   const cfg = loadConfig(process.cwd());
+  const aborter = new AbortController();
   const server = createWorkerServer({
     store: o.store, token: o.token, now: o.now, runsDir: runsDirOf(cfg), askWaitMs: o.askWaitMs ?? DEFAULT_ASK_WAIT_MS,
+    signal: aborter.signal,
   });
   const closed = new Promise<void>((resolve) => {
     server.server.onclose = () => resolve();
@@ -113,4 +116,6 @@ export async function runWorkerStdio(
   });
   await server.connect(new StdioServerTransport());
   await closed;
+  // Stops any in-flight `ask` from polling a store `runCommand` is about to close.
+  aborter.abort();
 }

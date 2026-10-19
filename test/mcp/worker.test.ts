@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +10,13 @@ import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } fr
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
 import { makeProject, until, type Project } from "../helpers/project.ts";
+
+/** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
+function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
+  const token = randomBytes(32).toString("hex");
+  p.store.insertToken({ hash: createHash("sha256").update(token).digest("hex"), run_id: runId, scopes, issued_at: Date.now() });
+  return token;
+}
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const WORKER_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "worker-mcp-entry.ts");
@@ -215,6 +223,26 @@ test("a revoked token gives a tool error with exactly the inbox refusal", async 
     const result = await c.call("send", { body: "hi" });
     assert.equal(result.result.isError, true);
     assert.equal(result.result.content[0].text, "inbox: invalid or revoked token");
+  } finally {
+    await c.close();
+  }
+});
+
+test("Minor: each worker tool enforces its own token scope", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintScopedToken(p, "r1", ["inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const inboxOk = await c.call("inbox", {});
+    assert.equal(inboxOk.result.isError, undefined, JSON.stringify(inboxOk.result));
+    const askDenied = await c.call("ask", { body: "x" });
+    assert.equal(askDenied.result.isError, true);
+    assert.equal(askDenied.result.content[0].text, "inbox: invalid or revoked token");
+    const sendDenied = await c.call("send", { body: "x" });
+    assert.equal(sendDenied.result.isError, true);
+    assert.equal(sendDenied.result.content[0].text, "inbox: invalid or revoked token");
   } finally {
     await c.close();
   }
