@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
-import { expireOverdue } from "../inbox/inbox.ts";
+import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
@@ -18,13 +18,14 @@ const STARTUP_LIMIT_MS = 60_000;
 const STARTUP_GRACE_MS = 10_000;
 const EXPORT_TIMEOUT_MS = 10_000;
 
-export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[] };
+export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
  * Waits for runs to conclude. Reports come back in the order asked; with
  * `forSec`, runs still going when it elapses (on `ctx.now`) are `pending`.
+ * Returns as soon as any waited run has an open question.
  */
 export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<WaitResult> {
   const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
@@ -37,7 +38,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
         const r = await w.step(ids[i]!);
         if (r) done.set(i, r);
       }
-      if (done.size === ids.length || ctx.now() >= until) break;
+      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -46,6 +47,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
   return {
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
+    questions: openQuestions(ctx.store, ids, ctx.now()),
   };
 }
 

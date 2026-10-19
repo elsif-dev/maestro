@@ -9,11 +9,12 @@ import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
-import { askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
+import { answer, askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
 import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { procStart } from "../../src/runner/procs.ts";
+import { stop } from "../../src/dispatch/stop.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
@@ -68,7 +69,7 @@ test("S37: wait --for runs out with the run pending; the next wait finishes it",
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const first = await wait(ctx, [id], 1);
-  assert.deepEqual(first, { reports: [], pending: [id] });
+  assert.deepEqual(first, { reports: [], pending: [id], questions: [] });
   const second = await wait(ctx, [id]);
   assert.equal(second.reports[0]!.status, "done");
   assert.deepEqual(second.pending, []);
@@ -277,9 +278,9 @@ test("S45: no pid 60 s after launch (fake clock) is never_started", async () => 
   const ctx = p.ctx({ mux, now: clock.now });
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   assert.equal(mux.hosts.length, 1);
-  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id] });
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [] });
   clock.advance(59_000);
-  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id] });
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [] });
   clock.advance(2_000);
   const r = (await wait(ctx, [id], 0)).reports[0] as Report;
   assert.equal(r.status, "never_started");
@@ -350,6 +351,7 @@ test("S27: an unknown id gives 'unknown run'", async () => {
   assert.deepEqual(await wait(p.ctx(), ["nope"]), {
     reports: [{ run_id: "nope", status: "error", result: "unknown run" }],
     pending: [],
+    questions: [],
   });
 });
 
@@ -602,6 +604,10 @@ test("Task 6: on conclusion the run's token is revoked and its open question exp
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
   askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  // the open question makes `wait` return early, before the attempt has necessarily exited
+  const first = await wait(ctx, [id]);
+  assert.equal(first.questions.length, 1);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
   await wait(ctx, [id]);
   assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
   assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
@@ -673,6 +679,43 @@ test("Fix round 2 Important: the stored-report-without-conclusion recovery path 
   assert.equal(r.run_id, id);
   assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
   assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
+});
+
+test("Task 7: wait returns early with an open question, keeps returning it, and clears after answer", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.pid);
+  const { id: qid } = askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  const w = await wait(ctx, [id]);
+  assert.deepEqual(w.pending, [id]);
+  assert.deepEqual(w.reports, []);
+  assert.equal(w.questions.length, 1);
+  assert.equal(w.questions[0]!.id, qid);
+  assert.equal(p.store.getRun(id)!.status, "input_required");
+  const w2 = await wait(ctx, [id]);
+  assert.equal(w2.questions.length, 1, "keeps appearing until answered");
+  answer(p.store, qid, "here", Date.now(), p.runsDir);
+  assert.equal(p.store.getRun(id)!.status, "running");
+  await stop(ctx, [id]);
+  const w3 = await wait(ctx, [id]);
+  assert.deepEqual(w3.questions, []);
+  assert.equal(w3.reports[0]!.status, "stopped");
+});
+
+test("Review Focus 5: wait on a run with an expired question does not return it open, and the run is back to running", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(id, 1)?.pid);
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", 0, Date.now(), p.runsDir);
+  await new Promise((r) => setTimeout(r, 10));
+  const w = await wait(ctx, [id], 1);
+  assert.deepEqual(w.questions, []);
+  assert.equal(p.store.getRun(id)!.status, "running");
+  await stop(ctx, [id]);
 });
 
 test("minor 3: a result never reads 'exit undefined'", () => {
