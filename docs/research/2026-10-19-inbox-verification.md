@@ -113,3 +113,42 @@ more free-model run to find how v2 exposes MCP tools (try telling the worker to 
 - Do not run OpenCode with inherited stdin; `opencode run` hangs. Give it `</dev/null`.
 - The `${...}` / `{env:...}` references expanded correctly on Claude and OpenCode; Codex needs `env_vars` (forwarding), no expansion syntax.
 - Probe artifacts removed: `.miestro/probe-*.json` deleted, worktree removed.
+
+## OpenCode follow-up
+
+Result: works in OpenCode 2.0.32. MCP tools are not model-level tools; they are
+reached through the **Code Mode** `execute` tool as `tools.<server>.<tool>(args)`.
+The earlier "no tool" answers were the model not knowing to use `execute`.
+
+Findings (2 more free-model runs, `opencode/big-pickle`, clean env, `</dev/null`, linked worktree cwd):
+
+- No-model checks: `opencode api --standalone get /openapi.json` lists the v2 routes
+  (`GET /api/mcp` returned `[]` before any session, so it is not a useful probe).
+  The published schema (opencode.ai/config.json) shows v2 puts servers under `mcp.servers.<name>`
+  with an extra `codemode` boolean (legacy `mcp.<name>` still connects, per the first probe).
+- Run 3 (`mcp.servers.probe`, `codemode:false`, original prompt): server connected
+  (`mcp connected server=probe tools=1`), but the model's catalog still showed only
+  `execute` and the built-ins; no `probe_write`. `codemode:false` did not expose a direct tool.
+- Run 4 (`codemode:true`, prompt names `execute`): the model called
+  `execute` with `return await tools.probe.probe_write();`. Result `ok`, file written to the
+  main checkout's `.miestro/probe-opencode.json` with `"token":"probe-opencode"` and
+  `cwd` = the worktree. (A first attempt `tools.probe["probe_write"]({})` said "Unknown tool", the
+  plain call form `tools.probe.probe_write()` worked.) Under `permission.edit:"deny"` the MCP write was
+  allowed: OpenCode has no OS sandbox and MCP servers are outside tool rules.
+
+Exact working config (`OPENCODE_CONFIG_CONTENT`; `<node>` = `process.execPath`):
+
+```json
+{"permission":{"edit":"deny"},
+ "mcp":{"servers":{"probe":{"type":"local","codemode":true,
+   "command":["<node>","<main>","mcp","--worker"],
+   "environment":{"MIESTRO_RUN_TOKEN":"{env:MIESTRO_RUN_TOKEN}"}}}}}
+```
+
+Command: `opencode run --standalone --format json -m opencode/big-pickle --auto -- "<prompt>"` with stdin `/dev/null`.
+
+Consequences for the adapter (rulings for the developer):
+
+1. Use the v2 shape `mcp.servers.miestro` (or the legacy `mcp.miestro`, which connected but was not re-tested end to end with `codemode`); the spec table's legacy entry is probably fine but the v2 one is verified.
+2. The worker prompt for OpenCode must say how to call the tools: "Miestro tools `ask`, `inbox`, `send` are called with the `execute` tool as `await tools.miestro.send({...})`". Without it the model does not find them.
+3. In the OpenCode JSONL the call shows as `tool_use` with `tool:"execute"`, not `miestro_send`; the adapter's `view` will show `execute`.
