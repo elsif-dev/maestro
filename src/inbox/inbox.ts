@@ -24,9 +24,8 @@ function newMessageId(): string {
 }
 
 /** Writes an oversized body to `<runsDir>/<id>.body.md`; the returned body is a stub naming the path. */
-function storeBody(id: string, body: string, runsDir: string | undefined): { body: string; body_path?: string } {
+function storeBody(id: string, body: string, runsDir: string): { body: string; body_path?: string } {
   if (Buffer.byteLength(body, "utf8") <= BODY_MAX_BYTES) return { body };
-  if (!runsDir) throw new Error("inbox: body exceeds the limit but no runsDir was given to store it");
   const body_path = join(runsDir, `${id}.body.md`);
   writeFileSync(body_path, body, "utf8");
   return { body: `[body too large; full text at ${body_path}]`, body_path };
@@ -55,22 +54,24 @@ export function expireOverdue(store: Store, now: number): void {
 }
 
 export function askQuestion(
-  store: Store, who: Who, body: string, deadlineS: number | undefined, now: number, opts: { runsDir?: string } = {},
+  store: Store, who: Who, body: string, deadlineS: number | undefined, now: number, runsDir: string,
 ): { id: string } {
   expireOverdue(store, now);
   return store.tx(() => {
     const runId = who.kind === "worker" ? who.runId : "controller";
     const run = store.getRun(runId);
     if (!run) throw new InboxError(`inbox: unknown run ${runId}`);
+    if (run.concluded_at !== undefined) throw new InboxError(`inbox: run ${runId} has concluded`);
     const deadline_at = Math.min(now + (deadlineS ?? DEFAULT_DEADLINE_S) * 1000, run.deadline_at);
     const id = newMessageId();
-    const { body: storedBody, body_path } = storeBody(id, body, opts.runsDir);
+    const { body: storedBody, body_path } = storeBody(id, body, runsDir);
     store.insertMessage(
       { id, kind: "question", run_scope: runId, sender: senderOf(who), recipient: "controller",
         body: storedBody, body_path, deadline_at, created_at: now },
       ["controller"],
     );
-    store.casRun(runId, { concluded_at: undefined }, { status: "input_required" });
+    const won = store.casRun(runId, { concluded_at: undefined }, { status: "input_required" });
+    if (!won) throw new InboxError(`inbox: run ${runId} has concluded`);
     return { id };
   });
 }
@@ -81,11 +82,13 @@ export type AskStatus =
   | { status: "expired"; id: string };
 
 export function askStatus(store: Store, who: Who, id: string, now: number): AskStatus {
-  void who;
   expireOverdue(store, now);
   return store.tx(() => {
     const msg = store.getMessage(id);
     if (!msg || msg.kind !== "question") return { status: "expired", id };
+    if (who.kind === "worker" && msg.run_scope !== who.runId) {
+      throw new InboxError(`inbox: question ${id} does not belong to run ${who.runId}`);
+    }
     const delivery = store.deliveries({ recipient: "controller", kind: "question" }).find((d) => d.message_id === id);
     if (!delivery || delivery.state === "expired") return { status: "expired", id };
     if (delivery.state === "answered") {
@@ -105,7 +108,11 @@ export function waitAnswer(
     if (status.status !== "pending") { resolve(status); return; }
     let lastVersion = store.dataVersion();
     const tick = (): void => {
-      if (now() - start >= maxMs) { resolve(status); return; }
+      if (now() - start >= maxMs) {
+        // One last re-read: the question's own deadline may have passed with no other write to notice it.
+        resolve(askStatus(store, who, id, now()));
+        return;
+      }
       setTimeout(() => {
         const version = store.dataVersion();
         if (version !== lastVersion) {
@@ -120,7 +127,7 @@ export function waitAnswer(
   });
 }
 
-export function answer(store: Store, questionId: string, body: string, now: number, opts: { runsDir?: string } = {}): { id: string } {
+export function answer(store: Store, questionId: string, body: string, now: number, runsDir: string): { id: string } {
   expireOverdue(store, now);
   return store.tx(() => {
     const question = store.getMessage(questionId);
@@ -131,7 +138,7 @@ export function answer(store: Store, questionId: string, body: string, now: numb
     const won = store.casDelivery(questionId, "controller", ["sent", "delivered"], { state: "answered", answered_by: "controller" });
     if (!won) throw new InboxError(`inbox: question ${questionId} already answered`);
     const id = newMessageId();
-    const { body: storedBody, body_path } = storeBody(id, body, opts.runsDir);
+    const { body: storedBody, body_path } = storeBody(id, body, runsDir);
     store.insertMessage(
       { id, kind: "answer", run_scope: question.run_scope, sender: "controller", recipient: question.sender,
         reply_to: questionId, body: storedBody, body_path, created_at: now },
@@ -145,7 +152,7 @@ export function answer(store: Store, questionId: string, body: string, now: numb
 
 export function send(
   store: Store, from: Who, to: "controller" | string, kind: "note" | "fix-request" | "stop", body: string, now: number,
-  opts: { runsDir?: string } = {},
+  runsDir: string,
 ): { id: string } {
   expireOverdue(store, now);
   return store.tx(() => {
@@ -159,7 +166,7 @@ export function send(
       if (!run || run.concluded_at !== undefined) throw new InboxError(`inbox: unknown or concluded run ${to}`);
     }
     const id = newMessageId();
-    const { body: storedBody, body_path } = storeBody(id, body, opts.runsDir);
+    const { body: storedBody, body_path } = storeBody(id, body, runsDir);
     store.insertMessage(
       { id, kind, run_scope: runScope, sender: senderOf(from), recipient, body: storedBody, body_path, created_at: now },
       [recipient],
@@ -176,8 +183,16 @@ export function readInbox(store: Store, who: Who, now: number, opts: { all?: boo
   expireOverdue(store, now);
   return store.tx(() => {
     const recipient = who.kind === "controller" ? "controller" : who.runId;
-    const states: DeliveryState[] = opts.all ? ["sent", "delivered", "answered", "expired"] : ["sent"];
-    let items = store.deliveries({ recipient, states });
+    let items: ReturnType<Store["deliveries"]>;
+    if (opts.all) {
+      items = store.deliveries({ recipient, states: ["sent", "delivered", "answered", "expired"] });
+    } else {
+      // Notes etc. disappear once delivered, but an unanswered question must stay visible
+      // on every read until it is answered or expires: it is never simply "delivered" away.
+      const sent = store.deliveries({ recipient, states: ["sent"] });
+      const openQuestions = store.deliveries({ recipient, kind: "question", states: ["delivered"] });
+      items = [...sent, ...openQuestions].sort((a, b) => a.message.created_at - b.message.created_at || a.message.id.localeCompare(b.message.id));
+    }
     if (opts.run !== undefined) items = items.filter((d) => d.message.run_scope === opts.run);
     return items.map((d) => {
       if (d.state === "sent") store.casDelivery(d.message_id, recipient, ["sent"], { state: "delivered", delivered_at: now });

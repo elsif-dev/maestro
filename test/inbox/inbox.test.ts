@@ -28,7 +28,7 @@ function setup(): { store: Store; runsDir: string } {
 test("askQuestion sets the run to input_required and caps deadline_s at the run's deadline_at", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1", { deadline_at: 2000 }));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "need help", undefined, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "need help", undefined, 1000, runsDir);
   assert.equal(store.getRun("r1")?.status, "input_required");
   const msg = store.getMessage(id)!;
   // default 1800s would be 1000+1_800_000, but the run's deadline_at (2000) wins.
@@ -38,7 +38,7 @@ test("askQuestion sets the run to input_required and caps deadline_s at the run'
 test("askQuestion caps at now + deadline_s when that is tighter than the run's deadline", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1", { deadline_at: 1_000_000_000 }));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "need help", 10, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "need help", 10, 1000, runsDir);
   assert.equal(store.getMessage(id)!.deadline_at, 1000 + 10_000);
 });
 
@@ -46,7 +46,7 @@ test("askQuestion writes an oversized body to a file and stores a stub", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
   const body = "x".repeat(BODY_MAX_BYTES + 1);
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, body, undefined, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, body, undefined, 1000, runsDir);
   const msg = store.getMessage(id)!;
   assert.ok(msg.body.length < BODY_MAX_BYTES);
   assert.equal(msg.body_path, join(runsDir, `${id}.body.md`));
@@ -54,12 +54,35 @@ test("askQuestion writes an oversized body to a file and stores a stub", () => {
   assert.equal(readFileSync(msg.body_path!, "utf8"), body);
 });
 
+test("answer writes an oversized body to a file and stores a stub", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  const { id: questionId } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
+  const body = "y".repeat(BODY_MAX_BYTES + 1);
+  const { id } = answer(store, questionId, body, 1500, runsDir);
+  const msg = store.getMessage(id)!;
+  assert.ok(msg.body.length < BODY_MAX_BYTES);
+  assert.equal(msg.body_path, join(runsDir, `${id}.body.md`));
+  assert.equal(readFileSync(msg.body_path!, "utf8"), body);
+});
+
+test("send writes an oversized body to a file and stores a stub", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  const body = "z".repeat(BODY_MAX_BYTES + 1);
+  const { id } = send(store, { kind: "controller" }, "r1", "note", body, 1000, runsDir);
+  const msg = store.getMessage(id)!;
+  assert.ok(msg.body.length < BODY_MAX_BYTES);
+  assert.equal(msg.body_path, join(runsDir, `${id}.body.md`));
+  assert.equal(readFileSync(msg.body_path!, "utf8"), body);
+});
+
 test("answer moves the question to answered and the run back to running", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
   assert.equal(store.getRun("r1")?.status, "input_required");
-  answer(store, id, "a!", 1500);
+  answer(store, id, "a!", 1500, runsDir);
   assert.equal(store.getRun("r1")?.status, "running");
   const status = askStatus(store, { kind: "worker", runId: "r1" }, id, 1600);
   assert.deepEqual(status, { status: "answered", id, answer: "a!" });
@@ -68,10 +91,10 @@ test("answer moves the question to answered and the run back to running", () => 
 test("answering twice gives an InboxError mentioning already answered", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, { runsDir });
-  answer(store, id, "a!", 1500);
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
+  answer(store, id, "a!", 1500, runsDir);
   assert.throws(
-    () => answer(store, id, "a2!", 1600),
+    () => answer(store, id, "a2!", 1600, runsDir),
     (e: unknown) => e instanceof InboxError && /already answered/.test(e.message),
   );
 });
@@ -81,7 +104,7 @@ test("two processes answer the same question at once; exactly one answer is stor
   const p = tmpDb();
   const seeded = openStore(p);
   seeded.insertRun(run("r1"));
-  const question = askQuestion(seeded, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, { runsDir });
+  const question = askQuestion(seeded, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
   seeded.close();
 
   const inboxUrl = new URL("../../src/inbox/inbox.ts", import.meta.url).href;
@@ -91,7 +114,7 @@ test("two processes answer the same question at once; exactly one answer is stor
     import { answer } from ${JSON.stringify(inboxUrl)};
     const s = openStore(process.argv[1]);
     try {
-      const r = answer(s, process.argv[2], "answer-" + process.pid, Number(process.argv[3]));
+      const r = answer(s, process.argv[2], "answer-" + process.pid, Number(process.argv[3]), process.argv[4]);
       console.log(JSON.stringify({ ok: true, id: r.id }));
     } catch (e) {
       console.log(JSON.stringify({ ok: false, message: e.message }));
@@ -99,7 +122,7 @@ test("two processes answer the same question at once; exactly one answer is stor
     s.close();
   `;
   const results = await Promise.all([0, 1].map(() => new Promise<{ ok: boolean; message?: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", script, p, question.id, "2000"]);
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script, p, question.id, "2000", runsDir]);
     let out = ""; let err = "";
     child.stdout.on("data", (d) => out += d);
     child.stderr.on("data", (d) => err += d);
@@ -115,7 +138,7 @@ test("two processes answer the same question at once; exactly one answer is stor
 test("expireOverdue marks an overdue question expired and returns the run to running", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", 10, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", 10, 1000, runsDir);
   assert.equal(store.getRun("r1")?.status, "input_required");
   expireOverdue(store, 1000 + 10_000 + 1);
   assert.equal(store.getRun("r1")?.status, "running");
@@ -125,15 +148,38 @@ test("expireOverdue marks an overdue question expired and returns the run to run
 test("once a run concludes, askStatus on its question returns expired", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
   store.casRun("r1", { concluded_at: undefined }, { concluded_at: 1200, status: "stopped" });
   assert.deepEqual(askStatus(store, { kind: "worker", runId: "r1" }, id, 1300), { status: "expired", id });
+});
+
+test("askQuestion rejects a concluded run and leaves no open question behind", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  store.casRun("r1", { concluded_at: undefined }, { concluded_at: 1200, status: "done" });
+  assert.throws(
+    () => askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1300, runsDir),
+    InboxError,
+  );
+  assert.equal(store.deliveries({ recipient: "controller", kind: "question", states: ["sent", "delivered"] }).length, 0);
+  assert.equal(store.getRun("r1")?.status, "done");
+});
+
+test("askStatus refuses a worker reading another run's question", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  store.insertRun(run("r2"));
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
+  assert.throws(() => askStatus(store, { kind: "worker", runId: "r2" }, id, 1100), InboxError);
+  // the owning worker, and the controller, can both still read it.
+  assert.deepEqual(askStatus(store, { kind: "worker", runId: "r1" }, id, 1100), { status: "pending", id });
+  assert.deepEqual(askStatus(store, { kind: "controller" }, id, 1100), { status: "pending", id });
 });
 
 test("waitAnswer resolves pending after maxMs with a fake clock", async () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 0, { runsDir });
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 0, runsDir);
   // A fake clock that advances 100ms of simulated time per read, independent of real wall-clock time.
   let fakeNow = 0;
   const now = () => { const v = fakeNow; fakeNow += 100; return v; };
@@ -149,35 +195,46 @@ test("waitAnswer resolves answered as soon as another connection answers", async
   const answerer = openStore(dbPath);
   const start = Date.now();
   waiter.insertRun(run("r1", { deadline_at: start + 1_000_000 }));
-  const { id } = askQuestion(waiter, { kind: "worker", runId: "r1" }, "q?", undefined, start, { runsDir });
+  const { id } = askQuestion(waiter, { kind: "worker", runId: "r1" }, "q?", undefined, start, runsDir);
   const now = () => Date.now();
   const promise = waitAnswer(waiter, { kind: "worker", runId: "r1" }, id, now, 5000, 10);
-  setTimeout(() => answer(answerer, id, "here!", Date.now()), 30);
+  setTimeout(() => answer(answerer, id, "here!", Date.now(), runsDir), 30);
   const result = await promise;
   assert.deepEqual(result, { status: "answered", id, answer: "here!" });
 });
 
+test("waitAnswer resolves expired when the deadline passes during the wait, with no other write", async () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", 1, 1000, runsDir);
+  let fakeNow = 1000;
+  const now = () => { const v = fakeNow; fakeNow += 100; return v; };
+  // deadline is at 1000 + 1_000 = 2000ms; maxMs is well past that, pollMs is small.
+  const result = await waitAnswer(store, { kind: "worker", runId: "r1" }, id, now, 5000, 5);
+  assert.deepEqual(result, { status: "expired", id });
+});
+
 test("a worker sending to anything but controller is refused", () => {
-  const { store } = setup();
+  const { store, runsDir } = setup();
   store.insertRun(run("r1"));
   assert.throws(
-    () => send(store, { kind: "worker", runId: "r1" }, "r2", "note", "hi", 1000),
+    () => send(store, { kind: "worker", runId: "r1" }, "r2", "note", "hi", 1000, runsDir),
     (e: unknown) => e instanceof InboxError && e.message === "inbox: workers may only message their controller",
   );
 });
 
 test("the controller sending to an unknown or concluded run gets an InboxError", () => {
-  const { store } = setup();
+  const { store, runsDir } = setup();
   store.insertRun(run("r1"));
   store.casRun("r1", { concluded_at: undefined }, { concluded_at: 1200, status: "done" });
-  assert.throws(() => send(store, { kind: "controller" }, "unknown-run", "note", "hi", 1000), InboxError);
-  assert.throws(() => send(store, { kind: "controller" }, "r1", "note", "hi", 1000), InboxError);
+  assert.throws(() => send(store, { kind: "controller" }, "unknown-run", "note", "hi", 1000, runsDir), InboxError);
+  assert.throws(() => send(store, { kind: "controller" }, "r1", "note", "hi", 1000, runsDir), InboxError);
 });
 
 test("readInbox returns only sent deliveries, marks them delivered, and fills framed", () => {
-  const { store } = setup();
+  const { store, runsDir } = setup();
   store.insertRun(run("r1"));
-  const { id } = send(store, { kind: "controller" }, "r1", "note", "hello worker", 1000);
+  const { id } = send(store, { kind: "controller" }, "r1", "note", "hello worker", 1000, runsDir);
   const first = readInbox(store, { kind: "worker", runId: "r1" }, 1100);
   assert.equal(first.length, 1);
   assert.equal(first[0]!.id, id);
@@ -187,15 +244,32 @@ test("readInbox returns only sent deliveries, marks them delivered, and fills fr
   assert.equal(readInbox(store, { kind: "worker", runId: "r1" }, 1200, { all: true }).length, 1);
 });
 
+test("readInbox keeps an open question visible to the controller across repeated reads", () => {
+  const { store, runsDir } = setup();
+  store.insertRun(run("r1"));
+  const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, 1000, runsDir);
+  const first = readInbox(store, { kind: "controller" }, 1100);
+  assert.equal(first.length, 1);
+  assert.equal(first[0]!.id, id);
+  // a second read must still surface the unanswered question, not just the first time it was delivered.
+  const second = readInbox(store, { kind: "controller" }, 1200);
+  assert.equal(second.length, 1);
+  assert.equal(second[0]!.id, id);
+  // once answered, it no longer shows up as an open item.
+  answer(store, id, "a!", 1300, runsDir);
+  const third = readInbox(store, { kind: "controller" }, 1400);
+  assert.equal(third.length, 0);
+});
+
 test("openQuestions excludes expired and answered questions", () => {
   const { store, runsDir } = setup();
   store.insertRun(run("r1"));
   store.insertRun(run("r2"));
   store.insertRun(run("r3"));
-  const q1 = askQuestion(store, { kind: "worker", runId: "r1" }, "open", undefined, 1000, { runsDir });
-  const q2 = askQuestion(store, { kind: "worker", runId: "r2" }, "expiring", 5, 1000, { runsDir });
-  const q3 = askQuestion(store, { kind: "worker", runId: "r3" }, "answered", undefined, 1000, { runsDir });
-  answer(store, q3.id, "done", 1100);
+  const q1 = askQuestion(store, { kind: "worker", runId: "r1" }, "open", undefined, 1000, runsDir);
+  const q2 = askQuestion(store, { kind: "worker", runId: "r2" }, "expiring", 5, 1000, runsDir);
+  const q3 = askQuestion(store, { kind: "worker", runId: "r3" }, "answered", undefined, 1000, runsDir);
+  answer(store, q3.id, "done", 1100, runsDir);
   const result = openQuestions(store, ["r1", "r2", "r3"], 1000 + 5_000 + 1);
   assert.deepEqual(result.map((q) => q.id), [q1.id]);
   void q2;
