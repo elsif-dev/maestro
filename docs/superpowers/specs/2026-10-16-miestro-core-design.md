@@ -241,7 +241,7 @@ guarded by `concluded_at IS NULL`.
 4. Poll every 250 ms for `stop_requested_at` and the deadline. On either,
    send SIGTERM to the group, then SIGKILL after 1 s.
 5. Trap HUP, INT and TERM and forward them to the group. cmux's
-   `close-surface` and Ctrl-C reach only the runner.
+   `terminal <id> close` and Ctrl-C reach only the runner.
 6. Under a mux, render the live view from the log to the runner's own
    stdout:
    - one line per tool call, cut to 140 chars;
@@ -361,45 +361,57 @@ interface Multiplexer {
 `.miestro/runs/<run>.<n>.view.log`. `alive` is answered from the store's
 pid/exit state.
 
-### `cmux` (verified behaviour in `docs/research/2026-10-16-cmux-0.1.0-adapter-probe.md`)
+### `cmux` (calls verified against a cmux build from upstream main, fd3b2b1, on 2026-10-19)
 
 - **Calls**
-  - Always invoke `cmux --socket <path> --json …`.
-  - Strip `CMUX_TUI_SOCKET` and `CMUX_MUX_SOCKET` from the env of cmux
-    calls; `CMUX_TUI_SOCKET` silently overrides `--session`.
-  - Each call has a 12 s deadline, longer than cmux's own ~10 s. CLI
-    `wait-for` is not used.
+  - Routed calls use `cmux --socket <path> --json …`; `server ensure` is
+    invoked directly with `--session <s>` and a minimal server env.
+  - Strip `CMUX_TUI_SOCKET`, `CMUX_MUX_SOCKET`, `CLAUDE_CODE_*` and
+    `HERDR_*` from the adapter env.
+  - Each call has a 12 s deadline.
 - **Session**
   - The session is named `miestro` unless configured otherwise.
-  - `ping`; if it is absent, start `setsid env -i HOME PATH TERM
-    XDG_RUNTIME_DIR cmux --headless --session <s>`. The server's env is
-    inherited by every pane.
+  - `server ensure --session <s>`, run with only `HOME`, `PATH`, `TERM`
+    and `XDG_RUNTIME_DIR` in its env, starts a detached server if none
+    is running. The server's env is inherited by every pane.
 - **Workspace**
-  - `run --new-workspace --key <random lowercase uuid> --name miestro
-    --cwd <checkout> -- bash`.
-  - The key is stored in `mux_state`. A new key is minted on "unknown
-    workspace" or "tombstoned"; closed keys can never be reused.
+  - `workspace create --empty --name <s> --correlation-key <uuid>`
+    creates the durable keyed workspace.
+  - The key is stored in `mux_state`. If a replayed id is absent from
+    `workspace list`, the key is rotated and creation is retried.
 - **Workers screen**
-  - Found by name in `list-workspaces --json` on every claim: the screen
-    disappears with its last pane.
-  - If it is missing, `apply-layout --name workers` with one leaf running
-    the runner.
+  - Screens are read with `workspace <id> screen list`; `workers` and
+    `workers-N` are the worker screens.
+  - If a screen is missing, `workspace <id> screen create --name <name>
+    --correlation-key <uuid>` creates it, then `pane <id> run` starts the
+    runner. The starter shell terminal is closed.
 - **Pane claims**
   - Done in a store transaction.
   - Reuse a pane whose run has concluded. Otherwise:
-    1. `split` the newest pane (at most four per screen; then
-       `workers-2`, and so on);
-    2. find the new pane;
-    3. `run --pane P --cwd C --name "<role>@<tier>: <label>" -- env -i
-       <K=V…> <argv>`;
-    4. `close-surface` the split's shell tab.
+    1. `pane <id> split --right --cwd <cwd>` on the newest pane;
+    2. confirm the new pane appears in the screen layout;
+    3. `pane <id> run --cwd <cwd> --name <label> -- env -i <K=V…>
+       <argv>`;
+    4. close the split's starter shell with `terminal <id> close`.
   - Panes from an earlier session, or no longer listed, are dropped from
     the registry.
+- **Pane refs**
+  - A ref contains workspace, screen, pane, and `surface` fields; the
+    `surface` value is the `term_...` terminal id. It also carries `tab`.
 - **Liveness and errors**
-  - `alive`: `process-info --surface S`. Exit 0 is alive. Exit 1 with
-    `/^unknown surface \d+/` is gone.
-  - Exit 3, a timeout, or any other error is `MuxUnavailable`, and `wait`
-    keeps waiting on the store.
+  - `alive` calls `terminal <term_id> show`; it is alive when
+    `running` is true or `lifecycle` is `running`.
+  - Exit 1 with JSON `code: "selector.not_found"` is gone. Exit 3 with
+    JSON `code: "server.unavailable"`, or plain-text stderr on exit 3,
+    is unavailable, as are timeouts and spawn failures. Any other error
+    is an ordinary error.
+  - In `alive`, only gone returns false. Unavailable and ordinary errors
+    both raise `MuxUnavailable`, and `wait` keeps waiting on the store.
+- **Close and label**
+  - Close uses `terminal <term_id> close`; label uses
+    `tab <tab_id> rename --name <text>`. If the ref has no tab id, the
+    adapter reads it with `terminal <term_id> show`. Label errors are
+    swallowed.
 - **Focus**: there is no `--no-focus`, so focus changes are accepted.
 
 The multiplexer never decides run state. A run is tracked by the store
@@ -517,8 +529,8 @@ a stored report but no conclusion is concluded by the next `wait`.
     to a calls file and replay fixtures by argv prefix, optionally
     sleeping;
   - a fake `cmux` script backed by a flock'd JSON state file (workspaces,
-    screens, panes, surfaces, process-info, tombstoned keys, exit codes
-    and messages as observed);
+    screens, panes, terminals, tabs, correlation keys, exit codes and
+    messages as observed);
   - a fake clock and a fake probe;
   - a local HTTP server for health probes.
 - Real process groups are used where a kill must be proven: a TERM-trapping
