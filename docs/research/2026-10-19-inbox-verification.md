@@ -1,0 +1,115 @@
+# Inbox MCP injection probe (2026-10-19)
+
+Throwaway stdio MCP server (`probe-server.mjs`, not committed; uses
+`@modelcontextprotocol/server`) with one tool, `probe_write {}`. It writes
+`{runtime, token: $MIESTRO_RUN_TOKEN, cwd}` to
+`/home/fugufish/Code/miestro/.miestro/probe-<runtime>.json` (the MAIN
+checkout's `.miestro`) and returns `ok`. It also logs a line to a scratch file
+on startup, to prove it started and what token it saw.
+
+Conditions: one headless worker per runtime, `read` access as Miestro
+configures it, cwd = a linked worktree (`.claude/worktrees/probe`), env from
+`env -i HOME PATH TERM LANG USER XDG_RUNTIME_DIR MIESTRO_RUN_TOKEN=probe-<runtime>`
+(no `CMUX_*` / `CLAUDE_CODE_*`). Prompt: "Call the probe_write tool once,
+then reply done." No bypass flags anywhere.
+
+## Summary
+
+| Runtime | Server started | Token expanded | DB-dir write from sandbox | Tool name | Verdict |
+|---|---|---|---|---|---|
+| Claude (`claude-sonnet-5`) | yes | yes | yes | `mcp__probe__probe_write` | works as specified |
+| Codex (`gpt-6-luna`) | yes | yes | yes (under `-s read-only`) | `probe_write` on server `probe` (`mcp_tool_call`) | works, but needs one extra `-c` (**RULING NEEDED**) |
+| OpenCode (`opencode/big-pickle`) | yes | yes | not exercised | not exposed to the model | **RULING NEEDED** |
+
+## Claude
+
+Command (cwd = worktree; `$S` = scratch dir, `<node>` = `process.execPath`):
+
+```
+env -i HOME PATH TERM LANG USER XDG_RUNTIME_DIR MIESTRO_RUN_TOKEN=probe-claude \
+claude -p --model claude-sonnet-5 --output-format stream-json --verbose \
+  --append-system-prompt "You are a probe worker." --permission-prompts none \
+  --settings '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":[],"denyWrite":["<worktree>"]}}}' \
+  --tools Read,Grep,Glob,Bash \
+  --mcp-config '{"mcpServers":{"probe":{"command":"<node>","args":["$S/probe-server.mjs","claude"],"env":{"MIESTRO_RUN_TOKEN":"${MIESTRO_RUN_TOKEN}"}}}}' \
+  --strict-mcp-config --allowedTools mcp__probe__probe_write   < prompt
+```
+
+Env keys: HOME PATH TERM LANG USER XDG_RUNTIME_DIR MIESTRO_RUN_TOKEN.
+
+1. Server started: yes. `system/init` listed `mcp_servers: [{name: probe, status: connected}]`.
+2. Token expanded: yes. File had `"token":"probe-claude"`; `${MIESTRO_RUN_TOKEN}` in the
+   `env` block expands from the worker env.
+3. Write allowed: yes. `{"runtime":"claude","token":"probe-claude","cwd":"<worktree>"}` landed in the
+   main checkout's `.miestro/`, with `denyWrite` on the worktree. MCP servers run outside
+   the Bash sandbox (as the 2026-10-16 notes predicted), so no extra grant is needed.
+4. Tool name: `mcp__probe__probe_write` (so the worker server named `miestro` gives
+   `mcp__miestro__ask|inbox|send`, matching the spec). Result `is_error:false`, reply "done".
+5. `--allowedTools` alone was enough under `--permission-prompts none`; no denials.
+
+Note: `--tools Read,Grep,Glob,Bash` does not hide MCP tools; `--allowedTools` is what lets them run.
+
+## Codex
+
+Command (cwd = worktree):
+
+```
+env -i HOME PATH TERM LANG USER XDG_RUNTIME_DIR MIESTRO_RUN_TOKEN=probe-codex \
+codex exec --json -m gpt-6-luna -s read-only \
+  -c 'mcp_servers.probe.command="<node>"' \
+  -c 'mcp_servers.probe.args=["$S/probe-server.mjs","codex"]' \
+  -c 'mcp_servers.probe.env_vars=["MIESTRO_RUN_TOKEN"]' \
+  -c 'mcp_servers.probe.default_tools_approval_mode="approve"' \
+  -c 'approval_policy="never"' --ignore-user-config --skip-git-repo-check -   < prompt
+```
+
+Run 1 (spec's three `-c` flags only): the server started, but the call failed with
+`MCP tool call requires approval, but approval policy is never` (`status: failed`, nothing
+written). Run 2 (retry) added `default_tools_approval_mode="approve"` and succeeded.
+
+1. Server started: yes (startup log written both runs).
+2. Token expanded: yes. `env_vars=["MIESTRO_RUN_TOKEN"]` forwards the worker env; file had `"token":"probe-codex"`.
+3. Write allowed: yes, from `-s read-only`. The `-s read-only` sandbox does not confine the
+   MCP server process; the write to the main checkout's `.miestro/` succeeded.
+4. Tool name: JSONL `mcp_tool_call` item with `server:"probe"`, `tool:"probe_write"`.
+
+**RULING NEEDED (Codex):** the spec's injection table lacks an approval setting. With
+`approval_policy="never"` every MCP call is refused. Smallest fix: add
+`-c mcp_servers.miestro.default_tools_approval_mode="approve"` to the injection (scoped to the
+Miestro server only; it does not loosen shell or file approvals). Per-tool alternative not tried.
+On resume (`codex exec resume`) the `-c` form is the same.
+
+## OpenCode
+
+Command (cwd = worktree; stdin must be `/dev/null`):
+
+```
+env -i HOME PATH TERM LANG USER XDG_RUNTIME_DIR MIESTRO_RUN_TOKEN=probe-opencode \
+  OPENCODE_CONFIG_CONTENT='{"permission":{"edit":"deny"},"mcp":{"probe":{"type":"local","command":["<node>","$S/probe-server.mjs","opencode"],"environment":{"MIESTRO_RUN_TOKEN":"{env:MIESTRO_RUN_TOKEN}"}}}}' \
+opencode run --standalone --format json -m opencode/big-pickle --auto -- "<prompt>"  < /dev/null
+```
+
+Run 1 hung with no output and the server never started; it was killed after about 2 minutes. It had inherited
+the caller's stdin (not a tty). Run 2 (retry, stdin `</dev/null`, `timeout 100`) completed.
+
+1. Server started: yes. Startup log line written, and OpenCode's own log said
+   `mcp connected server=probe tools=1`.
+2. Token expanded: yes. The server saw `MIESTRO_RUN_TOKEN=probe-opencode` via
+   `"environment": {"MIESTRO_RUN_TOKEN": "{env:MIESTRO_RUN_TOKEN}"}`.
+3. Write from sandbox: NOT EXERCISED. OpenCode has no OS sandbox, so nothing is expected to block it, but the
+   model never called the tool (no `tool_use` event, no file).
+4. Tool name: not exposed to the model. The model reported its catalog as `glob, grep, read, shell,
+   subagent, skill, webfetch, websearch, question, execute` plus seven built-in `opencode` tools, and no
+   `probe_write` or `probe_*` tool, even though the server connected with 1 tool. In OpenCode 2.0.32 MCP
+   tools appear not to be listed directly (possibly reached via `execute`; not verified).
+
+**RULING NEEDED (OpenCode):** the budget (one run plus one retry) is spent. Options: (a) allow one
+more free-model run to find how v2 exposes MCP tools (try telling the worker to look for the tool via
+`execute`, or `--agent` with tool permissions `"probe_*": "allow"` / `permission.mcp`), or (b) ship OpenCode with
+`"inbox": "unavailable"` until that is established. Recommendation: (a), since it costs $0.
+
+## Other findings
+
+- Do not run OpenCode with inherited stdin; `opencode run` hangs. Give it `</dev/null`.
+- The `${...}` / `{env:...}` references expanded correctly on Claude and OpenCode; Codex needs `env_vars` (forwarding), no expansion syntax.
+- Probe artifacts removed: `.miestro/probe-*.json` deleted, worktree removed.
