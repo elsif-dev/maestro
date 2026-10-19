@@ -134,9 +134,9 @@ function waiter(ctx: Ctx) {
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
       store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
       store.revokeTokens(run.id, ctx.now());
+      expireOverdue(store, ctx.now());
       return true;
     });
-    if (ok) expireOverdue(store, ctx.now());
     return ok ? (store.getRun(run.id)!.report as Report) : undefined;
   };
 
@@ -197,11 +197,13 @@ function waiter(ctx: Ctx) {
       if (!run) return unknownRun(id);
       if (run.concluded_at !== undefined) return run.report as Report;
       if (run.report !== undefined) {
-        // A report stored without its conclusion: finish concluding it.
-        if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
-          store.revokeTokens(id, ctx.now());
-          expireOverdue(store, ctx.now());
-        }
+        // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
+        store.tx(() => {
+          if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
+            store.revokeTokens(id, ctx.now());
+            expireOverdue(store, ctx.now());
+          }
+        });
         return store.getRun(id)!.report as Report;
       }
       const all = store.attempts(id);

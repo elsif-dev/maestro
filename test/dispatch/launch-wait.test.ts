@@ -628,6 +628,53 @@ test("Fix round 1 Important: the stored-report-without-conclusion recovery path 
   assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
 });
 
+test("Fix round 2 Important: normal conclusion is atomic — a crash after the concluded_at CAS (inside the tx) commits nothing, and the next wait redoes it all", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  // A store whose casDelivery throws, simulating a crash during question expiry: the last of the
+  // three operations (CAS, token revocation, question expiry) that must commit together or not at all.
+  const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
+  await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
+  // The whole transaction rolled back: nothing committed, even though the CAS ran first.
+  assert.equal(p.store.getRun(id)!.concluded_at, undefined);
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
+  // The next (uncrashed) wait redoes the whole conclusion, including its cleanup.
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "done");
+  assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
+  assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
+});
+
+test("Fix round 2 Important: the stored-report-without-conclusion recovery path is also atomic — a crash after the CAS commits nothing", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = "20260101T000000-explorer-abcdef";
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
+    status: "done", concluded_at: undefined,
+    report: { run_id: id, status: "done", role: "explorer", requested_tier: "free-cloud", tier: "free-cloud", runtime: "opencode",
+      model: "opencode/big-pickle", fell_back: false, fell_back_reason: null, session_id: null, result: "ok",
+      tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, cost_usd: 0, duration_s: 0, attempts: [], log: "x", inbox: "ok" },
+  });
+  const token = mintToken(p.store, id, Date.now());
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
+  await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
+  assert.equal(p.store.getRun(id)!.concluded_at, undefined);
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.run_id, id);
+  assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
+  assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
+});
+
 test("minor 3: a result never reads 'exit undefined'", () => {
   const run = { id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",
     timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const };

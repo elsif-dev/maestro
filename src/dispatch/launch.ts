@@ -189,8 +189,8 @@ export function concludeHostFailure(ctx: Ctx, run: Run): void {
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
     store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
     store.revokeTokens(run.id, ctx.now());
+    expireOverdue(store, ctx.now());
   });
-  expireOverdue(store, ctx.now());
 }
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
