@@ -9,6 +9,9 @@ export const USAGE = `usage: miestro <command> [options]
   stop <run>... [--reason R]
   status [<run>...] [--active]
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
+  inbox [--run R] [--all]
+  answer <id> (--text T | --file F)
+  send <run> --kind note|fix-request|stop (--text T | --file F)
   config check
   mcp [--worker]`;
 
@@ -44,6 +47,9 @@ const SPECS: Record<string, Spec> = {
   },
   config: {},
   mcp: { worker: { type: "boolean" } },
+  inbox: { run: { type: "string" }, all: { type: "boolean" } },
+  answer: { text: { type: "string" }, file: { type: "string" } },
+  send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
   _run: {},
 };
 

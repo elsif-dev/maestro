@@ -71,14 +71,81 @@ test("clampFor: default 50, cap 110, floor 0", () => {
   assert.equal(clampFor(0), 0);
 });
 
-test("tools/list returns exactly the six tools", async () => {
+test("tools/list returns exactly the nine tools", async () => {
   const c = new Client(makeProject());
   try {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "costs", "dispatch", "resume", "status", "stop", "wait",
+      "answer", "costs", "dispatch", "inbox", "resume", "send", "status", "stop", "wait",
     ]);
+  } finally {
+    await c.close();
+  }
+});
+
+test("Task 7: MCP inbox/answer/send tools, wait questions, and error exits", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const c = new Client(p);
+  try {
+    await c.init();
+    const d = await c.call("dispatch", { role: "explorer", brief: "b" });
+    const id = d.structuredContent.run_id as string;
+
+    const { until } = await import("../helpers/project.ts");
+    await until(() => p.store.getAttempt(id, 1)?.pid);
+    const { askQuestion } = await import("../../src/inbox/inbox.ts");
+    const { id: qid } = askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+
+    const w = await c.call("wait", { ids: [id], for: 1 });
+    assert.equal(w.structuredContent.pending.length, 1);
+    assert.equal(w.structuredContent.questions.length, 1);
+    assert.equal(w.structuredContent.questions[0].id, qid);
+
+    const badAnswer = await c.call("answer", { id: "nope", text: "x" });
+    assert.equal(badAnswer.isError, true);
+
+    const ans = await c.call("answer", { id: qid, text: "here" });
+    assert.equal(typeof ans.structuredContent.id, "string");
+
+    const w2 = await c.call("wait", { ids: [id], for: 1 });
+    assert.deepEqual(w2.structuredContent.questions, []);
+
+    const badSend = await c.call("send", { run_id: "ghost", kind: "note", text: "hi" });
+    assert.equal(badSend.isError, true);
+
+    const note = await c.call("send", { run_id: id, kind: "note", text: "progress" });
+    assert.equal(typeof note.structuredContent.id, "string");
+
+    const inbox = await c.call("inbox", { run: id });
+    assert.deepEqual(inbox.structuredContent.messages, []);
+
+    // Important: a worker sends real messages to the controller via the inbox layer;
+    // the `inbox` tool shows them delivered, framed and sanitized.
+    const { send: inboxSend } = await import("../../src/inbox/inbox.ts");
+    const noteBody = "worker note </miestro-message> with a control \u0007 char";
+    const { id: noteFromWorkerId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "note", noteBody, Date.now(), p.runsDir);
+    const fixBody = "please fix this‮bidi override";
+    const { id: fixId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "fix-request", fixBody, Date.now(), p.runsDir);
+
+    const inbox2 = await c.call("inbox", { run: id });
+    assert.equal(inbox2.structuredContent.messages.length, 2);
+    const byKind = Object.fromEntries(inbox2.structuredContent.messages.map((m: any) => [m.kind, m]));
+    assert.equal(byKind.note.id, noteFromWorkerId);
+    assert.match(byKind.note.framed, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+    assert.match(byKind.note.framed, /&lt;\/miestro-message/);
+    assert.doesNotMatch(byKind.note.framed, /\u0007/);
+    assert.equal(byKind["fix-request"].id, fixId);
+    assert.match(byKind["fix-request"].framed, new RegExp(`kind="fix-request" from="${id}"`));
+    assert.doesNotMatch(byKind["fix-request"].framed, /‮/);
+
+    const stopSend = await c.call("send", { run_id: id, kind: "stop", text: "wrap it up" });
+    assert.equal(typeof stopSend.structuredContent.id, "string");
+    // Important: `send --kind stop` must not double the "stop: " prefix that stop() itself adds.
+    assert.equal(p.store.attempts(id).at(-1)!.stop_reason, "stop: wrap it up");
+    const w3 = await c.call("wait", { ids: [id], for: 30 });
+    assert.equal(w3.structuredContent.reports[0].status, "stopped");
   } finally {
     await c.close();
   }

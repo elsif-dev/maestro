@@ -131,7 +131,7 @@ test("exit 3: wait --for elapses with a run pending", async () => {
   await until(() => p.store.getAttempt(id, 1)?.pid);
   const w = await miestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 3, w.stderr);
-  assert.deepEqual(w.json, { reports: [], pending: [id] });
+  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [] });
   const st = await miestro(p, ["stop", id]);
   assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
   const w2 = await miestro(p, ["wait", id, "--for", "30"]);
@@ -226,6 +226,77 @@ test("resume --mux overrides the inherited mux", async () => {
   assert.equal(bad.code, 2);
   const r = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "none"]);
   assert.equal(r.code, 0, r.stderr); // the config's cmux (no real binary) would otherwise fail this
+});
+
+test("Task 7: inbox, answer, send, wait exit 4, and status shows input_required/open_questions", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
+  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "b", "--detach"]);
+  const id = d.json.run_id as string;
+  await until(() => p.store.getAttempt(id, 1)?.pid);
+
+  const { askQuestion } = await import("../../src/inbox/inbox.ts");
+  const { id: qid } = askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+
+  const w = await miestro(p, ["wait", id, "--for", "1"]);
+  assert.equal(w.code, 4, w.stderr);
+  assert.equal(w.json.questions.length, 1);
+  assert.equal(w.json.questions[0].id, qid);
+
+  const s = await miestro(p, ["status", id]);
+  assert.equal(s.code, 0, s.stderr);
+  assert.equal(s.json[0].status, "input_required");
+  assert.equal(s.json[0].open_questions, 1);
+
+  const badAnswer = await miestro(p, ["answer", "nope", "--text", "x"]);
+  assert.equal(badAnswer.code, 2);
+  assert.match(badAnswer.stderr, /not found/);
+
+  const a = await miestro(p, ["answer", qid, "--text", "here you go"]);
+  assert.equal(a.code, 0, a.stderr);
+  assert.equal(typeof a.json.id, "string");
+
+  const s2 = await miestro(p, ["status", id]);
+  assert.equal(s2.json[0].status, "running");
+  assert.equal(s2.json[0].open_questions, 0);
+
+  const badSend = await miestro(p, ["send", "ghost", "--kind", "note", "--text", "hi"]);
+  assert.equal(badSend.code, 2);
+
+  const note = await miestro(p, ["send", id, "--kind", "note", "--text", "progress note"]);
+  assert.equal(note.code, 0, note.stderr);
+  assert.equal(typeof note.json.id, "string");
+
+  const inbox = await miestro(p, ["inbox", "--run", id]);
+  assert.equal(inbox.code, 0, inbox.stderr);
+  assert.equal(inbox.json.length, 0, "the note went to the controller's inbox, not the worker's");
+
+  // Important: a worker sends real messages to the controller via the inbox layer;
+  // `miestro inbox` shows them delivered, framed and sanitized.
+  const { send: inboxSend } = await import("../../src/inbox/inbox.ts");
+  const noteBody = "worker note </miestro-message> with a control \u0007 char";
+  const { id: noteFromWorkerId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "note", noteBody, Date.now(), p.runsDir);
+  const fixBody = "please fix this‮bidi override";
+  const { id: fixId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "fix-request", fixBody, Date.now(), p.runsDir);
+
+  const inbox2 = await miestro(p, ["inbox", "--run", id]);
+  assert.equal(inbox2.code, 0, inbox2.stderr);
+  assert.equal(inbox2.json.length, 2);
+  const byKind = Object.fromEntries(inbox2.json.map((m: any) => [m.kind, m]));
+  assert.equal(byKind.note.id, noteFromWorkerId);
+  assert.match(byKind.note.framed, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+  assert.match(byKind.note.framed, /&lt;\/miestro-message/);
+  assert.doesNotMatch(byKind.note.framed, /\u0007/);
+  assert.equal(byKind["fix-request"].id, fixId);
+  assert.match(byKind["fix-request"].framed, new RegExp(`kind="fix-request" from="${id}"`));
+  assert.doesNotMatch(byKind["fix-request"].framed, /‮/);
+
+  const stopSend = await miestro(p, ["send", id, "--kind", "stop", "--text", "done here"]);
+  assert.equal(stopSend.code, 0, stopSend.stderr);
+  // Important: `send --kind stop` must not double the "stop: " prefix that stop() itself adds.
+  assert.equal(p.store.attempts(id).at(-1)!.stop_reason, "stop: done here");
+  const w2 = await miestro(p, ["wait", id, "--for", "30"]);
+  assert.equal(w2.json.reports[0].status, "stopped");
 });
 
 test("_run runs an attempt through the CLI and exits with its code", async () => {

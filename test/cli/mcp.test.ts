@@ -39,7 +39,7 @@ function mcpClient(p: ReturnType<typeof makeProject>) {
   return { child: c, req, call, init, close };
 }
 
-test("miestro mcp serves the six tools over stdio and routes _run through the CLI", async () => {
+test("miestro mcp serves the nine tools over stdio and routes _run through the CLI", async () => {
   const p = makeProject();
   const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, (m: any) => void>();
@@ -67,7 +67,7 @@ test("miestro mcp serves the six tools over stdio and routes _run through the CL
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await req("tools/list", {});
     assert.deepEqual(list.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "costs", "dispatch", "resume", "status", "stop", "wait",
+      "answer", "costs", "dispatch", "inbox", "resume", "send", "status", "stop", "wait",
     ]);
     const d = await req("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "find it" } });
     const id = d.result.structuredContent.run_id as string;
