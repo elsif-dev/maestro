@@ -152,3 +152,25 @@ Consequences for the adapter (rulings for the developer):
 1. Use the v2 shape `mcp.servers.miestro` (or the legacy `mcp.miestro`, which connected but was not re-tested end to end with `codemode`); the spec table's legacy entry is probably fine but the v2 one is verified.
 2. The worker prompt for OpenCode must say how to call the tools: "Miestro tools `ask`, `inbox`, `send` are called with the `execute` tool as `await tools.miestro.send({...})`". Without it the model does not find them.
 3. In the OpenCode JSONL the call shows as `tool_use` with `tool:"execute"`, not `miestro_send`; the adapter's `view` will show `execute`.
+
+## Live check (Task 10), 2026-10-19
+
+Run with the built CLI on the new noun-first cmux. The controller ran
+these steps and saw these results:
+
+1. **Dispatch.** `miestro dispatch explorer --tier free-cloud` (OpenCode,
+   opencode/big-pickle, `$0`), brief: "Ask your controller which file to
+   summarise, using the miestro ask tool, then summarise that file in one
+   line."
+2. **Question raised.**
+   - `miestro wait` exited **4**. It returned one framed question:
+     `<miestro-message … kind="question" … untrusted="true">Which file
+     should I summarise?</miestro-message>`.
+   - `status` showed `input_required` with `open_questions: 1`.
+   - `cmux --session miestro agent list` showed the worker's terminal as
+     **blocked**.
+3. **Answered.** `miestro answer <id> --text README.md` exited 0. The
+   agent changed to **working**.
+4. **Finished.** `miestro wait` exited **0**: `status: done`, 34 s,
+   `inbox: "ok"`. The result summarised README.md with file:line
+   references. The agent ended **done**.
