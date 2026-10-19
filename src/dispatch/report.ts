@@ -27,14 +27,40 @@ export type Report = {
   attempts: AttemptSummary[];
   /** The last attempt's log, relative to the main checkout. */
   log: string;
+  /** Whether the worker inbox MCP server was injected into the last attempt. */
+  inbox: "ok" | "unavailable";
 };
 
 export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
 
 export const REPORT_KEYS: (keyof Report)[] = [
   "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log",
+  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox",
 ];
+
+/** Detects the worker inbox MCP injection from an attempt's recorded argv/env, since that is the
+ * only evidence that survives to report-building time. An adapter that ignores `CommandSpec.inbox`
+ * (or an unknown runtime) leaves no such evidence, and the report says so rather than guessing. */
+function inboxOf(a: Attempt): "ok" | "unavailable" {
+  switch (a.runtime) {
+    case "claude":
+      return a.argv.includes("--mcp-config") ? "ok" : "unavailable";
+    case "codex":
+      return a.argv.some((x) => x.startsWith("mcp_servers.miestro.command=")) ? "ok" : "unavailable";
+    case "opencode": {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(a.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+      } catch {
+        parsed = undefined;
+      }
+      const servers = (parsed as { mcp?: { servers?: Record<string, unknown> } } | undefined)?.mcp?.servers;
+      return servers !== undefined && Object.hasOwn(servers, "miestro") ? "ok" : "unavailable";
+    }
+    default:
+      return "unavailable";
+  }
+}
 
 /** The stop reason recorded on an attempt whose worker never started. */
 export const NEVER_STARTED = "never started";
@@ -129,5 +155,6 @@ export function buildReport(
     duration_s: Math.max(0, Math.round((end - run.created_at) / 100) / 10),
     attempts: summaries,
     log: relative(mainCheckout, last.log_path),
+    inbox: inboxOf(last),
   };
 }

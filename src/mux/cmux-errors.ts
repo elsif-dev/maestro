@@ -1,15 +1,16 @@
-/** A negative exit has no real meaning from cmux; callers pass this for a killed-by-timeout call. */
+/** A killed or unspawnable CLI call is unavailable. */
 export const TIMEOUT_EXIT = -1;
 
-/**
- * Classifies a cmux CLI result. `/^unknown surface \d+/` on stderr is
- * "gone"; exit 3 or a timeout (`TIMEOUT_EXIT`) is "unavailable" (never read
- * as "gone").
- */
-export function classify(exit: number, stderr: string): "ok" | "gone" | "key-exists" | "unavailable" | "error" {
+export function classify(exit: number, stderr: string): "ok" | "gone" | "unavailable" | "error" {
   if (exit === 0) return "ok";
-  if (exit === 3 || exit === TIMEOUT_EXIT) return "unavailable";
-  if (exit === 1 && /^unknown surface \d+/.test(stderr.trim())) return "gone";
-  if (exit === 1 && /^workspace key already exists: .+$/i.test(stderr.trim())) return "key-exists";
+  if (exit === TIMEOUT_EXIT) return "unavailable";
+  if (exit === 3) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(stderr); } catch { return "unavailable"; }
+    return typeof parsed === "object" && parsed !== null && "code" in parsed && parsed.code === "server.unavailable" ? "unavailable" : "error";
+  }
+  if (exit === 1) {
+    try { if (JSON.parse(stderr).code === "selector.not_found") return "gone"; } catch { /* plain text error */ }
+  }
   return "error";
 }

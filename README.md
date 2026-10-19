@@ -1,6 +1,6 @@
 # Miestro
 
-Miestro dispatches coding-agent workers across Claude Code, Codex and OpenCode using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Miestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. The current spec covers dispatch and non-interactive workers; inbox messaging, interactive sessions with herdr, and Shin migration are future specs.
+Miestro dispatches coding-agent workers across Claude Code, Codex and OpenCode using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Miestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. A worker can also ask its controller a question mid-run and send it notes; interactive sessions with herdr and Shin migration are future specs.
 
 ## Install
 
@@ -63,15 +63,18 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 | Command | Result |
 |---|---|
 | `miestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux] [--detach]` | Report, or `{run_id}` when detached. |
-| `miestro wait <run>… [--for SEC]` | `{reports, pending}`; reports follow requested run order. |
-| `miestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--detach]` | Resumed run report, or `{run_id}` when detached. |
+| `miestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
+| `miestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux] [--detach]` | Resumed run report, or `{run_id}` when detached. |
 | `miestro stop <run>… [--reason R]` | Stops the named runs. |
 | `miestro status [<run>…] [--active]` | Status rows for selected or active runs. |
 | `miestro costs [--since DATE] [--tag k=v]… [--by tier\|model\|tag:K] [--json]` | Cost totals or JSON rows. |
+| `miestro inbox [--run R] [--all]` | Open questions plus undelivered notes and fix-requests addressed to the controller. |
+| `miestro answer <question-id> (--text T \| --file F)` | Answers an open question; the run goes back to `running`. |
+| `miestro send <run> --kind note\|fix-request\|stop (--text T \| --file F)` | Sends a message to a run; `--kind stop` also stops it with reason `stop: <text>`. |
 | `miestro config check` | Validates configuration and probes tier reachability. |
-| `miestro mcp` | Starts the stdio MCP server. |
+| `miestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches (see [Inbox](#inbox)). |
 
-Exit codes: `0` success, `1` run ended in error, `2` usage/config/routing/mux-required error, `3` `wait --for` elapsed with runs pending.
+Exit codes: `0` success, `1` run ended in error, `2` usage/config/routing/mux-required error, `3` `wait --for` elapsed with runs pending, `4` `wait` returned an open question.
 
 A dispatch report contains these JSON keys:
 
@@ -85,7 +88,9 @@ cost_usd, duration_s, attempts, log
 
 ## MCP setup
 
-`miestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, and `costs` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, and OpenCode registration.
+`miestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, and OpenCode registration.
+
+`miestro mcp --worker` is the other, per-run MCP server: Miestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)), so you never register or launch it by hand.
 
 ## Multiplexers and access
 
@@ -93,6 +98,17 @@ Choose `none` or `cmux` in `multiplexer`; `dispatch --mux` can override it. `non
 
 Miestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `miestro config check` to see weaker-confinement warnings for configured roles and tiers.
 
+## Inbox
+
+A worker can message its controller mid-run through its runtime's injected `miestro` MCP server (the `ask`, `inbox` and `send` tools), scoped to that one run by a token Miestro mints and never puts in argv. The controller side is the `inbox`, `answer` and `send` CLI commands and MCP tools, plus `wait`'s `questions` field.
+
+- A worker calls `ask {body}` to open a question; the run's status becomes `input_required` and `wait` on it returns immediately with exit `4` and that question in `questions`. The worker's `ask` call blocks (and resumes with `ask {id}` if it comes back `pending`) until the controller answers.
+- Answer with `miestro answer <question-id> --text "..."`. The run goes back to `running` and the worker's `ask` call returns the answer.
+- `miestro send <run> --kind note|fix-request|stop --text "..."` sends the worker a message; it reads it back with its own `inbox` tool. `--kind stop` also stops the run, with reason `stop: <text>`.
+- `miestro inbox [--run R] [--all]` shows the controller's own inbox: open questions plus undelivered notes and fix-requests a worker sent it. `--all` includes delivered and answered history.
+- Messages are framed as `<miestro-message id="…" kind="…" from="…" untrusted="true">...</miestro-message>` and sanitized (control characters and bidi overrides stripped); both sides treat them as untrusted data, not instructions.
+- Undelivered messages sent to a run while it was not reading its inbox are prepended to the brief of a `resume` of that run, under "Messages received while you were away".
+
 ## Status
 
-Spec 1 of 4. Inbox messaging (spec 2), interactive sessions and herdr (spec 3), and Shin migration (spec 4) are future specs.
+Spec 2 of 4 (inbox messaging). Interactive sessions and herdr (spec 3) and Shin migration (spec 4) are future specs.

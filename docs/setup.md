@@ -2,6 +2,8 @@
 
 Miestro is a CLI (`miestro`) and an MCP server (`miestro mcp`). Register the server with each host you dispatch from. The server finds the project from its working directory, so hosts must launch it in the project.
 
+There is a second, per-run MCP server, `miestro mcp --worker`: it gives a dispatched worker its `ask`, `inbox` and `send` tools, scoped to that one run by a token in its env. You never register or launch this one yourself — Miestro's runtime adapters inject it into each worker's own launch (argv, MCP config and env) automatically.
+
 ## Install
 
 ```

@@ -4,13 +4,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
-import { dispatch, RoutingError, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
+import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { runStdio } from "../mcp/server.ts";
+import { runWorkerStdio } from "../mcp/worker.ts";
 import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
@@ -32,6 +34,7 @@ const OK = 0;
 const ERROR = 1;
 const USAGE_ERR = 2;
 const PENDING = 3;
+const QUESTIONS = 4;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
@@ -52,6 +55,19 @@ async function briefOf(io: IO, cwd: string, v: Record<string, unknown>): Promise
     return readFileSync(resolve(cwd, file!), "utf8");
   } catch (e) {
     throw new UsageError(`cannot read brief ${file}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** `--text T` or `--file F`; exactly one. */
+async function textOf(cwd: string, v: Record<string, unknown>): Promise<string> {
+  const file = v.file as string | undefined;
+  const text = v.text as string | undefined;
+  if ((file === undefined) === (text === undefined)) throw new UsageError("give exactly one of --text T, --file F");
+  if (text !== undefined) return text;
+  try {
+    return readFileSync(resolve(cwd, file!), "utf8");
+  } catch (e) {
+    throw new UsageError(`cannot read ${file}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -102,7 +118,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   let ctx: Ctx | undefined;
   try {
     if (cmd === "mcp") {
-      if (pos.length) throw new UsageError("usage: miestro mcp");
+      if (pos.length) throw new UsageError("usage: miestro mcp [--worker]");
+      if (v.worker === true) {
+        ctx = buildCtx(io.cwd, io.env, "none");
+        await runWorkerStdio({ store: ctx.store, token: io.env.MIESTRO_RUN_TOKEN, now: ctx.now });
+        return OK;
+      }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
       ctx = buildCtx(io.cwd, io.env);
       await runStdio(() => ctx!);
@@ -135,6 +156,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env);
         const out = await wait(ctx, pos, forSec);
         json(io, out);
+        if (out.questions.length) return QUESTIONS;
         if (out.pending.length) return PENDING;
         return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
       }
@@ -164,6 +186,52 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env);
         json(io, status(ctx, { ids: pos, active: v.active === true }));
         return OK;
+      }
+      case "inbox": {
+        if (pos.length) throw new UsageError("usage: miestro inbox [--run R] [--all]");
+        ctx = buildCtx(cwd, io.env);
+        const items = readInbox(ctx.store, { kind: "controller" }, ctx.now(), {
+          all: v.all === true,
+          ...(typeof v.run === "string" ? { run: v.run } : {}),
+        });
+        json(io, presentInbox(items));
+        return OK;
+      }
+      case "answer": {
+        if (pos.length !== 1) throw new UsageError("usage: miestro answer <question-id> (--text T | --file F)");
+        const text = await textOf(io.cwd, v);
+        ctx = buildCtx(cwd, io.env);
+        try {
+          json(io, answer(ctx.store, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
+          return OK;
+        } catch (e) {
+          if (e instanceof InboxError) {
+            io.stderr.write(`miestro: ${e.message}\n`);
+            return USAGE_ERR;
+          }
+          throw e;
+        }
+      }
+      case "send": {
+        if (pos.length !== 1) throw new UsageError("usage: miestro send <run> --kind note|fix-request|stop (--text T | --file F)");
+        const kind = v.kind;
+        if (kind !== "note" && kind !== "fix-request" && kind !== "stop") {
+          throw new UsageError(`bad --kind ${String(kind)}; use note, fix-request or stop`);
+        }
+        const text = await textOf(io.cwd, v);
+        ctx = buildCtx(cwd, io.env);
+        try {
+          const out = send(ctx.store, { kind: "controller" }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
+          if (kind === "stop") await stop(ctx, [pos[0]!], text);
+          json(io, out);
+          return OK;
+        } catch (e) {
+          if (e instanceof InboxError) {
+            io.stderr.write(`miestro: ${e.message}\n`);
+            return USAGE_ERR;
+          }
+          throw e;
+        }
       }
       case "costs": {
         const by = (typeof v.by === "string" ? v.by : "tier") as string;

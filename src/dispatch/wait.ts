@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
+import { frame } from "../inbox/framing.ts";
+import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
@@ -17,13 +19,18 @@ const STARTUP_LIMIT_MS = 60_000;
 const STARTUP_GRACE_MS = 10_000;
 const EXPORT_TIMEOUT_MS = 10_000;
 
-export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[] };
+export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** `openQuestions()`'s body is raw store text; a controller-facing body must be framed and sanitized. */
+const framed = (qs: OpenQuestion[]): OpenQuestion[] =>
+  qs.map((q) => ({ ...q, body: frame({ id: q.id, kind: "question", from: q.run_id, body: q.body }) }));
 
 /**
  * Waits for runs to conclude. Reports come back in the order asked; with
  * `forSec`, runs still going when it elapses (on `ctx.now`) are `pending`.
+ * Returns as soon as any waited run has an open question.
  */
 export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<WaitResult> {
   const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
@@ -36,7 +43,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
         const r = await w.step(ids[i]!);
         if (r) done.set(i, r);
       }
-      if (done.size === ids.length || ctx.now() >= until) break;
+      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -45,6 +52,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
   return {
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
+    questions: framed(openQuestions(ctx.store, ids, ctx.now())),
   };
 }
 
@@ -132,6 +140,8 @@ function waiter(ctx: Ctx) {
       if (atts[atts.length - 1]?.n !== judged) return false;
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
       store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+      store.revokeTokens(run.id, ctx.now());
+      expireOverdue(store, ctx.now());
       return true;
     });
     return ok ? (store.getRun(run.id)!.report as Report) : undefined;
@@ -194,8 +204,13 @@ function waiter(ctx: Ctx) {
       if (!run) return unknownRun(id);
       if (run.concluded_at !== undefined) return run.report as Report;
       if (run.report !== undefined) {
-        // A report stored without its conclusion: finish concluding it.
-        store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() });
+        // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
+        store.tx(() => {
+          if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
+            store.revokeTokens(id, ctx.now());
+            expireOverdue(store, ctx.now());
+          }
+        });
         return store.getRun(id)!.report as Report;
       }
       const all = store.attempts(id);

@@ -17,6 +17,8 @@ export type CommandSpec = {
   resumeSession?: string;
   docsPaths: string[];
   checkout: string;
+  /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
+  inbox?: { node: string; main: string };
 };
 
 export type Command = { argv: string[]; env: Record<string, string>; stdin?: string };

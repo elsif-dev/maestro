@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
+import { openQuestions } from "../inbox/inbox.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, RunStatus } from "../store/store.ts";
 import { UsageError, type Ctx } from "./launch.ts";
 import { buildReport, type Report } from "./report.ts";
 
-export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus };
+export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number };
 
 const parse = (a: Attempt): Parsed =>
   runtimeFor(a.runtime).parse(existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "");
@@ -31,12 +32,14 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
       ? (run.report as Report)
       : buildReport(run, attempts, parse, cfg.mainCheckout, ctx.now());
     const { result: _result, ...rest } = report;
-    if (run.concluded_at !== undefined) return [rest];
+    if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0 }];
+    const open_questions = openQuestions(store, [run.id], ctx.now()).length;
+    const freshStatus = store.getRun(run.id)!.status; // openQuestions may have just expired a question and flipped status
     // In flight: a requested or finished stop shows as its outcome, else the run's own status.
     const last = attempts[attempts.length - 1]!;
     const ending = last.stop_requested_at !== undefined || last.exit_code !== undefined;
     // `wait` is what flips pending to running, so a live pid counts too.
-    const live: RunStatus = run.status === "pending" && last.pid !== undefined ? "running" : run.status;
-    return [ending ? rest : { ...rest, status: live }];
+    const live: RunStatus = freshStatus === "pending" && last.pid !== undefined ? "running" : freshStatus;
+    return [ending ? { ...rest, open_questions } : { ...rest, status: live, open_questions }];
   });
 }

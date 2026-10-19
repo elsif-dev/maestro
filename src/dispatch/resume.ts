@@ -7,6 +7,7 @@ import { buildAttempt, concludeHostFailure, hostAttempt, runsDir, UsageError, ty
 import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
+import { frame } from "../inbox/framing.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -61,8 +62,19 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     parent_run_id: parent.id,
   };
   const first = store.tx(() => {
-    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, o.brief, undefined, session, o.mux ?? last.mux);
-    writeFileSync(run.brief_path, o.brief);
+    const deliveries = store.deliveries({ recipient: parent.id, states: ["sent"] });
+    // A stop is excluded from the digest: the runner already acted on it, so replaying it would
+    // read as a fresh instruction to stand down right above the brief telling the worker to continue.
+    const digestDeliveries = deliveries.filter(({ message }) => message.kind !== "stop");
+    const digest = digestDeliveries.length === 0 ? "" : `Messages received while you were away:\n${digestDeliveries.map(({ message }) =>
+      frame({ id: message.id, kind: message.kind, from: message.sender, body: message.body }),
+    ).join("\n")}\n\n`;
+    for (const delivery of deliveries) {
+      store.casDelivery(delivery.message_id, parent.id, ["sent"], { state: "delivered", delivered_at: now });
+    }
+    const brief = `${digest}${o.brief}`;
+    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, o.mux ?? last.mux);
+    writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;

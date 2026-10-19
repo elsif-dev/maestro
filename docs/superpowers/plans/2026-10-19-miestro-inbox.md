@@ -428,4 +428,44 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
   ask tool, then summarise it in one line."
 - [ ] **Step 2:** `wait` → exit 4 → `answer <id> --text README.md` →
   `wait` → done, with a one-line summary.
-- [ ] **Step 3:** Record the result in the verification doc. Commit.
+- [ ] **Step 3:** While the question is open, `cmux --session miestro agent list`
+  shows the worker's terminal as `blocked`. After the run, it shows `done`.
+- [ ] **Step 4:** Record the result in the verification doc. Commit.
+
+### Task 11: Register workers as mux agents
+
+Requested by the developer; spec section "Mux agent registration". It runs
+after Task 9 and before Task 10.
+
+**Files:**
+- Modify: `src/mux/mux.ts` (optional `reportAgent`, plus the `"agent"`
+  capability), `src/mux/cmux.ts`, `src/runner/run.ts`,
+  `test/helpers/fake-cmux.ts` (`agent report` and `agent list` with
+  exactly the accepted states and sources, and `usage.invalid` JSON errors)
+- Test: `test/mux/cmux.test.ts`, `test/runner/run.test.ts`
+
+**Interfaces:**
+- Produces:
+
+```ts
+type AgentState = "working" | "blocked" | "idle" | "done" | "unknown";
+// Multiplexer:
+reportAgent?(ref: unknown, state: AgentState): Promise<void>
+// cmux: runs agent report --terminal <ref.surface> --state <state> --source socket; errors swallowed
+```
+
+- [ ] **Step 1: Write the failing tests.**
+  - cmux `reportAgent` issues exactly `agent report --terminal <surface>
+    --state working --source socket`, and `agent list` then shows it.
+  - An invalid state is rejected by the fake with `usage.invalid` and
+    swallowed by the adapter.
+  - Runner: for an attempt hosted on the fake cmux, a worker that opens
+    a question, gets an answer and exits produces the reported sequence
+    `working`, `blocked`, `working`, `done`, with each state
+    reported once per change.
+  - Under `none`, no agent calls are made.
+  - A failing `reportAgent` never changes the exit code.
+- [ ] **Step 2:** Run and expect FAIL.
+- [ ] **Step 3:** Implement. The runner builds its mux from `attempt.mux`
+  and checks run status on its existing poll tick.
+- [ ] **Step 4:** Run `npm test` and `npm run typecheck`. Commit.

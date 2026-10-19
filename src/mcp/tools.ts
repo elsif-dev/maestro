@@ -1,11 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { costRows } from "../costs/table.ts";
-import { dispatch, RoutingError, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
+import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { VERSION } from "../version.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
@@ -36,7 +37,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError) return fail(e.message);
     throw e;
   }
 }
@@ -84,6 +85,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
     const end = c.now() + clampFor(a.for) * 1000;
     const byId = new Map<string, WaitResult["reports"][number]>();
     let pending = [...new Set(a.ids)];
+    let questions: WaitResult["questions"] = [];
     let tick = 0;
     try {
       for (;;) {
@@ -91,7 +93,8 @@ export function createServer(getCtx: () => Ctx): McpServer {
         const r = await wait(c, pending, Math.min(PROGRESS_EVERY_SEC, left));
         for (const rep of r.reports) byId.set(rep.run_id, rep);
         pending = r.pending;
-        if (!pending.length || c.now() >= end) break;
+        questions = r.questions;
+        if (!pending.length || questions.length || c.now() >= end) break;
         tick++;
         if (token !== undefined) {
           await ctx.mcpReq.notify({
@@ -105,7 +108,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
       throw e;
     }
     const reports = [...new Set(a.ids)].flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
-    return ok({ reports, pending });
+    return ok({ reports, pending, questions });
   });
 
   server.registerTool("resume", {
@@ -151,6 +154,42 @@ export function createServer(getCtx: () => Ctx): McpServer {
     if (a.since !== undefined) o.since = a.since;
     if (a.tags !== undefined) o.tags = a.tags;
     return { rows: costRows(c.cfg, c.store, o) };
+  }));
+
+  server.registerTool("inbox", {
+    description: "Open questions plus undelivered notes and fix-requests addressed to the controller, oldest first.",
+    inputSchema: z.object({
+      run: z.string().optional().describe("Only messages for this run"),
+      all: z.boolean().optional().describe("Include delivered or answered history"),
+    }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    const o: Parameters<typeof readInbox>[3] = {};
+    if (a.run !== undefined) o.run = a.run;
+    if (a.all !== undefined) o.all = a.all;
+    return { messages: presentInbox(readInbox(c.store, { kind: "controller" }, c.now(), o)) };
+  }));
+
+  server.registerTool("answer", {
+    description: "Answer a worker's open question; marks it answered and moves the run back to running.",
+    inputSchema: z.object({ id: z.string().describe("The question id"), text: z.string() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return answer(c.store, a.id, a.text, c.now(), runsDir(c.cfg));
+  }));
+
+  server.registerTool("send", {
+    description: "Send a note, fix-request or stop to a run. `stop` also stops the run with reason 'stop: <text>'.",
+    inputSchema: z.object({
+      run_id: z.string(),
+      kind: z.enum(["note", "fix-request", "stop"]),
+      text: z.string(),
+    }),
+  }, (a) => guarded(async () => {
+    const c = getCtx();
+    const out = send(c.store, { kind: "controller" }, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
+    if (a.kind === "stop") await stop(c, [a.run_id], a.text);
+    return out;
   }));
 
   return server;

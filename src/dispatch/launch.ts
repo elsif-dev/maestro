@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
+import { expireOverdue } from "../inbox/inbox.ts";
+import { mintToken } from "../inbox/tokens.ts";
 import type { Multiplexer } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
@@ -88,6 +90,7 @@ export function buildAttempt(
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
+  const token = mintToken(ctx.store, run.id, ctx.now());
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -96,6 +99,7 @@ export function buildAttempt(
     grants: role.grants,
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
+    inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
@@ -111,7 +115,7 @@ export function buildAttempt(
     runtime: place.tier.runtime,
     model: place.model,
     argv: cmd.argv,
-    env: { ...workerEnv(ctx.env, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
   };
@@ -146,12 +150,15 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
   });
   if (!claimed) return;
   try {
+    // The runner spawns the worker itself with `a.env` from the store; host() only needs
+    // to start the runner, so the worker's token stays out of its argv, logs and reports.
+    const { MIESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
     const ref = await resolveMux(ctx, a.mux).host({
       runId: run.id,
       n: a.n,
       argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
       cwd: run.cwd,
-      env: a.env,
+      env: hostEnv,
       label: `${run.role}@${a.tier}: ${run.label}`,
     });
     if (ref !== undefined && ref !== null) store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
@@ -184,6 +191,8 @@ export function concludeHostFailure(ctx: Ctx, run: Run): void {
     const atts = store.attempts(run.id);
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
     store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+    store.revokeTokens(run.id, ctx.now());
+    expireOverdue(store, ctx.now());
   });
 }
 

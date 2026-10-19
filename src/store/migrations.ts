@@ -127,4 +127,33 @@ export const migrations: string[] = [
   );
   CREATE UNIQUE INDEX panes_claim ON panes (mux, run_id, n);
   `,
+  `
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('question','answer','note','fix-request','stop')),
+    run_scope TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    reply_to TEXT,
+    body TEXT NOT NULL,
+    body_path TEXT,
+    deadline_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE deliveries (
+    message_id TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('sent','delivered','answered','expired')),
+    delivered_at INTEGER,
+    answered_by TEXT,
+    PRIMARY KEY (message_id, recipient)
+  );
+  CREATE TABLE tokens (
+    hash TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  );
+  `,
 ];
