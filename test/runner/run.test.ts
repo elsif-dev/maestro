@@ -7,7 +7,8 @@ import { spawn } from "node:child_process";
 import { Writable } from "node:stream";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Attempt, Run, Store } from "../../src/store/store.ts";
-import { runAttempt } from "../../src/runner/run.ts";
+import { runAttempt, reportCrash } from "../../src/runner/run.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
 import { procStart, signalGroup, stopAttempt } from "../../src/runner/procs.ts";
 import { fakeBin, type FakeConfig } from "../helpers/fake-bin.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
@@ -326,14 +327,24 @@ test("stopAttempt never signals a pid whose start time differs", async () => {
   }
 });
 
-async function setupCmux(): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): string[]; fake: ReturnType<typeof fakeCmux> }> {
+type CmuxSetupOpts = {
+  /** Worker sleep in ms; the attempt's exit is delayed by this much. */
+  sleepMs?: number;
+  /** Omit the pane_ref from the inserted attempt (simulates the hosting race). */
+  withoutPaneRef?: boolean;
+  /** Per-run status the run starts in (before the runner's own polling takes over). */
+  runStatus?: "running" | "input_required";
+  agentReportDelayMs?: number;
+};
+
+async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): string[]; fake: ReturnType<typeof fakeCmux>; setPaneRef(): void }> {
   const dir = mkdtempSync(join(tmpdir(), "miestro-runner-cmux-"));
   const dbPath = join(dir, "miestro.db");
   const store = openStore(dbPath);
-  fakeBin(dir, "fake", { sleep: 600 });
+  fakeBin(dir, "fake", { sleep: o.sleepMs ?? 600 });
   const bin = join(dir, "fake");
   const log = join(dir, "r1.1.jsonl");
-  const fake = fakeCmux(join(dir, "bin"));
+  const fake = fakeCmux(join(dir, "bin"), { agentReportDelayMs: o.agentReportDelayMs });
   const runtimeDir = join(dir, "runtime");
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const cmuxEnv = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir };
@@ -344,19 +355,20 @@ async function setupCmux(): Promise<Setup & { cmuxEnv: Record<string, string>; r
   store.insertRun({
     id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
     checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
-    status: "running",
+    status: o.runStatus ?? "running",
   });
   const ref = await cmux.host({ runId: "r1", n: 1, argv: [bin], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
   store.insertAttempt({
     run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin], env: { PATH: process.env.PATH ?? "" },
-    mux: "cmux", pane_ref: ref, launched_at: Date.now(), log_path: log,
+    mux: "cmux", ...(o.withoutPaneRef ? {} : { pane_ref: ref }), launched_at: Date.now(), log_path: log,
   });
   const agentCalls = (): string[] =>
     readFileSync(join(dir, "bin", "state.json.calls"), "utf8").trim().split("\n").filter(Boolean)
       .map((l) => JSON.parse(l) as { argv: string[] })
       .filter((c) => c.argv.includes("agent") && c.argv.includes("report"))
       .map((c) => c.argv[c.argv.indexOf("--state") + 1]!);
-  return { dir, store, dbPath, bin, log, cmuxEnv, ref, agentCalls, fake };
+  const setPaneRef = (): void => { store.casAttempt("r1", 1, { pane_ref: undefined }, { pane_ref: ref }); };
+  return { dir, store, dbPath, bin, log, cmuxEnv, ref, agentCalls, fake, setPaneRef };
 }
 
 test("registers the worker as an agent: working, blocked, working, done on question and exit", async () => {
@@ -384,4 +396,75 @@ test("a failing reportAgent never changes the exit code", async () => {
   s.fake.freeze();
   const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   assert.equal(code, 0);
+});
+
+test("Important: the first report after spawn is working even when the run is already input_required", async () => {
+  const s = await setupCmux({ runStatus: "input_required" });
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  await until(() => s.agentCalls().length >= 2);
+  assert.deepEqual(s.agentCalls().slice(0, 2), ["working", "blocked"]);
+  s.store.casRun("r1", { status: "input_required" }, { status: "running" });
+  await done;
+});
+
+test("Important: reports are serialized in transition order even when a call is slow", async () => {
+  const s = await setupCmux({ sleepMs: 1500, agentReportDelayMs: 150 });
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  await new Promise((r) => setTimeout(r, 60));
+  const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
+  await new Promise((r) => setTimeout(r, 360));
+  answer(s.store, id, "a", Date.now(), s.dir);
+  await done;
+  await until(() => s.agentCalls().includes("done"));
+  assert.deepEqual(s.agentCalls(), ["working", "blocked", "working", "done"]);
+});
+
+test("Important: a worker that exits before pane_ref is stored still reports working then done once the ref arrives", async () => {
+  const s = await setupCmux({ withoutPaneRef: true, sleepMs: 80 });
+  setTimeout(() => s.setPaneRef(), 35);
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  assert.equal(code, 0);
+  await until(() => s.agentCalls().includes("done"));
+  assert.deepEqual(s.agentCalls(), ["working", "done"]);
+});
+
+test("a worker whose pane_ref never arrives reports nothing (never reports working or done)", async () => {
+  const s = await setupCmux({ withoutPaneRef: true, sleepMs: 50 });
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  assert.equal(code, 0);
+  assert.deepEqual(s.agentCalls(), []);
+});
+
+test("reportCrash reports unknown when the mux has the agent capability and a ref is known", async () => {
+  const calls: Array<[unknown, string]> = [];
+  const mux = {
+    name: "cmux", capabilities: new Set(["agent"]),
+    async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
+    async reportAgent(ref: unknown, state: string) { calls.push([ref, state]); },
+  } as unknown as Multiplexer;
+  reportCrash(mux, { surface: "x" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, [[{ surface: "x" }, "unknown"]]);
+});
+
+test("reportCrash is a no-op without the agent capability or without a ref", async () => {
+  let called = false;
+  const base = {
+    name: "none", async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
+    async reportAgent() { called = true; },
+  };
+  reportCrash({ ...base, capabilities: new Set() } as unknown as Multiplexer, { surface: "x" });
+  reportCrash({ ...base, capabilities: new Set(["agent"]) } as unknown as Multiplexer, undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(called, false);
+});
+
+test("reportCrash swallows a rejecting reportAgent", async () => {
+  const mux = {
+    name: "cmux", capabilities: new Set(["agent"]),
+    async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
+    async reportAgent() { throw new Error("boom"); },
+  } as unknown as Multiplexer;
+  assert.doesNotThrow(() => reportCrash(mux, { surface: "x" }));
+  await new Promise((r) => setImmediate(r));
 });

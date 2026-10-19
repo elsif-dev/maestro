@@ -188,6 +188,11 @@ test("every call has a 12 s timeout", async () => {
   assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
 });
 
+test("the cmux multiplexer advertises the agent capability", () => {
+  const x = setup();
+  assert.deepEqual([...x.mux.capabilities], ["agent"]);
+});
+
 test("reportAgent issues agent report with the surface and state, and agent list shows it", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
   await x.mux.reportAgent!(ref, "working");

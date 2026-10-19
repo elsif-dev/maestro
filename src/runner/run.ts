@@ -57,6 +57,16 @@ function definedEnv(): Record<string, string> {
   return Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
 }
 
+/**
+ * Best-effort `"unknown"` agent report for a runner that is about to die from an
+ * uncaught exception or rejection. Never throws; a `ref` that is not yet known,
+ * or a mux without the `"agent"` capability, is simply a no-op.
+ */
+export function reportCrash(mux: Multiplexer, ref: unknown): void {
+  if (ref === undefined || !mux.capabilities.has("agent")) return;
+  mux.reportAgent?.(ref, "unknown").catch(() => { /* best effort */ });
+}
+
 /** Reads new complete lines from the log and renders them; any failure disables the view. */
 class LiveView {
   private offset = 0;
@@ -140,11 +150,28 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   }
 
   const mux: Multiplexer = muxFor(attempt.mux === "cmux" ? "cmux" : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
+
+  // Reports are chained so a slow call can never finish after (and so clobber) a later one:
+  // the next report is only issued once the previous one has settled.
   let agentState: AgentState | undefined;
-  const reportAgent = (ref: unknown, state: AgentState): void => {
-    if (!mux.reportAgent || state === agentState) return;
-    agentState = state;
-    mux.reportAgent(ref, state).catch(() => { /* swallowed by the mux; this is just a guard */ });
+  let agentChain: Promise<unknown> = Promise.resolve();
+  const queueAgentReport = (ref: unknown, state: AgentState): void => {
+    agentChain = agentChain.then(() => mux.reportAgent?.(ref, state)).catch(() => { /* swallowed by the mux; this is just a guard */ });
+  };
+  // The first report is always `working`, even if `desired()` would already say otherwise
+  // (e.g. the run was already `input_required` the instant the ref appeared): `desired()`
+  // is still checked right after, so a true `blocked` start still follows immediately.
+  const syncAgentState = (ref: unknown | undefined, desired: () => AgentState): void => {
+    if (ref === undefined || !mux.capabilities.has("agent")) return;
+    if (agentState === undefined) {
+      agentState = "working";
+      queueAgentReport(ref, "working");
+    }
+    const want = desired();
+    if (want !== agentState) {
+      agentState = want;
+      queueAgentReport(ref, want);
+    }
   };
 
   const stdinPath = attempt.log_path.replace(/\.jsonl$/, ".stdin");
@@ -204,10 +231,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
         const cur = store.getAttempt(runId, n);
         if (cur?.stop_requested_at !== undefined) terminate();
         else if (now() >= run.deadline_at) requestStop("timeout");
-        if (cur?.pane_ref !== undefined) {
-          const curRun = store.getRun(runId);
-          reportAgent(cur.pane_ref, curRun?.status === "input_required" ? "blocked" : "working");
-        }
+        syncAgentState(cur?.pane_ref, () => (store.getRun(runId)?.status === "input_required" ? "blocked" : "working"));
         view.pump();
       } catch { /* a transient store error must not stop the supervisor */ }
     };
@@ -219,15 +243,25 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     const handlers: [NodeJS.Signals, () => void][] = (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((s) => [s, () => onSignal(s)]);
     for (const [s, h] of handlers) process.on(s, h);
 
+    // A crash this runner never recovers from: report best-effort `unknown` before it brings the process down.
+    const onCrash = (err: unknown): void => {
+      reportCrash(mux, store.getAttempt(runId, n)?.pane_ref);
+      process.stderr.write(`miestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+      process.exit(1);
+    };
+    process.on("uncaughtException", onCrash);
+    process.on("unhandledRejection", onCrash);
+
     const finish = (code: number): void => {
       if (finished) return;
       finished = true;
       clearInterval(poll);
       clearTimeout(killTimer);
       for (const [s, h] of handlers) process.off(s, h);
+      process.off("uncaughtException", onCrash);
+      process.off("unhandledRejection", onCrash);
       closeSync(logFd);
-      const ref = store.getAttempt(runId, n)?.pane_ref;
-      if (ref !== undefined) reportAgent(ref, "done");
+      syncAgentState(store.getAttempt(runId, n)?.pane_ref, () => "done");
       try { writeExit(code); } catch { /* resolved from whatever is stored */ }
       if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
       view.pump(true);

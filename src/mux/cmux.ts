@@ -128,6 +128,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
     return { ref: ref(await run(old.pane, h)), screen: pane.screen, createdAt: now() };
   }
   return { name: "cmux",
+    capabilities: new Set(["agent"]),
     async host(h) {
       await ensureServer(); const workspace = await ensureWorkspace();
       const pane = await o.store.panes.claim("cmux", h.runId, h.n, () => listLive(workspace), (name) => createPane(workspace, name, h), (live) => reusePane(live, h));
