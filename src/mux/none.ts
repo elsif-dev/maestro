@@ -23,6 +23,7 @@ export function noneMux(o: { runsDir: string; store: Store }): Multiplexer {
 
   return {
     name: "none",
+    capabilities: new Set(),
 
     host(h: HostOpts): Promise<NoneRef> {
       const fd = openSync(join(o.runsDir, `${h.runId}.${h.n}.view.log`), "a");

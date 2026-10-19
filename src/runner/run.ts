@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, fstatSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
+import type { AgentState, Multiplexer } from "../mux/mux.ts";
+import { muxFor } from "../mux/select.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { procStart, signalGroup } from "./procs.ts";
@@ -11,6 +13,11 @@ const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
 const SPAWN_FAILED = 127;
 const STOP_EXIT_CODE = 137;
+/** How long to wait for a late-arriving `pane_ref` at exit: a fixed poll count on real
+ *  timers, never the injected clock, so a stalled or backwards `now()` cannot hang it. */
+const PANE_REF_POLL_MS = 50;
+const PANE_REF_MAX_POLLS = 40;
+const CRASH_REPORT_CAP_MS = 1000;
 
 /** Paths Claude's sandbox is known to leave behind as 0-byte stubs in the worker's cwd. */
 const CLAUDE_STUB_PATHS = [
@@ -46,7 +53,47 @@ export type RunOpts = {
   now: () => number;
   /** Where the live view goes (the runner's stdout under a mux). */
   view?: NodeJS.WritableStream;
+  /** Used only to build the attempt's own mux from `attempt.mux` for agent registration; defaults to `process.env`. */
+  env?: Record<string, string>;
 };
+
+/** `process.env` with its `string | undefined` values narrowed to defined ones. */
+function definedEnv(): Record<string, string> {
+  return Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+}
+
+/**
+ * Best-effort `"unknown"` agent report for a runner that is about to die from an
+ * uncaught exception or rejection. Never throws or rejects; a `ref` that is not yet
+ * known, or a mux without the `"agent"` capability, is simply a no-op. The caller
+ * decides how long to wait for the returned promise before giving up.
+ */
+export function reportCrash(mux: Multiplexer, ref: unknown): Promise<void> {
+  if (ref === undefined || !mux.capabilities.has("agent") || !mux.reportAgent) return Promise.resolve();
+  return mux.reportAgent(ref, "unknown").then(() => undefined, () => undefined);
+}
+
+/**
+ * Installs process-level handlers that, on an uncaught exception or unhandled
+ * rejection, best-effort report `"unknown"` (capped so a hung report can never
+ * block the crash) before exiting 1. Returns a function that removes them.
+ */
+export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown): () => void {
+  const onCrash = (err: unknown): void => {
+    const reported = reportCrash(mux, getRef());
+    const capped = new Promise<void>((resolve) => setTimeout(resolve, CRASH_REPORT_CAP_MS));
+    Promise.race([reported, capped]).then(() => {
+      process.stderr.write(`miestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+      process.exit(1);
+    });
+  };
+  process.on("uncaughtException", onCrash);
+  process.on("unhandledRejection", onCrash);
+  return () => {
+    process.off("uncaughtException", onCrash);
+    process.off("unhandledRejection", onCrash);
+  };
+}
 
 /** Reads new complete lines from the log and renders them; any failure disables the view. */
 class LiveView {
@@ -130,6 +177,31 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     return finalCode(STOP_EXIT_CODE);
   }
 
+  const mux: Multiplexer = muxFor(attempt.mux === "cmux" ? "cmux" : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
+
+  // Reports are chained so a slow call can never finish after (and so clobber) a later one:
+  // the next report is only issued once the previous one has settled.
+  let agentState: AgentState | undefined;
+  let agentChain: Promise<unknown> = Promise.resolve();
+  const queueAgentReport = (ref: unknown, state: AgentState): void => {
+    agentChain = agentChain.then(() => mux.reportAgent?.(ref, state)).catch(() => { /* swallowed by the mux; this is just a guard */ });
+  };
+  // The first report is always `working`, even if `desired()` would already say otherwise
+  // (e.g. the run was already `input_required` the instant the ref appeared): `desired()`
+  // is still checked right after, so a true `blocked` start still follows immediately.
+  const syncAgentState = (ref: unknown | undefined, desired: () => AgentState): void => {
+    if (ref === undefined || !mux.capabilities.has("agent")) return;
+    if (agentState === undefined) {
+      agentState = "working";
+      queueAgentReport(ref, "working");
+    }
+    const want = desired();
+    if (want !== agentState) {
+      agentState = want;
+      queueAgentReport(ref, want);
+    }
+  };
+
   const stdinPath = attempt.log_path.replace(/\.jsonl$/, ".stdin");
   const stdinData = stdinPath !== attempt.log_path && existsSync(stdinPath) ? readFileSync(stdinPath) : undefined;
   const logFd = openSync(attempt.log_path, "a");
@@ -187,6 +259,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
         const cur = store.getAttempt(runId, n);
         if (cur?.stop_requested_at !== undefined) terminate();
         else if (now() >= run.deadline_at) requestStop("timeout");
+        syncAgentState(cur?.pane_ref, () => (store.getRun(runId)?.status === "input_required" ? "blocked" : "working"));
         view.pump();
       } catch { /* a transient store error must not stop the supervisor */ }
     };
@@ -198,18 +271,51 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     const handlers: [NodeJS.Signals, () => void][] = (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((s) => [s, () => onSignal(s)]);
     for (const [s, h] of handlers) process.on(s, h);
 
+    // A crash this runner never recovers from: report best-effort `unknown` before it brings the process down.
+    const uninstallCrashHandlers = installCrashHandlers(mux, () => store.getAttempt(runId, n)?.pane_ref);
+
+    // Resolves once the pane_ref is known, polling briefly for one that arrives just
+    // after the worker exits (the dispatcher's own write can lag a very fast exit).
+    // Bounded by a fixed poll count on real timers, not `now()`: a frozen or backwards
+    // injected clock must never make this (and so the attempt's recorded exit) hang.
+    const waitForPaneRef = (): Promise<unknown> => new Promise((res) => {
+      let polls = 0;
+      const check = (): void => {
+        const ref = store.getAttempt(runId, n)?.pane_ref;
+        if (ref !== undefined || polls >= PANE_REF_MAX_POLLS) { res(ref); return; }
+        polls += 1;
+        setTimeout(check, PANE_REF_POLL_MS);
+      };
+      check();
+    });
+
     const finish = (code: number): void => {
       if (finished) return;
       finished = true;
       clearInterval(poll);
       clearTimeout(killTimer);
       for (const [s, h] of handlers) process.off(s, h);
+      uninstallCrashHandlers();
       closeSync(logFd);
-      try { writeExit(code); } catch { /* resolved from whatever is stored */ }
-      if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
-      view.pump(true);
-      view.line(`── exit: ${finalCode(code)}`);
-      resolve(finalCode(code));
+      const settle = (): void => {
+        try { writeExit(code); } catch { /* resolved from whatever is stored */ }
+        if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
+        view.pump(true);
+        view.line(`── exit: ${finalCode(code)}`);
+        resolve(finalCode(code));
+      };
+      const ref = store.getAttempt(runId, n)?.pane_ref;
+      if (ref !== undefined || !mux.capabilities.has("agent")) {
+        syncAgentState(ref, () => "done");
+        settle();
+      } else {
+        // Only a mux that can actually use the ref is worth waiting on: give the
+        // dispatcher's pane_ref write a chance to land before giving up on it.
+        waitForPaneRef().then((lateRef) => {
+          syncAgentState(lateRef, () => "done");
+          settle();
+        });
+      }
     };
 
     child.on("error", () => {

@@ -6,6 +6,10 @@ export class MuxUnavailable extends Error {
   }
 }
 
+export type AgentState = "working" | "blocked" | "idle" | "done" | "unknown";
+
+export type Capability = "agent";
+
 export type HostOpts = {
   runId: string;
   n: number;
@@ -20,6 +24,8 @@ export type HostOpts = {
 /** Hosts runners. It never decides run state: the store does. */
 export interface Multiplexer {
   name: "none" | "cmux";
+  /** What this multiplexer instance supports beyond the required methods, e.g. `"agent"` when `reportAgent` is implemented. */
+  capabilities: Set<Capability>;
   /** Starts the runner; resolves to a JSON-serialisable pane ref stored on the attempt. */
   host(o: HostOpts): Promise<unknown>;
   /** False only when the pane is definitely gone; throws MuxUnavailable when it cannot tell. */
@@ -27,4 +33,6 @@ export interface Multiplexer {
   close(ref: unknown): Promise<"closed" | "gone">;
   /** Errors are swallowed. */
   label(ref: unknown, text: string): Promise<void>;
+  /** Registers `ref` as an agent in state `state` with the multiplexer. Errors are swallowed. */
+  reportAgent?(ref: unknown, state: AgentState): Promise<void>;
 }

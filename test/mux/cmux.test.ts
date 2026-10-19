@@ -188,6 +188,36 @@ test("every call has a 12 s timeout", async () => {
   assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
 });
 
+test("the cmux multiplexer advertises the agent capability", () => {
+  const x = setup();
+  assert.deepEqual([...x.mux.capabilities], ["agent"]);
+});
+
+test("reportAgent issues agent report with the surface and state, and agent list shows it", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.reportAgent!(ref, "working");
+  const call = x.logged().at(-1)!;
+  assert.deepEqual(call.argv.slice(3), ["agent", "report", "--terminal", ref.surface, "--state", "working", "--source", "socket"]);
+  const agents = x.call("agent", "list");
+  assert.deepEqual(JSON.parse(agents.stdout), [{ id: `agent_${ref.surface}`, terminal_id: ref.surface, state: "working", source: "socket", updated_at_ms: x.fake.state().agents[ref.surface]!.updated_at_ms }]);
+});
+
+test("the fake rejects an invalid state or source with usage.invalid", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  const badState = x.call("agent", "report", "--terminal", ref.surface, "--state", "nope", "--source", "socket");
+  assert.equal(badState.status, 1);
+  assert.deepEqual(JSON.parse(badState.stderr), { code: "usage.invalid", details: {}, message: "--state must be one of working, blocked, idle, done, unknown", retryable: false });
+  const badSource = x.call("agent", "report", "--terminal", ref.surface, "--state", "working", "--source", "nope");
+  assert.equal(badSource.status, 1);
+  assert.deepEqual(JSON.parse(badSource.stderr), { code: "usage.invalid", details: {}, message: "--source must be one of hook, socket", retryable: false });
+});
+
+test("reportAgent swallows a gone-terminal error from the fake", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.close(ref);
+  await assert.doesNotReject(x.mux.reportAgent!(ref, "working"));
+});
+
 test("closing a fake pane makes a dispatched run report pane closed", async () => {
   const { makeProject, until } = await import("../helpers/project.ts");
   const { dispatch } = await import("../../src/dispatch/launch.ts");
