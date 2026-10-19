@@ -37,7 +37,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   }
 }
 
-type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string };
+type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number };
 
 /** Resolves the token fresh on every call, so a revocation in the store takes effect immediately. */
 function whoFor(d: Deps): { kind: "worker"; runId: string } {
@@ -70,7 +70,7 @@ export function createWorkerServer(d: Deps): McpServer {
   }, (a) => guarded(async () => {
     const who = whoFor(d);
     const id = a.body !== undefined ? askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir).id : a.id!;
-    return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now));
+    return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now, d.askWaitMs));
   }));
 
   server.registerTool("inbox", {
@@ -97,10 +97,16 @@ export function createWorkerServer(d: Deps): McpServer {
   return server;
 }
 
+const DEFAULT_ASK_WAIT_MS = 50_000;
+
 /** Serves the worker's tools over stdio until the client closes the connection. */
-export async function runWorkerStdio(o: { store: Store; token: string | undefined; now: () => number }): Promise<void> {
+export async function runWorkerStdio(
+  o: { store: Store; token: string | undefined; now: () => number; askWaitMs?: number },
+): Promise<void> {
   const cfg = loadConfig(process.cwd());
-  const server = createWorkerServer({ store: o.store, token: o.token, now: o.now, runsDir: runsDirOf(cfg) });
+  const server = createWorkerServer({
+    store: o.store, token: o.token, now: o.now, runsDir: runsDirOf(cfg), askWaitMs: o.askWaitMs ?? DEFAULT_ASK_WAIT_MS,
+  });
   const closed = new Promise<void>((resolve) => {
     server.server.onclose = () => resolve();
     process.stdin.once("end", () => resolve());
