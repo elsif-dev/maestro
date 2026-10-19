@@ -1,4 +1,5 @@
 import { dirname } from "node:path";
+import { ROLE_PREAMBLE } from "../inbox/framing.ts";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -56,11 +57,28 @@ export const claude: RuntimeAdapter = {
   promptCountsTowardContext: true,
 
   command(spec: CommandSpec): Command {
+    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}` : spec.prompt;
     const argv = [
       "claude", "-p", "--model", spec.model, "--output-format", "stream-json", "--verbose",
-      "--append-system-prompt", spec.prompt, "--permission-prompts", "none",
+      "--append-system-prompt", prompt, "--permission-prompts", "none",
       "--settings", sandboxSettings(spec), ...accessFlags(spec),
     ];
+    if (spec.inbox) {
+      argv.push(
+        "--mcp-config",
+        JSON.stringify({
+          mcpServers: {
+            miestro: {
+              command: spec.inbox.node,
+              args: [spec.inbox.main, "mcp", "--worker"],
+              env: { MIESTRO_RUN_TOKEN: "${MIESTRO_RUN_TOKEN}" },
+            },
+          },
+        }),
+        "--strict-mcp-config",
+        "--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send",
+      );
+    }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs
     // directory its own (over-100 KB) brief file lives in.
     if (spec.briefFile) {

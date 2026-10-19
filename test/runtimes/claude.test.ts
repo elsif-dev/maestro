@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
@@ -164,6 +165,35 @@ test("parse tolerates a truncated last line", () => {
 
 test("recorded runs are not context_exceeded", () => {
   for (const n of ["success", "resume", "model_unavailable"]) assert.notEqual(claude.parse(fixture(n)).errorKind, "context_exceeded");
+});
+
+test("Task 6: inbox injects the worker MCP server, --strict-mcp-config and the tool allowlist, and the prompt ends with ROLE_PREAMBLE", () => {
+  const { argv } = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
+  assert.deepEqual(config, {
+    mcpServers: {
+      miestro: {
+        command: "/usr/bin/node",
+        args: ["/w/main.js", "mcp", "--worker"],
+        env: { MIESTRO_RUN_TOKEN: "${MIESTRO_RUN_TOKEN}" },
+      },
+    },
+  });
+  assert.ok(argv.includes("--strict-mcp-config"));
+  const i = argv.indexOf("--allowedTools");
+  assert.deepEqual(argv.slice(i, i + 4), ["--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send"]);
+  const prompt = argv[argv.indexOf("--append-system-prompt") + 1]!;
+  assert.ok(prompt.endsWith(ROLE_PREAMBLE));
+  // MIESTRO_RUN_TOKEN appears only by reference, never as a literal value, since CommandSpec.inbox carries no token.
+  for (const a of argv) if (a !== argv[argv.indexOf("--mcp-config") + 1]) assert.ok(!a.includes("MIESTRO_RUN_TOKEN"));
+});
+
+test("Task 6: without inbox, argv and prompt are unchanged", () => {
+  const { argv } = claude.command(base);
+  assert.ok(!argv.includes("--mcp-config"));
+  assert.ok(!argv.includes("--strict-mcp-config"));
+  const prompt = argv[argv.indexOf("--append-system-prompt") + 1]!;
+  assert.ok(!prompt.includes(ROLE_PREAMBLE));
 });
 
 test("runtimeFor throws on unknown", () => {

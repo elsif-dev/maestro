@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
+import { expireOverdue } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
@@ -132,8 +133,10 @@ function waiter(ctx: Ctx) {
       if (atts[atts.length - 1]?.n !== judged) return false;
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
       store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+      store.revokeTokens(run.id, ctx.now());
       return true;
     });
+    if (ok) expireOverdue(store, ctx.now());
     return ok ? (store.getRun(run.id)!.report as Report) : undefined;
   };
 

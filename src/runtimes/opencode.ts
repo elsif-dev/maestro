@@ -1,25 +1,42 @@
+import { ROLE_PREAMBLE } from "../inbox/framing.ts";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
 const CONTEXT_EXCEEDED = /context size has been exceeded/i;
+const EXECUTE_HINT = "In OpenCode, call these tools through the execute tool, e.g. `await tools.miestro.ask({ body: \"...\" })`.";
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function permissionJson(spec: CommandSpec): string {
+  const config: Json = {};
   switch (spec.access) {
     case "read":
-      return JSON.stringify({ permission: { edit: "deny" } });
+      config.permission = { edit: "deny" };
+      break;
     case "docs": {
       const edit: Record<string, string> = { "*": "deny" };
       for (const p of spec.docsPaths) edit[p] = "allow";
       // v2 names the shell tool `shell`; v1 called it `bash`. Deny both.
-      return JSON.stringify({ permission: { edit, bash: "deny", shell: "deny" } });
+      config.permission = { edit, bash: "deny", shell: "deny" };
+      break;
     }
     case "write":
-      return "{}";
+      break;
   }
+  if (spec.inbox) {
+    config.mcp = {
+      servers: {
+        miestro: {
+          type: "local", codemode: true,
+          command: [spec.inbox.node, spec.inbox.main, "mcp", "--worker"],
+          environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+        },
+      },
+    };
+  }
+  return JSON.stringify(config);
 }
 
 /** Token counts in OpenCode's shape: `{input, output, reasoning, cache: {read, write}}`. */
@@ -45,11 +62,12 @@ export const opencode: RuntimeAdapter & {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
     const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec) };
+    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}\n\n${EXECUTE_HINT}` : spec.prompt;
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.
-      argv.push("-f", spec.briefFile, "--", `${spec.prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
+      argv.push("-f", spec.briefFile, "--", `${prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
     } else {
-      argv.push("--", spec.resumeSession ? spec.brief : `${spec.prompt}\n\n${spec.brief}`);
+      argv.push("--", spec.resumeSession ? spec.brief : `${prompt}\n\n${spec.brief}`);
     }
     return { argv, env };
   },

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
@@ -193,6 +194,29 @@ test("parse: non-object JSON lines are skipped", () => {
   assert.equal(p.sessionId, "t1");
   assert.equal(p.result, "ok");
   assert.equal(p.isError, false);
+});
+
+test("Task 6: inbox injects mcp_servers.miestro with the approval override, and the prompt ends with ROLE_PREAMBLE", () => {
+  const { argv, stdin } = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  assert.ok(argv.includes('mcp_servers.miestro.command="/usr/bin/node"'));
+  assert.ok(argv.includes('mcp_servers.miestro.args=["/w/main.js","mcp","--worker"]'));
+  assert.ok(argv.includes('mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]'));
+  assert.ok(argv.includes('mcp_servers.miestro.default_tools_approval_mode="approve"'));
+  assert.equal(stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\nFix the bug.`);
+  // MIESTRO_RUN_TOKEN is forwarded by name only (env_vars), never as a literal value in argv.
+  for (const a of argv) if (!a.includes("env_vars=")) assert.ok(!a.includes("MIESTRO_RUN_TOKEN"));
+});
+
+test("Task 6: inbox on resume keeps the same injection flags; no prompt is resent", () => {
+  const { argv, stdin } = codex.command({ ...base, resumeSession: "sid-1", inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  assert.ok(argv.includes('mcp_servers.miestro.command="/usr/bin/node"'));
+  assert.ok(argv.includes('mcp_servers.miestro.default_tools_approval_mode="approve"'));
+  assert.equal(stdin, "Fix the bug.");
+});
+
+test("Task 6: without inbox, argv is unchanged", () => {
+  const { argv } = codex.command(base);
+  assert.ok(!argv.some((a) => a.startsWith("mcp_servers.miestro")));
 });
 
 test("view: agent message, command and patch starts only", () => {

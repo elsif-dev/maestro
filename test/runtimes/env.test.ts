@@ -23,3 +23,8 @@ test("worker env: every allowlisted name passes, others do not", () => {
 test("passthrough cannot override MIESTRO_RUN_ID", () => {
   assert.equal(workerEnv({ MIESTRO_RUN_ID: "evil" }, ["MIESTRO_RUN_ID"], "real").MIESTRO_RUN_ID, "real");
 });
+
+test("Task 6: MIESTRO_RUN_TOKEN is allowlisted so the worker's real env can expand runtime injection references", () => {
+  const env = workerEnv({ HOME: "/home/u", MIESTRO_RUN_TOKEN: "deadbeef" }, [], "r");
+  assert.equal(env.MIESTRO_RUN_TOKEN, "deadbeef");
+});

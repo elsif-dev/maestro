@@ -1,3 +1,4 @@
+import { ROLE_PREAMBLE } from "../inbox/framing.ts";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -73,18 +74,28 @@ export const codex: RuntimeAdapter = {
   command(spec: CommandSpec): Command {
     const { mode, overrides } = sandboxFlags(spec);
     const sandbox = mode === null ? overrides : spec.resumeSession ? ["-c", `sandbox_mode=${q(mode)}`] : ["-s", mode];
+    const inboxFlags = spec.inbox
+      ? [
+          "-c", `mcp_servers.miestro.command=${q(spec.inbox.node)}`,
+          "-c", `mcp_servers.miestro.args=[${[spec.inbox.main, "mcp", "--worker"].map(q).join(",")}]`,
+          "-c", 'mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]',
+          "-c", 'mcp_servers.miestro.default_tools_approval_mode="approve"',
+        ]
+      : [];
     const rest = [
       // Grants render only under sandbox_workspace_write; a profile carries its own.
       ...(mode === null ? [] : grantFlags(spec.grants)),
+      ...inboxFlags,
       "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check",
       ...(spec.grants.hooks ? ["--enable", "hooks", "--dangerously-bypass-hook-trust"] : []),
       "-",
     ];
     const brief = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
+    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}` : spec.prompt;
     if (spec.resumeSession) {
       return { argv: ["codex", "exec", "resume", spec.resumeSession, "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: brief };
     }
-    return { argv: ["codex", "exec", "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: `${spec.prompt}\n\n${brief}` };
+    return { argv: ["codex", "exec", "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: `${prompt}\n\n${brief}` };
   },
 
   parse(jsonl: string): Parsed {

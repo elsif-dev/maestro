@@ -6,8 +6,11 @@ import { join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
+import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
+import { askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
+import { resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { procStart } from "../../src/runner/procs.ts";
@@ -50,7 +53,7 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.equal(a.model, "opencode/big-pickle");
   assert.equal(a.argv[0], "opencode");
   assert.ok(a.argv.includes("opencode/big-pickle"));
-  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_RUN_ID", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_RUN_ID", "MIESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
   assert.equal(a.env.MIESTRO_RUN_ID, ids[0]);
   assert.equal(typeof a.launched_at, "number");
   assert.ok(a.pane_ref && typeof a.pane_ref === "object");
@@ -295,7 +298,7 @@ test("S44: no pid and the pane is gone is never_started at once", async () => {
 test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.deepEqual(REPORT_KEYS, [
     "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log",
+    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox",
   ]);
   const p = makeProject();
   const ctx = p.ctx();
@@ -549,6 +552,59 @@ test("Important 4: a host failure on dispatch's first attempt concludes the run 
   assert.notEqual(run.concluded_at, undefined, "the run is concluded, not left dangling forever");
   assert.equal(run.status, "error");
   assert.deepEqual(status(ctx, { active: true }), [], "it no longer shows up as active");
+});
+
+test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP server; the report says inbox ok", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const a = p.store.getAttempt(id, 1)!;
+  const token = a.env.MIESTRO_RUN_TOKEN!;
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.ok(!a.argv.some((x) => x.includes(token)), "the literal token never appears in argv");
+  // The token is valid before the run concludes.
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "done");
+  assert.equal(r.inbox, "ok");
+});
+
+test("Task 6: a runtime that leaves no injection evidence reports inbox 'unavailable'", () => {
+  const run = {
+    id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
+  };
+  const a = {
+    run_id: "r", n: 1, tier: "t", runtime: "future-runtime", model: "m", argv: [], env: { MIESTRO_RUN_TOKEN: "tok" },
+    mux: "none", log_path: "/c/x.jsonl",
+  };
+  const r = buildReport(run, [a], () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
+  assert.equal(r.inbox, "unavailable");
+});
+
+test("Task 6: resume mints a fresh token", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const first = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
+  const firstToken = p.store.getAttempt(first.run_id, 1)!.env.MIESTRO_RUN_TOKEN;
+  const id = runIdOf(await resume(ctx, { runId: first.run_id, brief: "again", detach: true }));
+  const secondToken = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN;
+  assert.notEqual(secondToken, firstToken);
+  // Valid before this (second) run concludes, even though the first run's token is already revoked.
+  assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.inbox, "ok");
+});
+
+test("Task 6: on conclusion the run's token is revoked and its open question expires", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  await wait(ctx, [id]);
+  assert.throws(() => resolveToken(p.store, token), /invalid or revoked token/);
+  assert.deepEqual(openQuestions(p.store, [id], Date.now()), []);
 });
 
 test("minor 3: a result never reads 'exit undefined'", () => {
