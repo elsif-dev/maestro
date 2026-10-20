@@ -67,6 +67,21 @@ test("worktree open returns herdr workspace shape and workspace close reports go
   } finally { x.done(); }
 });
 
+test("worktree workspace IDs stay unique after an earlier workspace closes", () => {
+  const x = setup(); try {
+    const open = (name: string) => x.json("worktree", "open", "--path", join(x.dir, name), "--cwd", x.dir, "--label", name, "--no-focus").result.workspace.workspace_id as string;
+    const first = open("first");
+    const second = open("second");
+    assert.deepEqual([first, second], ["w2", "w3"]);
+    assert.deepEqual(x.json("workspace", "close", first).result, { type: "ok" });
+    const third = open("third");
+    assert.equal(third, "w4");
+    assert.deepEqual(x.fake.state().workspaces.map(w => w.id), ["w1", second, third]);
+    assert.equal(x.json("workspace", "get", second).result.workspace.label, "second");
+    assert.equal(x.json("workspace", "get", third).result.workspace.label, "third");
+  } finally { x.done(); }
+});
+
 test("pane run spawns sh in pane cwd, records text, and prunes dead process", async () => {
   const x = setup(); try {
     const pane = x.json("workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus").result.root_pane.pane_id;

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 
 export type FakeHerdrState = {
-  frozen: boolean; nextId: number;
+  frozen: boolean; nextId: number; nextWorkspaceId: number;
   workspaces: Array<{ id: string; label: string; nextTab: number; nextPane: number; worktreePath?: string }>;
   worktreeOpens?: Array<{ path: string; cwd: string; label: string }>;
   tabs: Array<{ id: string; workspace: string; label: string; number: number }>;
@@ -31,7 +31,7 @@ export function fakeHerdr(dir: string): {
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
-  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, workspaces: [], tabs: [], panes: [], agents: {}, notifications: [] } satisfies FakeHerdrState));
+  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, nextWorkspaceId: 1, workspaces: [], tabs: [], panes: [], agents: {}, notifications: [] } satisfies FakeHerdrState));
   if (!existsSync(callsPath)) writeFileSync(callsPath, "");
   const script = String.raw`#!/usr/bin/env node
 const fs = require('node:fs'), cp = require('node:child_process');
@@ -52,7 +52,7 @@ function pane(s, id) { return s.panes.find(x => x.id === id); }
 function paneJSON(p) { return { pane_id: p.id, tab_id: p.tab, workspace_id: p.workspace, terminal_id: p.terminal, cwd: p.cwd, ...(p.label === undefined ? {} : { label: p.label }) }; }
 function tabJSON(s, t) { return { tab_id: t.id, workspace_id: t.workspace, label: t.label, number: t.number, pane_count: s.panes.filter(p => p.tab === t.id).length, focused: t.number === 1, agent_status: 'unknown' }; }
 function workspaceJSON(w) { return { workspace_id: w.id, label: w.label }; }
-function newWorkspace(s, label, cwd, worktreePath) { const id = 'w' + (s.workspaces.length + 1); const w = { id, label, nextTab: 1, nextPane: 1, ...(worktreePath ? { worktreePath } : {}) }; s.workspaces.push(w); return { w, made: addTab(s, w, '1', cwd) }; }
+function newWorkspace(s, label, cwd, worktreePath) { const id = 'w' + s.nextWorkspaceId++; const w = { id, label, nextTab: 1, nextPane: 1, ...(worktreePath ? { worktreePath } : {}) }; s.workspaces.push(w); return { w, made: addTab(s, w, '1', cwd) }; }
 function addPane(s, t, cwd) { const w = workspace(s, t.workspace); const p = { id: w.id + ':p' + w.nextPane++, tab: t.id, workspace: w.id, terminal: 'term_' + (s.nextId++).toString(16), cwd, typed: [] }; s.panes.push(p); return p; }
 function addTab(s, w, label, cwd) { const number = w.nextTab++; const t = { id: w.id + ':t' + number, workspace: w.id, label, number }; s.tabs.push(t); return { tab: t, root: addPane(s, t, cwd) }; }
 function parseScript(command) { const match = /^exec sh '((?:[^']|'\\'')*)'$/.exec(command); return match ? match[1].replace(/'\\''/g, "'") : null; }
