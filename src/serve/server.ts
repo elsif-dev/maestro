@@ -1,9 +1,14 @@
 import { createServer, type Server } from 'node:http';
-import { appendFileSync, readFileSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
+import { parseDoc, section, tableIn } from '../feature/doc.ts';
+import { listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
+import { deriveStage } from '../feature/stage.ts';
+import { featureRoot } from '../feature/surface.ts';
+import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, type SignoffRow } from '../feature/signoff.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number };
 
@@ -27,7 +32,10 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
   if (parts[0] !== '' || parts.slice(1).some((part) => part === '..' || part === '.' || part === '')) return null;
   let within: string;
   if (parts[1] === 'docs' && parts.length > 2) within = parts.slice(2).join('/');
-  else if (parts[1] === 'mockups' && parts.length > 3) within = join('features', parts[2] ?? '', 'mockups', ...parts.slice(3));
+  else if (parts[1] === 'mockups' && parts.length > 3) {
+    const feature = parts.slice(2, parts.at(-1) === '' ? undefined : -1);
+    within = join('features', ...feature, 'mockups', ...(parts.at(-1) === '' ? [] : [parts.at(-1)!]));
+  }
   else return null;
   if (isAbsolute(within)) return null;
   const docs = join(root, '.maestro', 'docs');
@@ -57,13 +65,69 @@ function mockupTitles(ux: string): Map<string, string> {
   return titles;
 }
 
+function featureRefs(root: string): FeatureRef[] {
+  return listPrds(root).flatMap(({ prd }) => {
+    try {
+      const ref = resolveRef(root, prd);
+      const doc = parseDoc(ref.prdPath, readFileSync(ref.prdPath, 'utf8'));
+      const subfeatures = section(doc, 'Sub-features');
+      const table = subfeatures && tableIn(doc, subfeatures);
+      const idColumn = table?.header.findIndex((cell) => cell.trim().toLowerCase() === 'id') ?? -1;
+      return idColumn < 0 ? [] : (table?.rows ?? []).flatMap(({ cells }) => {
+        const id = cells[idColumn]?.trim();
+        if (!id || !/^F\d+$/i.test(id)) return [];
+        try { return [resolveRef(root, `${prd} ${id}`)]; } catch { return []; }
+      });
+    } catch { return []; }
+  });
+}
+
+function featureRouteRef(root: string, featurePath: string): FeatureRef | undefined {
+  const normalized = featurePath.replace(/^\/+|\/+$/g, '');
+  return featureRefs(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+}
+
+function signoffRows(root: string, ref: FeatureRef): SignoffRow[] | null {
+  if (!ref.folder) return null;
+  const folder = ref.folder.replace(/^\.maestro\/docs\//, '');
+  const qaPath = resolveDocsPath(root, `/docs/${folder}/qa-plan.md`);
+  if (!qaPath) return null;
+  const signoffPath = resolveDocsPath(root, `/docs/${folder}/signoff.md`);
+  const qa = parseDoc(qaPath, readFileSync(qaPath, 'utf8'));
+  return rebuildSignoff(scenarios(qa), signoffPath ? readSignoff(readFileSync(signoffPath, 'utf8')) : []);
+}
+
+function renderSignoffPage(ref: FeatureRef, rows: SignoffRow[], signoffUrl?: string): string {
+  const visible = rows.filter((row) => row.userFacing);
+  const items = visible.map((row) => `<tr><td>${escapeHtml(row.id)}</td><td>${escapeHtml(row.scenario)}</td><td>${escapeHtml(row.qa)}</td><td><label><input type="radio" name="${escapeHtml(row.id)}" value="Works"${row.user === 'Works' ? ' checked' : ''}> Works</label> <label><input type="radio" name="${escapeHtml(row.id)}" value="Broken"${row.user === 'Broken' ? ' checked' : ''}> Broken</label></td><td><input name="note-${escapeHtml(row.id)}" value="${escapeHtml(row.note)}"></td>${signoffUrl ? `<td><a href="${escapeHtml(signoffUrl)}">Details</a></td>` : ''}</tr>`).join('');
+  const linkHeader = signoffUrl ? '<th>Link</th>' : '';
+  return page(`Sign-off: ${ref.id} ${ref.title}`, `<h1>Sign-off: ${escapeHtml(ref.id ?? '')} ${escapeHtml(ref.title)}</h1><form id="signoff"><table><thead><tr><th>Id</th><th>Scenario</th><th>QA</th><th>Your verdict</th><th>Note</th>${linkHeader}</tr></thead><tbody>${items}</tbody></table><button type="submit">Save</button></form><p id="result" role="status"></p><script>document.getElementById('signoff').addEventListener('submit', async (event) => { event.preventDefault(); const verdicts = {}; const notes = {}; for (const row of document.querySelectorAll('tbody tr')) { const id = row.cells[0].textContent; const selected = row.querySelector('input[type=radio]:checked'); if (selected) verdicts[id] = selected.value; const note = row.querySelector('input[name^="note-"]'); if (note.value) notes[id] = note.value; } const response = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ verdicts, notes }) }); document.getElementById('result').textContent = response.ok ? 'Saved.' : 'Could not save.'; });</script>`);
+}
+
+function readRequestJson(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, callback: (value: unknown) => void): void {
+  if (req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') { res.writeHead(400).end(); req.resume(); return; }
+  if (Number(req.headers['content-length'] ?? 0) > 64 * 1024) { res.writeHead(413).end(); req.resume(); return; }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let rejected = false;
+  req.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > 64 * 1024) { rejected = true; res.writeHead(413).end(); req.destroy(); }
+    else chunks.push(chunk);
+  });
+  req.on('end', () => {
+    if (rejected || res.writableEnded) return;
+    try { callback(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { if (!res.headersSent) res.writeHead(400).end(); }
+  });
+}
+
 type ServedPage =
   | { kind: 'mockup-index'; path: string; feature: string }
   | { kind: 'mockup'; path: string; extension: string }
   | { kind: 'doc'; path: string };
 
 function resolveServedPage(root: string, urlPath: string): ServedPage | null {
-  const index = urlPath.match(/^\/mockups\/([^/]+)\/$/);
+  const index = urlPath.match(/^\/mockups\/(.+)\/$/);
   if (index) {
     const path = resolveDocsPath(root, `/docs/features/${index[1]}/mockups`);
     return path && statSync(path).isDirectory() ? { kind: 'mockup-index', path, feature: index[1]! } : null;
@@ -90,6 +154,42 @@ export function createDocsServer(o: ServerOpts): Server {
   const server = createServer((req, res) => {
     try {
       const urlPath = (req.url ?? '').split('?')[0] ?? '';
+      const signoffMatch = urlPath.match(/^\/signoff\/(.+)$/);
+      if (req.method === 'POST' && signoffMatch) {
+        const address = server.address();
+        const expectedOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+        if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
+        readRequestJson(req, res, (value) => {
+          if (!value || typeof value !== 'object' || !('verdicts' in value) || !value.verdicts || typeof value.verdicts !== 'object' || Array.isArray(value.verdicts)
+            || ('notes' in value && (!(value as Record<string, unknown>).notes || typeof (value as Record<string, unknown>).notes !== 'object' || Array.isArray((value as Record<string, unknown>).notes)))) { res.writeHead(400).end(); return; }
+          let featureName: string;
+          try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(400).end(); return; }
+          const ref = featureRouteRef(o.root, featureName);
+          const rows = ref && signoffRows(o.root, ref);
+          if (!ref || !rows) { res.writeHead(404).end(); return; }
+          const payload = value as Record<string, unknown>;
+          const verdicts = payload.verdicts as Record<string, unknown>;
+          const notes = (payload.notes ?? {}) as Record<string, unknown>;
+          if (Object.values(notes).some((note) => typeof note !== 'string')) { res.writeHead(400).end(); return; }
+          try {
+            let updated = rows;
+            for (const [id, verdict] of Object.entries(verdicts)) {
+              if (typeof verdict !== 'string') { res.writeHead(400).end(); return; }
+              updated = setVerdict(updated, id, 'user', verdict, notes[id] as string | undefined);
+            }
+            const qaPath = resolveDocsPath(o.root, `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/qa-plan.md`);
+            if (!qaPath) { res.writeHead(404).end(); return; }
+            const relSignoff = `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/signoff.md`;
+            const resolvedSignoff = resolveDocsPath(o.root, relSignoff);
+            const path = resolvedSignoff ?? join(dirname(qaPath), 'signoff.md');
+            try { lstatSync(path); if (!resolvedSignoff) { res.writeHead(400).end(); return; } }
+            catch (error) { if (!isMissingPath(error)) throw error; }
+            writeFileSync(path, renderSignoff(`# Sign-off: ${ref.id} ${ref.title}`, `**Feature:** ${ref.id} ${ref.title}${ref.issue ? ` (#${ref.issue})` : ''}`, updated));
+            res.writeHead(204).end();
+          } catch { res.writeHead(400).end(); }
+        });
+        return;
+      }
       if (req.method === 'POST' && urlPath === '/feedback') {
         const address = server.address();
         const expectedOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
@@ -148,6 +248,34 @@ export function createDocsServer(o: ServerOpts): Server {
       if (urlPath === '/__maestro') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, root: o.root }));
+        return;
+      }
+      if (urlPath === '/') {
+        const info = featureRoot(o.root, o.env);
+        const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...featureRefs(o.root)];
+        const entries = refs.map((ref) => {
+          let stage = 'unknown';
+          try { stage = deriveStage(o.root, ref, info.base, o.env).stage; } catch { /* unresolved workflow state is shown as unknown */ }
+          const folder = ref.folder;
+          const featurePath = folder?.replace(/^\.maestro\/docs\/features\//, '') ?? '';
+          const docHref = ref.kind === 'prd' ? `/docs/prd/${basename(ref.prdPath)}` : `/docs/${folder!.replace(/^\.maestro\/docs\//, '')}/architecture.md`;
+          const links = [`<a href="${docHref}">Docs</a>`];
+          if (ref.kind === 'feature') links.push(`<a href="/mockups/${featurePath.split('/').map(encodeURIComponent).join('/')}/">Mockups</a>`);
+          if (ref.kind === 'feature') links.push(`<a href="/signoff/${featurePath.split('/').map(encodeURIComponent).join('/')}">Sign-off</a>`);
+          return `<li><strong>${escapeHtml(ref.kind === 'prd' ? ref.title : `${ref.id} ${ref.title}`)}</strong> <span>${escapeHtml(stage)}</span> ${links.join(' · ')}</li>`;
+        }).join('');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(page('Maestro docs', `<h1>Maestro docs</h1><ul>${entries}</ul>`));
+        return;
+      }
+      if (req.method === 'GET' && signoffMatch) {
+        let featureName: string;
+        try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(404).end(); return; }
+        const ref = featureRouteRef(o.root, featureName);
+        const rows = ref && signoffRows(o.root, ref);
+        if (!ref || !rows) { res.writeHead(404).end(); return; }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderSignoffPage(ref, rows, o.signoffUrl));
         return;
       }
       const target = resolveServedPage(o.root, urlPath);
