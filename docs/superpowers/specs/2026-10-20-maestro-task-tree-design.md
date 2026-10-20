@@ -152,6 +152,11 @@ untrusted. Every one handed to an agent is wrapped with the inbox's
 - **The controller** holds no token (as in the inbox). Through the CLI and
   `maestro` MCP it may create, edit, move, reassign, reopen
   (`done`/`failed`/`cancelled` → `open`), cancel, and close a tree.
+  A reopen that does not name an assignee also clears the old one, so the
+  task can be dispatched or claimed again.
+- **Internal waits.** `dispatch`/`resume` in the foreground, and resume's
+  conclusion of its parent, wait with task events off: they never stop
+  early on task events and never move the controller's cursor.
 - **Transitions a worker may make:** `open → in_progress` (a claim, or
   starting a task already assigned to it), `open | in_progress → done`,
   `open | in_progress → failed`, the last two on its own tasks only. Any
