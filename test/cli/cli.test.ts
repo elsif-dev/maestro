@@ -268,6 +268,29 @@ test("resume continues a run's session", async () => {
   assert.ok(p.calls("claude")[1]!.argv.includes("--resume"));
 });
 
+test("non-detached resume prints its question and exits with QUESTIONS", async () => {
+  const p = makeProject();
+  const parent = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "first"]);
+  assert.equal(parent.code, 0, parent.stderr);
+  fakeMcpWorker(p.binDir, "claude");
+
+  const out = await maestro(p, ["resume", parent.json.run_id, "--brief-text", "pick a database"]);
+  assert.equal(out.code, 4, out.stderr);
+  assert.equal(typeof out.json?.run_id, "string");
+  assert.notEqual(out.json.run_id, parent.json.run_id);
+  assert.deepEqual(out.json.pending, [out.json.run_id]);
+  assert.equal(out.json.questions.length, 1);
+  assert.equal(out.json.questions[0].run_id, out.json.run_id);
+  assert.doesNotMatch(out.stdout, /undefined/);
+  assert.doesNotMatch(out.stderr, /TypeError/);
+
+  const answered = await maestro(p, ["answer", out.json.questions[0].id, "--text", "sqlite"]);
+  assert.equal(answered.code, 0, answered.stderr);
+  const finished = await maestro(p, ["wait", out.json.run_id]);
+  assert.equal(finished.code, 0, finished.stderr);
+  assert.equal(finished.json.reports[0].status, "done");
+});
+
 test("exit 1: a run that ended in error", async () => {
   const p = makeProject();
   p.bin("claude", { stdout: "", stderr: "boom", status: 1 });
