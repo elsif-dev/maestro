@@ -14,11 +14,11 @@ const git = (cwd: string, ...a: string[]) =>
 test("Review Focus 2: worktree resolves to the main checkout and its config", () => {
   const main = realpathSync(repoWith(BASE));
   git(main, "commit", "--allow-empty", "-q", "-m", "init");
-  const wt = join(mkdtempSync(join(tmpdir(), "miestro-wt-")), "wt");
+  const wt = join(mkdtempSync(join(tmpdir(), "maestro-wt-")), "wt");
   git(main, "worktree", "add", "-q", wt, "-b", "side");
   assert.equal(findMainCheckout(main), main);
   assert.equal(findMainCheckout(wt), main);
   const cfg = loadConfig(wt);
   assert.equal(cfg.mainCheckout, main);
-  assert.equal(cfg.dir, join(main, ".miestro"));
+  assert.equal(cfg.dir, join(main, ".maestro"));
 });

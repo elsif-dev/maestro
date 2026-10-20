@@ -148,7 +148,7 @@ const TIMEOUT_MSG = "must be a positive integer (minutes)";
 
 export const ConfigSchema = z
   .strictObject({
-    version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this miestro reads 1` }),
+    version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
@@ -256,7 +256,7 @@ export function formatIssues(issues: z.core.$ZodIssue[], data: unknown, file: st
     } else if (issue.code === "invalid_type") {
       emit(path, /^Invalid input/.test(issue.message) ? `must be ${issue.expected}` : issue.message);
     } else if (issue.code === "invalid_value" && last === "version") {
-      emit(path, `unsupported version ${String(val)}; this miestro reads 1`);
+      emit(path, `unsupported version ${String(val)}; this maestro reads 1`);
     } else emit(path, issue.message);
   }
   return out;

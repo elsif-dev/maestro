@@ -8,16 +8,16 @@ import { makeRepo } from "./helpers.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Copies this repo's .miestro files into a temp repo, so the test also passes from a linked worktree. */
+/** Copies this repo's .maestro files into a temp repo, so the test also passes from a linked worktree. */
 function copyOfRepoConfig(): string {
-  const files: Record<string, string> = { "config.yml": readFileSync(join(root, ".miestro", "config.yml"), "utf8") };
-  for (const f of readdirSync(join(root, ".miestro", "roles"))) {
-    files[`roles/${f}`] = readFileSync(join(root, ".miestro", "roles", f), "utf8");
+  const files: Record<string, string> = { "config.yml": readFileSync(join(root, ".maestro", "config.yml"), "utf8") };
+  for (const f of readdirSync(join(root, ".maestro", "roles"))) {
+    files[`roles/${f}`] = readFileSync(join(root, ".maestro", "roles", f), "utf8");
   }
   return makeRepo(files);
 }
 
-test("this repo's .miestro/config.yml loads with its four roles", () => {
+test("this repo's .maestro/config.yml loads with its four roles", () => {
   const cfg = loadConfig(copyOfRepoConfig());
   const access = Object.fromEntries(Object.entries(cfg.roles).map(([n, r]) => [n, r.access]));
   assert.deepEqual(access, { explorer: "read", reviewer: "read", "ts-writer": "write", "docs-writer": "docs" });

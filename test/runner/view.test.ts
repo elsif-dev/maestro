@@ -10,8 +10,8 @@ import { runAttempt } from "../../src/runner/run.ts";
 import { fakeBin } from "../helpers/fake-bin.ts";
 
 function setup(runtime: string, stdout: string, status = 0) {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-view-"));
-  const store = openStore(join(dir, "miestro.db"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-view-"));
+  const store = openStore(join(dir, "maestro.db"));
   fakeBin(dir, "fake", { stdout, status });
   const log = join(dir, "r1.1.jsonl");
   const run: Run = { id: "r1", role: "explorer", requested_tier: "cheap", label: "test", tags: {}, brief_path: "", checkout: dir, cwd: dir, timeout_s: 30, deadline_at: Date.now() + 30_000, created_at: Date.now(), status: "pending" };

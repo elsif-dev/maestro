@@ -1,8 +1,8 @@
-# Miestro Core Implementation Plan
+# Maestro Core Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build Miestro's core:
+**Goal:** Build Maestro's core:
 
 - config and routing;
 - a SQLite run store;
@@ -12,13 +12,13 @@
 - the `none` and `cmux` multiplexers;
 - a Claude Code plugin.
 
-After milestone A, this repo builds itself through Miestro.
+After milestone A, this repo builds itself through Maestro.
 
 **Architecture:**
 
 - There is no daemon. CLI and MCP calls are stateless and share
-  `<main checkout>/.miestro/miestro.db`.
-- A hidden `miestro _run <run>/<n>` runner supervises each worker in its
+  `<main checkout>/.maestro/maestro.db`.
+- A hidden `maestro _run <run>/<n>` runner supervises each worker in its
   own process group.
 - Runtimes and multiplexers sit behind small interfaces.
 - Run state lives only in the store, never in the multiplexer.
@@ -30,7 +30,7 @@ After milestone A, this repo builds itself through Miestro.
 - Node ≥ 24.16, using `node:sqlite` and `node:test`.
 - `yaml`, `zod` (v4), `@modelcontextprotocol/server` (SDK v2).
 
-**Spec:** `docs/superpowers/specs/2026-10-16-miestro-core-design.md`. Read
+**Spec:** `docs/superpowers/specs/2026-10-16-maestro-core-design.md`. Read
 it with this plan; section names below refer to it.
 
 **Test checklist:** `docs/research/2026-10-16-shin-test-scenarios.md`.
@@ -52,10 +52,10 @@ Scenario numbers like "S17" refer to it.
   `process.env`. Everything else receives `env`, a `Clock` and a `Probe`
   as arguments.
 - **Paths:**
-  - the DB is `<main>/.miestro/miestro.db`;
-  - the config is `<main>/.miestro/config.yml` and
-    `<main>/.miestro/config.local.yml`;
-  - run files are `<main>/.miestro/runs/<run>.brief.md`,
+  - the DB is `<main>/.maestro/maestro.db`;
+  - the config is `<main>/.maestro/config.yml` and
+    `<main>/.maestro/config.local.yml`;
+  - run files are `<main>/.maestro/runs/<run>.brief.md`,
     `<run>.<n>.jsonl` and `<run>.<n>.view.log`.
 - **Run id:** `YYYYMMDDTHHMMSS-<role>-<hex6>`, in UTC.
 - **Exit codes:**
@@ -86,7 +86,7 @@ Scenario numbers like "S17" refer to it.
   - `HOME`, `PATH`, `TERM`, `LANG`, `LC_*`, `USER`, `SHELL`,
     `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`;
   - the config's `env_passthrough`;
-  - `MIESTRO_RUN_ID`.
+  - `MAESTRO_RUN_ID`.
 - **Testing:** tests never call a real model CLI or a real cmux session.
   Run them with `npm test` (`node --test --test-concurrency=4
   "test/**/*.test.ts"`).
@@ -136,7 +136,7 @@ and create the package skeleton.
 **Interfaces:**
 - Produces: `npm test`, `npm run typecheck` (`tsc --noEmit`) and
   `npm run build` (`tsc -p .` → `dist/`).
-- Produces: `bin` `miestro` → `dist/cli/main.js`.
+- Produces: `bin` `maestro` → `dist/cli/main.js`.
 - Produces: `export const VERSION: string`.
 
 - [ ] **Step 1:** Write `test/smoke.test.ts` asserting
@@ -212,7 +212,7 @@ type Config = {version:1; reference_tier?:string; multiplexer:"cmux"|"none"; doc
     together or neither, bad access, an unknown key at the root and inside
     a tier, `controller` as a tier name, `..` in `writable`.
   - All errors are collected and returned together.
-  - `prompt_file` is resolved relative to `.miestro/`.
+  - `prompt_file` is resolved relative to `.maestro/`.
   - Review Focus 2: in a `git worktree add` checkout,
     `findMainCheckout(worktree)` returns the main checkout path.
 - [ ] **Step 2:** Run `npm test` and expect FAIL.
@@ -430,7 +430,7 @@ function usageLine(t: Tokens | undefined): string | null // thousands separators
     `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CMUX_TUI_SOCKET`,
     `HERDR_PANE`, `ANTHROPIC_API_KEY`, `HOME` and `LC_ALL`, and
     passthrough `[ANTHROPIC_API_KEY]`, the result's keys are exactly
-    `HOME`, `LC_ALL`, `ANTHROPIC_API_KEY` and `MIESTRO_RUN_ID`.
+    `HOME`, `LC_ALL`, `ANTHROPIC_API_KEY` and `MAESTRO_RUN_ID`.
 - [ ] **Step 2:** Run and expect FAIL.
 - [ ] **Step 3:** Implement it. Add `needsExport?: boolean` to `Parsed`
   in `runtime.ts`.
@@ -504,7 +504,7 @@ interface Multiplexer { name: "none"|"cmux"; host(o: HostOpts): Promise<unknown>
                         close(ref: unknown): Promise<"closed"|"gone">; label(ref: unknown, text: string): Promise<void> }
 type HostOpts = {runId: string; n: number; argv: string[]; cwd: string; env: Record<string,string>; label: string}
 function noneMux(o: {runsDir: string}): Multiplexer
-type Ctx = {cfg: Config; store: Store; mux: Multiplexer; probe: Probe; now: () => number; env: Record<string,string>; self: string[] /* argv prefix to invoke miestro */}
+type Ctx = {cfg: Config; store: Store; mux: Multiplexer; probe: Probe; now: () => number; env: Record<string,string>; self: string[] /* argv prefix to invoke maestro */}
 function newRunId(role: string, now: number): string
 function dispatch(ctx: Ctx, o: {role: string; tier?: string; brief: string; label?: string; tags?: Record<string,string>;
                   timeoutMin?: number; cwd: string; detach: boolean}): Promise<{run_id: string} | Report>
@@ -514,7 +514,7 @@ type Report = { /* exactly the spec's Report JSON keys */ }
 
 - [ ] **Step 1: Write the failing tests.**
   - The `test/helpers/project.ts` helper creates a tmp git repo with a
-    `.miestro/config.yml` of six tiers (free-local … opus) and fake bins
+    `.maestro/config.yml` of six tiers (free-local … opus) and fake bins
     that replay the Shin fixtures.
   - S36: three `dispatch --detach`, then `wait` on all three, gives
     reports in the order asked.
@@ -620,7 +620,7 @@ function costTable(rows: CostRow[], billing?: unknown): string
 - Test: `test/mcp/server.test.ts`
 
 **Interfaces:**
-- Produces: `miestro mcp`, a stdio server with tools `dispatch`, `wait`,
+- Produces: `maestro mcp`, a stdio server with tools `dispatch`, `wait`,
   `resume`, `stop`, `status` and `costs`. Their zod input schemas mirror
   the CLI flags; each returns JSON text content plus
   `structuredContent`.
@@ -645,9 +645,9 @@ function costTable(rows: CostRow[], billing?: unknown): string
 
 **Files:**
 - Create: `plugin/.claude-plugin/plugin.json`, `plugin/.mcp.json`
-  (`{"mcpServers":{"miestro":{"command":"miestro","args":["mcp"]}}}`)
-- Create: `plugin/skills/miestro-dispatch/SKILL.md`
-- Create: `docs/setup.md`, `.miestro/config.yml`, `.miestro/roles/*.md`,
+  (`{"mcpServers":{"maestro":{"command":"maestro","args":["mcp"]}}}`)
+- Create: `plugin/skills/maestro-dispatch/SKILL.md`
+- Create: `docs/setup.md`, `.maestro/config.yml`, `.maestro/roles/*.md`,
   `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`)
 - Test: `test/config/repo-config.test.ts`
 
@@ -655,7 +655,7 @@ function costTable(rows: CostRow[], billing?: unknown): string
 - Consumes: `loadConfig` (Task 2).
 
 - [ ] **Step 1: Write the failing test.** `loadConfig(repoRoot)` succeeds
-  on this repo's `.miestro/config.yml`, with roles `explorer` (read),
+  on this repo's `.maestro/config.yml`, with roles `explorer` (read),
   `reviewer` (read), `ts-writer` (write) and `docs-writer` (docs).
 - [ ] **Step 2:** Write the config.
   - Tiers copy the developer's Shin ladder from `~/Code/shin/.agents/routing.yml`,
@@ -670,26 +670,26 @@ function costTable(rows: CostRow[], billing?: unknown): string
   - `resume` for follow-ups;
   - `stop`.
   Write `docs/setup.md` with the Claude (`claude plugin install` /
-  `.mcp.json`), Codex (`[mcp_servers.miestro]`) and OpenCode (`mcp`)
+  `.mcp.json`), Codex (`[mcp_servers.maestro]`) and OpenCode (`mcp`)
   registrations.
 - [ ] **Step 4:** Write `AGENTS.md` rules:
   - from milestone B on, every implementation task is dispatched through
-    the `miestro` MCP tools with this repo's roles;
+    the `maestro` MCP tools with this repo's roles;
   - native subagents only for exploration of under one minute;
   - commit attribution lines.
 - [ ] **Step 5:** Run `npm test` (PASS), then `npm run build && npm link`
-  so `miestro` is on PATH.
+  so `maestro` is on PATH.
 - [ ] **Step 6: Gate.** This is the only live check in the plan; it costs
-  $0. From the repo, run `miestro dispatch explorer --tier free-cloud
+  $0. From the repo, run `maestro dispatch explorer --tier free-cloud
   --brief-text "List the files in src/mux and say what each does."`
   Expected: `status: "done"`, a non-empty result, and tokens recorded.
   If it fails, fix the cause before milestone B. Commit.
 
 ---
 
-## Milestone B: dispatched through Miestro
+## Milestone B: dispatched through Maestro
 
-The controller runs every task below by calling the `miestro` MCP tools,
+The controller runs every task below by calling the `maestro` MCP tools,
 `dispatch` then `wait`: `ts-writer` implements, `reviewer` reviews. It
 does not use native subagents.
 
@@ -724,7 +724,7 @@ does not use native subagents.
 
 **Files:**
 - Modify: `src/runner/run.ts` to tail the log and render `view()` lines to
-  stdout when stdout is a TTY or `MIESTRO_VIEW=1`
+  stdout when stdout is a TTY or `MAESTRO_VIEW=1`
 - Test: `test/runner/view.test.ts`
 
 - [ ] **Step 1:** Write the failing tests (S64, DI:761–804):
@@ -770,7 +770,7 @@ does not use native subagents.
 **Interfaces:**
 - Consumes: `PaneRegistry` (Task 16), `store.muxState`.
 - Produces:
-  `cmuxMux(o: {store: Store; bin?: string; session?: string /* "miestro" */; env: Record<string,string>; now}): Multiplexer`.
+  `cmuxMux(o: {store: Store; bin?: string; session?: string /* "maestro" */; env: Record<string,string>; now}): Multiplexer`.
 - Produces:
   `classify(exit: number, stderr: string): "ok" | "gone" | "unavailable" | "error"`,
   where `/^unknown surface \d+/` means gone, and exit 3 or a timeout means
@@ -778,7 +778,7 @@ does not use native subagents.
 
 - [ ] **Step 1: Write the failing tests**, following the spec's cmux
   section.
-  - Every call has `--socket <XDG_RUNTIME_DIR>/cmux-tui-<uid>/miestro.sock`.
+  - Every call has `--socket <XDG_RUNTIME_DIR>/cmux-tui-<uid>/maestro.sock`.
   - Review Focus 1: no call env contains `CMUX_TUI_SOCKET` or
     `CMUX_MUX_SOCKET`.
   - With the server absent, it is started via `setsid env -i HOME PATH
@@ -799,7 +799,7 @@ does not use native subagents.
 - [ ] **Step 3:** Implement it. Wire `multiplexer: cmux` and `--mux cmux`
   into `buildCtx` (Task 11).
 - [ ] **Step 4:** Run and expect PASS. Change this repo's
-  `.miestro/config.yml` to `multiplexer: cmux`. Commit.
+  `.maestro/config.yml` to `multiplexer: cmux`. Commit.
 
 ### Task 18: Final review and docs
 
@@ -807,5 +807,5 @@ does not use native subagents.
   S1–S74 must map to a named test; list any gaps and add tests for them.
 - [ ] **Step 2:** Dispatch `reviewer` at `sol` with the whole diff and the
   spec, and fix what it finds through `ts-writer`.
-- [ ] **Step 3:** Write a `README.md` covering install, `.miestro/config.yml`,
+- [ ] **Step 3:** Write a `README.md` covering install, `.maestro/config.yml`,
   the CLI table and MCP setup, pointing at `docs/setup.md`. Commit.

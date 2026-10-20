@@ -186,10 +186,10 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   });
   const mcpConfig = JSON.stringify({
     mcpServers: {
-      miestro: {
+      maestro: {
         command: "/usr/bin/node",
         args: ["/w/main.js", "mcp", "--worker"],
-        env: { MIESTRO_RUN_TOKEN: "${MIESTRO_RUN_TOKEN}" },
+        env: { MAESTRO_RUN_TOKEN: "${MAESTRO_RUN_TOKEN}" },
       },
     },
   });
@@ -199,7 +199,7 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
     "--settings", settings,
     "--permission-mode", "acceptEdits",
     "--mcp-config", mcpConfig, "--strict-mcp-config",
-    "--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send",
+    "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
   ]);
   assert.deepEqual(c.env, {});
   assert.equal(c.stdin, "Fix the bug.");

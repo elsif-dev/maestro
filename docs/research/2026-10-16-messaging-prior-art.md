@@ -67,7 +67,7 @@
 - **`ask`**: returns the answer, or `{pending}` within a bounded wait.
 - **Delivery**: nudges carry only "you have mail". Bodies are delivered
   only through the authenticated `inbox` tool or as a digest on resume,
-  each wrapped in a `<miestro-message … untrusted="true">` envelope with a
+  each wrapped in a `<maestro-message … untrusted="true">` envelope with a
   fixed preamble.
 - **`stop`**: is enforced by the run wrapper's process-group kill after a
   grace period, never by the model obeying it.

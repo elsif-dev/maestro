@@ -6,7 +6,7 @@ import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAd
 import { toolLine } from "./view.ts";
 
 const CONTEXT_EXCEEDED = /context size has been exceeded/i;
-const EXECUTE_HINT = "In OpenCode, call these tools through the execute tool, e.g. `await tools.miestro.ask({ body: \"...\" })`.";
+const EXECUTE_HINT = "In OpenCode, call these tools through the execute tool, e.g. `await tools.maestro.ask({ body: \"...\" })`.";
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
@@ -36,10 +36,10 @@ function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): s
   if (spec.inbox) {
     config.mcp = {
       servers: {
-        miestro: {
+        maestro: {
           type: "local", codemode: true,
           command: [spec.inbox.node, spec.inbox.main, "mcp", "--worker"],
-          environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+          environment: { MAESTRO_RUN_TOKEN: "{env:MAESTRO_RUN_TOKEN}" },
         },
       },
     };
@@ -70,7 +70,7 @@ export const opencode: RuntimeAdapter & {
   command(spec: CommandSpec, exists: (path: string) => boolean = existsSync): Command {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
-    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists), ...(spec.agentEvent ? { MIESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}) };
+    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists), ...(spec.agentEvent ? { MAESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}) };
     const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}\n\n${EXECUTE_HINT}` : spec.prompt;
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.

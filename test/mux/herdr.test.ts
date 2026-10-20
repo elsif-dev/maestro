@@ -11,9 +11,9 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { muxFor } from "../../src/mux/select.ts";
 
 function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-herdr-"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-herdr-"));
   const fake = fakeHerdr(join(dir, "bin"));
-  const store = openStore(join(dir, "miestro.db"));
+  const store = openStore(join(dir, "maestro.db"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, ...extraEnv };
   const mux = herdrMux({ env, store, runsDir: runsDir ?? dir, bin: fake.bin });
   const call = (...args: string[]) => spawnSync(fake.bin, args, { encoding: "utf8", env });
@@ -56,7 +56,7 @@ test("uses caller workspace and session, splits four panes per workers tab, and 
 
 test("duplicate workers tabs split the lowest numbered one", async () => {
   const x = setup();
-  x.call("workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus");
+  x.call("workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus");
   x.call("tab", "create", "--workspace", "w1", "--label", "workers", "--cwd", x.dir, "--no-focus");
   x.call("tab", "create", "--workspace", "w1", "--label", "workers", "--cwd", x.dir, "--no-focus");
   const ref = await host(x, "r1");
@@ -107,7 +107,7 @@ test("creates and reuses fallback workspace, including when caller workspace was
     }
     const a = await host(x, "r1"); const b = await host(x, "r2");
     assert.equal(a.workspace, b.workspace); assert.equal(a.session, null);
-    assert.deepEqual(x.fake.state().workspaces.map(w => w.label), ["miestro"]);
+    assert.deepEqual(x.fake.state().workspaces.map(w => w.label), ["maestro"]);
     assert.equal(x.fake.calls().filter(c => c.argv.includes("create") && c.argv.includes("workspace")).length, extra.HERDR_WORKSPACE_ID ? 2 : 1);
     assert.ok(x.fake.calls().some(c => c.argv.includes("workspace") && c.argv.includes("create") && c.argv.includes("--no-focus")));
     assert.ok(x.fake.calls().every(c => !c.argv.includes("--session")));
@@ -146,7 +146,7 @@ test("a concluded run with a live pane starts the next runner in a new pane", as
 });
 
 test("launch script quotes every word, has mode 0600, deletes itself and hides env values", async () => {
-  const root = mkdtempSync(join(tmpdir(), "miestro-herdr-runs-"));
+  const root = mkdtempSync(join(tmpdir(), "maestro-herdr-runs-"));
   const runsDir = join(root, "it's runs");
   mkdirSync(runsDir);
   const x = setup({}, runsDir);
@@ -225,11 +225,11 @@ test("agent events map runner and hook sequences, resolve moved panes, and ignor
     }
     const calls = x.fake.calls().map(c => c.argv).filter(a => a.includes("report-agent") || a.includes("release-agent"));
     assert.deepEqual(calls, [
-      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "idle"],
-      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "working"],
-      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "blocked"],
-      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "working"],
-      ["pane", "release-agent", ref.pane, "--source", "miestro", "--agent", runtime],
+      ["pane", "report-agent", ref.pane, "--source", "maestro", "--agent", runtime, "--state", "idle"],
+      ["pane", "report-agent", ref.pane, "--source", "maestro", "--agent", runtime, "--state", "working"],
+      ["pane", "report-agent", ref.pane, "--source", "maestro", "--agent", runtime, "--state", "blocked"],
+      ["pane", "report-agent", ref.pane, "--source", "maestro", "--agent", runtime, "--state", "working"],
+      ["pane", "release-agent", ref.pane, "--source", "maestro", "--agent", runtime],
     ]);
   }
   const x = setup(); const ref = await host(x, "moved"); const moved = x.fake.move(ref.pane);
@@ -240,7 +240,7 @@ test("agent events map runner and hook sequences, resolve moved panes, and ignor
   await x.mux.agentEvent!(ref, { source: "claude", event: "__proto__" });
   assert.equal(x.fake.calls().length, count);
   await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
-  assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "report-agent", moved, "--source", "miestro", "--agent", "claude", "--state", "idle"]);
+  assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "report-agent", moved, "--source", "maestro", "--agent", "claude", "--state", "idle"]);
   assert.deepEqual(x.mux.capabilities, new Set(["agent", "notify"]));
 });
 

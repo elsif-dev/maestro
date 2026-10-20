@@ -76,10 +76,10 @@ export const codex: RuntimeAdapter = {
     const sandbox = mode === null ? overrides : spec.resumeSession ? ["-c", `sandbox_mode=${q(mode)}`] : ["-s", mode];
     const inboxFlags = spec.inbox
       ? [
-          "-c", `mcp_servers.miestro.command=${q(spec.inbox.node)}`,
-          "-c", `mcp_servers.miestro.args=[${[spec.inbox.main, "mcp", "--worker"].map(q).join(",")}]`,
-          "-c", 'mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]',
-          "-c", 'mcp_servers.miestro.default_tools_approval_mode="approve"',
+          "-c", `mcp_servers.maestro.command=${q(spec.inbox.node)}`,
+          "-c", `mcp_servers.maestro.args=[${[spec.inbox.main, "mcp", "--worker"].map(q).join(",")}]`,
+          "-c", 'mcp_servers.maestro.env_vars=["MAESTRO_RUN_TOKEN"]',
+          "-c", 'mcp_servers.maestro.default_tools_approval_mode="approve"',
         ]
       : [];
     const rest = [

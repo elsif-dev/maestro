@@ -9,7 +9,7 @@ import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Run } from "../../src/store/store.ts";
 
-function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "miestro-panes-")), "db.sqlite"); }
+function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-panes-")), "db.sqlite"); }
 function run(id: string, concluded_at?: number): Run {
   return { id, role: "worker", requested_tier: "t", label: id, tags: {}, brief_path: "b", checkout: "c", cwd: "w",
     timeout_s: 60, deadline_at: 99, created_at: 1, status: concluded_at ? "done" : "running", concluded_at };

@@ -26,7 +26,7 @@ test("root sessions, invalid events and spawn errors are silent", () => {
 test("JSON argv preserves spaces in the executable and script paths", () => {
   const calls: Array<[string, string[]]> = [];
   handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } },
-    JSON.stringify(["/Users/Jane Doe/node", "/Users/Jane Doe/miestro/main.js", "_agent-event", "r/1"]),
+    JSON.stringify(["/Users/Jane Doe/node", "/Users/Jane Doe/maestro/main.js", "_agent-event", "r/1"]),
     (file, argv) => { calls.push([file, argv]); });
-  assert.deepEqual(calls, [["/Users/Jane Doe/node", ["/Users/Jane Doe/miestro/main.js", "_agent-event", "r/1", "SubagentStart", "--detail", "general"]]]);
+  assert.deepEqual(calls, [["/Users/Jane Doe/node", ["/Users/Jane Doe/maestro/main.js", "_agent-event", "r/1", "SubagentStart", "--detail", "general"]]]);
 });

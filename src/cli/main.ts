@@ -100,7 +100,7 @@ async function configCheck(io: IO): Promise<number> {
     const code = OK;
     const errors: string[] = [];
     json(io, { ok: code === OK, multiplexer: cfg.multiplexer, tiers, warnings, errors });
-    for (const e of errors) io.stderr.write(`miestro: ${e}\n`);
+    for (const e of errors) io.stderr.write(`maestro: ${e}\n`);
     return code;
   } finally {
     ctx.store.close();
@@ -111,7 +111,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   const { values: v, positionals: pos } = parseCommand(cmd, argv);
 
   if (cmd === "config") {
-    if (pos.length !== 1 || pos[0] !== "check") throw new UsageError("usage: miestro config check");
+    if (pos.length !== 1 || pos[0] !== "check") throw new UsageError("usage: maestro config check");
     return configCheck(io);
   }
 
@@ -119,10 +119,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   let ctx: Ctx | undefined;
   try {
     if (cmd === "mcp") {
-      if (pos.length) throw new UsageError("usage: miestro mcp [--worker]");
+      if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        await runWorkerStdio({ store: ctx.store, token: io.env.MIESTRO_RUN_TOKEN, now: ctx.now, env: io.env });
+        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env });
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
@@ -132,7 +132,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     }
     switch (cmd) {
       case "dispatch": {
-        if (pos.length !== 1) throw new UsageError("usage: miestro dispatch <role> ...");
+        if (pos.length !== 1) throw new UsageError("usage: maestro dispatch <role> ...");
         const mux = parseMux(v.mux);
         const brief = await briefOf(io, io.cwd, v);
         const timeoutMin = parseNumber("timeout", v.timeout);
@@ -152,7 +152,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return "status" in out ? reportCode(out) : OK;
       }
       case "wait": {
-        if (pos.length < 1) throw new UsageError("usage: miestro wait <run>... [--for SEC]");
+        if (pos.length < 1) throw new UsageError("usage: maestro wait <run>... [--for SEC]");
         const forSec = parseNumber("for", v.for);
         ctx = buildCtx(cwd, io.env);
         const out = await wait(ctx, pos, forSec);
@@ -162,7 +162,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
       }
       case "resume": {
-        if (pos.length !== 1) throw new UsageError("usage: miestro resume <run> (--brief …) [--mux none|cmux] [--detach]");
+        if (pos.length !== 1) throw new UsageError("usage: maestro resume <run> (--brief …) [--mux none|cmux] [--detach]");
         const mux = parseMux(v.mux);
         const brief = await briefOf(io, io.cwd, v);
         const timeoutMin = parseNumber("timeout", v.timeout);
@@ -178,7 +178,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return "status" in out ? reportCode(out) : OK;
       }
       case "stop": {
-        if (pos.length < 1) throw new UsageError("usage: miestro stop <run>... [--reason R]");
+        if (pos.length < 1) throw new UsageError("usage: maestro stop <run>... [--reason R]");
         ctx = buildCtx(cwd, io.env);
         json(io, await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined));
         return OK;
@@ -189,7 +189,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "inbox": {
-        if (pos.length) throw new UsageError("usage: miestro inbox [--run R] [--all]");
+        if (pos.length) throw new UsageError("usage: maestro inbox [--run R] [--all]");
         ctx = buildCtx(cwd, io.env);
         const items = readInbox(ctx.store, { kind: "controller" }, ctx.now(), {
           all: v.all === true,
@@ -199,7 +199,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "answer": {
-        if (pos.length !== 1) throw new UsageError("usage: miestro answer <question-id> (--text T | --file F)");
+        if (pos.length !== 1) throw new UsageError("usage: maestro answer <question-id> (--text T | --file F)");
         const text = await textOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
@@ -207,14 +207,14 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           return OK;
         } catch (e) {
           if (e instanceof InboxError) {
-            io.stderr.write(`miestro: ${e.message}\n`);
+            io.stderr.write(`maestro: ${e.message}\n`);
             return USAGE_ERR;
           }
           throw e;
         }
       }
       case "send": {
-        if (pos.length !== 1) throw new UsageError("usage: miestro send <run> --kind note|fix-request|stop (--text T | --file F)");
+        if (pos.length !== 1) throw new UsageError("usage: maestro send <run> --kind note|fix-request|stop (--text T | --file F)");
         const kind = v.kind;
         if (kind !== "note" && kind !== "fix-request" && kind !== "stop") {
           throw new UsageError(`bad --kind ${String(kind)}; use note, fix-request or stop`);
@@ -228,7 +228,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           return OK;
         } catch (e) {
           if (e instanceof InboxError) {
-            io.stderr.write(`miestro: ${e.message}\n`);
+            io.stderr.write(`maestro: ${e.message}\n`);
             return USAGE_ERR;
           }
           throw e;
@@ -254,11 +254,11 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const spec = pos[0] ?? "";
         const slash = spec.lastIndexOf("/");
         const n = Number(spec.slice(slash + 1));
-        if (pos.length !== 1 || slash < 1 || !Number.isInteger(n) || n < 1) throw new UsageError("usage: miestro _run <run>/<n>");
+        if (pos.length !== 1 || slash < 1 || !Number.isInteger(n) || n < 1) throw new UsageError("usage: maestro _run <run>/<n>");
         ctx = buildCtx(cwd, io.env, "none"); // the runner only needs the store, whatever mux hosted it
         const runId = spec.slice(0, slash);
         if (!ctx.store.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
-        const view = (io.stdout as { isTTY?: boolean }).isTTY || io.env.MIESTRO_VIEW === "1" ? io.stdout : undefined;
+        const view = (io.stdout as { isTTY?: boolean }).isTTY || io.env.MAESTRO_VIEW === "1" ? io.stdout : undefined;
         const code = await runAttempt({ store: ctx.store, runId, n, now: ctx.now, ...(view ? { view } : {}) });
         return code === 0 ? OK : ERROR;
       }
@@ -286,7 +286,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;
           if (role) {
-            tasks.push(Promise.resolve().then(() => mux.notify!(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(detail), level: "info" })));
+            tasks.push(Promise.resolve().then(() => mux.notify!(ref, { title: `maestro: ${role} spawned a subagent`, body: noticeBody(detail), level: "info" })));
           }
         }
         await Promise.allSettled(tasks);
@@ -315,19 +315,19 @@ export async function main(argv: string[], io: IO): Promise<number> {
     return await runCommand(cmd, rest, io);
   } catch (e) {
     if (e instanceof UsageError || e instanceof RoutingError) {
-      io.stderr.write(`miestro: ${e.message}\n`);
+      io.stderr.write(`maestro: ${e.message}\n`);
       if (e instanceof UsageError) io.stderr.write(USAGE + "\n");
       return USAGE_ERR;
     }
     if (e instanceof ConfigError) {
-      io.stderr.write(e.messages.map((m) => `miestro: ${m}\n`).join(""));
+      io.stderr.write(e.messages.map((m) => `maestro: ${m}\n`).join(""));
       return USAGE_ERR;
     }
     if (e instanceof MuxUnavailable) {
-      io.stderr.write(`miestro: multiplexer unavailable: ${e.message}\n`);
+      io.stderr.write(`maestro: multiplexer unavailable: ${e.message}\n`);
       return USAGE_ERR;
     }
-    io.stderr.write(`miestro: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
+    io.stderr.write(`maestro: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
     return ERROR;
   }
 }

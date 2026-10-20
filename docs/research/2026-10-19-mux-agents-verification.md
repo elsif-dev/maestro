@@ -13,7 +13,7 @@ Method: one headless worker per runtime, run from a throwaway linked git worktre
 
 ## Claude
 
-Config that works (inside `--settings`, next to the sandbox object Miestro already builds):
+Config that works (inside `--settings`, next to the sandbox object Maestro already builds):
 
 ```json
 {"hooks":{"SubagentStart":[{"hooks":[{"type":"command","command":"<cmd>"}]}],
@@ -29,8 +29,8 @@ Run as `claude -p --model claude-sonnet-5 --output-format stream-json --verbose 
   `SubagentStop` adds `permission_mode`, `effort`, `stop_hook_active`, `agent_transcript_path`, `last_assistant_message`, `background_tasks`, `session_crons`.
 - **No subagent env var.** The hook env has `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR`, `CLAUDECODE=1` and the inherited env, nothing about the subagent. Spec says `--detail "$CLAUDE_SUBAGENT_TYPE"`; that variable is empty. `_agent-event` must read stdin and take `agent_type` from it (for example `--detail-from-stdin agent_type`), or the hook command must parse stdin itself.
 - **Hooks run outside the sandbox.** With `sandbox.enabled=true`, `allowWrite: []` and `denyWrite: [<checkout>]`, the hook still wrote a file outside the allowed paths. The spec's claim holds.
-- Gotcha for argv shape: `--tools a,b,c` is variadic and swallows a trailing positional prompt (`Input must be provided…`); Miestro passes the prompt via `--append-system-prompt`, so confirm the real argv still gives the worker a user prompt. In the probe the prompt went on stdin.
-- The sandboxed run used `--tools Read,Grep,Glob,Bash,Task` and the subagent spawned. Whether Miestro's `read`/`docs` tool list (`Read,Grep,Glob,Bash[,Edit,Write]`, no `Task`) lets a worker spawn subagents was not tested.
+- Gotcha for argv shape: `--tools a,b,c` is variadic and swallows a trailing positional prompt (`Input must be provided…`); Maestro passes the prompt via `--append-system-prompt`, so confirm the real argv still gives the worker a user prompt. In the probe the prompt went on stdin.
+- The sandboxed run used `--tools Read,Grep,Glob,Bash,Task` and the subagent spawned. Whether Maestro's `read`/`docs` tool list (`Read,Grep,Glob,Bash[,Edit,Write]`, no `Task`) lets a worker spawn subagents was not tested.
 
 ## Codex
 
@@ -59,7 +59,7 @@ Other notes: with a throwaway `CODEX_HOME` under `/tmp`, codex warns it cannot c
 - A `plugin` entry in `OPENCODE_CONFIG_CONTENT` pointing at a single `.js` file is rejected (`configured plugin path must be a directory`). A **directory** containing `index.js` loads (`loading plugin id=<dir> entrypoint=<dir>/index.js`). A plugin that is not a default-exported definition fails with `Plugin must export a default definition with an id and an effect or setup function`. So `dist/runtimes/opencode-plugin.js` must live in its own directory as `index.js` (or be a package), and the `plugin` array lists the directory path. Spec says "listed in `plugin`", which holds, but with a directory.
 - The default export must be `{ id: string, setup(ctx) }`. In v2 the legacy `server()` factory (and its `event`/`tool.execute.*` hooks, as used by herdr's plugin for v1) is **not called**; only `setup(ctx)` is.
 - `ctx` has: `app, location, options, agent, aisdk, command, credential, event, experimental, generate, model, provider, integration, mcp, permission, plugin, reference, rpc, skill, storage, tool, vcs, websearch, worktree, session, shell`. `ctx.event.subscribe(cb)` returns an object that is an **async iterable** (the callback form logged nothing; `for await (const e of ctx.event.subscribe(...))` works). Hooks `tool.hook`, `session.hook`, `shell.hook`, `permission.hook` registered without error (their payloads were not probed).
-- Plugin code runs in the opencode process, so `process.env.MIESTRO_AGENT_EVENT` is available if the worker env carries it. Verified for env passing only in the sense that `S_OUT` set by the probe reached the plugin.
+- Plugin code runs in the opencode process, so `process.env.MAESTRO_AGENT_EVENT` is available if the worker env carries it. Verified for env passing only in the sense that `S_OUT` set by the probe reached the plugin.
 - Setup works: the working probe plugin:
 
 ```js
@@ -110,9 +110,9 @@ Consequences for the spec table: for OpenCode "working" can only be reached with
 
 ### Claude/Codex subagent events and cmux
 
-`SubagentStart` and `SubagentStop` emitted with `--source claude` / `--source codex` register the terminal as idle (when new) and **do not change state**. They are only useful for the Miestro-side notification.
+`SubagentStart` and `SubagentStop` emitted with `--source claude` / `--source codex` register the terminal as idle (when new) and **do not change state**. They are only useful for the Maestro-side notification.
 
-## Item 4: `_agent-event` reaching Miestro
+## Item 4: `_agent-event` reaching Maestro
 
 `_agent-event` does not exist in the product yet (Task 1 has no product code), so the probe used a stub in its place: Claude's hook stub did run and received the stdin payload. Codex hooks fire headless with the bypass flag (above). OpenCode's plugin ran in-process and could log events but was not wired to a command. The end-to-end `_agent-event` check belongs to the later tasks.
 
@@ -127,15 +127,15 @@ Consequences for the spec table: for OpenCode "working" can only be reached with
 
 The first attempt (commit d9ddc44) found that `cmux agent hook emit` hung on the open stdin pipe, so no identity, states or subagent notice appeared. Fixed in 5afd71c (closed stdin, SIGKILL at the 12 s timeout, subagent notice independent of the emit); this is the re-run.
 
-Run 2026-10-19 on the real cmux 0.1.0 (session `miestro`), from a fresh `npm run build` of the worktree, `dispatch --mux cmux --detach`, one worker per runtime, brief: spawn one subagent, ask `continue?`, then reply `done`. Before the run the stray hook agents from the earlier manual test were ended with `agent hook emit --event SessionEnd … </dev/null` and the hung emits were killed.
+Run 2026-10-19 on the real cmux 0.1.0 (session `maestro`), from a fresh `npm run build` of the worktree, `dispatch --mux cmux --detach`, one worker per runtime, brief: spawn one subagent, ask `continue?`, then reply `done`. Before the run the stray hook agents from the earlier manual test were ended with `agent hook emit --event SessionEnd … </dev/null` and the hung emits were killed.
 
 | Runtime | Run | Identity (`source: hook`) | States seen | Notifications |
 |---|---|---|---|---|
-| Claude, `ts-writer` `sonnet` | `20261020T013115-ts-writer-ab4839` | `claude` | working, blocked (question open), removed after the report | `ts-writer@sonnet started:`, `miestro: ts-writer spawned a subagent` (body `general-purpose`), `miestro: ts-writer asks` (`continue?`), `miestro: ts-writer done` |
-| Codex, `explorer` `luna` | `20261020T013115-explorer-32691f` | `codex` | working, blocked, removed | `explorer@luna started:`, `miestro: explorer spawned a subagent` (`default`), `miestro: explorer asks`, `miestro: explorer done` |
-| OpenCode, `explorer` `free-cloud` | `20261020T013115-explorer-75b177` | `opencode` | working, blocked, removed | `explorer@free-cloud started:`, `miestro: explorer spawned a subagent` (`general`), `miestro: explorer asks`, `miestro: explorer done` |
+| Claude, `ts-writer` `sonnet` | `20261020T013115-ts-writer-ab4839` | `claude` | working, blocked (question open), removed after the report | `ts-writer@sonnet started:`, `maestro: ts-writer spawned a subagent` (body `general-purpose`), `maestro: ts-writer asks` (`continue?`), `maestro: ts-writer done` |
+| Codex, `explorer` `luna` | `20261020T013115-explorer-32691f` | `codex` | working, blocked, removed | `explorer@luna started:`, `maestro: explorer spawned a subagent` (`default`), `maestro: explorer asks`, `maestro: explorer done` |
+| OpenCode, `explorer` `free-cloud` | `20261020T013115-explorer-75b177` | `opencode` | working, blocked, removed | `explorer@free-cloud started:`, `maestro: explorer spawned a subagent` (`general`), `maestro: explorer asks`, `maestro: explorer done` |
 
-All three answered through `miestro answer <id> --text yes` and ended `done`. `notification list` shows the four notifications for each run.
+All three answered through `maestro answer <id> --text yes` and ended `done`. `notification list` shows the four notifications for each run.
 
 Observations:
 - cmux also raises its own `<Runtime> needs approval` warning (empty body) when the agent goes `blocked` on the ask tool.

@@ -65,9 +65,9 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
   async function workspace(session: string | null, preferred: string | undefined, cwd: string): Promise<string> {
     const listed = (await call(session, ["workspace", "list"])).result.workspaces as Array<{ workspace_id: string; label: string }>;
     if (preferred && listed.some(w => w.workspace_id === preferred)) return preferred;
-    const fallback = listed.find(w => w.label === "miestro");
+    const fallback = listed.find(w => w.label === "maestro");
     if (fallback) return fallback.workspace_id;
-    const created = await call(session, ["workspace", "create", "--label", "miestro", "--cwd", cwd, "--no-focus"]);
+    const created = await call(session, ["workspace", "create", "--label", "maestro", "--cwd", cwd, "--no-focus"]);
     return created.result.workspace.workspace_id as string;
   }
 
@@ -182,8 +182,8 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       try {
         const pane = await resolvePane(value);
         if (!pane) return;
-        if (state === "release") await call(value.session, ["pane", "release-agent", pane, "--source", "miestro", "--agent", event.source]);
-        else await call(value.session, ["pane", "report-agent", pane, "--source", "miestro", "--agent", event.source, "--state", state]);
+        if (state === "release") await call(value.session, ["pane", "release-agent", pane, "--source", "maestro", "--agent", event.source]);
+        else await call(value.session, ["pane", "report-agent", pane, "--source", "maestro", "--agent", event.source, "--state", state]);
       } catch { /* Best effort. */ }
     },
     async notify(value, notice) {

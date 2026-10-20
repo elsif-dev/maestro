@@ -1,4 +1,4 @@
-# Miestro Inbox Implementation Plan
+# Maestro Inbox Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -14,7 +14,7 @@
 - Three new tables in the existing SQLite store (migration v5) hold
   messages, deliveries and tokens.
 - A pure `src/inbox/` layer implements the operations.
-- Workers reach that layer through a per-run `miestro mcp --worker` server,
+- Workers reach that layer through a per-run `maestro mcp --worker` server,
   which each runtime adapter injects.
 - Controllers reach it through new CLI commands, new controller MCP tools,
   and an extended `wait`.
@@ -22,9 +22,9 @@
 **Tech Stack:** TypeScript (Node ≥ 24.16), `node:sqlite`,
 `@modelcontextprotocol/server`, `zod`, `node:test`. Exactly as in spec 1.
 
-**Spec:** `docs/superpowers/specs/2026-10-19-miestro-inbox-design.md`. Read
+**Spec:** `docs/superpowers/specs/2026-10-19-maestro-inbox-design.md`. Read
 it with this plan; section names below refer to it. Spec 1
-(`2026-10-16-miestro-core-design.md`) and `AGENTS.md` still bind.
+(`2026-10-16-maestro-core-design.md`) and `AGENTS.md` still bind.
 
 ## Global Constraints
 
@@ -39,7 +39,7 @@ it with this plan; section names below refer to it. Spec 1
   - 32 random bytes as hex.
   - The store keeps only `sha256(token)` hex.
   - Worker scopes are exactly `["ask","inbox","send:controller"]`.
-  - The env name is exactly `MIESTRO_RUN_TOKEN`.
+  - The env name is exactly `MAESTRO_RUN_TOKEN`.
 - **Limits:**
   - Bodies are capped at 16384 bytes (UTF-8). A longer body goes to
     `<runsDir>/<message id>.body.md`.
@@ -59,8 +59,8 @@ it with this plan; section names below refer to it. Spec 1
   - `inbox: invalid or revoked token`
   - `inbox: workers may only message their controller`
 - **Envelope:**
-  - Format: `<miestro-message id="…" kind="…" from="…" untrusted="true">\n…\n</miestro-message>`.
-  - Escape `</miestro-message` as `&lt;/miestro-message`.
+  - Format: `<maestro-message id="…" kind="…" from="…" untrusted="true">\n…\n</maestro-message>`.
+  - Escape `</maestro-message` as `&lt;/maestro-message`.
   - Strip C0 control characters except `\n` and `\t`.
   - Strip U+202A–U+202E and U+2066–U+2069.
 - **Role preamble:** exact text from the spec's "Role preamble" section.
@@ -79,7 +79,7 @@ exercise, and the task whose tests must cover it.
 2. **Two controllers answer the same question at the same time.** Exactly
    one answer is recorded; the other gets an "already answered" error
    (Task 4).
-3. **A body full of `</miestro-message>`, NULs and bidi characters.** The
+3. **A body full of `</maestro-message>`, NULs and bidi characters.** The
    framed output contains exactly one closing tag (Task 3).
 4. **A worker in a linked git worktree.** Its injected server still finds
    the main checkout's DB (Task 5).
@@ -93,18 +93,18 @@ exercise, and the task whose tests must cover it.
 **Files:**
 - Create: `docs/research/2026-10-19-inbox-verification.md`
 - Scratch only, not committed:
-  `/tmp/claude-1000/-home-fugufish-Code-miestro/b5b3e5ba-31ac-426a-be06-01f52e4e994c/scratchpad/inbox-probe/probe-server.mjs`
+  `/tmp/claude-1000/-home-fugufish-Code-maestro/b5b3e5ba-31ac-426a-be06-01f52e4e994c/scratchpad/inbox-probe/probe-server.mjs`
 
 - [ ] **Step 1:** Write `probe-server.mjs`, a minimal stdio MCP server
   using `@modelcontextprotocol/server` from this repo's `node_modules`.
   - It has one tool, `probe_write {}`.
-  - The tool writes `{runtime, token: process.env.MIESTRO_RUN_TOKEN ?? null, cwd: process.cwd()}`
-    to `<main>/.miestro/probe-<runtime>.json` (`runtime` comes from argv[2]).
+  - The tool writes `{runtime, token: process.env.MAESTRO_RUN_TOKEN ?? null, cwd: process.cwd()}`
+    to `<main>/.maestro/probe-<runtime>.json` (`runtime` comes from argv[2]).
   - It returns `ok`.
 - [ ] **Step 2:** For each runtime, run one headless worker in a **read**
   role from a linked git worktree. Inject the probe server exactly as the
   spec's "Runtime injection" table does, but with `args` =
-  `[probe-server.mjs, <runtime>]`. Set `MIESTRO_RUN_TOKEN=probe-<runtime>`
+  `[probe-server.mjs, <runtime>]`. Set `MAESTRO_RUN_TOKEN=probe-<runtime>`
   in the worker env. The prompt is "Call the probe_write tool once, then
   reply done."
   - **Claude:** `--tier sonnet` flags from `src/runtimes/claude.ts`
@@ -120,7 +120,7 @@ exercise, and the task whose tests must cover it.
   5. The tool name the runtime exposes.
   If a write was blocked, record the smallest grant that fixes it, marked
   **RULING NEEDED**.
-- [ ] **Step 4:** Delete `<main>/.miestro/probe-*.json` and commit the
+- [ ] **Step 4:** Delete `<main>/.maestro/probe-*.json` and commit the
   doc.
 
 ### Task 2: Store migration v5 and inbox table operations
@@ -195,9 +195,9 @@ const ROLE_PREAMBLE: string                                         // exact spe
   - `resolveToken` rejects `undefined`, an unknown token and a revoked
     token, each with exactly `inbox: invalid or revoked token`.
   - `frame` produces the exact envelope.
-  - Review Focus 3: a body containing `</miestro-message>` three times,
+  - Review Focus 3: a body containing `</maestro-message>` three times,
     `\u0000`, `‮` and `⁦`, framed, contains exactly one
-    `</miestro-message>`, with no NUL and no bidi characters; `\n` and
+    `</maestro-message>`, with no NUL and no bidi characters; `\n` and
     `\t` are kept.
   - `ROLE_PREAMBLE` equals the spec text byte for byte.
 - [ ] **Step 2:** Run and expect FAIL.
@@ -271,7 +271,7 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
 
 **Files:**
 - Create: `src/mcp/worker.ts`
-- Modify: `src/cli/main.ts` (`mcp --worker` reads `MIESTRO_RUN_TOKEN` at
+- Modify: `src/cli/main.ts` (`mcp --worker` reads `MAESTRO_RUN_TOKEN` at
   the bootstrap and passes it in), `src/cli/args.ts`
 - Test: `test/mcp/worker.test.ts`
 
@@ -284,7 +284,7 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
 
 - [ ] **Step 1: Write the failing tests.** Spawn
   `node src/cli/main.ts mcp --worker` in a helper project with
-  `MIESTRO_RUN_TOKEN` set from `mintToken`, and speak JSON-RPC over stdio.
+  `MAESTRO_RUN_TOKEN` set from `mintToken`, and speak JSON-RPC over stdio.
   - `tools/list` returns exactly `ask`, `inbox` and `send`.
   - `ask {body}` returns `pending`. After `answer` from the test, `ask {id}`
     returns `answered` with the answer.
@@ -305,7 +305,7 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
 - Modify: `src/runtimes/runtime.ts` (`CommandSpec` gains
   `inbox?: {node: string; main: string}`), `src/runtimes/claude.ts`,
   `src/runtimes/codex.ts`, `src/runtimes/opencode.ts`,
-  `src/runtimes/env.ts` (allowlist adds `MIESTRO_RUN_TOKEN`),
+  `src/runtimes/env.ts` (allowlist adds `MAESTRO_RUN_TOKEN`),
   `src/dispatch/launch.ts`, `src/dispatch/resume.ts`,
   `src/dispatch/report.ts` (`Report` gains `inbox: "ok" | "unavailable"`,
   placed last in `REPORT_KEYS`), `src/dispatch/wait.ts` (conclusion calls
@@ -321,9 +321,9 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
 
 - [ ] **Step 1: Write the failing tests.**
   - For each runtime, with `inbox` set: exact injection argv/env.
-    `MIESTRO_RUN_TOKEN` does not appear in any argv element, and appears
-    only by reference (`${MIESTRO_RUN_TOKEN}`, `env_vars`, or
-    `{env:MIESTRO_RUN_TOKEN}`).
+    `MAESTRO_RUN_TOKEN` does not appear in any argv element, and appears
+    only by reference (`${MAESTRO_RUN_TOKEN}`, `env_vars`, or
+    `{env:MAESTRO_RUN_TOKEN}`).
   - Without `inbox`, the argv is unchanged, so the existing exact-argv
     tests stay green.
   - The prompt ends with `ROLE_PREAMBLE`.
@@ -398,7 +398,7 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
   `node <main> mcp --worker` with its own env, calls `ask {body:"which
   db?"}`, keeps calling `ask {id}` until answered, prints a final event
   carrying the answer in the runtime's JSONL shape, and exits 0.
-- Modify: `README.md`, `plugin/skills/miestro-dispatch/SKILL.md`,
+- Modify: `README.md`, `plugin/skills/maestro-dispatch/SKILL.md`,
   `docs/setup.md`
 - Test: `test/inbox/e2e.test.ts`
 
@@ -428,7 +428,7 @@ function openQuestions(store, runIds: string[], now): Array<{ id; run_id; role; 
   ask tool, then summarise it in one line."
 - [ ] **Step 2:** `wait` → exit 4 → `answer <id> --text README.md` →
   `wait` → done, with a one-line summary.
-- [ ] **Step 3:** While the question is open, `cmux --session miestro agent list`
+- [ ] **Step 3:** While the question is open, `cmux --session maestro agent list`
   shows the worker's terminal as `blocked`. After the run, it shows `done`.
 - [ ] **Step 4:** Record the result in the verification doc. Commit.
 

@@ -27,10 +27,10 @@ async function send(mux: Multiplexer, ref: unknown, n: Notice): Promise<void> {
 }
 
 export const notifyStarted = (o: { mux: Multiplexer; ref: unknown; role: string; tier: string; label: string }): Promise<void> =>
-  send(o.mux, o.ref, { title: "miestro", body: noticeBody(`${o.role}@${o.tier} started${o.label ? `: ${o.label}` : ""}`), level: "info" });
+  send(o.mux, o.ref, { title: "maestro", body: noticeBody(`${o.role}@${o.tier} started${o.label ? `: ${o.label}` : ""}`), level: "info" });
 
 export const notifyQuestion = (o: { mux: Multiplexer; ref: unknown; role: string; body: string }): Promise<void> =>
-  send(o.mux, o.ref, { title: `miestro: ${o.role} asks`, body: noticeBody(o.body), level: "warning" });
+  send(o.mux, o.ref, { title: `maestro: ${o.role} asks`, body: noticeBody(o.body), level: "warning" });
 
 export const notifyFinished = (o: { mux: Multiplexer; ref: unknown; role: string; status: string; result: string }): Promise<void> =>
-  send(o.mux, o.ref, { title: `miestro: ${o.role} ${o.status}`, body: noticeBody(o.result), level: o.status === "done" ? "info" : "error" });
+  send(o.mux, o.ref, { title: `maestro: ${o.role} ${o.status}`, body: noticeBody(o.result), level: o.status === "done" ? "info" : "error" });

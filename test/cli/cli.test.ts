@@ -18,16 +18,16 @@ test("_agent-event forwards a herdr event and subagent notice", async () => {
   const p = makeProject();
   const fake = fakeHerdr(join(p.root, "herdrbin"));
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
-  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "maestro", "--cwd", p.root], { env, encoding: "utf8" });
   assert.equal(created.status, 0, created.stderr);
   const pane = JSON.parse(created.stdout).result.root_pane;
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, log_path: "l" });
-  const event = await miestro(p, ["_agent-event", "r/1", "UserPromptSubmit"], { env });
-  const subagent = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+  const event = await maestro(p, ["_agent-event", "r/1", "UserPromptSubmit"], { env });
+  const subagent = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
   assert.deepEqual([event.code, subagent.code], [0, 0]);
   assert.equal(fake.state().agents[pane.terminal_id]?.state, "working");
-  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer spawned a subagent", body: "Explore", sound: "done" }]);
+  assert.deepEqual(fake.state().notifications, [{ title: "maestro: explorer spawned a subagent", body: "Explore", sound: "done" }]);
 });
 
 test("parseMux accepts herdr and lists it in errors and usage", () => {
@@ -41,21 +41,21 @@ test("_agent-event emits the native event and a subagent notice; ten concurrent 
   const fake = fakeCmux(join(p.root, "cmuxbin"));
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
-  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
-    const events = await Promise.all(Array.from({ length: 10 }, () => miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env })));
+    const events = await Promise.all(Array.from({ length: 10 }, () => maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env })));
     for (const e of events) assert.deepEqual([e.code, e.stdout, e.stderr], [0, "", ""]);
     assert.equal(fake.state().notifications.length, 10);
     assert.deepEqual(fake.state().notifications[0] && { title: fake.state().notifications[0]!.title, body: fake.state().notifications[0]!.body, level: fake.state().notifications[0]!.level },
-      { title: "miestro: explorer spawned a subagent", body: "Explore", level: "info" });
+      { title: "maestro: explorer spawned a subagent", body: "Explore", level: "info" });
     assert.equal(fake.state().agents[(ref as { surface: string }).surface]?.extra?.agent, "opencode");
-    const missing = await miestro(p, ["_agent-event", "missing/1", "SubagentStart"], { env });
+    const missing = await maestro(p, ["_agent-event", "missing/1", "SubagentStart"], { env });
     assert.deepEqual([missing.code, missing.stdout, missing.stderr], [0, "", ""]);
   } finally { await mux.close(ref); }
 });
@@ -65,15 +65,15 @@ test("_agent-event sends the subagent notice while the native event is delayed",
   const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 1500 });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
-  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
-    const pending = miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+    const pending = maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
     await until(() => fake.state().notifications.length === 1, 1000);
     assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
   } finally { await mux.close(ref); }
@@ -83,7 +83,7 @@ test("_agent-event with the none mux has no output or notification", async () =>
   const p = makeProject();
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "none", pane_ref: { runId: "r", n: 1 }, log_path: "l" });
-  const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"]);
+  const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"]);
   assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
 });
 
@@ -92,20 +92,20 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
   const fake = fakeCmux(join(p.root, "cmuxbin"));
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
-  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "codex", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
     for (const agent of ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one\nline two"]) {
-      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
+      const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
     for (const stdin of ["", "{broken", "{}"] ) {
-      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
+      const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
     assert.deepEqual(fake.state().notifications.map((n) => n.body),
@@ -115,7 +115,7 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
-function miestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
+function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
     let base = envs.get(p);
     if (!base) envs.set(p, (base = p.ctx().env));
@@ -141,7 +141,7 @@ function miestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; 
 
 test("dispatch prints the report and exits 0", async () => {
   const p = makeProject();
-  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "do it"]);
+  const r = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "do it"]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.status, "done");
   assert.equal(r.json.role, "ts-writer");
@@ -151,12 +151,12 @@ test("dispatch prints the report and exits 0", async () => {
 
 test("dispatch --detach prints run_id; wait, status, costs, stop work on it", async () => {
   const p = makeProject();
-  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "look", "--detach", "--tag", "a=1", "--tag", "b=2", "--label", "L"]);
+  const d = await maestro(p, ["dispatch", "explorer", "--brief-text", "look", "--detach", "--tag", "a=1", "--tag", "b=2", "--label", "L"]);
   assert.equal(d.code, 0, d.stderr);
   const id = d.json.run_id as string;
   assert.match(id, /^\d{8}T\d{6}-explorer-[0-9a-f]{6}$/);
 
-  const w = await miestro(p, ["wait", id, "nope", "--for", "30"]);
+  const w = await maestro(p, ["wait", id, "nope", "--for", "30"]);
   assert.equal(w.code, 1, "an unknown run is an error report");
   assert.deepEqual(w.json.pending, []);
   assert.equal(w.json.reports[0].run_id, id);
@@ -167,52 +167,52 @@ test("dispatch --detach prints run_id; wait, status, costs, stop work on it", as
   assert.deepEqual(run.tags, { a: "1", b: "2" });
   assert.equal(run.label, "L");
 
-  const s = await miestro(p, ["status", id]);
+  const s = await maestro(p, ["status", id]);
   assert.equal(s.code, 0, s.stderr);
   assert.equal(s.json[0].run_id, id);
   assert.equal("result" in s.json[0], false);
-  const all = await miestro(p, ["status"]);
+  const all = await maestro(p, ["status"]);
   assert.equal(all.json.length, 1);
-  const active = await miestro(p, ["status", "--active"]);
+  const active = await maestro(p, ["status", "--active"]);
   assert.deepEqual(active.json, []);
 
-  const st = await miestro(p, ["stop", id, "ghost", "--reason", "x"]);
+  const st = await maestro(p, ["stop", id, "ghost", "--reason", "x"]);
   assert.equal(st.code, 0, st.stderr);
   assert.deepEqual(st.json, { stopped: [], unknown: ["ghost"], already_ended: [id] });
 });
 
 test("costs prints a table, --json gives rows, --tag filters", async () => {
   const p = makeProject();
-  await miestro(p, ["dispatch", "explorer", "--brief-text", "x", "--tag", "k=v"]);
-  const t = await miestro(p, ["costs"]);
+  await maestro(p, ["dispatch", "explorer", "--brief-text", "x", "--tag", "k=v"]);
+  const t = await maestro(p, ["costs"]);
   assert.equal(t.code, 0, t.stderr);
   assert.equal(t.json, undefined);
   assert.match(t.stdout, /group/);
   assert.match(t.stdout, /free-cloud/);
-  const j = await miestro(p, ["costs", "--json", "--by", "tag:k"]);
+  const j = await maestro(p, ["costs", "--json", "--by", "tag:k"]);
   assert.equal(j.json[0].group, "v");
-  const none = await miestro(p, ["costs", "--json", "--tag", "k=other"]);
+  const none = await maestro(p, ["costs", "--json", "--tag", "k=other"]);
   assert.deepEqual(none.json, []);
-  const bad = await miestro(p, ["costs", "--since", "garbage"]);
+  const bad = await maestro(p, ["costs", "--since", "garbage"]);
   assert.equal(bad.code, 2);
 });
 
 test("--brief - reads stdin, --brief FILE reads a file", async () => {
   const p = makeProject();
-  const r = await miestro(p, ["dispatch", "ts-writer", "--brief", "-"], { stdin: "from stdin BRIEFMARK" });
+  const r = await maestro(p, ["dispatch", "ts-writer", "--brief", "-"], { stdin: "from stdin BRIEFMARK" });
   assert.equal(r.code, 0, r.stderr);
   assert.match(JSON.stringify(p.calls("claude")), /BRIEFMARK/);
   const { writeFileSync } = await import("node:fs");
   writeFileSync(join(p.root, "b.md"), "from file FILEMARK");
-  const f = await miestro(p, ["dispatch", "ts-writer", "--brief", "b.md"]);
+  const f = await maestro(p, ["dispatch", "ts-writer", "--brief", "b.md"]);
   assert.equal(f.code, 0, f.stderr);
   assert.match(JSON.stringify(p.calls("claude")), /FILEMARK/);
 });
 
 test("resume continues a run's session", async () => {
   const p = makeProject();
-  const d = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "one"]);
-  const r = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two"]);
+  const d = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "one"]);
+  const r = await maestro(p, ["resume", d.json.run_id, "--brief-text", "two"]);
   assert.equal(r.code, 0, r.stderr);
   assert.notEqual(r.json.run_id, d.json.run_id);
   assert.equal(p.calls("claude").length, 2);
@@ -222,7 +222,7 @@ test("resume continues a run's session", async () => {
 test("exit 1: a run that ended in error", async () => {
   const p = makeProject();
   p.bin("claude", { stdout: "", stderr: "boom", status: 1 });
-  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
+  const r = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
   assert.equal(r.code, 1, r.stderr);
   assert.equal(r.json.status, "error");
 });
@@ -230,51 +230,51 @@ test("exit 1: a run that ended in error", async () => {
 test("exit 3: wait --for elapses with a run pending", async () => {
   const p = makeProject();
   p.bin("claude", { stdout: fixture("claude", "success"), sleep: "forever" });
-  const d = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--detach"]);
+  const d = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--detach"]);
   const id = d.json.run_id as string;
   await until(() => p.store.getAttempt(id, 1)?.pid);
-  const w = await miestro(p, ["wait", id, "--for", "1"]);
+  const w = await maestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 3, w.stderr);
   assert.deepEqual(w.json, { reports: [], pending: [id], questions: [] });
-  const st = await miestro(p, ["stop", id]);
+  const st = await maestro(p, ["stop", id]);
   assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
-  const w2 = await miestro(p, ["wait", id, "--for", "30"]);
+  const w2 = await maestro(p, ["wait", id, "--for", "30"]);
   assert.equal(w2.json.reports[0].status, "stopped");
 });
 
 test("exit 2: usage, unknown command, bad flag, routing, config, cmux", async () => {
   const p = makeProject();
-  const bad = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--bogus"]);
+  const bad = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--bogus"]);
   assert.equal(bad.code, 2);
-  assert.match(bad.stderr, /usage: miestro/);
+  assert.match(bad.stderr, /usage: maestro/);
   assert.equal(bad.stdout, "");
-  assert.equal((await miestro(p, [])).code, 2);
-  assert.equal((await miestro(p, ["frobnicate"])).code, 2);
+  assert.equal((await maestro(p, [])).code, 2);
+  assert.equal((await maestro(p, ["frobnicate"])).code, 2);
   
-  assert.equal((await miestro(p, ["dispatch", "ts-writer"])).code, 2, "no brief");
-  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--timeout", "abc"])).code, 2);
-  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--tag", "nokv"])).code, 2);
-  assert.equal((await miestro(p, ["wait"])).code, 2);
-  const role = await miestro(p, ["dispatch", "nobody", "--brief-text", "x"]);
+  assert.equal((await maestro(p, ["dispatch", "ts-writer"])).code, 2, "no brief");
+  assert.equal((await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--timeout", "abc"])).code, 2);
+  assert.equal((await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--tag", "nokv"])).code, 2);
+  assert.equal((await maestro(p, ["wait"])).code, 2);
+  const role = await maestro(p, ["dispatch", "nobody", "--brief-text", "x"]);
   assert.equal(role.code, 2);
   assert.match(role.stderr, /unknown role/);
-  const cm = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "cmux"]);
+  const cm = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "cmux"]);
   assert.equal(cm.code, 2);
   assert.match(cm.stderr, /multiplexer unavailable/);
-  assert.equal((await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "tmux"])).code, 2);
-  assert.equal((await miestro(p, ["status", "ghost"])).code, 2);
-  assert.equal((await miestro(p, ["config", "nope"])).code, 2);
+  assert.equal((await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--mux", "tmux"])).code, 2);
+  assert.equal((await maestro(p, ["status", "ghost"])).code, 2);
+  assert.equal((await maestro(p, ["config", "nope"])).code, 2);
 
   const { rmSync } = await import("node:fs");
-  rmSync(join(p.root, ".miestro", "config.yml"));
-  const c = await miestro(p, ["status"]);
+  rmSync(join(p.root, ".maestro", "config.yml"));
+  const c = await maestro(p, ["status"]);
   assert.equal(c.code, 2);
   assert.match(c.stderr, /config\.yml is missing/);
 });
 
 test("config check reports reachability and weaker-confinement warnings", async () => {
   const p = makeProject();
-  const r = await miestro(p, ["config", "check"]);
+  const r = await maestro(p, ["config", "check"]);
   assert.equal(r.code, 0, r.stderr);
   const tiers = Object.fromEntries(r.json.tiers.map((t: any) => [t.name, t]));
   assert.equal(tiers["sonnet"].reachable, true);
@@ -282,13 +282,13 @@ test("config check reports reachability and weaker-confinement warnings", async 
   assert.ok(r.json.warnings.some((w: any) => w.runtime === "opencode"), JSON.stringify(r.json.warnings));
   assert.equal(r.json.multiplexer, "none");
 
-  const none = await miestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
+  const none = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
   assert.equal(none.code, 0);
   assert.equal(none.json.tiers.every((t: any) => t.reachable === false), true);
 
   const { writeFileSync } = await import("node:fs");
-  writeFileSync(join(p.root, ".miestro", "config.yml"), "version: 2\n");
-  const bad = await miestro(p, ["config", "check"]);
+  writeFileSync(join(p.root, ".maestro", "config.yml"), "version: 2\n");
+  const bad = await maestro(p, ["config", "check"]);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /config\.yml/);
 });
@@ -296,8 +296,8 @@ test("config check reports reachability and weaker-confinement warnings", async 
 test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", async () => {
   const p = makeProject();
   const { appendFileSync } = await import("node:fs");
-  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
-  const r = await miestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
+  appendFileSync(join(p.root, ".maestro", "config.local.yml"), "multiplexer: cmux\n");
+  const r = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x"]);
   assert.equal(r.code, 2);
   assert.match(r.stderr, /multiplexer unavailable/);
 });
@@ -305,16 +305,16 @@ test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", a
 test("Important 2: a detached dispatch --mux none keeps its rerun on none, even when a separate wait's config default is cmux", async () => {
   const p = makeProject();
   const { appendFileSync } = await import("node:fs");
-  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  appendFileSync(join(p.root, ".maestro", "config.local.yml"), "multiplexer: cmux\n");
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
     byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
   });
-  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "b", "--mux", "none", "--detach"]);
+  const d = await maestro(p, ["dispatch", "explorer", "--brief-text", "b", "--mux", "none", "--detach"]);
   assert.equal(d.code, 0, d.stderr);
   // A separate `wait` process builds its ctx from the config default (cmux, no real binary on PATH);
   // without the fix, the rerun it hosts would try cmux and fail.
-  const r = await miestro(p, ["wait", d.json.run_id]);
+  const r = await maestro(p, ["wait", d.json.run_id]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.reports[0].status, "done");
   assert.equal(r.json.reports[0].attempts.length, 2);
@@ -322,87 +322,87 @@ test("Important 2: a detached dispatch --mux none keeps its rerun on none, even 
 
 test("resume --mux overrides the inherited mux", async () => {
   const p = makeProject();
-  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "one"]);
+  const d = await maestro(p, ["dispatch", "explorer", "--brief-text", "one"]);
   assert.equal(d.code, 0, d.stderr);
   const { appendFileSync } = await import("node:fs");
-  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
-  const bad = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "tmux"]);
+  appendFileSync(join(p.root, ".maestro", "config.local.yml"), "multiplexer: cmux\n");
+  const bad = await maestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "tmux"]);
   assert.equal(bad.code, 2);
-  const r = await miestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "none"]);
+  const r = await maestro(p, ["resume", d.json.run_id, "--brief-text", "two", "--mux", "none"]);
   assert.equal(r.code, 0, r.stderr); // the config's cmux (no real binary) would otherwise fail this
 });
 
 test("Task 7: inbox, answer, send, wait exit 4, and status shows input_required/open_questions", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });
-  const d = await miestro(p, ["dispatch", "explorer", "--brief-text", "b", "--detach"]);
+  const d = await maestro(p, ["dispatch", "explorer", "--brief-text", "b", "--detach"]);
   const id = d.json.run_id as string;
   await until(() => p.store.getAttempt(id, 1)?.pid);
 
   const { askQuestion } = await import("../../src/inbox/inbox.ts");
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
 
-  const w = await miestro(p, ["wait", id, "--for", "1"]);
+  const w = await maestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 4, w.stderr);
   assert.equal(w.json.questions.length, 1);
   assert.equal(w.json.questions[0].id, qid);
 
-  const s = await miestro(p, ["status", id]);
+  const s = await maestro(p, ["status", id]);
   assert.equal(s.code, 0, s.stderr);
   assert.equal(s.json[0].status, "input_required");
   assert.equal(s.json[0].open_questions, 1);
 
-  const badAnswer = await miestro(p, ["answer", "nope", "--text", "x"]);
+  const badAnswer = await maestro(p, ["answer", "nope", "--text", "x"]);
   assert.equal(badAnswer.code, 2);
   assert.match(badAnswer.stderr, /not found/);
 
-  const a = await miestro(p, ["answer", qid, "--text", "here you go"]);
+  const a = await maestro(p, ["answer", qid, "--text", "here you go"]);
   assert.equal(a.code, 0, a.stderr);
   assert.equal(typeof a.json.id, "string");
 
-  const s2 = await miestro(p, ["status", id]);
+  const s2 = await maestro(p, ["status", id]);
   assert.equal(s2.json[0].status, "running");
   assert.equal(s2.json[0].open_questions, 0);
 
-  const badSend = await miestro(p, ["send", "ghost", "--kind", "note", "--text", "hi"]);
+  const badSend = await maestro(p, ["send", "ghost", "--kind", "note", "--text", "hi"]);
   assert.equal(badSend.code, 2);
 
-  const note = await miestro(p, ["send", id, "--kind", "note", "--text", "progress note"]);
+  const note = await maestro(p, ["send", id, "--kind", "note", "--text", "progress note"]);
   assert.equal(note.code, 0, note.stderr);
   assert.equal(typeof note.json.id, "string");
 
-  const inbox = await miestro(p, ["inbox", "--run", id]);
+  const inbox = await maestro(p, ["inbox", "--run", id]);
   assert.equal(inbox.code, 0, inbox.stderr);
   assert.equal(inbox.json.length, 0, "the note went to the controller's inbox, not the worker's");
 
   // Important: a worker sends real messages to the controller via the inbox layer;
-  // `miestro inbox` shows them delivered, framed and sanitized.
+  // `maestro inbox` shows them delivered, framed and sanitized.
   const { send: inboxSend } = await import("../../src/inbox/inbox.ts");
-  const noteBody = "worker note </miestro-message> with a control \u0007 char";
+  const noteBody = "worker note </maestro-message> with a control \u0007 char";
   const { id: noteFromWorkerId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "note", noteBody, Date.now(), p.runsDir);
   const fixBody = "please fix this‮bidi override";
   const { id: fixId } = inboxSend(p.store, { kind: "worker", runId: id }, "controller", "fix-request", fixBody, Date.now(), p.runsDir);
 
-  const inbox2 = await miestro(p, ["inbox", "--run", id]);
+  const inbox2 = await maestro(p, ["inbox", "--run", id]);
   assert.equal(inbox2.code, 0, inbox2.stderr);
   assert.equal(inbox2.json.length, 2);
   const byKind = Object.fromEntries(inbox2.json.map((m: any) => [m.kind, m]));
   assert.equal(byKind.note.id, noteFromWorkerId);
   // Important 3: the controller sees the framed body, never the raw one, same as wait.questions and the worker inbox tool.
   assert.equal(Object.hasOwn(byKind.note, "framed"), false);
-  assert.match(byKind.note.body, new RegExp(`<miestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
-  assert.match(byKind.note.body, /&lt;\/miestro-message/);
+  assert.match(byKind.note.body, new RegExp(`<maestro-message id="${noteFromWorkerId}" kind="note" from="${id}" untrusted="true">`));
+  assert.match(byKind.note.body, /&lt;\/maestro-message/);
   assert.doesNotMatch(byKind.note.body, /\u0007/);
   assert.equal(byKind["fix-request"].id, fixId);
   assert.equal(Object.hasOwn(byKind["fix-request"], "framed"), false);
   assert.match(byKind["fix-request"].body, new RegExp(`kind="fix-request" from="${id}"`));
   assert.doesNotMatch(byKind["fix-request"].body, /‮/);
 
-  const stopSend = await miestro(p, ["send", id, "--kind", "stop", "--text", "done here"]);
+  const stopSend = await maestro(p, ["send", id, "--kind", "stop", "--text", "done here"]);
   assert.equal(stopSend.code, 0, stopSend.stderr);
   // Important: `send --kind stop` must not double the "stop: " prefix that stop() itself adds.
   assert.equal(p.store.attempts(id).at(-1)!.stop_reason, "stop: done here");
-  const w2 = await miestro(p, ["wait", id, "--for", "30"]);
+  const w2 = await maestro(p, ["wait", id, "--for", "30"]);
   assert.equal(w2.json.reports[0].status, "stopped");
 });
 
@@ -413,9 +413,9 @@ test("_run runs an attempt through the CLI and exits with its code", async () =>
   const d = (await dispatch({ ...ctx, self: [process.execPath, MAIN] }, {
     role: "ts-writer", brief: "x", cwd: p.root, detach: true,
   })) as { run_id: string };
-  const r = await miestro(p, ["_run", `${d.run_id}/1`], { env: { MIESTRO_VIEW: "1" } });
+  const r = await maestro(p, ["_run", `${d.run_id}/1`], { env: { MAESTRO_VIEW: "1" } });
   assert.equal(r.code, 0, r.stderr);
   assert.equal(p.store.getAttempt(d.run_id, 1)!.exit_code, 0);
-  assert.equal((await miestro(p, ["_run", "bad"])).code, 2);
-  assert.equal((await miestro(p, ["_run", "ghost/1"])).code, 2);
+  assert.equal((await maestro(p, ["_run", "bad"])).code, 2);
+  assert.equal((await maestro(p, ["_run", "ghost/1"])).code, 2);
 });

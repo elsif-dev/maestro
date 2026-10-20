@@ -1,17 +1,17 @@
 ---
-name: miestro-dispatch
-description: Use when a task can be handed to a cheaper coding-agent worker (implementation, review, exploration, docs) through the miestro MCP tools instead of being done inline. Covers choosing a role and tier, dispatch then wait loops, reading reports and fallbacks, resume and stop.
+name: maestro-dispatch
+description: Use when a task can be handed to a cheaper coding-agent worker (implementation, review, exploration, docs) through the maestro MCP tools instead of being done inline. Covers choosing a role and tier, dispatch then wait loops, reading reports and fallbacks, resume and stop.
 ---
 
-# Dispatching work through Miestro
+# Dispatching work through Maestro
 
-Miestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `miestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
+Maestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `maestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
 
 ## When to dispatch
 
 Dispatch when the work is self-contained and a brief can describe it: implementing a task, reviewing a diff, answering a codebase question, writing docs. Several independent tasks can run at once. Work inline when the task is a few tool calls, needs your conversation context, or is faster to do than to brief.
 
-Roles come from the project's `.miestro/config.yml`. Each role has an access level, a floor (the lowest tier it may run on) and sometimes a default tier.
+Roles come from the project's `.maestro/config.yml`. Each role has an access level, a floor (the lowest tier it may run on) and sometimes a default tier.
 
 ## Choosing a tier
 
@@ -49,7 +49,7 @@ To continue a finished run with the same session context, call `resume {run_id, 
 
 ## What the developer sees in cmux and herdr
 
-With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`miestro: <role> asks`), a run concluding (`miestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `herdr` the workers sit in a `workers` tab of the dispatcher's herdr workspace, each pane is a herdr agent (`claude`, `codex` or `opencode`) that is `working`, then `blocked` while a question is open, and the pane closes when the run ends; herdr notifications may be suppressed by the user's herdr settings or rate limits. Under `none` there is none of this.
+With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`maestro: <role> asks`), a run concluding (`maestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `herdr` the workers sit in a `workers` tab of the dispatcher's herdr workspace, each pane is a herdr agent (`claude`, `codex` or `opencode`) that is `working`, then `blocked` while a question is open, and the pane closes when the run ends; herdr notifications may be suppressed by the user's herdr settings or rate limits. Under `none` there is none of this.
 
 ## Stopping
 

@@ -1,8 +1,8 @@
-# Miestro herdr Adapter Implementation Plan
+# Maestro herdr Adapter Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `multiplexer: herdr` hosts Miestro's workers in herdr panes,
+**Goal:** `multiplexer: herdr` hosts Maestro's workers in herdr panes,
 with spec 2.1's agent states and notifications.
 
 **Architecture:**
@@ -19,11 +19,11 @@ with spec 2.1's agent states and notifications.
 **Tech Stack:** TypeScript (Node ≥ 24.16), `node:test`. No new
 dependencies.
 
-**Spec:** `docs/superpowers/specs/2026-10-19-miestro-herdr-adapter-design.md`.
+**Spec:** `docs/superpowers/specs/2026-10-19-maestro-herdr-adapter-design.md`.
 Read it with this plan.
 
 **Precondition:** the spec 2.1 plan
-(`docs/superpowers/plans/2026-10-19-miestro-mux-agents.md`) has been fully
+(`docs/superpowers/plans/2026-10-19-maestro-mux-agents.md`) has been fully
 executed on this branch. `AgentEvent`, `Notice`, `agentEvent?`, `notify?`
 and the `"agent" | "notify"` capabilities exist in `src/mux/mux.ts`, and
 `docs/research/2026-10-19-mux-agents-verification.md` records the
@@ -37,7 +37,7 @@ OpenCode event names.
   - `process.env` is read only in `src/config/` and `src/runner/`. The
     adapter gets `env` as an argument.
 - **Tests** never call a real herdr. The only live use is in Tasks 1
-  and 6, against a named test session (`herdr --session miestro-probe`)
+  and 6, against a named test session (`herdr --session maestro-probe`)
   for the probe. Never run `herdr server stop` on the user's own session.
 - **herdr calls:**
   - `--session <ref.session>` is passed when it is non-null and left out
@@ -45,10 +45,10 @@ OpenCode event names.
   - The call env is the adapter env without any `HERDR_*` key.
   - The timeout is 12 000 ms.
 - **Names, exactly:**
-  - agent `--source miestro`;
+  - agent `--source maestro`;
   - tabs `workers`, `workers-2`, … (`/^workers(-\d+)?$/`), at most 4 panes
     each;
-  - fallback workspace label `miestro`;
+  - fallback workspace label `maestro`;
   - claim namespace `herdr:<session ?? "default">:<workspace>`;
   - launch script `<runsDir>/<run>.<n>.launch.sh`, mode `0600`;
   - typed command `exec sh '<path>'`.
@@ -64,7 +64,7 @@ OpenCode event names.
    example `--clear`). herdr must take it as text, not as a flag
    (Tasks 1, 3 and 4).
 3. **`HERDR_WORKSPACE_ID` names a workspace that has since been closed.**
-   `host()` falls back to the `miestro` workspace instead of failing
+   `host()` falls back to the `maestro` workspace instead of failing
    (Task 3).
 4. **`pane run` fails after the script was written.** The script is
    deleted, the claim reservation is released, and `host()` throws
@@ -81,12 +81,12 @@ OpenCode event names.
 - Create: `docs/research/2026-10-19-herdr-adapter-probe.md`
 
 - [ ] **Step 1:** Start an isolated server with `herdr --session
-  miestro-probe server` in the background. Record each of the following
+  maestro-probe server` in the background. Record each of the following
   with the exact command and its output:
   1. Whether error JSON goes to stdout, stderr or both, and its exit code,
      for `pane_not_found`, a missing tab, a missing workspace and
      `server_not_running`. Record the exact `code` strings.
-  2. That `--session miestro-probe` works with an env of only `HOME` and
+  2. That `--session maestro-probe` works with an env of only `HOME` and
      `PATH`.
   3. That `pane list --workspace <ws>` filters, and the shape of
      `tab list --workspace <ws>` (label and order fields).
@@ -99,7 +99,7 @@ OpenCode event names.
   6. That `pane report-agent` then `release-agent` with a different
      `--agent` behaves the same as in the spec's facts table.
 - [ ] **Step 2:** Stop the probe server with `herdr --session
-  miestro-probe server stop`. Write the findings doc, listing every
+  maestro-probe server stop`. Write the findings doc, listing every
   difference from the spec. If the doc changes any spec fact, update
   this plan's later tasks to match before continuing. Commit.
 
@@ -192,7 +192,7 @@ export function shQuote(s: string): string; // single-quote, ' → '\''
     (created directly in the fake), the next split goes into the
     lowest-numbered one.
   - **Fallback workspace.** With no herdr env, two hosts create one
-    `miestro` workspace with `--no-focus`. Neither call has `--session`,
+    `maestro` workspace with `--no-focus`. Neither call has `--session`,
     and `ref.session === null`. A closed `HERDR_WORKSPACE_ID` falls back
     the same way (Review Focus 3).
   - **Launch script.**
@@ -255,9 +255,9 @@ export function shQuote(s: string): string; // single-quote, ' → '\''
     `PermissionRequest`, `UserPromptSubmit`, `SessionEnd`; for OpenCode,
     its own names) leaves the fake's agent on that terminal in states
     `idle`, `working`, `blocked`, `working`, then removed. Each report is
-    exactly `pane report-agent <pane> --source miestro --agent <runtime>
+    exactly `pane report-agent <pane> --source maestro --agent <runtime>
     --state <s>`, and the end is `pane release-agent <pane> --source
-    miestro --agent <runtime>`.
+    maestro --agent <runtime>`.
   - **No-op events.** `SubagentStart` and an unknown event make no herdr
     call.
   - **After a move.** Following `move()`, events go to the new pane id.
@@ -320,14 +320,14 @@ export function shQuote(s: string): string; // single-quote, ' → '\''
   - Answer it.
   - The workers sit in a `workers` tab of the dispatcher's workspace, and
     each pane closes when its run ends.
-  - Close only the panes and tabs that Miestro created.
+  - Close only the panes and tabs that Maestro created.
 - [ ] **Step 2:** Update `README.md`:
   - the `multiplexer:` comment;
   - the `--mux none|cmux|herdr` rows;
   - the multiplexers paragraph, covering herdr's workspace and tab
-    placement, the `miestro` fallback workspace, and the fact that
-    Miestro never starts a herdr server.
+    placement, the `maestro` fallback workspace, and the fact that
+    Maestro never starts a herdr server.
 
-  Add a herdr line to `plugin/skills/miestro-dispatch/SKILL.md` where it
+  Add a herdr line to `plugin/skills/maestro-dispatch/SKILL.md` where it
   describes what the developer sees in cmux. Record the live results in
   `docs/research/2026-10-19-herdr-adapter-probe.md`. Commit.

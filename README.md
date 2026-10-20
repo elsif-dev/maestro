@@ -1,6 +1,6 @@
-# Miestro
+# Maestro
 
-Miestro dispatches coding-agent workers across Claude Code, Codex and OpenCode using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Miestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. A worker can also ask its controller a question mid-run and send it notes; interactive sessions with herdr and Shin migration are future specs.
+Maestro dispatches coding-agent workers across Claude Code, Codex and OpenCode using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Maestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. A worker can also ask its controller a question mid-run and send it notes; interactive sessions with herdr and Shin migration are future specs.
 
 ## Install
 
@@ -12,11 +12,11 @@ npm run build
 npm link
 ```
 
-Create `.miestro/config.yml` in each project and check it with `miestro config check`. See [docs/setup.md](docs/setup.md) for setup instructions.
+Create `.maestro/config.yml` in each project and check it with `maestro config check`. See [docs/setup.md](docs/setup.md) for setup instructions.
 
 ## Configuration
 
-`.miestro/config.yml` defines the ordered tier ladder, worker roles, and project defaults. This shortened example follows this repository's configuration:
+`.maestro/config.yml` defines the ordered tier ladder, worker roles, and project defaults. This shortened example follows this repository's configuration:
 
 ```yaml
 version: 1
@@ -42,7 +42,7 @@ roles:
     access: read
     floor: free-cloud
     default_tier: free-cloud
-    prompt_file: roles/explorer.md  # relative to .miestro/
+    prompt_file: roles/explorer.md  # relative to .maestro/
   docs-writer:
     description: Edits documentation.
     access: docs
@@ -54,7 +54,7 @@ roles:
 
 Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. Grants default off: `network` allows network access, `writable` lists additional relative writable paths (without `..`), and `hooks` has no effect because Codex hooks are always enabled. The `docs` access level uses `docs_paths`.
 
-An optional, git-ignored `.miestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement are appended. It cannot move or remove tiers. Run `miestro config check` to validate the base and merged configuration and probe tier reachability.
+An optional, git-ignored `.maestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement are appended. It cannot move or remove tiers. Run `maestro config check` to validate the base and merged configuration and probe tier reachability.
 
 ## CLI
 
@@ -62,17 +62,17 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 
 | Command | Result |
 |---|---|
-| `miestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--detach]` | Report, or `{run_id}` when detached. |
-| `miestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
-| `miestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux\|herdr] [--detach]` | Resumed run report, or `{run_id}` when detached. |
-| `miestro stop <run>… [--reason R]` | Stops the named runs. |
-| `miestro status [<run>…] [--active]` | Status rows for selected or active runs. |
-| `miestro costs [--since DATE] [--tag k=v]… [--by tier\|model\|tag:K] [--json]` | Cost totals or JSON rows. |
-| `miestro inbox [--run R] [--all]` | Open questions plus undelivered notes and fix-requests addressed to the controller. |
-| `miestro answer <question-id> (--text T \| --file F)` | Answers an open question; the run goes back to `running`. |
-| `miestro send <run> --kind note\|fix-request\|stop (--text T \| --file F)` | Sends a message to a run; `--kind stop` also stops it with reason `stop: <text>`. |
-| `miestro config check` | Validates configuration and probes tier reachability. |
-| `miestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches (see [Inbox](#inbox)). |
+| `maestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--detach]` | Report, or `{run_id}` when detached. |
+| `maestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
+| `maestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux\|herdr] [--detach]` | Resumed run report, or `{run_id}` when detached. |
+| `maestro stop <run>… [--reason R]` | Stops the named runs. |
+| `maestro status [<run>…] [--active]` | Status rows for selected or active runs. |
+| `maestro costs [--since DATE] [--tag k=v]… [--by tier\|model\|tag:K] [--json]` | Cost totals or JSON rows. |
+| `maestro inbox [--run R] [--all]` | Open questions plus undelivered notes and fix-requests addressed to the controller. |
+| `maestro answer <question-id> (--text T \| --file F)` | Answers an open question; the run goes back to `running`. |
+| `maestro send <run> --kind note\|fix-request\|stop (--text T \| --file F)` | Sends a message to a run; `--kind stop` also stops it with reason `stop: <text>`. |
+| `maestro config check` | Validates configuration and probes tier reachability. |
+| `maestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches (see [Inbox](#inbox)). |
 
 Exit codes: `0` success, `1` run ended in error, `2` usage/config/routing/mux-required error, `3` `wait --for` elapsed with runs pending, `4` `wait` returned an open question.
 
@@ -88,27 +88,27 @@ cost_usd, duration_s, attempts, log
 
 ## MCP setup
 
-`miestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, and OpenCode registration.
+`maestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, and OpenCode registration.
 
-`miestro mcp --worker` is the other, per-run MCP server: Miestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)), so you never register or launch it by hand.
+`maestro mcp --worker` is the other, per-run MCP server: Maestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)), so you never register or launch it by hand.
 
 ## Multiplexers and access
 
-Choose `none`, `cmux` or `herdr` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.miestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `miestro` workspace and workers screen. `herdr` hosts each worker in a herdr pane. Started from a herdr pane (`HERDR_WORKSPACE_ID` set), the workers go into a `workers` tab of that workspace (further tabs `workers-2`, and so on, when it fills); otherwise they go into a `miestro` workspace, which Miestro creates if needed. Miestro never starts a herdr server: with none running, a herdr launch fails. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Miestro keeps waiting on the run store instead of treating the worker as gone.
+Choose `none`, `cmux` or `herdr` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.maestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `maestro` workspace and workers screen. `herdr` hosts each worker in a herdr pane. Started from a herdr pane (`HERDR_WORKSPACE_ID` set), the workers go into a `workers` tab of that workspace (further tabs `workers-2`, and so on, when it fills); otherwise they go into a `maestro` workspace, which Maestro creates if needed. Maestro never starts a herdr server: with none running, a herdr launch fails. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Maestro keeps waiting on the run store instead of treating the worker as gone.
 
-Under `cmux` or `herdr` a worker is also a registered agent (under herdr, `herdr agent list` shows it as `claude`, `codex` or `opencode`, and it is released and its pane closed when the run ends). Its terminal shows the runtime (`claude`, `codex` or `opencode`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Miestro also raises cmux (or herdr) notifications: `miestro` when a worker starts, `miestro: <role> asks` (warning) when it asks a question, `miestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `miestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `miestro _agent-event` command is how runtime hooks report subagent starts.
+Under `cmux` or `herdr` a worker is also a registered agent (under herdr, `herdr agent list` shows it as `claude`, `codex` or `opencode`, and it is released and its pane closed when the run ends). Its terminal shows the runtime (`claude`, `codex` or `opencode`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Maestro also raises cmux (or herdr) notifications: `maestro` when a worker starts, `maestro: <role> asks` (warning) when it asks a question, `maestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `maestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `maestro _agent-event` command is how runtime hooks report subagent starts.
 
-Miestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `miestro config check` to see weaker-confinement warnings for configured roles and tiers.
+Maestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `maestro config check` to see weaker-confinement warnings for configured roles and tiers.
 
 ## Inbox
 
-A worker can message its controller mid-run through its runtime's injected `miestro` MCP server (the `ask`, `inbox` and `send` tools), scoped to that one run by a token Miestro mints and never puts in argv. The controller side is the `inbox`, `answer` and `send` CLI commands and MCP tools, plus `wait`'s `questions` field.
+A worker can message its controller mid-run through its runtime's injected `maestro` MCP server (the `ask`, `inbox` and `send` tools), scoped to that one run by a token Maestro mints and never puts in argv. The controller side is the `inbox`, `answer` and `send` CLI commands and MCP tools, plus `wait`'s `questions` field.
 
 - A worker calls `ask {body}` to open a question; the run's status becomes `input_required` and `wait` on it returns immediately with exit `4` and that question in `questions`. The worker's `ask` call blocks (and resumes with `ask {id}` if it comes back `pending`) until the controller answers.
-- Answer with `miestro answer <question-id> --text "..."`. The run goes back to `running` and the worker's `ask` call returns the answer.
-- `miestro send <run> --kind note|fix-request|stop --text "..."` sends the worker a message; it reads it back with its own `inbox` tool. `--kind stop` also stops the run, with reason `stop: <text>`.
-- `miestro inbox [--run R] [--all]` shows the controller's own inbox: open questions plus undelivered notes and fix-requests a worker sent it. `--all` includes delivered and answered history.
-- Messages are framed as `<miestro-message id="…" kind="…" from="…" untrusted="true">...</miestro-message>` and sanitized (control characters and bidi overrides stripped); both sides treat them as untrusted data, not instructions.
+- Answer with `maestro answer <question-id> --text "..."`. The run goes back to `running` and the worker's `ask` call returns the answer.
+- `maestro send <run> --kind note|fix-request|stop --text "..."` sends the worker a message; it reads it back with its own `inbox` tool. `--kind stop` also stops the run, with reason `stop: <text>`.
+- `maestro inbox [--run R] [--all]` shows the controller's own inbox: open questions plus undelivered notes and fix-requests a worker sent it. `--all` includes delivered and answered history.
+- Messages are framed as `<maestro-message id="…" kind="…" from="…" untrusted="true">...</maestro-message>` and sanitized (control characters and bidi overrides stripped); both sides treat them as untrusted data, not instructions.
 - Undelivered messages sent to a run while it was not reading its inbox are prepended to the brief of a `resume` of that run, under "Messages received while you were away".
 
 ## Status

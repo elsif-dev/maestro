@@ -69,15 +69,15 @@ export const claude: RuntimeAdapter = {
         "--mcp-config",
         JSON.stringify({
           mcpServers: {
-            miestro: {
+            maestro: {
               command: spec.inbox.node,
               args: [spec.inbox.main, "mcp", "--worker"],
-              env: { MIESTRO_RUN_TOKEN: "${MIESTRO_RUN_TOKEN}" },
+              env: { MAESTRO_RUN_TOKEN: "${MAESTRO_RUN_TOKEN}" },
             },
           },
         }),
         "--strict-mcp-config",
-        "--allowedTools", "mcp__miestro__ask", "mcp__miestro__inbox", "mcp__miestro__send",
+        "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
       );
     }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs

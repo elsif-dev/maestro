@@ -84,11 +84,11 @@ Tags: [V] verified locally, [D] from the docs, [U] unverified.
 ## Per-run MCP server
 
 - Claude: `--mcp-config '<json>' --strict-mcp-config` with
-  `{"mcpServers":{"miestro":{"command","args","env":{…}}}}`, plus
-  `--allowedTools "mcp__miestro__*"`.
-- Codex: `-c 'mcp_servers.miestro.command="…"' -c
-  'mcp_servers.miestro.args=[…]' -c 'mcp_servers.miestro.env={K="v"}'`.
-- OpenCode: `OPENCODE_CONFIG_CONTENT='{"mcp":{"servers":{"miestro":
+  `{"mcpServers":{"maestro":{"command","args","env":{…}}}}`, plus
+  `--allowedTools "mcp__maestro__*"`.
+- Codex: `-c 'mcp_servers.maestro.command="…"' -c
+  'mcp_servers.maestro.args=[…]' -c 'mcp_servers.maestro.env={K="v"}'`.
+- OpenCode: `OPENCODE_CONFIG_CONTENT='{"mcp":{"servers":{"maestro":
   {"type":"local","command":[…],"environment":{…}}}}}'` with
   `--standalone` (the shared service won't see a per-run env) [semantics U].
 

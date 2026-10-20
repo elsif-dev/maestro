@@ -1,6 +1,6 @@
 const ALLOWED = new Set([
   "HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "MIESTRO_RUN_TOKEN", "MIESTRO_AGENT_EVENT",
+  "MAESTRO_RUN_TOKEN", "MAESTRO_AGENT_EVENT",
 ]);
 
 /** The worker's env: an allowlist, never a scrub list. */
@@ -11,6 +11,6 @@ export function workerEnv(base: Record<string, string>, passthrough: string[], r
     if (typeof v !== "string") continue;
     if (ALLOWED.has(k) || k.startsWith("LC_") || extra.has(k)) out[k] = v;
   }
-  out.MIESTRO_RUN_ID = runId;
+  out.MAESTRO_RUN_ID = runId;
   return out;
 }

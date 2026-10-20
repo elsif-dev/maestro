@@ -9,11 +9,11 @@ import { fakeCmux } from "./fake-cmux.ts";
 
 function setup(opts: { retainDeadTabs?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fake-cmux-"));
-  const fake = fakeCmux(dir, opts), socket = join(dir, "runtime", "cmux-tui-" + process.getuid!(), "miestro.sock");
+  const fake = fakeCmux(dir, opts), socket = join(dir, "runtime", "cmux-tui-" + process.getuid!(), "maestro.sock");
   mkdirSync(join(dir, "runtime"));
   const env = { HOME: dir, PATH: process.env.PATH ?? "", TERM: "xterm", XDG_RUNTIME_DIR: join(dir, "runtime") };
   const call = (...args: string[]) => spawnSync(fake.bin, ["--socket", socket, "--json", ...args], { encoding: "utf8", env });
-  const start = () => spawnSync(fake.bin, ["server", "ensure", "--session", "miestro"], { encoding: "utf8", env });
+  const start = () => spawnSync(fake.bin, ["server", "ensure", "--session", "maestro"], { encoding: "utf8", env });
   const done = () => { for (const proc of Object.values(fake.state().procs)) if (proc.pid > 0) try { process.kill(proc.pid, "SIGTERM"); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true }); };
   return { dir, fake, socket, call, start, done };
 }
@@ -35,8 +35,8 @@ test("server ensure starts the socket with noun-first JSON commands", () => {
 test("workspace creation replays its opaque id even after close", () => {
   const x = setup(); try {
     x.start();
-    assert.equal(JSON.parse(x.call("workspace", "create", "--name", "miestro", "--correlation-key", "bad").stderr).code, "usage.invalid");
-    const create = () => json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY));
+    assert.equal(JSON.parse(x.call("workspace", "create", "--name", "maestro", "--correlation-key", "bad").stderr).code, "usage.invalid");
+    const create = () => json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY));
     const first = create();
     assert.match(first.value.workspace_id, /^ws_[0-9a-f]+$/);
     assert.match(first.value.screen_id, /^screen_[0-9a-f]+$/);
@@ -57,7 +57,7 @@ test("workspace creation replays its opaque id even after close", () => {
 test("workspace --empty omits the initial shell terminal", () => {
   const x = setup(); try {
     x.start();
-    const created = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY, "--empty"));
+    const created = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY, "--empty"));
     assert.deepEqual(created.value, { kind: "workspace", workspace_id: created.value.workspace_id });
     assert.deepEqual(json(x.call("workspace", created.value.workspace_id, "screen", "list")), []);
     assert.equal(x.fake.state().workspaces.length, 1);
@@ -69,7 +69,7 @@ test("workspace --empty omits the initial shell terminal", () => {
 test("screen create replays its correlation key; run and split require cwd", () => {
   const x = setup(); try {
     x.start();
-    const ws = json(x.call("workspace", "create", "--empty", "--name", "miestro", "--correlation-key", KEY)).value.workspace_id;
+    const ws = json(x.call("workspace", "create", "--empty", "--name", "maestro", "--correlation-key", KEY)).value.workspace_id;
     const key = "223e4567-e89b-12d3-a456-426614174000";
     const create = () => json(x.call("workspace", ws, "screen", "create", "--name", "workers", "--correlation-key", key));
     const first = create();
@@ -88,7 +88,7 @@ test("screen create replays its correlation key; run and split require cwd", () 
 test("screens, splits and run tabs expose layout and terminal lifecycle", async () => {
   const x = setup(); try {
     x.start();
-    const ws = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.workspace_id;
+    const ws = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.workspace_id;
     const screen = json(x.call("workspace", ws, "screen", "create", "--name", "workers", "--correlation-key", KEY)).value;
     const split = json(x.call("pane", screen.pane_id, "split", "--right", "--cwd", x.dir)).value;
     const worker = json(x.call("pane", split.pane_id, "run", "--cwd", x.dir, "--name", "worker", "--", process.execPath, "-e", "setTimeout(()=>{},10000)")).value;
@@ -111,7 +111,7 @@ test("screens, splits and run tabs expose layout and terminal lifecycle", async 
 test("terminal close sends SIGHUP to its worker", async () => {
   const x = setup(); try {
     x.start();
-    const ws = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.workspace_id;
+    const ws = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.workspace_id;
     const screen = json(x.call("workspace", ws, "screen", "create", "--name", "workers", "--correlation-key", KEY)).value;
     const ready = join(x.dir, "ready"), marker = join(x.dir, "hup");
     const command = `process.on('SIGHUP',()=>{require('fs').writeFileSync(${JSON.stringify(marker)},'yes');process.exit(0)});require('fs').writeFileSync(${JSON.stringify(ready)},'yes');setInterval(()=>{},1000)`;
@@ -128,7 +128,7 @@ test("exited commands remove terminal and tab by default, or report exited when 
   for (const retainDeadTabs of [false, true]) {
     const x = setup({ retainDeadTabs }); try {
       x.start();
-      const ws = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.workspace_id;
+      const ws = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.workspace_id;
       const screen = json(x.call("workspace", ws, "screen", "create", "--name", "workers", "--correlation-key", KEY)).value;
       const worker = json(x.call("pane", screen.pane_id, "run", "--cwd", x.dir, "--name", "short", "--", process.execPath, "-e", "setTimeout(()=>{},100)")).value;
       for (let i = 0; i < 60 && x.fake.state().procs[worker.terminal_id] && !x.fake.state().procs[worker.terminal_id]!.dead; i++) { x.call("tab", "list"); await delay(20); }
@@ -142,7 +142,7 @@ test("exited commands remove terminal and tab by default, or report exited when 
 test("agent hooks preserve first identity, map native events, and ignore socket reports", () => {
   const x = setup(); try {
     x.start();
-    const ws = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value;
+    const ws = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value;
     const terminal = ws.terminal_id;
     const emit = (source: string, event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
     assert.equal(emit("claude", "SessionStart").status, 0);
@@ -165,7 +165,7 @@ test("agent hooks preserve first identity, map native events, and ignore socket 
 test("a later runtime source changes neither agent identity nor state", () => {
   const x = setup(); try {
     x.start();
-    const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+    const terminal = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.terminal_id;
     const emit = (source: string, event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
     assert.equal(emit("claude", "UserPromptSubmit").status, 0);
     const before = x.fake.state().agents[terminal]!;
@@ -180,7 +180,7 @@ test("Stop and SessionStart return working and blocked Claude and Codex agents t
   for (const source of ["claude", "codex"]) {
     const x = setup(); try {
       x.start();
-      const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+      const terminal = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.terminal_id;
       const emit = (event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
       assert.equal(emit("UserPromptSubmit").status, 0);
       assert.equal(x.fake.state().agents[terminal]!.state, "working");
@@ -203,7 +203,7 @@ test("Stop and SessionStart return working and blocked Claude and Codex agents t
 test("OpenCode hook events use verified cmux state mapping", () => {
   const x = setup(); try {
     x.start();
-    const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+    const terminal = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.terminal_id;
     const emit = (event: string) => x.call("agent", "hook", "emit", "--source", "opencode", "--event", event, "--terminal", terminal);
     for (const [event, state] of [["session.created", "idle"], ["UserPromptSubmit", "working"], ["user_prompt_submit", "working"], ["permission.asked", "blocked"], ["question.asked", "blocked"], ["session.error", "blocked"], ["session.idle", "idle"]]) {
       assert.equal(emit(event).status, 0, event);

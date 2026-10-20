@@ -30,12 +30,12 @@ roles:
     prompt: You explore.
 `;
 
-/** A temp git repo with .miestro files; returns its path. */
+/** A temp git repo with .maestro files; returns its path. */
 export function makeRepo(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "miestro-cfg-"));
+  const root = mkdtempSync(join(tmpdir(), "maestro-cfg-"));
   execFileSync("git", ["init", "-q", root]);
   for (const [rel, body] of Object.entries(files)) {
-    const p = join(root, ".miestro", rel);
+    const p = join(root, ".maestro", rel);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, body);
   }

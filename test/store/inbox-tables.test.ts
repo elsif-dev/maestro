@@ -9,7 +9,7 @@ import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Message, Run, TokenRow } from "../../src/store/store.ts";
 
-function tmpDb(): string { return join(mkdtempSync(join(tmpdir(), "miestro-inbox-")), "db.sqlite"); }
+function tmpDb(): string { return join(mkdtempSync(join(tmpdir(), "maestro-inbox-")), "db.sqlite"); }
 function run(id: string): Run {
   return { id, role: "impl", requested_tier: "luna", label: "l", tags: {}, brief_path: "b", checkout: "c",
     cwd: "w", timeout_s: 60, deadline_at: 2000, created_at: 1, status: "running" };

@@ -1,6 +1,6 @@
 # Test scenarios carried over from Shin's dispatch suite
 
-2026-10-16. Miestro spec 1's test checklist. Shin paths are under
+2026-10-16. Maestro spec 1's test checklist. Shin paths are under
 `~/Code/shin`:
 
 | Key | File |
@@ -119,7 +119,7 @@ Shin-only scenarios are left out: herdr workspace, metadata and
     with quoting escaped (RT:211-246); empty grants add nothing.
 55. Looking up an unknown runtime raises (RT:13).
 56. NEW: the worker env is exactly the allowlist plus `env_passthrough`
-    plus `MIESTRO_RUN_ID`.
+    plus `MAESTRO_RUN_ID`.
 
 ## K. Parsing output (fixtures copied from Shin)
 57. Claude success: model, session, result "ok", split tokens (RT:133, RT:165).

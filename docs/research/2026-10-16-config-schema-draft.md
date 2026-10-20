@@ -1,4 +1,4 @@
-# Miestro config schema: draft
+# Maestro config schema: draft
 
 Status: draft for the brainstorm, 2026-10-16. Built from Shin's
 `.agents/routing.yml`, `.agents/prices.yml`, `.agents/roles/*.md`,
@@ -9,15 +9,15 @@ from the setup spec.
 
 Files:
 
-- `.miestro/config.yml`: committed, in the main checkout. Must be valid on its own.
-- `.miestro/config.local.yml`: git-ignored, optional, merged over it.
+- `.maestro/config.yml`: committed, in the main checkout. Must be valid on its own.
+- `.maestro/config.local.yml`: git-ignored, optional, merged over it.
 
 Worktrees read the main checkout's files (resolved via `git rev-parse
 --git-common-dir`), so every worktree routes the same way.
 
 ---
 
-## 1. Annotated example `.miestro/config.yml`
+## 1. Annotated example `.maestro/config.yml`
 
 ```yaml
 # Schema version. The loader refuses any other value instead of guessing.
@@ -153,7 +153,7 @@ The local file has the same shape. Every key is optional. Rules:
      - {name: llama-box, runtime: opencode, models: [local/llama-5-70b], context: 32768,
         before: free-local, price: {input: 0, output: 0, cache_read: 0, cache_write: 0}}
    ```
-6. **Validation:** the committed file is validated alone (`miestro check`
+6. **Validation:** the committed file is validated alone (`maestro check`
    in CI, like Shin's `load_team`). Then the merged result is validated with
    the same rules. Merged-result errors are prefixed `config.local.yml:` when
    the local file introduced the offending value.
@@ -172,11 +172,11 @@ together, never first-only. `<path>` is like `tiers[2].price` or
 `roles.architect.floor`.
 
 File level
-1. `.miestro/config.yml is missing; run miestro init`
+1. `.maestro/config.yml is missing; run maestro init`
 2. `<file>: not valid YAML: <parser message> (line N)`
 3. `<file>: top level must be a mapping`
 4. `<file>: version: missing` (committed file only)
-5. `<file>: version: unsupported version <v>; this miestro reads 1`
+5. `<file>: version: unsupported version <v>; this maestro reads 1`
 6. `config.local.yml: version: <v> does not match config.yml's <v>`
 7. `<file>: unknown key <k>` (at any level, strict objects throughout)
 
@@ -341,7 +341,7 @@ export type Config = z.infer<typeof Config>;
 
 ## 5. Shin fields dropped or changed
 
-| Shin | Miestro | Why |
+| Shin | Maestro | Why |
 |---|---|---|
 | `tiers:` as a hash (order = key order) | ordered list with `name` | Order carries meaning; a list states it rather than relying on YAML map order. |
 | `model:` singular sugar | `models:` only | One way to say it. Shin folds `model` into `models` anyway. |
@@ -351,13 +351,13 @@ export type Config = z.infer<typeof Config>;
 | access implies grants (`write` gets network plus `.agents` writable) | explicit `grants`, default none | `.agents` is Shin's layout. Implicit network breaks "never bypass a sandbox by default". |
 | per-access tool lists, sandbox/permission strings in `role.rb` | adapter internals | They are the mapping, not config. |
 | `claude_model:` error, `--adopt=roles` reverse mapping | gone | Migration aids for Shin's history. |
-| `prices.yml` (`models` list-price table with `as_of`/`source`, `plans`) | not in the schema | Reference data for a setup wizard, not routing. Add with a `miestro setup` later. |
+| `prices.yml` (`models` list-price table with `as_of`/`source`, `plans`) | not in the schema | Reference data for a setup wizard, not routing. Add with a `maestro setup` later. |
 | `billing.<r>.measured`, `rate: none` | dropped; `billing` keeps `mode/plan/fee/as_of` | Setup-tool bookkeeping. Routing never read it. |
 | hard-coded "saving vs sonnet" | `reference_tier` | Generic. |
 
 Shin bug found on the way: `Routing::Price::KEYS` excludes `cache_write_1h`,
 so `Price.errors` would report "unknown key cache_write_1h" for a price
-that `Price.cost` then reads. Miestro makes it a first-class optional key.
+that `Price.cost` then reads. Maestro makes it a first-class optional key.
 
 ## 6. Open questions
 

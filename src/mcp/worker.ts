@@ -58,7 +58,7 @@ function framedAnswer(d: Deps, runId: string, status: AskStatus): AskStatus {
 
 /** The per-run worker MCP server: `ask`, `inbox` and `send`, scoped to the run behind `token`. */
 export function createWorkerServer(d: Deps): McpServer {
-  const server = new McpServer({ name: "miestro-worker", version: VERSION });
+  const server = new McpServer({ name: "maestro-worker", version: VERSION });
 
   server.registerTool("ask", {
     description:

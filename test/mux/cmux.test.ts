@@ -10,15 +10,15 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 
 function setup(extraEnv: Record<string, string> = {}, o: { skipSocket?: boolean; retainDeadTabs?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-cmux-"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-cmux-"));
   const fake = fakeCmux(join(dir, "bin"), { retainDeadTabs: o.retainDeadTabs });
   const runtimeDir = join(dir, "runtime");
   mkdirSync(join(runtimeDir, "cmux-tui-" + process.getuid!()), { recursive: true });
-  const socket = join(runtimeDir, "cmux-tui-" + process.getuid!(), "miestro.sock");
+  const socket = join(runtimeDir, "cmux-tui-" + process.getuid!(), "maestro.sock");
   if (!o.skipSocket) writeFileSync(socket, "");
-  const store = openStore(join(dir, "miestro.db"));
+  const store = openStore(join(dir, "maestro.db"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir, ...extraEnv };
-  const mux = cmuxMux({ env, store, session: "miestro" });
+  const mux = cmuxMux({ env, store, session: "maestro" });
   const addRun = (id: string, n = 1) => {
     store.insertRun({ id, role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" });
     store.insertAttempt({ run_id: id, n, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "cmux", log_path: join(dir, `${id}.${n}.jsonl`) });
@@ -117,7 +117,7 @@ test("closed workspace replays its old id and hosts rotate the key", async () =>
 
 test("concurrent hosts on separate stores converge on one live workspace", async () => {
   const x = setup(); x.addRun("r1"); x.addRun("r2");
-  const secondStore = openStore(join(x.dir, "miestro.db")); const second = cmuxMux({ env: x.env, store: secondStore, session: "miestro" });
+  const secondStore = openStore(join(x.dir, "maestro.db")); const second = cmuxMux({ env: x.env, store: secondStore, session: "maestro" });
   const [one, two] = await Promise.all([host(x, "r1"), second.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "r2" })]) as any[];
   assert.equal(one.workspace, two.workspace);
   assert.notEqual(one.pane, two.pane);
@@ -129,7 +129,7 @@ test("concurrent hosts on separate stores converge on one live workspace", async
 test("concurrent hosts on separate stores converge after closure", async () => {
   const x = setup(); x.addRun("r0"); x.addRun("r1"); x.addRun("r2");
   const initial = await host(x, "r0"); assert.equal(x.call("workspace", initial.workspace, "close").status, 0);
-  const secondStore = openStore(join(x.dir, "miestro.db")); const second = cmuxMux({ env: x.env, store: secondStore, session: "miestro" });
+  const secondStore = openStore(join(x.dir, "maestro.db")); const second = cmuxMux({ env: x.env, store: secondStore, session: "maestro" });
   const [one, two] = await Promise.all([host(x, "r1"), second.host({ runId: "r2", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "r2" })]) as any[];
   assert.equal(one.workspace, two.workspace); assert.equal(x.fake.state().workspaces.length, 1); secondStore.close();
 });
@@ -154,14 +154,14 @@ test("transport and ordinary CLI errors in alive become MuxUnavailable", async (
 
 test("missing cmux executable is unavailable", async () => {
   const x = setup(); x.addRun("r1");
-  const missing = cmuxMux({ env: x.env, store: x.store, bin: join(x.dir, "no-such-cmux"), session: "miestro" });
+  const missing = cmuxMux({ env: x.env, store: x.store, bin: join(x.dir, "no-such-cmux"), session: "maestro" });
   await assert.rejects(missing.host({ runId: "r1", n: 1, argv: SLEEP_ARGV, cwd: x.dir, env: {}, label: "r1" }), MuxUnavailable);
 });
 
 test("all calls route through the socket with a clean env; server ensure has four env keys", async () => {
   const x = setup({ CMUX_TUI_SOCKET: "leak", CMUX_MUX_SOCKET: "leak", CLAUDE_CODE_ENTRYPOINT: "cli", HERDR_SESSION: "s" }, { skipSocket: true });
   x.addRun("r1"); await host(x, "r1");
-  const calls = x.logged(); assert.deepEqual(calls[0]!.argv, ["server", "ensure", "--session", "miestro"]);
+  const calls = x.logged(); assert.deepEqual(calls[0]!.argv, ["server", "ensure", "--session", "maestro"]);
   assert.equal(x.fake.state().screens.filter((s) => s.name === null).length, 0, "empty workspace has no shell screen");
   assert.ok(calls.some((c) => c.argv.slice(3, 6).join(" ") === "workspace create --empty"));
   assert.deepEqual(Object.keys(calls[0]!.env).sort(), ["HOME", "PATH", "TERM", "XDG_RUNTIME_DIR"]);
@@ -249,8 +249,8 @@ test("a timed out cmux call kills a child that ignores SIGTERM", async () => {
 
 test("notify creates a notification with explicit level and swallows errors", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
-  await x.mux.notify!(ref, { title: "miestro: asks", body: "question?", level: "warning" });
-  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["notification", "create", "--title", "miestro: asks", "--body", "question?", "--level", "warning"]);
+  await x.mux.notify!(ref, { title: "maestro: asks", body: "question?", level: "warning" });
+  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["notification", "create", "--title", "maestro: asks", "--body", "question?", "--level", "warning"]);
   assert.equal(JSON.parse(x.call("notification", "list").stdout)[0].level, "warning");
   x.fake.freeze();
   await assert.doesNotReject(x.mux.notify!(ref, { title: "x", body: "y", level: "error" }));
@@ -263,8 +263,8 @@ test("closing a fake pane makes a dispatched run report pane closed", async () =
   const p = makeProject(); p.bin("claude", { sleep: "forever" });
   const fake = fakeCmux(join(p.root, "cmuxbin")), runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, "cmux-tui-" + process.getuid!()), { recursive: true });
-  writeFileSync(join(runtimeDir, "cmux-tui-" + process.getuid!(), "miestro.sock"), "");
-  const mux = cmuxMux({ env: { PATH: [dirname(fake.bin), p.ctx().env.PATH].join(":"), HOME: p.root, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir }, store: p.store, session: "miestro" });
+  writeFileSync(join(runtimeDir, "cmux-tui-" + process.getuid!(), "maestro.sock"), "");
+  const mux = cmuxMux({ env: { PATH: [dirname(fake.bin), p.ctx().env.PATH].join(":"), HOME: p.root, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir }, store: p.store, session: "maestro" });
   const ctx = p.ctx({ mux }); const d = await dispatch(ctx, { role: "ts-writer", brief: "x", cwd: p.root, detach: true }) as { run_id: string };
   const pid = await until(() => p.store.getAttempt(d.run_id, 1)?.pid);
   const ref = p.store.getAttempt(d.run_id, 1)!.pane_ref as any; fake.closePane(ref.pane);

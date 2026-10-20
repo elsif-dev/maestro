@@ -15,7 +15,7 @@ export const MAIN_FILE = fileURLToPath(new URL(`./main${import.meta.url.endsWith
 /** A Ctx for the project at `cwd`. `muxOverride` is a mux name (`--mux`) or a ready mux. */
 export function buildCtx(cwd: string, env: Record<string, string>, muxOverride?: MuxName | Multiplexer): Ctx {
   const cfg = loadConfig(cwd);
-  const store = openStore(join(cfg.dir, "miestro.db"));
+  const store = openStore(join(cfg.dir, "maestro.db"));
   const o = { runsDir: runsDir(cfg), store, env };
   const mux = typeof muxOverride === "object" ? muxOverride : muxFor(muxOverride ?? cfg.multiplexer, o);
   return { cfg, store, mux, probe: realProbe(env), now: Date.now, env, self: [process.execPath, MAIN_FILE] };
