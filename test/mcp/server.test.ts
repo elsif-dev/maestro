@@ -79,7 +79,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
@@ -146,6 +146,25 @@ test("issue tools round-trip, missing kind, and unavailable gh", async () => {
     gh.set({ loggedOut: true });
     const unavailable = await c.call("issue_get", { ref });
     assert.equal(unavailable.isError, true);
+  } finally { await c.close(); }
+});
+
+test("issue tools comment and replace assignees", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1001, number: 1, title: "T", body: "B", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/1" }],
+    nextNumber: 2,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const body = "hi `$(x)`\n";
+    assert.deepEqual((await c.call("issue_comment", { ref: "#1", body })).structuredContent, { ok: true });
+    assert.deepEqual(gh.state().issues[0]?.comments, [body]);
+    assert.deepEqual((await c.call("issue_update", { ref: "#1", assignees: ["@me"] })).structuredContent.assignees, ["me"]);
   } finally { await c.close(); }
 });
 

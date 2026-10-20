@@ -104,6 +104,9 @@ export function createServer(getCtx: () => Ctx): McpServer {
   server.registerTool("issue_get", {
     description: "Get an issue by number or URL.", inputSchema: z.object({ ref: z.string() }),
   }, (a) => guarded(() => issue().get(a.ref)));
+  server.registerTool("issue_comment", {
+    description: "Post a comment to an issue.", inputSchema: z.object({ ref: z.string(), body: z.string() }),
+  }, (a) => guarded(async () => { await issue().comment(a.ref, a.body); return { ok: true }; }));
   server.registerTool("issue_relations", {
     description: "Get an issue's parent, children, blockers, and issues it blocks. A blocks B is stored on B.", inputSchema: z.object({ ref: z.string() }),
   }, (a) => guarded(() => requireMethod(issue(), "relations")(a.ref)));
@@ -125,8 +128,8 @@ export function createServer(getCtx: () => Ctx): McpServer {
   }, (a) => guarded(() => issue().search(a)));
   server.registerTool("issue_update", {
     description: "Update an issue. Set severity to null to remove it.",
-    inputSchema: z.object({ ref: z.string(), title: z.string().optional(), body: z.string().optional(), state: z.enum(["open", "closed"]).optional(), kind: kind.optional(), severity: severity.nullable().optional(), add_labels: z.array(z.string()).optional(), remove_labels: z.array(z.string()).optional() }),
-  }, (a) => guarded(() => issue().update(a.ref, { title: a.title, body: a.body, state: a.state, kind: a.kind, severity: a.severity as Severity | null | undefined, addLabels: a.add_labels, removeLabels: a.remove_labels })));
+    inputSchema: z.object({ ref: z.string(), title: z.string().optional(), body: z.string().optional(), state: z.enum(["open", "closed"]).optional(), kind: kind.optional(), severity: severity.nullable().optional(), add_labels: z.array(z.string()).optional(), remove_labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => issue().update(a.ref, { title: a.title, body: a.body, state: a.state, kind: a.kind, severity: a.severity as Severity | null | undefined, addLabels: a.add_labels, removeLabels: a.remove_labels, assignees: a.assignees })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

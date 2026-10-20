@@ -117,6 +117,27 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
+test("issue CLI comments and replaces or clears assignees", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1001, number: 1, title: "T", body: "B", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/1" }],
+    nextNumber: 2,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.deepEqual((await run(["comment", "1", "--body-text", "hi"])).json, { ok: true });
+  assert.deepEqual(gh.state().issues[0]?.comments, ["hi"]);
+  assert.equal((await run(["comment", "1"])).code, 2);
+  const assigned = await run(["update", "1", "--assignee", "@me"]);
+  assert.equal(assigned.code, 0, assigned.stderr);
+  assert.deepEqual(assigned.json.assignees, ["me"]);
+  const cleared = await run(["update", "1", "--no-assignees"]);
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.deepEqual(cleared.json.assignees, []);
+  assert.equal((await run(["update", "1", "--assignee", "x", "--no-assignees"])).code, 2);
+});
+
 test("issue CLI relationships and linked create", async () => {
   const p = makeProject();
   const issue = (number: number, kind: string) => ({ id: number + 1000, number, title: `issue ${number}`, body: "body", state: "open", labels: [`type:${kind}`], type: null, html_url: `https://github.com/o/r/issues/${number}` });

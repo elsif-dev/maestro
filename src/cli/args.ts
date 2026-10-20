@@ -20,9 +20,10 @@ export const USAGE = `usage: maestro <command> [options]
   issue relations REF
   issue link REF (--parent R | --blocked-by R | --blocks R)
   issue unlink REF (--parent R | --blocked-by R | --blocks R)
+  issue comment REF (--body FILE|- | --body-text T)
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
-               [--severity N|none] [--add-label L]... [--remove-label L]...
+               [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
   config check
   mcp [--worker]`;
 
@@ -69,6 +70,7 @@ const SPECS: Record<string, Spec> = {
     severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
     parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
+    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

@@ -67,7 +67,7 @@ test("maestro mcp serves the tools over stdio and routes _run through the CLI", 
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await req("tools/list", {});
     assert.deepEqual(list.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
     const d = await req("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "find it" } });
     const id = d.result.structuredContent.run_id as string;

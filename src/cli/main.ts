@@ -173,16 +173,17 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     switch (cmd) {
       case "issue": {
         const [sub, ...args] = pos;
-        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, search: 1, update: 1 } as const;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, comment: 1, search: 1, update: 1 } as const;
         if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
-          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|search|update ...");
+          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|comment|search|update ...");
         }
         const allowed: Record<keyof typeof arity, readonly string[]> = {
           detect: [], setup: [], get: [], relations: [],
           link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
+          comment: ["body", "body-text"],
           create: ["kind", "title", "body", "body-text", "severity", "label", "parent", "blocked-by"],
           search: ["kind", "state", "limit"],
-          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label"],
+          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label", "assignee", "no-assignees"],
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
@@ -194,6 +195,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           }
         }
         if (sub === "create" && typeof v.title !== "string") throw new UsageError("issue create needs --title T");
+        if (sub === "update" && v.assignee !== undefined && v["no-assignees"] === true) throw new UsageError("use --assignee or --no-assignees, not both");
         const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
         const severity = issueSeverity(v.severity, sub === "update");
         const state = issueState(v.state, sub === "search");
@@ -201,7 +203,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (v.limit !== undefined && (typeof v.limit !== "string" || !/^\d+$/.test(v.limit) || !Number.isSafeInteger(limit) || limit! < 1)) {
           throw new UsageError(`bad --limit ${String(v.limit)}; use a positive integer`);
         }
-        const body = sub === "create" || v.body !== undefined || v["body-text"] !== undefined ? await textOf(io, io.cwd, v, "body") : undefined;
+        const body = sub === "create" || sub === "comment" || v.body !== undefined || v["body-text"] !== undefined ? await textOf(io, io.cwd, v, "body") : undefined;
         ctx = buildCtx(cwd, io.env);
         const tracker = requireTracker(ctx.cfg, { env: ctx.env });
         let result: unknown;
@@ -215,6 +217,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             break;
           }
           case "get": result = await tracker.get(args[0]!); break;
+          case "comment": await tracker.comment(args[0]!, body!); result = { ok: true }; break;
           case "relations": result = await requireMethod(tracker, "relations")(args[0]!); break;
           case "link":
           case "unlink": {
@@ -224,7 +227,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             break;
           }
           case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
-          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}) }); break;
+          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
         }
         json(io, result);
         return OK;
