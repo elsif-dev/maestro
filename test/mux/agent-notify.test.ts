@@ -20,6 +20,16 @@ test("notification copy, levels, and bounded first lines", async () => {
   assert.equal(noticeBody("a\0b\tc\r\nsecond"), "abc");
 });
 
+test("start notice bounds the complete body and strips label controls", async () => {
+  const notices: Notice[] = [];
+  const mux = { capabilities: new Set(["notify"]), notify: async (_: unknown, n: Notice) => { notices.push(n); } } as unknown as Multiplexer;
+  await notifyStarted({ mux, ref: {}, role: "explorer", tier: "luna", label: "x".repeat(5000) });
+  await notifyStarted({ mux, ref: {}, role: "explorer", tier: "luna", label: "a\0b\tc\u007fd" });
+  assert.equal(notices[0]!.body, "explorer@luna started: " + "x".repeat(120 - "explorer@luna started: ".length));
+  assert.equal(notices[0]!.body.length, 120);
+  assert.equal(notices[1]!.body, "explorer@luna started: abcd");
+});
+
 test("attemptMux reads the attempt's mux and ignores unknown or unhosted attempts", () => {
   const p = makeProject();
   assert.equal(attemptMux({ cfg: p.ctx().cfg, store: p.store, env: p.ctx().env, runId: "missing" }), undefined);

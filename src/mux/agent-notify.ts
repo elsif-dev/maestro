@@ -6,7 +6,9 @@ import { muxFor } from "./select.ts";
 
 export function attemptMux(o: { cfg: Config; store: Store; env: Record<string, string>; runId: string; n?: number }):
   { mux: Multiplexer; ref: unknown; attempt: Attempt } | undefined {
-  const a = o.n === undefined ? o.store.attempts(o.runId).at(-1) : o.store.getAttempt(o.runId, o.n);
+  const a = o.n === undefined
+    ? o.store.attempts(o.runId).findLast((item) => item.pane_ref !== undefined && item.pane_ref !== null)
+    : o.store.getAttempt(o.runId, o.n);
   if (!a || a.pane_ref === undefined || a.pane_ref === null) return undefined;
   if (a.mux !== "cmux" && a.mux !== "none") return undefined;
   return { mux: muxFor(a.mux, { runsDir: join(o.cfg.dir, "runs"), store: o.store, env: o.env }), ref: a.pane_ref, attempt: a };
@@ -24,7 +26,7 @@ async function send(mux: Multiplexer, ref: unknown, n: Notice): Promise<void> {
 }
 
 export const notifyStarted = (o: { mux: Multiplexer; ref: unknown; role: string; tier: string; label: string }): Promise<void> =>
-  send(o.mux, o.ref, { title: "miestro", body: `${o.role}@${o.tier} started: ${o.label}`, level: "info" });
+  send(o.mux, o.ref, { title: "miestro", body: noticeBody(`${o.role}@${o.tier} started: ${o.label}`), level: "info" });
 
 export const notifyQuestion = (o: { mux: Multiplexer; ref: unknown; role: string; body: string }): Promise<void> =>
   send(o.mux, o.ref, { title: `miestro: ${o.role} asks`, body: noticeBody(o.body), level: "warning" });

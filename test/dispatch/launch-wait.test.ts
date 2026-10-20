@@ -45,6 +45,32 @@ test("start and finish notices use exact copy; a rolled-back conclusion sends no
   assert.equal(notice().length, 2);
 });
 
+test("a failed fallback host sends the finish notice through the latest hosted attempt", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const inner = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux: Multiplexer = { ...inner, host(o) { return o.n === 2 ? Promise.reject(new Error("pane busy")) : inner.host(o); } };
+  const ctx = p.ctx({ mux, env });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const report = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(report.status, "error");
+  assert.equal(p.store.getAttempt(id, 2)!.pane_ref, undefined);
+  assert.ok(p.store.getAttempt(id, 1)!.pane_ref);
+  const notices = fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
+  assert.deepEqual(notices, [
+    { title: "miestro", body: "explorer@free-cloud started: ", level: "info" },
+    { title: "miestro: explorer error", body: "killed: host failed: pane busy", level: "error" },
+  ]);
+});
+
 test("newRunId: YYYYMMDDTHHMMSS-<role>-<hex6> in UTC", () => {
   const id = newRunId("ts-writer", Date.UTC(2026, 9, 16, 7, 8, 9));
   assert.match(id, /^20261016T070809-ts-writer-[0-9a-f]{6}$/);
