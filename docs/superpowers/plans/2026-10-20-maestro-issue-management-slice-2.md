@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** parent/child and blocking relationships between issues. They are read with `relations`, written with `link`/`unlink`, and can be set at `create`. The GitHub adapter uses the sub-issues and dependencies REST endpoints, and is exposed through MCP tools and `maestro issue link|unlink|relations`.
+**Goal:** parent/child and blocking relationships between issues, plus issue comments, assignees and `stage:*` labels for the BMad feature workflow. They are read with `relations`, written with `link`/`unlink`, and can be set at `create`. The GitHub adapter uses the sub-issues and dependencies REST endpoints, and is exposed through MCP tools and `maestro issue link|unlink|relations`.
 
 **Architecture:** the rules that don't depend on any tracker (self-link, hierarchy, cycle, unsupported) live in a new `src/tracker/links.ts`, so a later adapter can reuse them. `src/tracker/github.ts` gains `relations`, `link` and `unlink`, and teaches `create` the new draft fields. Every GitHub call stays `gh api …` with JSON bodies on stdin. The surfaces get each optional method through `links.ts`'s `requireMethod`, so a tracker that lacks one reports `unsupported`.
 
@@ -206,7 +206,69 @@
 
 ---
 
-### Task 6: Docs (tech-writer)
+### Task 6: Tracker comment, assignees and stage labels
+
+Spec: "Additions for the BMad feature workflow".
+
+**Files:**
+- Create: `src/tracker/stages.ts`
+- Modify: `src/tracker/tracker.ts`, `src/tracker/github.ts`, `test/helpers/fake-gh.ts`
+- Test: `test/tracker/github.test.ts`
+
+**Interfaces:**
+- Produces:
+  - `stages.ts`: `STAGE_LABELS: readonly string[]` = `["stage:design", "stage:ux", "stage:hld", "stage:qa-plan", "stage:plan", "stage:build", "stage:verify", "stage:done"]`, with the comment `// TODO: import from src/feature/stages.ts once feat/bmad-feature-workflow merges.`
+  - `IssueTracker.comment(ref: string, body: string): Promise<void>` (required).
+  - `TicketPatch.assignees?: string[]`; `Ticket.assignees: string[]`.
+  - Fake `gh`:
+    - `FakeGhIssue` gains `assignees?: string[]` and `comments?: string[]`; `FakeGhState` gains `login?: string` (default `"me"`).
+    - Routes: `GET user` → `{login}`, and `POST …/issues/{n}/comments` → appends the body and returns `{id, body}`.
+    - The issue JSON includes `assignees: [{login}]`. The PATCH route already merges the body, so `assignees` arrives as logins and is stored as they are.
+- `setup` creates the eight stage labels after the severity labels, each with the description `Maestro feature stage`.
+- In `update`, `assignees` goes in the same PATCH; `"@me"` maps to `GET user`'s `login`, fetched at most once per tracker instance.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `setup creates stage labels`: after `setup()`, every `STAGE_LABELS` name is in fake state; a second `setup()` makes no new label POSTs for them.
+  - `comment posts the body`: `comment("#1", "hi `$(x)`\n")` stores the body byte-for-byte; on a PR it throws `not_found`.
+  - `update assignees`: `update("#1", {assignees: ["@me", "bob"]})` gives `ticket.assignees` deep-equal to `["me", "bob"]`; then `{assignees: []}` clears them; two `@me` updates make one `GET user` call.
+  - `get` on an issue without assignees gives `assignees: []`.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: `npm test` (PASS) and `npm run typecheck`.**
+- [ ] **Step 5: Commit** `tracker: comment, assignees, stage labels`.
+
+---
+
+### Task 7: Surfaces for comment and assignees
+
+**Files:**
+- Modify: `src/mcp/tools.ts`, `src/cli/args.ts`, `src/cli/main.ts`
+- Test: the MCP and CLI tests used by Tasks 4 and 5.
+
+**Interfaces:**
+- Produces:
+  - MCP: `issue_comment {ref, body}` → `{ok: true}`; `issue_update` gains `assignees: z.array(z.string()).optional()`.
+  - CLI:
+    - `issue comment REF (--body FILE|- | --body-text T)` prints `{"ok":true}`. It has arity 1, allows `body` and `body-text`, and reads the body with `textOf`.
+    - `issue update` gains `--assignee L` (string, multiple) and `--no-assignees` (boolean, → `assignees: []`). Using both is a `UsageError`.
+    - USAGE gains `issue comment REF (--body FILE|- | --body-text T)`, and the `issue update` line gains `[--assignee L]... [--no-assignees]`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - MCP: `issue_comment` round-trips into fake state; `issue_update {assignees: ["@me"]}` gives `assignees: ["me"]`.
+  - CLI:
+    - `issue comment 1 --body-text hi` → exit 0, `{"ok":true}`;
+    - `issue comment 1` with no body → exit 2;
+    - `issue update 1 --assignee @me` → `assignees: ["me"]`;
+    - `--no-assignees` clears them;
+    - `--assignee x --no-assignees` → exit 2.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: `npm test` (PASS) and `npm run typecheck`.**
+- [ ] **Step 5: Commit** `mcp, cli: issue comment and assignees`.
+
+---
+
+### Task 8: Docs (tech-writer)
 
 **Files:**
 - Modify: `docs/setup.md` (the "Issue tracking" section)
@@ -217,5 +279,7 @@
   - re-parenting needs an `unlink` first;
   - self-links and cycles are rejected;
   - the GitHub limits (100 children, 8 levels, 50 dependencies) surface as errors.
+
+  Also document `issue comment`, `--assignee`/`--no-assignees` (with `@me`), the `issue_comment` tool, and that `setup` creates the `stage:*` labels.
 - [ ] **Step 2:** Run `npm test` and confirm it still passes (docs-only change).
 - [ ] **Step 3: Commit** `docs: issue relationships`.

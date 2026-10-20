@@ -57,6 +57,9 @@ Checked against docs.github.com, cli.github.com and the live API on
   most 1,000 results. A semantic mode exists but is limited to 10/minute
   and returned no results when probed, so Maestro uses lexical search.
 - **Labels:** `GET|POST /repos/{o}/{r}/labels`.
+- **Comments and assignees:** `POST /repos/{o}/{r}/issues/{n}/comments`
+  (`{body}`); `PATCH …/issues/{n}` with `assignees` (logins) replaces
+  them; `GET /user` gives the authenticated `login`.
 
 ## Architecture
 
@@ -438,11 +441,38 @@ maestro issue create … [--parent R] [--blocked-by R]…
 - MCP and CLI: each new tool and command round-trips; `unsupported` when
   the method is absent; usage errors for zero or several link flags.
 
+### Additions for the BMad feature workflow
+
+Requested by the `feat/bmad-feature-workflow` design (its section
+"Issue-management changes"); approved 2026-10-20 to ship in slice 2.
+
+- **Comments.** `IssueTracker` gains the required method
+  `comment(ref: string, body: string): Promise<void>`. On GitHub it is
+  `POST /repos/{o}/{r}/issues/{n}/comments {body}`, and a pull request is
+  `not_found`. It is used by the workflow's approval mirroring,
+  `maestro feature finish` and the triager. MCP gains
+  `issue_comment {ref, body}`, which returns `{ok: true}`. The CLI gains
+  `maestro issue comment REF (--body FILE|- | --body-text T)`.
+- **Assignees.** `TicketPatch` gains `assignees?: string[]`, which
+  *replaces* the issue's assignees and is sent in the same PATCH. `"@me"`
+  is resolved to the authenticated login with `GET /user` (once per
+  tracker instance), and `[]` clears them. `Ticket` gains
+  `assignees: string[]` (logins). MCP `issue_update` gains `assignees`,
+  and the CLI `issue update` gains `--assignee L` (repeatable) and
+  `--no-assignees`. `feature start` uses this to assign its issue.
+- **Stage labels.** `issue setup` also creates `stage:design`,
+  `stage:ux`, `stage:hld`, `stage:qa-plan`, `stage:plan`, `stage:build`,
+  `stage:verify` and `stage:done` (description "Maestro feature stage"),
+  ignoring `already_exists` as for the other labels. The list is owned by
+  `src/feature/stages.ts` on `feat/bmad-feature-workflow`. Until that
+  merges, `src/tracker/stages.ts` exports `STAGE_LABELS` with a TODO to
+  import it from there instead.
+
 ## Slice 3: the triager
 
 - A `triager` built-in agent: in `agents/agents.yml` if `feat/bmad-agents`
   has merged by then, otherwise a role in `.maestro/config.yml` moved
-  across at merge. Weight light, access read, plus a new grant that
+  across at merge. Weight light, access `docs` (decompose edits the PRD), plus a new grant that
   exposes the `issue_*` tools on the worker MCP server.
 - **Draft mode:** the brief is a ticket draft (kind, title, body, hints).
   The triager runs at least two lexical searches (title keywords, key
@@ -455,6 +485,29 @@ maestro issue create … [--parent R] [--blocked-by R]…
   orphan children, wrong-level parents, cycles, closed blockers.
 - **Report:** `{action: "created" | "duplicate" | "updated", ref,
   candidates, links, severity, rationale}`.
+- **Decompose mode** (for the BMad feature workflow): the brief is
+  `PRD <path>@<sha>` plus the `po`'s proposed tasks.
+  1. Search for duplicates, then write a proposal to
+     `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md` and stop. The
+     proposal contains:
+     - one or more epics, grouped by the PRD's Sub-features table
+       (`Id | Sub-feature | Epic | Serves | Depends on | Issue`), each with
+       the PRD's Problem and Outcomes, a link to the PRD and the marker
+       `PRD: <path>@<sha>`;
+     - one feature per `### F<n>` section, with the section verbatim and
+       the marker `PRD: <path>@<sha> F<n>`;
+     - the tasks;
+     - parent links (sub-issues) and blocked-by links taken from Depends
+       on.
+  2. The controller asks the user to approve the batch, and records the
+     answer plus the proposal's sha256 in `approval-<n>.md` beside it.
+  3. The triager is resumed. It files and links only if the hash matches,
+     then writes the issue refs into the PRD's Issue column. That edit
+     makes the triager's access `docs`, not `read`.
+- **Re-sync:** when an amended PRD is re-approved, decompose compares each
+  issue's marker sha with the PRD. It updates changed issues, files new
+  F-sections, and comments on issues whose F-section was dropped (it
+  never closes them).
 - Plain `issue_create` stays available; the dispatch and configure skills
   recommend dispatching `triager` to file tickets.
 - Overlap with BMad: `po` writes epic and story *documents*; the triager
@@ -467,4 +520,4 @@ maestro issue create … [--parent R] [--blocked-by R]…
 - GitHub Enterprise Server hosts.
 - Creating org issue types.
 - Semantic search.
-- Projects (v2) fields, milestones, assignees.
+- Projects (v2) fields and milestones.
