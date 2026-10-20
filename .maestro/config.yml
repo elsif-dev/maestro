@@ -4,6 +4,7 @@ multiplexer: herdr
 docs_paths: ["docs/**"]
 worktree_links: [node_modules]
 default_timeout_min: 60
+weights: {light: free-cloud, standard: luna, heavy: sol}
 
 # Cheapest first. Prices are USD per million tokens.
 tiers:
@@ -41,26 +42,13 @@ tiers:
 
 roles:
   explorer:
-    description: Read-only codebase questions, answered with file:line references.
-    access: read
     floor: free-cloud
-    default_tier: free-cloud
-    prompt_file: roles/explorer.md
   reviewer:
-    description: Read-only code review; reports findings with file:line and never edits.
-    access: read
     floor: luna
-    default_tier: sol
-    prompt_file: roles/reviewer.md
-  ts-writer:
-    description: Implements TypeScript changes in src/** and test/** following AGENTS.md, test first.
-    access: write
+    prompt_append_file: roles/reviewer.md
+  dev:
     floor: luna
     grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
-    prompt_file: roles/ts-writer.md
-  docs-writer:
-    description: Edits docs/** and Markdown files only.
-    access: docs
-    floor: free-cloud
-    default_tier: luna
-    prompt_file: roles/docs-writer.md
+    prompt_append_file: roles/dev.md
+  tech-writer:
+    prompt_append_file: roles/tech-writer.md

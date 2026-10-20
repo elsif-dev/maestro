@@ -29,6 +29,8 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
   if (local.multiplexer !== undefined) merged.multiplexer = local.multiplexer;
   if (local.issue_tracker !== undefined) merged.issue_tracker = structuredClone(local.issue_tracker);
   if (local.billing !== undefined) merged.billing = structuredClone(local.billing);
+  if (local.weights !== undefined) merged.weights = { ...(merged.weights ?? {}), ...structuredClone(local.weights) };
+  if (local.agents !== undefined) merged.agents = structuredClone(local.agents);
 
   const tiers: Obj[] = Array.isArray(merged.tiers) ? merged.tiers : [];
   for (const raw of (local.tiers ?? []) as Obj[]) {
@@ -71,6 +73,8 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
       if (roles[name]) {
         if ("prompt" in patch && !("prompt_file" in patch)) delete next.prompt_file;
         if ("prompt_file" in patch && !("prompt" in patch)) delete next.prompt;
+        if ("prompt_append" in patch && !("prompt_append_file" in patch)) delete next.prompt_append_file;
+        if ("prompt_append_file" in patch && !("prompt_append" in patch)) delete next.prompt_append;
       }
       roles[name] = next;
     }
