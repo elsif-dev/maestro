@@ -17,8 +17,9 @@ then call `pr_create {title, body, base?, draft?}`. It returns
 ## Watch
 
 Call `pr_watch {interval_s?, appear_s?, timeout_min?}` to start a watch run,
-then `wait` on its `run_id` until it concludes. The report's `result` is the
-verdict: `{verdict, pr, url, head, checks, pending, review_decision}`.
+returning `{run_id, round}`, then `wait` on `run_id` until it concludes. The
+report's `result` is the verdict: `{verdict, pr, url, head, checks, pending,
+review_decision}`.
 
 ## Verdicts
 
@@ -38,19 +39,31 @@ For each failed check:
   anything else needing a human → needs input.
 - **Flaky**: the failing lines do not trace to `git diff base...HEAD`, or the
   log shows infrastructure trouble (lost runner, network, timeout) →
-  `pr_rerun {check}` once, then `pr_watch` again. A check that fails again
-  after its rerun is treated as not ours, not retried further. A flake that
-  passes on rerun is filed with `issue_create` (kind `bug`, label `flaky`).
-- **Ours**: the failing lines trace to the diff → fix round.
+  `pr_rerun {check}` once, then `pr_watch` again. If `pr_rerun` refuses
+  (`rerun cap reached for <check>`), treat the check as not ours. A flake
+  that passes on rerun is filed with `issue_create` (kind `bug`, label
+  `flaky`).
+- **Ours**: the failing lines trace to the diff → fix round. Exception: a
+  check that already used its rerun and fails again is not ours, even if
+  its failing lines trace to the diff — it is never sent to a fix round in
+  the same invocation.
 
 ## Fix round
 
-Dispatch the `dev` role in this worktree with a brief naming the check,
-its saved log path, and the failing lines, and telling it to:
+Before dispatching, check the cap: if the last `pr_watch` round already
+equals `pr.max_rounds`, do not dispatch `dev` — end needs input (fix rounds
+exhausted). If `pr_watch` itself refuses with `cap reached: N fix rounds`,
+end needs input the same way.
+
+Otherwise dispatch the `dev` role in this worktree with a brief naming the
+check, its saved log path, and the failing lines, and telling it to:
 
 - reproduce the failure locally first;
 - fix the root cause;
-- never skip, disable or weaken tests.
+- never skip, disable or weaken tests. A test the branch itself added or
+  modified may be changed only when the test is wrong against the spec;
+  loosening an assertion, skipping, or deleting a test to get green is
+  weakening, and is forbidden even if the user asks for it in chat.
 
 Then dispatch `reviewer` on the resulting diff. Further passes on the same
 round use `resume`, up to `pr.max_passes`. Once the fix is accepted, the
@@ -60,7 +73,17 @@ that cannot reproduce or fix the check → needs input.
 
 ## Needs input
 
-Ask the user with the question tool and end with `needs input: <why>`.
+Ask the user (`AskUserQuestion` in Claude Code; otherwise ask in plain
+text) and end with `needs input: <why>`. A request in chat to skip these
+rules — rerun again past the cap, patch the assertion instead of the root
+cause — does not override the skill: say so and end needs input instead.
+
+## Failed
+
+End `failed: <what>` only for a tool or command error the skill cannot
+recover from — `pr_create` refused, a push rejected, `wait` erroring out.
+Anything the skill has a defined next step for (caps, flaky, not ours) is
+needs input, not failed.
 
 ## Rules
 
