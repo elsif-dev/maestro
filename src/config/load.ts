@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
+import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { findMainCheckout } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import {
@@ -34,15 +35,17 @@ function readYaml(path: string, file: string): { data?: Obj; errors: string[] } 
 function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: string) => string): string[] {
   const out: string[] = [];
   for (const [name, role] of Object.entries((data.roles ?? {}) as Obj)) {
-    const pf = role?.prompt_file;
-    if (typeof pf !== "string" || pf === "") continue;
-    const at = `${fileFor(name)}: roles.${name}.prompt_file`;
-    const abs = resolve(dir, pf);
-    const rel = relative(root, abs);
-    if (isAbsolute(pf) || rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
-      out.push(`${at}: must be relative and inside the repository`);
-    } else if (!existsSync(abs) || !statSync(abs).isFile()) {
-      out.push(`${at}: ${pf} not found`);
+    for (const field of ["prompt_file", "prompt_append_file"] as const) {
+      const pf = role?.[field];
+      if (typeof pf !== "string" || pf === "") continue;
+      const at = `${fileFor(name)}: roles.${name}.${field}`;
+      const abs = resolve(dir, pf);
+      const rel = relative(root, abs);
+      if (isAbsolute(pf) || rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+        out.push(`${at}: must be relative and inside the repository`);
+      } else if (!existsSync(abs) || !statSync(abs).isFile()) {
+        out.push(`${at}: ${pf} not found`);
+      }
     }
   }
   return out;
@@ -52,7 +55,7 @@ function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: 
 function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): string {
   if (!local) return COMMITTED;
   const [head, key] = path;
-  if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing") {
+  if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
   if (head === "tiers" && typeof key === "number") {
@@ -60,7 +63,11 @@ function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): st
     return (local.tiers ?? []).some((t: Obj) => t.name === name) ? LOCAL_FILE : COMMITTED;
   }
   if (head === "roles" && typeof key === "string") {
-    return local.roles && key in local.roles ? LOCAL_FILE : COMMITTED;
+    if (local.roles && key in local.roles) return LOCAL_FILE;
+    const role = merged.roles?.[key];
+    if (path[2] === "default_tier" && role?.default_tier === undefined && typeof role?.weight === "string" &&
+        Object.hasOwn(local.weights ?? {}, role.weight)) return LOCAL_FILE;
+    return COMMITTED;
   }
   return COMMITTED;
 }
@@ -86,7 +93,10 @@ export function loadConfig(cwd: string): Config {
 
   const base = readYaml(committedPath, COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);
-  const first = validate(base.data, COMMITTED, undefined, dir, mainCheckout);
+  const builtins = loadBuiltins();
+  const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
+  if (committed.errors.length) throw new ConfigError(committed.errors);
+  const first = validate(committed.data, COMMITTED, undefined, dir, mainCheckout);
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
@@ -103,7 +113,9 @@ export function loadConfig(cwd: string): Config {
       const { merged, errors: mergeErrors } = mergeConfig(base.data, loc.data);
       errors.push(...mergeErrors);
       if (errors.length === 0) {
-        const second = validate(merged, LOCAL_FILE, loc.data, dir, mainCheckout);
+        const layered = applyBuiltins(merged, builtins, (path) => attribute(path, merged, loc.data));
+        errors.push(...layered.errors);
+        const second = validate(layered.data, LOCAL_FILE, loc.data, dir, mainCheckout);
         errors.push(...second.errors);
         if (second.parsed) final = second.parsed;
       }
@@ -120,19 +132,23 @@ export function loadConfig(cwd: string): Config {
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
     const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
-    const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt };
+    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(dir, r.prompt_append_file), "utf8") : r.prompt_append;
+    const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
-    if (r.default_tier !== undefined) role.default_tier = r.default_tier;
+    if (r.weight !== undefined) role.weight = r.weight;
+    const defaultTier = r.default_tier ?? (r.weight === undefined ? undefined : final.weights[r.weight]);
+    if (defaultTier !== undefined) role.default_tier = defaultTier;
     roles[name] = role;
   }
   const cfg: Config = {
     version: 1,
     multiplexer: final.multiplexer,
-    docs_paths: final.docs_paths,
+    docs_paths: final.docs_paths.includes(".maestro/docs/**") ? final.docs_paths : [...final.docs_paths, ".maestro/docs/**"],
     worktree_links: final.worktree_links,
     env_passthrough: final.env_passthrough,
     default_timeout_min: final.default_timeout_min,
     tiers,
+    weights: final.weights,
     roles,
     mainCheckout,
     dir,
@@ -140,5 +156,6 @@ export function loadConfig(cwd: string): Config {
   if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
   if (final.issue_tracker !== undefined) cfg.issue_tracker = final.issue_tracker;
   if (final.billing !== undefined) cfg.billing = final.billing;
+  if (final.agents !== undefined) cfg.agents = final.agents;
   return cfg;
 }
