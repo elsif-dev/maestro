@@ -28,6 +28,8 @@ import { expandEnvFile } from "../serve/expand.ts";
 import { loadConfig } from "../config/load.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
+import { FeatureError } from "../feature/ref.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
 
@@ -155,6 +157,25 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "feature": {
+        const sub = pos[0];
+        const roles = Object.keys(loadConfig(cwd).roles);
+        let out: unknown;
+        if (sub === "resolve" && pos.length === 2) out = featureResolve(cwd, io.env, pos[1]!);
+        else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1]);
+        else if (sub === "check" && pos.length === 2) {
+          out = featureCheck(cwd, io.env, pos[1]!, roles);
+          json(io, out);
+          return (out as { findings: unknown[] }).findings.length ? ERROR : OK;
+        } else if (sub === "new" && (pos.length === 2 || pos.length === 3)) out = featureNew(cwd, io.env, pos[1]!, pos[2], new Date().toISOString().slice(0, 10));
+        else if (sub === "approve" && pos.length === 2) out = await featureApprove(cwd, io.env, pos[1]!, roles);
+        else if (sub === "signoff" && pos.length <= 2) {
+          if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
+          out = featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+        } else throw new UsageError("usage: maestro feature resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF]");
+        json(io, out);
+        return OK;
+      }
       case "serve": {
         if (pos.length) throw new UsageError("usage: maestro serve [--stop]");
         ctx = buildCtx(cwd, io.env, undefined, io.ports);
@@ -391,6 +412,10 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (e instanceof ConfigError) {
       io.stderr.write(e.messages.map((m) => `maestro: ${m}\n`).join(""));
       return USAGE_ERR;
+    }
+    if (e instanceof FeatureError) {
+      io.stderr.write(`maestro: ${e.message}\n`);
+      return ERROR;
     }
     if (e instanceof MuxUnavailable) {
       io.stderr.write(`maestro: multiplexer unavailable: ${e.message}\n`);

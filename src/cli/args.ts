@@ -6,6 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]...
   ports [<service>...] [--branch B] [--env]
   serve [--stop]
+  feature resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
   wait <run>... [--for SEC]
@@ -25,6 +26,7 @@ const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   serve: { stop: { type: "boolean" } },
+  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" } },
   dispatch: {
     tier: { type: "string" },
     brief: { type: "string" },
