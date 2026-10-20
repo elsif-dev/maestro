@@ -102,8 +102,8 @@ best effort.
 ### Native subagent hooks, per runtime
 
 The worker env gains `MIESTRO_AGENT_EVENT`, which holds the exact argv
-prefix for `_agent-event` with this attempt's `<run>/<n>`. It is added to
-the worker env allowlist.
+prefix for `_agent-event` with this attempt's `<run>/<n>` as a JSON array.
+It is added to the worker env allowlist.
 
 - **Claude:** the per-run `--settings` JSON gains
   `hooks.SubagentStart = [{hooks:[{type:"command", command:"<node> <main> _agent-event <run>/<n> SubagentStart --detail \"$CLAUDE_SUBAGENT_TYPE\""}]}]`.

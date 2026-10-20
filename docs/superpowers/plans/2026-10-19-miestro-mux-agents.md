@@ -53,7 +53,7 @@ Read it with this plan. Spec 1, spec 2 and `AGENTS.md` still bind.
   - Every Codex worker gets `--enable hooks --dangerously-bypass-hook-trust`
     (the developer's decision, 2026-10-19).
   - `--dangerously-bypass-approvals-and-sandbox` stays forbidden.
-- **Worker env:** gains `MIESTRO_AGENT_EVENT`, the space-joined argv
+- **Worker env:** gains `MIESTRO_AGENT_EVENT`, a JSON array of the argv
   prefix `<node> <main> _agent-event <run>/<n>`.
 - **Testing:** tests never use a real model or a real cmux. The only live
   runs are in Tasks 1 and 6.

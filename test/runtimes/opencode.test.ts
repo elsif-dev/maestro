@@ -56,7 +56,7 @@ test("write: empty config", () => {
 });
 
 test("agent event adds the built plugin directory and argv prefix", () => {
-  const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"] });
+  const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"] }, () => true);
   const config = cfg(command);
   assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
   assert.equal(command.env.MIESTRO_AGENT_EVENT, JSON.stringify(["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"]));

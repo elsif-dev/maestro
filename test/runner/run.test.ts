@@ -455,9 +455,7 @@ test("records worker exit while an agent event is still pending", async () => {
   const s = await setupCmux({ sleepMs: 50, agentEventDelayMs: 3000 });
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   await until(() => s.store.getAttempt("r1", 1)?.exit_code === 0);
-  let resolved = false;
-  void done.then(() => { resolved = true; });
-  assert.equal(resolved, false);
+  // exit_code is recorded before the serialized agent event chain finishes.
   assert.equal(await done, 0);
 });
 
