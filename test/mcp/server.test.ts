@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
-import { commitInit, fixture, makeProject, type Project } from "../helpers/project.ts";
+import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
@@ -79,7 +79,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_create", "issue_detect", "issue_get", "issue_search", "issue_setup", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_create", "issue_detect", "issue_get", "issue_search", "issue_setup", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
@@ -117,6 +117,23 @@ test("issue tools round-trip, missing kind, and unavailable gh", async () => {
     gh.set({ loggedOut: true });
     const unavailable = await c.call("issue_get", { ref });
     assert.equal(unavailable.isError, true);
+  } finally { await c.close(); }
+});
+
+test("ports and create_worktree services work over stdio", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices:\n  web: 3000\n"));
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const created = await c.call("create_worktree", { branch: "feat/ports-mcp", services: ["api"] });
+    assert.equal(typeof created.structuredContent.ports.web, "number");
+    assert.equal(typeof created.structuredContent.ports.api, "number");
+    const assigned = await c.call("ports", { branch: "feat/ports-mcp", services: ["redis"] });
+    assert.equal(assigned.structuredContent.ports.web, created.structuredContent.ports.web);
+    assert.equal(typeof assigned.structuredContent.ports.redis, "number");
+    const missing = await c.call("ports", { branch: "feat/missing" });
+    assert.equal(missing.isError, true);
   } finally { await c.close(); }
 });
 

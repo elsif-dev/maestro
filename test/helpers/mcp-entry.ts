@@ -17,6 +17,7 @@ await runStdio(() => ({
   store,
   mux: noneMux({ runsDir, store }),
   probe: upProbe,
+  ports: { isFree: async () => true },
   now: Date.now,
   env,
   self: [process.execPath, RUN_ENTRY],

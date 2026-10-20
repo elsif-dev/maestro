@@ -71,6 +71,16 @@ export type Message = {
 export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
 export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string };
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
+export type PortRow = { branch: string; service: string; port: number };
+
+export class PortConflictError extends Error {
+  port: number;
+  constructor(port: number) {
+    super(`port assignment conflicts at ${port}`);
+    this.name = "PortConflictError";
+    this.port = port;
+  }
+}
 
 export interface Store {
   /** Runs fn inside BEGIN IMMEDIATE; nested calls join the outer transaction. */
@@ -88,6 +98,11 @@ export interface Store {
     get(mux: string, key: string): string | undefined;
     set(mux: string, key: string, value: string): void;
     delete(mux: string, key: string): void;
+  };
+  ports: {
+    list(branch?: string): PortRow[];
+    insert(rows: PortRow[], at: number): void;
+    release(branch: string): void;
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */

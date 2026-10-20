@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../../src/config/load.ts";
 import { tierIndex } from "../../src/config/merge.ts";
-import { ConfigError } from "../../src/config/schema.ts";
+import { ConfigError, envVar } from "../../src/config/schema.ts";
 import { BASE, makeRepo, repoWith } from "./helpers.ts";
 
 function errorsOf(repo: string): string[] {
@@ -271,4 +271,33 @@ test("local errors are prefixed with config.local.yml", () => {
 test("merged-result errors are attributed to the local file", () => {
   const msgs = errors(BASE, "roles:\n  explorer:\n    floor: opus\n");
   assert.ok(msgs.includes("config.local.yml: roles.explorer.default_tier: sonnet is below its floor opus"), JSON.stringify(msgs));
+});
+
+
+test("services and ports default", () => {
+  const cfg = loadConfig(repoWith(BASE));
+  assert.deepEqual(cfg.services, {});
+  assert.deepEqual(cfg.ports, { range: [20000, 29999], block: 10 });
+});
+
+test("services and ports parse; envVar maps names", () => {
+  const cfg = loadConfig(repoWith(BASE + "services: {web: 3000, my-api: 4000}\nports: {range: [30000, 30099], block: 20}\n"));
+  assert.deepEqual(cfg.services, { web: 3000, "my-api": 4000 });
+  assert.deepEqual(cfg.ports, { range: [30000, 30099], block: 20 });
+  assert.equal(envVar("my-api"), "MY_API_PORT");
+  assert.equal(envVar("web"), "WEB_PORT");
+});
+
+test("ports config rejects invalid services and ranges", () => {
+  const cases: [string, RegExp][] = [
+    ["services: {Web: 1}\n", /name/],
+    ["services: {web: 70000}\n", /port/],
+    ["services: {a-b: 1, a_b: 2}\n", /A_B_PORT/],
+    ["ports: {range: [20000, 20004], block: 10}\n", /multiple/],
+    ["ports: {range: [500, 600], block: 1}\n", /1024/],
+    ["services: {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11}\n", /block/],
+  ];
+  for (const [input, pattern] of cases) {
+    assert.throws(() => loadConfig(repoWith(BASE + input)), (e) => e instanceof ConfigError && pattern.test(e.message));
+  }
 });

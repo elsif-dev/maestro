@@ -36,6 +36,8 @@ export type Config = {
   reference_tier?: string;
   multiplexer: MuxName;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
+  services: Record<string, number>;
+  ports: { range: [number, number]; block: number };
   docs_paths: string[];
   worktree_links: string[];
   env_passthrough: string[];
@@ -63,6 +65,10 @@ export const ACCESS = ["read", "docs", "write"] as const;
 export const WEIGHTS = ["light", "standard", "heavy"] as const;
 export type Weight = (typeof WEIGHTS)[number];
 export const NAME_RE = /^[a-z][a-z0-9-]*$/;
+
+export function envVar(service: string): string {
+  return `${service.toUpperCase().replaceAll("-", "_")}_PORT`;
+}
 
 const NAME_MSG = "must match [a-z][a-z0-9-]*";
 const Name = z.string().regex(NAME_RE, NAME_MSG);
@@ -183,6 +189,7 @@ const WeightsSchema = z.strictObject({
   heavy: Name.optional(),
 });
 const TIMEOUT_MSG = "must be a positive integer (minutes)";
+const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
 
 export const ConfigSchema = z
   .strictObject({
@@ -190,6 +197,11 @@ export const ConfigSchema = z
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     issue_tracker: IssueTracker.optional(),
+    services: z.record(z.string(), PortNumber).default({}),
+    ports: z.strictObject({
+      range: z.tuple([z.number().int(), z.number().int()]).default([20000, 29999]),
+      block: z.number().int().positive().default(10),
+    }).default({ range: [20000, 29999], block: 10 }),
     docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
     worktree_links: z.array(RelPath).default([]),
     env_passthrough: z.array(z.string()).default([]),
@@ -201,6 +213,25 @@ export const ConfigSchema = z
     billing: BillingSchema.optional(),
   })
   .superRefine((c, ctx) => {
+    const [lo, hi] = c.ports.range;
+    if (lo < 1024 || lo >= hi || hi > 65535) {
+      ctx.addIssue({ code: "custom", path: ["ports", "range"], message: "range must satisfy 1024 <= lo < hi <= 65535" });
+    }
+    if ((hi - lo + 1) % c.ports.block !== 0) {
+      ctx.addIssue({ code: "custom", path: ["ports", "range"], message: "range size must be a multiple of block" });
+    }
+    if (Object.keys(c.services).length > c.ports.block) {
+      ctx.addIssue({ code: "custom", path: ["services"], message: "service count exceeds ports block size" });
+    }
+    const vars = new Set<string>();
+    for (const name of Object.keys(c.services)) {
+      if (!/^[a-z][a-z0-9_-]*$/.test(name)) {
+        ctx.addIssue({ code: "custom", path: ["services", name], message: "invalid service name; must match [a-z][a-z0-9_-]*" });
+      }
+      const variable = envVar(name);
+      if (vars.has(variable)) ctx.addIssue({ code: "custom", path: ["services"], message: `duplicate env var ${variable}` });
+      vars.add(variable);
+    }
     const order = new Map<string, number>();
     c.tiers.forEach((t, i) => {
       if (order.has(t.name)) ctx.addIssue({ code: "custom", path: ["tiers", i, "name"], message: `duplicate tier ${t.name}` });
