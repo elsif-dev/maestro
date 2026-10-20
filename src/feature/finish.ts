@@ -1,0 +1,51 @@
+import { realpathSync } from 'node:fs';
+import { findMainCheckout } from '../config/checkout.ts';
+import type { Ctx } from '../dispatch/launch.ts';
+import { stopServe } from '../serve/lifecycle.ts';
+import { removeNamedWorktree } from '../worktree/manage.ts';
+import { git, isDirty } from '../worktree/worktree.ts';
+import { FeatureError, type FeatureRef } from './ref.ts';
+import { deriveStage } from './stage.ts';
+import { featureRoot, refFor } from './surface.ts';
+
+export type FinishHooks = { onMerged?: (ref: FeatureRef, mergeCommit: string) => Promise<string | null> };
+export type FinishResult = { ref: FeatureRef; into: string; merge: string; removed: boolean; cleanup?: string; warning?: string };
+
+export const finishDeps = { stopServe, removeNamedWorktree };
+
+export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; hooks?: FinishHooks }): Promise<FinishResult> {
+  const info = featureRoot(o.cwd, ctx.env);
+  const main = realpathSync(findMainCheckout(info.root));
+  const root = realpathSync(info.root);
+  const ref = refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
+  if (root === main || info.branch !== ref.branch) throw new FeatureError('gate', `finish requires the ${ref.branch} worktree`);
+
+  const stage = deriveStage(root, ref, info.base, ctx.env);
+  const required = ref.kind === 'prd' ? 'merge' : 'finish';
+  if (stage.stage !== required) throw new FeatureError('gate', `stage is ${stage.stage}: ${stage.reason}`);
+  if (isDirty(root, ctx.env)) {
+    const files = git(root, ctx.env, 'status', '--porcelain', '--untracked-files=all').split('\n').filter(Boolean).map(line => line.slice(3));
+    throw new FeatureError('gate', `commit or discard changes first: ${files.join(', ')}`);
+  }
+
+  let into: string;
+  try {
+    into = git(main, ctx.env, 'symbolic-ref', '--short', '-q', 'HEAD');
+    if (!into || isDirty(main, ctx.env)) throw new Error('dirty or detached');
+  } catch { throw new FeatureError('gate', 'main checkout must be clean and on a branch'); }
+
+  try {
+    git(main, ctx.env, 'merge', '--no-ff', ref.branch, '-m', `Merge ${ref.branch}: ${ref.title}`);
+  } catch {
+    try { git(main, ctx.env, 'merge', '--abort'); } catch { /* Git did not start a merge. */ }
+    throw new FeatureError('gate', `merge conflicts with main; merge main into ${ref.branch}, resolve, and run finish again`);
+  }
+  const merge = git(main, ctx.env, 'rev-parse', 'HEAD');
+  await finishDeps.stopServe(ctx, { cwd: root });
+  let removed = true;
+  let cleanup: string | undefined;
+  try { await finishDeps.removeNamedWorktree(ctx, { branch: ref.branch }); }
+  catch (error) { removed = false; cleanup = error instanceof Error ? error.message : String(error); }
+  const warning = await o.hooks?.onMerged?.(ref, merge) ?? undefined;
+  return { ref, into, merge, removed, ...(cleanup ? { cleanup } : {}), ...(warning ? { warning } : {}) };
+}

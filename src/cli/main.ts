@@ -30,6 +30,7 @@ import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from
 import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
+import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -177,7 +178,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
-        } else throw new UsageError("usage: maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF]");
+        } else if (sub === "finish" && pos.length <= 2) {
+          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          out = await finishFeature(ctx, { cwd, ref: pos[1] });
+        } else throw new UsageError("usage: maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
         json(io, out);
         return OK;
       }
