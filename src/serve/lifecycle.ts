@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { findMainCheckout } from '../config/checkout.ts';
 import { UsageError, type Ctx } from '../dispatch/launch.ts';
 import { assignPorts } from '../ports/assign.ts';
@@ -20,7 +20,8 @@ function readRecord(path: string): ServeRecord | undefined {
   try {
     const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (value && typeof value === 'object' && 'port' in value && 'pid' in value && 'root' in value &&
-      typeof value.port === 'number' && typeof value.pid === 'number' && typeof value.root === 'string') return value as ServeRecord;
+      Number.isInteger(value.port) && (value.port as number) >= 1 && (value.port as number) <= 65535 &&
+      Number.isInteger(value.pid) && (value.pid as number) > 0 && typeof value.root === 'string') return value as ServeRecord;
   } catch { /* A missing or incomplete record is replaced. */ }
   return undefined;
 }
@@ -69,6 +70,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
   try {
     const old = readRecord(path);
     if (old && await healthy(old, root)) return result(old, false);
+    if (!old) rmSync(path, { force: true });
     const assigned = await assignPorts(ctx, { path: root, branch, services: ['maestro'] });
     const port = assigned.ports.maestro!;
     const fd = openSync(log, 'a');
@@ -99,22 +101,27 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
 }
 
 export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string }): Promise<{ stopped: boolean }> {
-  const main = findMainCheckout('cwd' in o ? o.cwd : ctx.cfg.mainCheckout);
-  const branch = 'branch' in o ? o.branch : git(o.cwd, ctx.env, 'branch', '--show-current');
+  const main = ctx.cfg.mainCheckout;
+  let branch: string;
+  let expectedRoot: string | undefined;
+  if ('branch' in o) branch = o.branch;
+  else {
+    try {
+      expectedRoot = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+      branch = git(o.cwd, ctx.env, 'branch', '--show-current');
+    }
+    catch {
+      const dir = join(main, '.maestro', 'runs', 'serve');
+      expectedRoot = resolve(o.cwd);
+      const entry = (existsSync(dir) ? readdirSync(dir) : []).find((name) => name.endsWith('.json') && readRecord(join(dir, name))?.root === expectedRoot);
+      if (!entry) return { stopped: false };
+      branch = entry.slice(0, -'.json'.length);
+    }
+  }
   const path = recordPath(main, branch);
   const record = readRecord(path);
   let stopped = false;
-  let owned = false;
-  if (record) {
-    try {
-      const root = realpathSync(git(record.root, ctx.env, 'rev-parse', '--show-toplevel'));
-      owned = root === record.root &&
-        ('branch' in o || root === realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'))) &&
-        git(root, ctx.env, 'branch', '--show-current') === branch &&
-        realpathSync(findMainCheckout(root)) === realpathSync(main);
-    } catch { /* The recorded worktree is gone or no longer belongs to this branch. */ }
-  }
-  if (record && owned && await healthy(record, record.root)) {
+  if (record && ('branch' in o || record.root === expectedRoot) && await healthy(record, record.root)) {
     try { process.kill(record.pid, 'SIGTERM'); stopped = true; } catch { /* The process exited. */ }
   }
   rmSync(path, { force: true });

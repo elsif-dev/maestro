@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { recordPath, serve, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
+import { createDocsServer } from '../../src/serve/server.ts';
 import { commitInit, makeProject } from '../helpers/project.ts';
 
 const freePorts = { isFree: async () => true };
@@ -80,5 +82,50 @@ test('stop removes a foreign record without signalling its pid', async (t) => {
   mkdirSync(dirname(f.record), { recursive: true });
   writeFileSync(f.record, JSON.stringify({ port: 1, pid: process.pid, started_at: Date.now(), root: f.root }));
   assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false });
+  assert.equal(existsSync(f.record), false);
+});
+
+for (const mode of ['branch', 'cwd'] as const) {
+  test(`stop by ${mode} terminates a confirmed server after its worktree is removed`, async (t) => {
+    const branch = `feat/serve-removed-${mode}`;
+    const f = fixture(branch);
+    const started = await serve(f.ctx, { cwd: f.root });
+    t.after(() => {
+      try { process.kill(started.pid, 'SIGTERM'); } catch { /* Already stopped. */ }
+      f.project.store.close();
+    });
+    execFileSync('git', ['-C', f.project.root, 'worktree', 'remove', '--force', f.root]);
+    assert.equal(existsSync(f.root), false);
+    assert.deepEqual(await stopServe(f.ctx, mode === 'branch' ? { branch } : { cwd: f.root }), { stopped: true });
+    assert.equal(existsSync(f.record), false);
+  });
+}
+
+test('an invalid negative pid is never signalled even when health matches', async (t) => {
+  const f = fixture('feat/serve-invalid-pid');
+  t.after(() => f.project.store.close());
+  const server = createDocsServer({ root: f.root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const port = (server.address() as AddressInfo).port;
+  mkdirSync(join(f.project.root, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port, pid: -1, started_at: Date.now(), root: f.root }));
+  const originalKill = process.kill;
+  const signals: number[] = [];
+  process.kill = ((pid: number) => { signals.push(pid); return true; }) as typeof process.kill;
+  try {
+    assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false });
+  } finally { process.kill = originalKill; }
+  assert.deepEqual(signals, []);
+  assert.equal(existsSync(f.record), false);
+});
+
+test('serve discards an invalid record before starting a replacement', async (t) => {
+  const f = fixture('feat/serve-invalid-record');
+  t.after(() => f.project.store.close());
+  mkdirSync(join(f.project.root, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port: 65536, pid: -1, started_at: Date.now(), root: f.root }));
+  const ctx = { ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] };
+  await assert.rejects(serve(ctx, { cwd: f.root, waitMs: 2000 }), UsageError);
   assert.equal(existsSync(f.record), false);
 });
