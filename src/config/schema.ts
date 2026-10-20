@@ -35,7 +35,7 @@ export type Config = {
   version: 1;
   reference_tier?: string;
   multiplexer: MuxName;
-  issue_tracker?: { kind: "github"; repo: string };
+  issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   services: Record<string, number>;
   ports: { range: [number, number]; block: number };
   docs_paths: string[];
@@ -176,10 +176,11 @@ const Multiplexer = z.enum(["cmux", "herdr", "none"], {
 const IssueTracker = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("github"),
-    repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "must be owner/name"),
+    repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "must be owner/name").optional(),
   }),
+  z.strictObject({ kind: z.literal("none") }),
 ], {
-  error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github`,
+  error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github, none`,
 });
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
 const WeightsSchema = z.strictObject({

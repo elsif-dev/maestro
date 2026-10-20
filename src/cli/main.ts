@@ -19,6 +19,8 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { runAttempt } from "../runner/run.ts";
+import { requireTracker } from "../tracker/select.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Severity, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -52,19 +54,21 @@ async function readAll(s: NodeJS.ReadableStream): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** `--brief FILE|-` or `--brief-text TEXT`; exactly one. */
-async function briefOf(io: IO, cwd: string, v: Record<string, unknown>): Promise<string> {
-  const file = v.brief as string | undefined;
-  const text = v["brief-text"] as string | undefined;
-  if ((file === undefined) === (text === undefined)) throw new UsageError("give exactly one of --brief FILE, --brief -, --brief-text TEXT");
+/** Read a file, stdin, or inline text from a pair of flags. */
+async function textOf(io: IO, cwd: string, v: Record<string, unknown>, flag: "brief" | "body"): Promise<string> {
+  const file = v[flag] as string | undefined;
+  const text = v[`${flag}-text`] as string | undefined;
+  if ((file === undefined) === (text === undefined)) throw new UsageError(`give exactly one of --${flag} FILE, --${flag} -, --${flag}-text TEXT`);
   if (text !== undefined) return text;
   if (file === "-") return readAll(io.stdin ?? process.stdin);
   try {
     return readFileSync(resolve(cwd, file!), "utf8");
   } catch (e) {
-    throw new UsageError(`cannot read brief ${file}: ${e instanceof Error ? e.message : String(e)}`);
+    throw new UsageError(`cannot read ${flag} ${file}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
+
+const briefOf = (io: IO, cwd: string, v: Record<string, unknown>) => textOf(io, cwd, v, "brief");
 
 async function promptOf(io: IO, cwd: string, v: Record<string, unknown>): Promise<string> {
   const inline = v.prompt as string | undefined;
@@ -77,7 +81,7 @@ async function promptOf(io: IO, cwd: string, v: Record<string, unknown>): Promis
 }
 
 /** `--text T` or `--file F`; exactly one. */
-async function textOf(cwd: string, v: Record<string, unknown>): Promise<string> {
+async function messageTextOf(cwd: string, v: Record<string, unknown>): Promise<string> {
   const file = v.file as string | undefined;
   const text = v.text as string | undefined;
   if ((file === undefined) === (text === undefined)) throw new UsageError("give exactly one of --text T, --file F");
@@ -91,6 +95,24 @@ async function textOf(cwd: string, v: Record<string, unknown>): Promise<string> 
 
 /** Exit 1 unless the run finished `done`. */
 const reportCode = (r: { status: string }): number => (r.status === "done" ? OK : ERROR);
+
+function issueKind(value: unknown): TicketKind {
+  if (typeof value !== "string" || !KINDS.includes(value as TicketKind)) throw new UsageError(`bad --kind ${String(value)}; use ${KINDS.join(", ")}`);
+  return value as TicketKind;
+}
+
+function issueSeverity(value: unknown, allowNone = false): Severity | null | undefined {
+  if (value === undefined) return undefined;
+  if (allowNone && value === "none") return null;
+  if (typeof value !== "string" || !/^[0-3]$/.test(value)) throw new UsageError(`bad --severity ${String(value)}; use 0, 1, 2, 3${allowNone ? " or none" : ""}`);
+  return Number(value) as Severity;
+}
+
+function issueState(value: unknown, allowAll = false): "open" | "closed" | "all" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "open" || value === "closed" || (allowAll && value === "all")) return value;
+  throw new UsageError(`bad --state ${String(value)}; use open, closed${allowAll ? " or all" : ""}`);
+}
 
 async function configCheck(io: IO): Promise<number> {
   const ctx = buildCtx(io.cwd, io.env, "none");
@@ -152,6 +174,44 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "issue": {
+        const [sub, ...args] = pos;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, search: 1, update: 1 } as const;
+        if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
+          throw new UsageError("usage: maestro issue detect|setup|create|get|search|update ...");
+        }
+        const allowed: Record<keyof typeof arity, readonly string[]> = {
+          detect: [], setup: [], get: [],
+          create: ["kind", "title", "body", "body-text", "severity", "label"],
+          search: ["kind", "state", "limit"],
+          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label"],
+        };
+        for (const flag of Object.keys(v)) {
+          if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
+        }
+        if (sub === "create" && typeof v.title !== "string") throw new UsageError("issue create needs --title T");
+        const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
+        const severity = issueSeverity(v.severity, sub === "update");
+        const state = issueState(v.state, sub === "search");
+        const limit = v.limit === undefined ? undefined : Number(v.limit);
+        if (v.limit !== undefined && (typeof v.limit !== "string" || !/^\d+$/.test(v.limit) || !Number.isSafeInteger(limit) || limit! < 1)) {
+          throw new UsageError(`bad --limit ${String(v.limit)}; use a positive integer`);
+        }
+        const body = sub === "create" || v.body !== undefined || v["body-text"] !== undefined ? await textOf(io, io.cwd, v, "body") : undefined;
+        ctx = buildCtx(cwd, io.env);
+        const tracker = requireTracker(ctx.cfg, { env: ctx.env });
+        let result: unknown;
+        switch (sub) {
+          case "detect": result = await tracker.detect(); break;
+          case "setup": result = await tracker.setup(); break;
+          case "create": result = await tracker.create({ kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}) }); break;
+          case "get": result = await tracker.get(args[0]!); break;
+          case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
+          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}) }); break;
+        }
+        json(io, result);
+        return OK;
+      }
       case "ports": {
         ctx = buildCtx(io.cwd, io.env, undefined, io.ports);
         const out = await portsFor(ctx, { cwd: io.cwd, services: pos, ...(typeof v.branch === "string" ? { branch: v.branch } : {}) });
@@ -251,7 +311,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "answer": {
         if (pos.length !== 1) throw new UsageError("usage: maestro answer <question-id> (--text T | --file F)");
-        const text = await textOf(io.cwd, v);
+        const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
           json(io, answer(ctx.store, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
@@ -270,7 +330,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (kind !== "note" && kind !== "fix-request" && kind !== "stop") {
           throw new UsageError(`bad --kind ${String(kind)}; use note, fix-request or stop`);
         }
-        const text = await textOf(io.cwd, v);
+        const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
           const out = send(ctx.store, { kind: "controller" }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
@@ -377,6 +437,10 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (e instanceof MuxUnavailable) {
       io.stderr.write(`maestro: multiplexer unavailable: ${e.message}\n`);
       return USAGE_ERR;
+    }
+    if (e instanceof TrackerError || e instanceof TrackerUnavailable) {
+      io.stderr.write(`maestro: ${e.message}\n`);
+      return ERROR;
     }
     io.stderr.write(`maestro: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`);
     return ERROR;

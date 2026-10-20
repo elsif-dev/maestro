@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { commitInit, CONFIG, fixture, makeProject, until, type Project } from ".
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
@@ -171,6 +172,51 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
 });
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
+
+test("issue CLI round-trip and usage/errors", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"));
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  const detect = await run(["detect"]);
+  assert.equal(detect.code, 0, detect.stderr);
+  assert.equal(detect.json.length, 4);
+  const missing = await run(["create", "--kind", "epic", "--title", "T", "--body-text", "B"]);
+  assert.equal(missing.code, 1, missing.stderr);
+  assert.match(missing.stderr, /maestro issue setup/);
+  assert.doesNotMatch(missing.stderr, /TrackerError:/);
+  const setup = await run(["setup"]);
+  assert.equal(setup.code, 0, setup.stderr);
+  assert.equal(setup.json.length, 4);
+  const created = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "2"]);
+  assert.equal(created.code, 0, created.stderr);
+  const ref = created.json.ref;
+  assert.match(ref, /^#\d+$/);
+  const got = await run(["get", ref]);
+  assert.equal(got.json.severity, 2);
+  const unusedFlag = await run(["get", "1", "--state", "closed"]);
+  assert.equal(unusedFlag.code, 2, unusedFlag.stderr);
+  assert.match(unusedFlag.stderr, /--state/);
+  const updated = await run(["update", ref, "--severity", "none"]);
+  assert.equal(updated.code, 0, updated.stderr);
+  assert.equal(updated.json.severity, null);
+  const search = await run(["search", "T", "--state", "all", "--limit", "5"]);
+  assert.equal(search.code, 0, search.stderr);
+  assert.ok(search.json.some((item: { ref: string }) => item.ref === ref));
+  for (const args of [["frob"], ["create", "--kind", "story", "--title", "T", "--body-text", "B"], ["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "4"], ["search", "T", "--state", "pending"]]) {
+    assert.equal((await run(args)).code, 2, args.join(" "));
+  }
+  gh.set({ loggedOut: true });
+  const unavailable = await run(["get", ref]);
+  assert.equal(unavailable.code, 1);
+  assert.doesNotMatch(unavailable.stderr, /TrackerUnavailable:/);
+  const configPath = join(p.root, ".maestro", "config.yml");
+  writeFileSync(configPath, readFileSync(configPath, "utf8").replace("issue_tracker: {kind: github, repo: o/r}", "issue_tracker: {kind: none}"));
+  const off = await run(["detect"]);
+  assert.equal(off.code, 1, off.stderr);
+  assert.match(off.stderr, /issue tracking is off/);
+});
 
 function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {

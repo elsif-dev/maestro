@@ -121,12 +121,17 @@ test("github issue tracker loads from committed config", () => {
   assert.deepEqual(cfg.issue_tracker, { kind: "github", repo: "owner/name" });
 });
 
+test("committed issue tracker accepts none and github without a repo", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE + "issue_tracker: {kind: none}\n")).issue_tracker, { kind: "none" });
+  assert.deepEqual(loadConfig(repoWith(BASE + "issue_tracker: {kind: github}\n")).issue_tracker, { kind: "github" });
+});
+
 test("issue tracker validates repository and kind", () => {
   assert.ok(errors(BASE + "issue_tracker: {kind: github, repo: nope}\n").includes(
     "config.yml: issue_tracker.repo: must be owner/name",
   ));
-  assert.ok(errors(BASE + "issue_tracker: {kind: linear, repo: owner/name}\n").includes(
-    "config.yml: issue_tracker.kind: unknown issue tracker linear; known: github",
+  assert.ok(errors(BASE + "issue_tracker: {kind: gitlab}\n").includes(
+    "config.yml: issue_tracker.kind: unknown issue tracker gitlab; known: github, none",
   ));
 });
 
@@ -134,6 +139,18 @@ test("local config can set issue tracker and multiplexer", () => {
   const cfg = loadConfig(repoWith(BASE, "issue_tracker: {kind: github, repo: owner/name}\nmultiplexer: herdr\n"));
   assert.deepEqual(cfg.issue_tracker, { kind: "github", repo: "owner/name" });
   assert.equal(cfg.multiplexer, "herdr");
+});
+
+test("local issue tracker accepts none and github without a repo", () => {
+  const committed = BASE + "issue_tracker: {kind: github, repo: owner/name}\n";
+  assert.deepEqual(loadConfig(repoWith(committed, "issue_tracker: {kind: none}\n")).issue_tracker, { kind: "none" });
+  assert.deepEqual(loadConfig(repoWith(committed, "issue_tracker: {kind: github}\n")).issue_tracker, { kind: "github" });
+  assert.ok(errors(BASE, "issue_tracker: {kind: github, repo: bad}\n").includes(
+    "config.local.yml: issue_tracker.repo: must be owner/name",
+  ));
+  assert.ok(errors(BASE, "issue_tracker: {kind: gitlab}\n").includes(
+    "config.local.yml: issue_tracker.kind: unknown issue tracker gitlab; known: github, none",
+  ));
 });
 
 test("local tier with no anchor goes on top of the ladder (end of list)", () => {
