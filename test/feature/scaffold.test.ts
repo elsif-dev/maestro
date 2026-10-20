@@ -71,14 +71,14 @@ test('scaffold rejects an existing destination with FeatureError exists', (t) =>
     error instanceof FeatureError && error.code === 'exists' && error.message === `${join(ref.folder!, 'architecture.md')} exists`);
 });
 
-test('fresh PRD branch starts at discover and scaffolds notes then PRD', (t) => {
+test('fresh PRD branch starts at discover and scaffolds notes then PRD', async (t) => {
   const repo = repository();
   t.after(repo.cleanup);
   execFileSync('git', ['-C', repo.root, 'checkout', '-qb', 'prd/new-idea']);
   const env = { ...process.env } as Record<string, string>;
-  assert.equal(featureStage(repo.root, env, undefined, '2026-10-20').stage, 'discover');
-  assert.equal(featureNew(repo.root, env, 'notes', undefined, '2026-10-20').path, '.maestro/docs/prd/2026-10-20-new-idea.notes.md');
-  assert.equal(featureNew(repo.root, env, 'prd', 'new-idea', '2026-10-20').path, '.maestro/docs/prd/2026-10-20-new-idea.md');
+  assert.equal((await featureStage(repo.root, env, undefined, '2026-10-20')).stage, 'discover');
+  assert.equal((await featureNew(repo.root, env, 'notes', undefined, '2026-10-20')).path, '.maestro/docs/prd/2026-10-20-new-idea.notes.md');
+  assert.equal((await featureNew(repo.root, env, 'prd', 'new-idea', '2026-10-20')).path, '.maestro/docs/prd/2026-10-20-new-idea.md');
 });
 
 test('scaffold passes its supplied environment to git', (t) => {

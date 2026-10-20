@@ -211,16 +211,16 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           out = await startFeature(ctx, { cwd, ref: pos[1]! });
         }
         else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
-        else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
+        else if (sub === "stage" && pos.length <= 2) out = await featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
         else if (sub === "check" && pos.length === 2) {
-          out = featureCheck(cwd, io.env, pos[1]!, roles);
+          out = await featureCheck(cwd, io.env, pos[1]!, roles);
           json(io, out);
           return (out as { findings: unknown[] }).findings.length ? ERROR : OK;
-        } else if (sub === "new" && (pos.length === 2 || pos.length === 3)) out = featureNew(cwd, io.env, pos[1]!, pos[2], new Date().toISOString().slice(0, 10));
+        } else if (sub === "new" && (pos.length === 2 || pos.length === 3)) out = await featureNew(cwd, io.env, pos[1]!, pos[2], new Date().toISOString().slice(0, 10));
         else if (sub === "approve" && pos.length === 2) out = await featureApprove(cwd, io.env, pos[1]!, roles);
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
-          out = featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+          out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });

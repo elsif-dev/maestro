@@ -137,7 +137,7 @@ workflow:
 
 The built-in `qa` agent (Quinn) writes `qa-plan.md` in plan mode. In verify mode it runs `workflow.test_command` and records verdicts with `maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa`. Its access is `docs`, so on Codex its writes are confined to doc paths — a test command that writes caches or coverage outside them can fail. Patch the role with `roles: {qa: {access: write}}` or narrow `test_command`; the `maestro:configure` skill says the same.
 
-The backlog stage (P5) needs issue tracking (`issue_tracker` must not be `none`). The planned `triager` agent is **not built yet**, so the batch is prepared by hand: the controller checks duplicates with `maestro issue search TEXT` and writes a proposal to `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md`, you approve that exact batch, then the controller files it with the [Issue tracking](#issue-tracking) commands (`issue create` with `--parent`/`--blocked-by`, `issue link` for the rest) and a docs-capable role writes the refs into the PRD's Issue column. Only then does `stage` say `merge`.
+The backlog stage (P5) needs issue tracking (`issue_tracker` must not be `none`). `triager` is built in: it files, dedupes, links and audits issues (`triage <ref>`), but in P5 it does not draft the batch — the controller checks duplicates with `maestro issue search TEXT` and writes a proposal to `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md`, you approve that exact batch under a sha256 gate, then the controller files it with the [Issue tracking](#issue-tracking) commands (`issue create` with `--parent`/`--blocked-by`, `issue link` for the rest) and a docs-capable role writes the refs into the PRD's Issue column; `triager` then audits each new epic. Only then does `stage` say `merge`.
 
 ## Built-in agents
 
@@ -152,7 +152,7 @@ The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad 
 | `pm` | John | docs | heavy | `prd` docs |
 | `ux-designer` | Sally | docs | standard | `ux` docs |
 | `architect` | Winston | docs | heavy | `architecture` docs |
-| `po` | Sofia | docs | standard | `epic` and `story` docs, sliced and ordered with acceptance criteria |
+| `po` | Sofia | docs | standard | Reviews PRD slicing and proposes supporting tasks |
 | `qa` | Quinn, the test architect | docs | standard | QA plans, verification reports and sign-off verdicts |
 | `triager` | Maestro's own | read | light | Filed and audited issues; epic refs needing priority |
 | `dev` | Amelia | write | heavy | Code, test first; never commits |

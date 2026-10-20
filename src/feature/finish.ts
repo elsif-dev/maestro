@@ -20,7 +20,7 @@ export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; ho
   const root = realpathSync(info.root);
   const ref = o.ref && isIssueRef(o.ref)
     ? await resolveIssueRef(requireTracker(ctx.cfg, { env: ctx.env }), root, o.ref)
-    : refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
+    : await refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
   if (root === main || info.branch !== ref.branch) throw new FeatureError('gate', `finish requires the ${ref.branch} worktree`);
 
   const stage = deriveStage(root, ref, info.base, ctx.env);

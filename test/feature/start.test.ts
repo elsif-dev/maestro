@@ -37,6 +37,8 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
     execFileSync("git", ["-C", p.root, "worktree", "add", "-b", out.ref.branch, path]);
     const existing = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
     assert.equal(existing.existing, true);
+    assert.equal(existing.controller, "existing");
+    assert.equal(existing.url, "http://127.0.0.1:1234");
     assert.equal(existing.path, path);
     assert.equal(existing.stage, "design");
     const architecture = join(path, ".maestro/docs/features/demo/F3-workflow/architecture.md");

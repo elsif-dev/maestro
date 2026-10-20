@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
-import { findMainCheckout } from '../config/checkout.ts';
+import { readdirSync } from 'node:fs';
 import type { IssueTracker, Ticket } from '../tracker/tracker.ts';
 import type { Mirror } from './approve.ts';
 import { FeatureError, listPrds, resolveRef, slugify, type FeatureRef } from './ref.ts';
+import { featureRoot } from './surface.ts';
 import { deriveStage } from './stage.ts';
 import { STAGE_LABELS, stageLabel } from './stages.ts';
 import type { FinishHooks } from './finish.ts';
@@ -19,8 +19,7 @@ export function mirrorFor(tracker: IssueTracker | null): Mirror | undefined {
   if (!tracker) return undefined;
   return async ({ root, path, type, commit, ref, env }) => {
     if (!ref.issue || ref.kind === 'prd') return;
-    const main = findMainCheckout(root);
-    const base = execFileSync('git', ['-C', root, 'merge-base', 'HEAD', execFileSync('git', ['-C', main, 'rev-parse', 'HEAD'], { env, encoding: 'utf8' }).trim()], { env, encoding: 'utf8' }).trim();
+    const { base } = featureRoot(root, env);
     const stage = deriveStage(root, ref, base, env).stage;
     const next = stageLabel(stage as Parameters<typeof stageLabel>[0]);
     const ticket = await tracker.get(ref.issue);
@@ -46,8 +45,12 @@ function taskRef(root: string, ticket: Ticket): FeatureRef {
   const id = `T${ticket.ref.replace(/^#/, '')}`;
   const marker = ticket.body.match(/\bPRD:\s+(\.maestro\/docs\/prd\/[^\s@]+\.md)@[0-9a-f]+\s+F\d+\b/i);
   const prd = marker ? listPrds(root).find(item => item.path === join(root, marker[1]!))?.prd ?? 'tasks' : 'tasks';
-  const slug = slugify(ticket.title, id.toLowerCase());
-  const name = `${id}-${slug}`;
+  let folderName: string | undefined;
+  try {
+    folderName = readdirSync(join(root, '.maestro', 'docs', 'features', prd)).find(name => name.toLowerCase().startsWith(`${id.toLowerCase()}-`));
+  } catch { /* No features folder for this PRD yet. */ }
+  const slug = folderName ? folderName.slice(id.length + 1) : slugify(ticket.title, id.toLowerCase());
+  const name = folderName ?? `${id}-${slug}`;
   return { kind: 'feature', prd, prdPath: listPrds(root).find(item => item.prd === prd)?.path ?? '',
     id, title: ticket.title, slug, key: `${prd}/${name}`, folder: `.maestro/docs/features/${prd}/${name}`,
     branch: `feat/${prd}-${id.toLowerCase()}-${slug}`, issue: ticket.ref };

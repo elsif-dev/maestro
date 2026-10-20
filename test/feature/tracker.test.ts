@@ -33,11 +33,15 @@ function fixture(trackerKind: 'github' | 'none' = 'github', issueRef = '#42') {
 }
 
 function completeWorktree(path: string, ref: FeatureRef) {
-  for (const [name, body] of [
-    ['architecture', architecture.replace('Draft', 'Approved')],
-    ['qa-plan', '# QA plan\n**Status:** Approved\n'],
-    ['plan', '# Plan\n**Status:** Approved\n'],
-  ]) {
+  const isTask = ref.id?.toUpperCase().startsWith('T') ?? false;
+  const docs = isTask
+    ? [['qa-plan', '# QA plan\n**Status:** Approved\n'], ['plan', '# Plan\n**Status:** Approved\n']]
+    : [
+      ['architecture', architecture.replace('Draft', 'Approved')],
+      ['qa-plan', '# QA plan\n**Status:** Approved\n'],
+      ['plan', '# Plan\n**Status:** Approved\n'],
+    ];
+  for (const [name, body] of docs) {
     const doc = join(path, ref.folder!, `${name}.md`);
     mkdirSync(join(path, ref.folder!), { recursive: true });
     writeFileSync(doc, body);
@@ -62,6 +66,17 @@ test('issue refs resolve PRD markers and task folders', async () => {
     const task = await resolveIssueRef(f.tracker, f.p.root, 'T57');
     assert.equal(task.folder, '.maestro/docs/features/tasks/T57-workflow');
     assert.equal(task.issue, '#57');
+  } finally { f.p.store.close(); }
+});
+
+test('task ref resolution prefers an existing task folder slug over a retitled ticket', async () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.p.root, '.maestro/docs/features/tasks/T57-original-slug'), { recursive: true });
+    const task = await resolveIssueRef(f.tracker, f.p.root, 'T57');
+    assert.equal(task.slug, 'original-slug');
+    assert.equal(task.folder, '.maestro/docs/features/tasks/T57-original-slug');
+    assert.equal(task.branch, 'feat/tasks-t57-original-slug');
   } finally { f.p.store.close(); }
 });
 
@@ -127,6 +142,23 @@ test('start retries without the issue when tracking is off', async () => {
       { branch: f.ref.branch, prompt: '/feature-start F3, continuing a hand-off.' },
     ]);
     assert.equal(out.warning, 'issue #42 was not claimed: issue tracking is off (issue_tracker.kind: none)');
+  } finally { startDeps.startWork = start; startDeps.serve = serve; f.p.store.close(); }
+});
+
+test('start retries without the issue when the tracker reports no_repo', async () => {
+  const f = fixture();
+  const start = startDeps.startWork, serve = startDeps.serve;
+  const options: unknown[] = [];
+  startDeps.startWork = async (_ctx, o) => {
+    options.push(o);
+    if (options.length === 1) throw new TrackerError('no_repo', 'no origin remote found');
+    return { branch: o.branch!, path: f.p.root, base: '', workspace: null, ports: {}, controller: 'started' };
+  };
+  startDeps.serve = async () => ({ url: 'http://127.0.0.1:3000', port: 3000, pid: 1, started: true });
+  try {
+    const out = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' });
+    assert.equal(options.length, 2);
+    assert.equal(out.warning, 'issue #42 was not claimed: no origin remote found');
   } finally { startDeps.startWork = start; startDeps.serve = serve; f.p.store.close(); }
 });
 

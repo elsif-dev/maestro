@@ -169,3 +169,25 @@ test('approved visible architecture still requires an approved UX document', () 
     assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'ux');
   } finally { f.cleanup(); }
 });
+
+test('a task ref skips architecture and UX and starts at qa-plan', () => {
+  const f = fixture();
+  try {
+    const taskFolder = '.maestro/docs/features/tasks/T57-fix-it';
+    const ref = { kind: 'feature' as const, prd: 'tasks', prdPath: join(f.root, '.maestro/docs/prd/none.md'), id: 'T57', title: 'fix it', slug: 'fix-it', key: 'tasks/T57-fix-it', folder: taskFolder, branch: 'feat/tasks-t57-fix-it', issue: '#57' };
+    const stage = () => deriveStage(f.root, ref, f.base, env);
+    assert.equal(stage().stage, 'qa-plan');
+    assert.equal(stage().userVisible, false);
+    assert.equal(stage().docs.some((doc) => doc.type === 'architecture'), false);
+    assert.equal(stage().docs.some((doc) => doc.type === 'ux'), false);
+    approve(f.root, `${taskFolder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n');
+    assert.equal(stage().stage, 'plan');
+    approve(f.root, `${taskFolder}/plan.md`, 'plan', ref.key, '# Plan\n**Status:** Approved\n\n### Task 1. First\n');
+    assert.equal(stage().stage, 'build');
+    commit(f.root, 'plan task 1');
+    assert.equal(stage().stage, 'verify');
+    write(f.root, `${taskFolder}/signoff.md`, '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
+    commit(f.root, 'signoff');
+    assert.equal(stage().stage, 'finish');
+  } finally { f.cleanup(); }
+});

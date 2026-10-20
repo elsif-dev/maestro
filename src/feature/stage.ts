@@ -21,7 +21,8 @@ export type StageReport = {
 
 export function deriveStage(root: string, ref: FeatureRef, base: string, env: Record<string, string>): StageReport {
   const docs: DocState[] = [];
-  const report: StageReport = { ref, track: ref.kind, stage: ref.kind === 'prd' ? 'discover' : 'design', docs, userVisible: null, openTasks: [], blocking: [], reason: '' };
+  const isTask = ref.kind === 'feature' && (ref.id?.toUpperCase().startsWith('T') ?? false);
+  const report: StageReport = { ref, track: ref.kind, stage: ref.kind === 'prd' ? 'discover' : isTask ? 'qa-plan' : 'design', docs, userVisible: isTask ? false : null, openTasks: [], blocking: [], reason: '' };
   const read = (path: string, type: DocType): Doc | null => {
     const relPath = relative(root, path);
     if (!existsSync(path)) {
@@ -62,14 +63,16 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   }
 
   const folder = join(root, ref.folder!);
-  const architecture = read(join(folder, 'architecture.md'), 'architecture');
-  if (!architecture) return stop('design', reason('architecture'));
-  report.userVisible = /^yes\b/i.test(architecture.fields['user-visible']?.value ?? '');
-  if (report.userVisible) {
-    read(join(folder, 'ux.md'), 'ux');
-    if (!ready('ux')) return stop('ux', reason('ux'));
+  if (!isTask) {
+    const architecture = read(join(folder, 'architecture.md'), 'architecture');
+    if (!architecture) return stop('design', reason('architecture'));
+    report.userVisible = /^yes\b/i.test(architecture.fields['user-visible']?.value ?? '');
+    if (report.userVisible) {
+      read(join(folder, 'ux.md'), 'ux');
+      if (!ready('ux')) return stop('ux', reason('ux'));
+    }
+    if (!ready('architecture')) return stop('hld', reason('architecture'));
   }
-  if (!ready('architecture')) return stop('hld', reason('architecture'));
   read(join(folder, 'qa-plan.md'), 'qa-plan');
   if (!ready('qa-plan')) return stop('qa-plan', reason('qa-plan'));
   const plan = read(join(folder, 'plan.md'), 'plan');
@@ -79,7 +82,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   if (report.openTasks.length) return stop('build', `Plan tasks ${report.openTasks.join(', ')} need commits.`, report.openTasks.map(String));
   const signoff = read(join(folder, 'signoff.md'), 'signoff');
   if (!signoff) return stop('verify', reason('signoff'));
-  const gate = signoffGate(readSignoff(readFileSync(join(folder, 'signoff.md'), 'utf8')), report.userVisible);
+  const gate = signoffGate(readSignoff(readFileSync(join(folder, 'signoff.md'), 'utf8')), !!report.userVisible);
   if (!gate.ok) return stop('verify', `signoff.md has incomplete scenarios: ${gate.blocking.join(', ')}.`, gate.blocking);
   return stop('finish', 'signoff.md is complete.');
 }

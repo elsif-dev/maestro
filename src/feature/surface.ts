@@ -26,11 +26,16 @@ export function featureRoot(cwd: string, env: Record<string, string>): { root: s
   return { root, branch, base };
 }
 
-export function refFor(cwd: string, env: Record<string, string>, ref?: string, today?: string): FeatureRef {
+async function resolveAnyRef(root: string, env: Record<string, string>, ref: string): Promise<FeatureRef> {
+  if (isIssueRef(ref)) return resolveIssueRef(requireTracker(loadConfig(root), { env }), root, ref);
+  return resolveRef(root, ref);
+}
+
+export async function refFor(cwd: string, env: Record<string, string>, ref?: string, today?: string): Promise<FeatureRef> {
   const info = featureRoot(cwd, env);
   if (ref) {
     if (info.branch === `prd/${ref}` && today) return currentRef(info.root, info.branch, today)!;
-    return resolveRef(info.root, ref);
+    return resolveAnyRef(info.root, env, ref);
   }
   const found = currentRef(info.root, info.branch, today);
   if (!found) throw new FeatureError("not_found", "not in a PRD or feature worktree; pass REF");
@@ -38,35 +43,31 @@ export function refFor(cwd: string, env: Record<string, string>, ref?: string, t
 }
 
 export async function featureResolve(cwd: string, env: Record<string, string>, ref: string) {
-  const info = featureRoot(cwd, env);
-  if (isIssueRef(ref)) {
-    return resolveIssueRef(requireTracker(loadConfig(info.root), { env }), info.root, ref);
-  }
   return refFor(cwd, env, ref);
 }
-export function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
-  const info = featureRoot(cwd, env); return deriveStage(info.root, refFor(cwd, env, ref, today), info.base, env);
+export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
+  const info = featureRoot(cwd, env); return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env);
 }
-export function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): { findings: Finding[] } {
+export async function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): Promise<{ findings: Finding[] }> {
   const info = featureRoot(cwd, env);
   const path = resolve(info.root, target);
   if (existsSync(path)) return { findings: checkPath(info.root, relative(info.root, path), roles) };
-  const ref = refFor(info.root, env, target);
+  const ref = await refFor(info.root, env, target);
   const paths = ref.kind === "prd" ? [ref.prdPath, ref.prdPath.replace(/\.md$/, ".notes.md")] : ["architecture.md", "ux.md", "qa-plan.md", "plan.md", "signoff.md"].map((name) => join(ref.folder!, name));
   const findings: Finding[] = [];
   for (const path of paths) if (existsSync(join(info.root, path))) findings.push(...checkPath(info.root, path, roles));
   return { findings };
 }
-export function featureNew(cwd: string, env: Record<string, string>, type: string, ref: string | undefined, today: string) {
+export async function featureNew(cwd: string, env: Record<string, string>, type: string, ref: string | undefined, today: string) {
   const allowed = ["prd", "notes", "architecture", "ux", "qa-plan", "plan", "signoff"] as const;
   if (!allowed.includes(type as typeof allowed[number])) throw new UsageError(`unknown feature doc type ${type}`);
-  return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], refFor(cwd, env, ref, today), today, undefined, env) };
+  return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], await refFor(cwd, env, ref, today), today, undefined, env) };
 }
 export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[]) {
   const info = featureRoot(cwd, env); const target = resolve(info.root, path); const rel = relative(info.root, target);
   const type = docType(rel);
   if (!type) throw new FeatureError("findings", `${rel} is not a workflow doc`);
-  const ref = refFor(info.root, env, findRefForPath(info.root, rel));
+  const ref = await refFor(info.root, env, findRefForPath(info.root, rel));
   let mirror: ReturnType<typeof mirrorFor>;
   try { mirror = ref.issue ? mirrorFor(trackerFor(loadConfig(info.root), { env })) : undefined; }
   catch (error) { mirror = async () => { throw error; }; }
@@ -81,8 +82,8 @@ function findRefForPath(root: string, path: string): string {
   }
   throw new FeatureError("not_found", `cannot resolve feature for ${path}`);
 }
-export function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string) {
-  const info = featureRoot(cwd, env), feature = refFor(cwd, env, ref), folder = feature.folder;
+export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string) {
+  const info = featureRoot(cwd, env), feature = await refFor(cwd, env, ref), folder = feature.folder;
   if (!folder) throw new FeatureError("gate", "signoff requires a feature ref");
   const qaPath = join(info.root, folder, "qa-plan.md"), path = join(info.root, folder, "signoff.md");
   if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${folder}/qa-plan.md`);

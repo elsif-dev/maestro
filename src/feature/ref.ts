@@ -116,16 +116,28 @@ export function currentRef(root: string, branch: string, today?: string): Featur
     if (feature) return feature;
   }
   const name = branch.slice('feat/'.length);
+  let fallback: FeatureRef | null = null;
   for (const marker of name.matchAll(/-t([1-9]\d*)(?=-)/gi)) {
     const prd = name.slice(0, marker.index);
     const slug = name.slice(marker.index + marker[0].length + 1);
-    if (!prd || !slug || !statSync(join(root, '.maestro', 'docs', 'features', prd, `T${marker[1]}-${slug}`), { throwIfNoEntry: false })?.isDirectory()) continue;
-    try {
-      const task = resolveRef(root, `${prd} T${marker[1]}`);
-      if (task.branch === branch) return task;
-    } catch { /* No matching task folder exists on this branch. */ }
+    if (!prd || !slug) continue;
+    const id = `T${marker[1]}`;
+    const folderName = `${id}-${slug}`;
+    if (statSync(join(root, '.maestro', 'docs', 'features', prd, folderName), { throwIfNoEntry: false })?.isDirectory()) {
+      try {
+        const task = resolveRef(root, `${prd} ${id}`);
+        if (task.branch === branch) return task;
+      } catch { /* No matching task folder exists on this branch. */ }
+      continue;
+    }
+    if (!fallback) {
+      const prdPath = listPrds(root).find((candidate) => candidate.prd === prd)?.path ?? '';
+      fallback = { kind: 'feature', prd, prdPath, id: id.toUpperCase(), title: slug.replaceAll('-', ' '),
+        slug, key: `${prd}/${folderName}`, folder: `.maestro/docs/features/${prd}/${folderName}`,
+        branch, issue: `#${marker[1]}` };
+    }
   }
-  return null;
+  return fallback;
 }
 
 function featuresIn(prd: Prd): FeatureRef[] {

@@ -13,7 +13,7 @@ export type StartHooks = { onStarted?: (ref: FeatureRef) => Promise<string | nul
 export type StartResult = {
   ref: FeatureRef;
   path: string;
-  controller: "started" | { command: string };
+  controller: "started" | "existing" | { command: string };
   url: string | null;
   existing: boolean;
   stage?: string;
@@ -39,7 +39,9 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
   if (existsSync(path)) {
     const info = featureRoot(path, ctx.env);
     const stage = deriveStage(path, ref, info.base, ctx.env).stage;
-    return { ref, path, controller: "started", url: null, existing: true, stage };
+    let url: string | null = null;
+    try { url = (await startDeps.serve(ctx, { cwd: path })).url; } catch { /* Leave url null if serve fails. */ }
+    return { ref, path, controller: "existing", url, existing: true, stage };
   }
 
   const options = { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.` };
@@ -49,7 +51,7 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     started = await startDeps.startWork(ctx, { ...options, ...(ref.issue ? { issue: ref.issue, issueLabels: ["stage:design"] } : {}) });
   } catch (error) {
     const retryable = error instanceof TrackerUnavailable ||
-      (error instanceof TrackerError && (error.code === 'off' || error.code === 'rate_limited'));
+      (error instanceof TrackerError && (error.code === 'off' || error.code === 'rate_limited' || error.code === 'no_repo'));
     if (!ref.issue || !retryable || existsSync(path)) throw error;
     claimWarning = `issue ${ref.issue} was not claimed: ${error.message.split('\n')[0]}`;
     started = await startDeps.startWork(ctx, options);
