@@ -10,7 +10,8 @@
     "maestro": "dist/cli/main.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "agents"
   ],
   "scripts": {
     "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
