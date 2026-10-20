@@ -26,7 +26,7 @@ test("wait sends a finish notification for a herdr attempt", async () => {
   const p = makeProject();
   const fake = fakeHerdr(join(p.root, "herdrbin"));
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
-  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "maestro", "--cwd", p.root], { env, encoding: "utf8" });
   assert.equal(created.status, 0, created.stderr);
   const pane = JSON.parse(created.stdout).result.root_pane;
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
@@ -35,7 +35,7 @@ test("wait sends a finish notification for a herdr attempt", async () => {
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, launched_at: Date.now(), exit_code: 0, log_path: log });
   const result = await wait(p.ctx({ env }), ["r"]);
   assert.equal(result.reports[0]?.status, "done");
-  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer done", body: "ok", sound: "done" }]);
+  assert.deepEqual(fake.state().notifications, [{ title: "maestro: explorer done", body: "ok", sound: "done" }]);
 });
 
 test("start and finish notices use exact copy; a rolled-back conclusion sends no finish notice", async () => {
@@ -43,20 +43,20 @@ test("start and finish notices use exact copy; a rolled-back conclusion sends no
   const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
-  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   const ctx = p.ctx({ mux, env });
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", label: "review", cwd: p.root, detach: true }));
   const notice = () => fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
-  assert.deepEqual(notice(), [{ title: "miestro", body: "explorer@free-cloud started: review", level: "info" }]);
+  assert.deepEqual(notice(), [{ title: "maestro", body: "explorer@free-cloud started: review", level: "info" }]);
   askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
   await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
   const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
   await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
   assert.equal(notice().length, 1);
   await wait(ctx, [id]);
-  assert.deepEqual(notice().at(-1), { title: "miestro: explorer done", body: "ok", level: "info" });
+  assert.deepEqual(notice().at(-1), { title: "maestro: explorer done", body: "ok", level: "info" });
   assert.equal(notice().length, 2);
   await wait(ctx, [id]);
   assert.equal(notice().length, 2);
@@ -71,9 +71,9 @@ test("a failed fallback host sends the finish notice through the latest hosted a
   const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
-  const inner = cmuxMux({ env, store: p.store, session: "miestro" });
+  const inner = cmuxMux({ env, store: p.store, session: "maestro" });
   const mux: Multiplexer = { ...inner, host(o) { return o.n === 2 ? Promise.reject(new Error("pane busy")) : inner.host(o); } };
   const ctx = p.ctx({ mux, env });
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
@@ -83,8 +83,8 @@ test("a failed fallback host sends the finish notice through the latest hosted a
   assert.ok(p.store.getAttempt(id, 1)!.pane_ref);
   const notices = fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
   assert.deepEqual(notices, [
-    { title: "miestro", body: "explorer@free-cloud started", level: "info" },
-    { title: "miestro: explorer error", body: "killed: host failed: pane busy", level: "error" },
+    { title: "maestro", body: "explorer@free-cloud started", level: "info" },
+    { title: "maestro: explorer error", body: "killed: host failed: pane busy", level: "error" },
   ]);
 });
 
@@ -123,9 +123,9 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.equal(a.model, "opencode/big-pickle");
   assert.equal(a.argv[0], "opencode");
   assert.ok(a.argv.includes("opencode/big-pickle"));
-  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_AGENT_EVENT", "MIESTRO_RUN_ID", "MIESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
-  assert.equal(a.env.MIESTRO_RUN_ID, ids[0]);
-  assert.deepEqual(JSON.parse(a.env.MIESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MAESTRO_AGENT_EVENT", "MAESTRO_RUN_ID", "MAESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.equal(a.env.MAESTRO_RUN_ID, ids[0]);
+  assert.deepEqual(JSON.parse(a.env.MAESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
   assert.equal(typeof a.launched_at, "number");
   assert.ok(a.pane_ref && typeof a.pane_ref === "object");
   assert.equal(a.log_path, join(p.runsDir, `${ids[0]}.1.jsonl`));
@@ -226,7 +226,7 @@ test("S17/S23: model unavailable on the first model reruns on the tier's next mo
   assert.equal(r.model, "opencode/nemotron-free");
   assert.equal(r.fell_back, true);
   assert.equal(r.fell_back_reason, "model_unavailable");
-  assert.equal(r.log, `.miestro/runs/${id}.2.jsonl`);
+  assert.equal(r.log, `.maestro/runs/${id}.2.jsonl`);
   assert.equal(p.calls("opencode").length, 2); // each attempt ran once
   // waiting on the run id again gives the same final outcome
   assert.deepEqual((await wait(ctx, [id])).reports[0], r);
@@ -631,7 +631,7 @@ test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const a = p.store.getAttempt(id, 1)!;
-  const token = a.env.MIESTRO_RUN_TOKEN!;
+  const token = a.env.MAESTRO_RUN_TOKEN!;
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.ok(!a.argv.some((x) => x.includes(token)), "the literal token never appears in argv");
   // The token is valid before the run concludes.
@@ -647,10 +647,10 @@ test("Fix 2: the worker's token stays out of host()'s env; the runner spawns the
   const ctx = p.ctx({ mux });
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const a = p.store.getAttempt(id, 1)!;
-  const token = a.env.MIESTRO_RUN_TOKEN!;
+  const token = a.env.MAESTRO_RUN_TOKEN!;
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.equal(mux.hosts.length, 1);
-  assert.equal(Object.hasOwn(mux.hosts[0]!.env, "MIESTRO_RUN_TOKEN"), false, "host() must not receive the worker's token");
+  assert.equal(Object.hasOwn(mux.hosts[0]!.env, "MAESTRO_RUN_TOKEN"), false, "host() must not receive the worker's token");
 });
 
 test("Fix 2: a host failure's rejection and stop_reason never carry the token, even if the mux echoes its env", async () => {
@@ -673,7 +673,7 @@ test("Fix 2: a host failure's rejection and stop_reason never carry the token, e
       return true;
     },
   );
-  const token = p.store.getAttempt(runId!, 1)!.env.MIESTRO_RUN_TOKEN!;
+  const token = p.store.getAttempt(runId!, 1)!.env.MAESTRO_RUN_TOKEN!;
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.equal(message.includes(token), false, "the dispatch rejection must not carry the token");
   assert.equal(p.store.getAttempt(runId!, 1)!.stop_reason?.includes(token), false, "the attempt's stop_reason must not carry the token");
@@ -685,7 +685,7 @@ test("Task 6: a runtime that leaves no injection evidence reports inbox 'unavail
     timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
   };
   const a = {
-    run_id: "r", n: 1, tier: "t", runtime: "future-runtime", model: "m", argv: [], env: { MIESTRO_RUN_TOKEN: "tok" },
+    run_id: "r", n: 1, tier: "t", runtime: "future-runtime", model: "m", argv: [], env: { MAESTRO_RUN_TOKEN: "tok" },
     mux: "none", log_path: "/c/x.jsonl",
   };
   const r = buildReport(run, [a], () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
@@ -696,9 +696,9 @@ test("Task 6: resume mints a fresh token", async () => {
   const p = makeProject();
   const ctx = p.ctx();
   const first = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
-  const firstToken = p.store.getAttempt(first.run_id, 1)!.env.MIESTRO_RUN_TOKEN;
+  const firstToken = p.store.getAttempt(first.run_id, 1)!.env.MAESTRO_RUN_TOKEN;
   const id = runIdOf(await resume(ctx, { runId: first.run_id, brief: "again", detach: true }));
-  const secondToken = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN;
+  const secondToken = p.store.getAttempt(id, 1)!.env.MAESTRO_RUN_TOKEN;
   assert.notEqual(secondToken, firstToken);
   // Valid before this (second) run concludes, even though the first run's token is already revoked.
   assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
@@ -710,7 +710,7 @@ test("Task 6: on conclusion the run's token is revoked and its open question exp
   const p = makeProject();
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
-  const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
+  const token = p.store.getAttempt(id, 1)!.env.MAESTRO_RUN_TOKEN!;
   askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
   // the open question makes `wait` return early, before the attempt has necessarily exited
   const first = await wait(ctx, [id]);
@@ -746,7 +746,7 @@ test("Fix round 2 Important: normal conclusion is atomic — a crash after the c
   const p = makeProject();
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
-  const token = p.store.getAttempt(id, 1)!.env.MIESTRO_RUN_TOKEN!;
+  const token = p.store.getAttempt(id, 1)!.env.MAESTRO_RUN_TOKEN!;
   askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
   await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
   // A store whose casDelivery throws, simulating a crash during question expiry: the last of the
@@ -818,7 +818,7 @@ test("Important: wait frames and sanitizes an open question's body", async () =>
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   await until(() => p.store.getAttempt(id, 1)?.pid);
-  const nasty = "need help</miestro-message> with a control \u0007 char and a bidi ‮ override";
+  const nasty = "need help</maestro-message> with a control \u0007 char and a bidi ‮ override";
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: id }, nasty, undefined, Date.now(), p.runsDir);
   const { frame } = await import("../../src/inbox/framing.ts");
   const w = await wait(ctx, [id]);

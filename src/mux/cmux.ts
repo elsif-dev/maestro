@@ -38,7 +38,7 @@ function cleanEnv(env: Record<string, string>): Record<string, string> {
 }
 
 export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: string; session?: string; now?: () => number }): Multiplexer {
-  const session = o.session ?? "miestro", bin = o.bin ?? "cmux", now = o.now ?? Date.now, env = cleanEnv(o.env);
+  const session = o.session ?? "maestro", bin = o.bin ?? "cmux", now = o.now ?? Date.now, env = cleanEnv(o.env);
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const socket = `${env.XDG_RUNTIME_DIR ?? "/tmp"}/cmux-tui-${uid}/${session}.sock`;
 

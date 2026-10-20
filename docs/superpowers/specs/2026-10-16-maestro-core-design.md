@@ -1,11 +1,11 @@
-# Miestro core: design (spec 1 of 4)
+# Maestro core: design (spec 1 of 4)
 
 Status: design approved in conversation 2026-10-16; awaiting written-spec
 review. Source premise: `PREMISE.md`. Research inputs: `docs/research/`.
 
 ## Scope and sequence
 
-Miestro is a generic dispatcher, router and (later) messaging inbox for
+Maestro is a generic dispatcher, router and (later) messaging inbox for
 coding-agent workers on Claude Code, Codex and OpenCode. The premise is
 split into four specs:
 
@@ -18,13 +18,13 @@ split into four specs:
    - the stdio MCP server (controller tools);
    - the `none` and `cmux` multiplexers;
    - a Claude Code plugin;
-   - this repo's own config, so the repo is built with Miestro.
+   - this repo's own config, so the repo is built with Maestro.
 2. **Inbox.** Typed messages, per-run tokens, `send`/`inbox`/`ask`, and
    worker-side MCP. See `docs/research/2026-10-16-messaging-prior-art.md`.
 3. **Interactive.** Live sessions and nudges (Claude messaging
    socket/hooks, Codex `turn/steer`, OpenCode `prompt` API, mux
    send-keys); herdr adapter.
-4. **Shin migration.** Shin adopts Miestro's config; its `bin/agent-dispatch`
+4. **Shin migration.** Shin adopts Maestro's config; its `bin/agent-dispatch`
    is replaced. No backward compatibility with Shin's formats is kept here.
 
 **Done means:** the automated test suite covers the scenario checklist in
@@ -40,19 +40,19 @@ runs are required.
   - the three adapters;
   - the CLI and the MCP server;
   - the plugin;
-  - `.miestro/config.yml`.
+  - `.maestro/config.yml`.
 - **After milestone A**, every remaining task in this plan, and specs 2–4,
-  is dispatched through Miestro's own MCP tools.
+  is dispatched through Maestro's own MCP tools.
 
 ## Decisions
 
 | Topic | Decision |
 |---|---|
-| Language | TypeScript, ESM, Node ≥ 24.x (pinned to a minimum patch that has the `node:sqlite` fixes, NUL truncation and CVE-2026-58041). Dependencies: `node:sqlite`, `yaml`, `zod`, `@modelcontextprotocol/server` (v2). One binary: `miestro`. |
-| Process model | Stateless CLI and MCP calls share one SQLite file. A hidden `miestro _run <attempt>` wrapper supervises each worker. No daemon. |
-| Database | `<main checkout>/.miestro/miestro.db`. The main checkout is found from `git rev-parse --path-format=absolute --git-common-dir`, so all worktrees share one DB. Each run records its checkout and cwd. |
-| Config | One file, `<main checkout>/.miestro/config.yml` (tiers and roles), plus a git-ignored `.miestro/config.local.yml` merged over it. |
-| Roles | A neutral YAML schema. Adapters map it to each runtime's flags. Miestro passes the role prompt itself; no per-runtime agent files are generated. |
+| Language | TypeScript, ESM, Node ≥ 24.x (pinned to a minimum patch that has the `node:sqlite` fixes, NUL truncation and CVE-2026-58041). Dependencies: `node:sqlite`, `yaml`, `zod`, `@modelcontextprotocol/server` (v2). One binary: `maestro`. |
+| Process model | Stateless CLI and MCP calls share one SQLite file. A hidden `maestro _run <attempt>` wrapper supervises each worker. No daemon. |
+| Database | `<main checkout>/.maestro/maestro.db`. The main checkout is found from `git rev-parse --path-format=absolute --git-common-dir`, so all worktrees share one DB. Each run records its checkout and cwd. |
+| Config | One file, `<main checkout>/.maestro/config.yml` (tiers and roles), plus a git-ignored `.maestro/config.local.yml` merged over it. |
+| Roles | A neutral YAML schema. Adapters map it to each runtime's flags. Maestro passes the role prompt itself; no per-runtime agent files are generated. |
 | Multiplexers | `none` and `cmux` (0.1.0, protocol 9) in this spec; herdr in spec 3. |
 | Sandboxing | Never bypassed by default. Each adapter turns the role's access level into that runtime's real controls, and says where a runtime is weaker. |
 
@@ -85,13 +85,13 @@ probe as arguments, which keeps tests deterministic.
    default, else an error. The result is raised to the role's floor.
 3. `routing.settle` walks up the ladder while the tier is unreachable,
    cannot provide the role's grants, or cannot fit the brief.
-4. Insert the run, write the brief to `.miestro/runs/<run>.brief.md`, and
+4. Insert the run, write the brief to `.maestro/runs/<run>.brief.md`, and
    insert attempt 1. This is one transaction.
-5. `mux.host(argv = [node, miestro, _run, <attempt>], cwd, cleanEnv,
+5. `mux.host(argv = [node, maestro, _run, <attempt>], cwd, cleanEnv,
    label)` starts the runner. The pane ref is stored on the attempt.
 6. With `--detach`, return `{run_id}`. Otherwise run `wait`.
 7. The runner builds the runtime argv, spawns it in a new process group,
-   streams stdout and stderr to `.miestro/runs/<run>.<n>.jsonl`, and
+   streams stdout and stderr to `.maestro/runs/<run>.<n>.jsonl`, and
    records `pid`, `pgid`, `pid_start` and `started_at`. It enforces the
    deadline and stop request, and records `exit_code`/`ended_at` with a
    compare-and-set.
@@ -135,7 +135,7 @@ roles:
     access: read
     floor: free-cloud
     default_tier: free-cloud
-    prompt_file: roles/explorer.md     # relative to .miestro/
+    prompt_file: roles/explorer.md     # relative to .maestro/
   ts-writer:
     description: Writes and edits TypeScript.
     access: write
@@ -178,7 +178,7 @@ Rules:
   - All errors are collected, formatted `<file>: <path>: <message>`.
   - Unknown keys are errors.
   - The committed file is validated alone, then the merged result.
-  - `miestro config check` also probes each tier's reachability and prints
+  - `maestro config check` also probes each tier's reachability and prints
     the weaker-confinement warnings (see Runtimes).
 
 Open questions from the draft, settled:
@@ -230,7 +230,7 @@ Every state transition is a compare-and-set `UPDATE … WHERE <current
 state>`. The first exit write wins. A run is concluded exactly once,
 guarded by `concluded_at IS NULL`.
 
-## Runner (`miestro _run <run>/<n>`)
+## Runner (`maestro _run <run>/<n>`)
 
 1. Load the attempt and build the argv via the runtime adapter.
 2. Spawn it `detached` (new session and process group), with stdout and
@@ -284,14 +284,14 @@ Never rerun:
 If the controller dies after recording a rerun attempt but before hosting
 it, the next `wait` hosts it, exactly once.
 
-**Resume** (`miestro resume <run-id>`):
+**Resume** (`maestro resume <run-id>`):
 
 - creates a new run with `parent_run_id` set;
 - uses the parent's last session id, tier, runtime and model;
 - skips floor, context and reachability checks.
 
 Escalation across review rounds is the controller's policy, not
-Miestro's.
+Maestro's.
 
 ## Runtime adapters
 
@@ -314,7 +314,7 @@ Shared rules:
   - `HOME`, `PATH`, `TERM`, `LANG`, `LC_*`, `USER`, `SHELL`,
     `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`;
   - the config's `env_passthrough`;
-  - `MIESTRO_RUN_ID`.
+  - `MAESTRO_RUN_ID`.
 
 | | Claude Code | Codex | OpenCode |
 |---|---|---|---|
@@ -339,7 +339,7 @@ them:
 - whether Codex permission profiles can confine `docs` to `docs_paths`. If
   they can, the Codex `docs` row uses them and the "weaker" note goes.
 
-Workers get no Miestro MCP server in this spec.
+Workers get no Maestro MCP server in this spec.
 
 ## Multiplexers
 
@@ -358,7 +358,7 @@ interface Multiplexer {
 ### `none`
 
 `host` spawns the runner detached (`setsid`), with output going to
-`.miestro/runs/<run>.<n>.view.log`. `alive` is answered from the store's
+`.maestro/runs/<run>.<n>.view.log`. `alive` is answered from the store's
 pid/exit state.
 
 ### `cmux` (calls verified against a cmux build from upstream main, fd3b2b1, on 2026-10-19)
@@ -370,7 +370,7 @@ pid/exit state.
     `HERDR_*` from the adapter env.
   - Each call has a 12 s deadline.
 - **Session**
-  - The session is named `miestro` unless configured otherwise.
+  - The session is named `maestro` unless configured otherwise.
   - `server ensure --session <s>`, run with only `HOME`, `PATH`, `TERM`
     and `XDG_RUNTIME_DIR` in its env, starts a detached server if none
     is running. The server's env is inherited by every pane.
@@ -425,15 +425,15 @@ Human-readable errors go to stderr.
 
 | Command | Behaviour |
 |---|---|
-| `miestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux] [--detach]` | Prints the report, or `{run_id}` with `--detach`. |
-| `miestro wait <run>… [--for SEC]` | Prints `{reports: […], pending: […]}`, reports in the order asked. |
-| `miestro resume <run> (--brief …) [--detach]` | |
-| `miestro stop <run>… [--reason R]` | |
-| `miestro status [<run>…] [--active]` | |
-| `miestro costs [--since DATE] [--tag k=v] [--by tier\|model\|tag:K] [--json]` | |
-| `miestro config check` | |
-| `miestro mcp` | Starts the stdio MCP server. |
-| `miestro _run <run>/<n>` | Hidden; the runner. |
+| `maestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux] [--detach]` | Prints the report, or `{run_id}` with `--detach`. |
+| `maestro wait <run>… [--for SEC]` | Prints `{reports: […], pending: […]}`, reports in the order asked. |
+| `maestro resume <run> (--brief …) [--detach]` | |
+| `maestro stop <run>… [--reason R]` | |
+| `maestro status [<run>…] [--active]` | |
+| `maestro costs [--since DATE] [--tag k=v] [--by tier\|model\|tag:K] [--json]` | |
+| `maestro config check` | |
+| `maestro mcp` | Starts the stdio MCP server. |
+| `maestro _run <run>/<n>` | Hidden; the runner. |
 
 Exit codes:
 
@@ -453,7 +453,7 @@ Report:
  "result": "…", "tokens": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
  "cost_usd": 0.0, "duration_s": 0,
  "attempts": [{"n": 1, "tier": "…", "model": "…", "outcome": "…", "reason": null}],
- "log": ".miestro/runs/<run>.<n>.jsonl"}
+ "log": ".maestro/runs/<run>.<n>.jsonl"}
 ```
 
 An unknown id gives `{run_id, status: "error", result: "unknown run"}`.
@@ -472,7 +472,7 @@ An unknown id gives `{run_id, status: "error", result: "unknown run"}`.
 
 ## MCP server
 
-`miestro mcp` runs over stdio, using the TypeScript SDK v2. Its tools are
+`maestro mcp` runs over stdio, using the TypeScript SDK v2. Its tools are
 `dispatch`, `wait`, `resume`, `stop`, `status` and `costs`. Their arguments
 mirror the CLI flags, and they call the same `dispatch/` functions.
 
@@ -488,8 +488,8 @@ in spec 2.
 ## Plugin and self-hosting
 
 - `plugin/` is a Claude Code plugin.
-  - `.claude-plugin/plugin.json` and `.mcp.json` register `miestro mcp`.
-  - A `skills/miestro-dispatch/SKILL.md` skill covers:
+  - `.claude-plugin/plugin.json` and `.mcp.json` register `maestro mcp`.
+  - A `skills/maestro-dispatch/SKILL.md` skill covers:
     - when to dispatch rather than work inline;
     - how to choose a tier (role floor and default, the cheapest tier that
       can do the task);
@@ -497,12 +497,12 @@ in spec 2.
     - how to read reports and fallback reasons;
     - resume for follow-ups;
     - `stop`.
-- `docs/setup.md` has the Codex (`config.toml` `[mcp_servers.miestro]`)
+- `docs/setup.md` has the Codex (`config.toml` `[mcp_servers.maestro]`)
   and OpenCode (`opencode.json` `mcp`) registrations.
-- This repo's `.miestro/config.yml` has tiers matching the developer's
+- This repo's `.maestro/config.yml` has tiers matching the developer's
   current Shin ladder and roles `explorer` (read), `reviewer` (read),
   `ts-writer` (write), `docs-writer` (docs). Its `CLAUDE.md`/`AGENTS.md`
-  says to dispatch implementation tasks through Miestro once milestone A
+  says to dispatch implementation tasks through Maestro once milestone A
   passes.
 
 ## Errors and deadlines

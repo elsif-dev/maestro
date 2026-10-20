@@ -99,7 +99,7 @@ export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown, ru
     }
     const capped = new Promise<void>((resolve) => setTimeout(resolve, CRASH_REPORT_CAP_MS));
     Promise.race([reported, capped]).then(() => {
-      process.stderr.write(`miestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+      process.stderr.write(`maestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
       process.exit(1);
     });
   };

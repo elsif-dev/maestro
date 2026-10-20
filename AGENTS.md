@@ -1,9 +1,9 @@
-# Miestro
+# Maestro
 
-Miestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Codex and OpenCode, with a cost-tier ladder. This repo is built with Miestro itself.
+Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Codex and OpenCode, with a cost-tier ladder. This repo is built with Maestro itself.
 
-- Spec: `docs/superpowers/specs/2026-10-16-miestro-core-design.md`
-- Plan: `docs/superpowers/plans/2026-10-16-miestro-core.md`
+- Spec: `docs/superpowers/specs/2026-10-16-maestro-core-design.md`
+- Plan: `docs/superpowers/plans/2026-10-16-maestro-core.md`
 
 ## Rules
 
@@ -18,7 +18,7 @@ Miestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 
 ## Dispatching work
 
-After milestone A, dispatch implementation and review tasks through Miestro (the `miestro` MCP tools or the `miestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.miestro/config.yml`). Use native subagents only for read-only exploration under one minute.
+After milestone A, dispatch implementation and review tasks through Maestro (the `maestro` MCP tools or the `maestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.maestro/config.yml`). Use native subagents only for read-only exploration under one minute.
 
 ## Commits
 

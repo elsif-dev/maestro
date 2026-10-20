@@ -59,13 +59,13 @@ test("agent event adds the built plugin directory and argv prefix", () => {
   const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"] }, () => true);
   const config = cfg(command);
   assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
-  assert.equal(command.env.MIESTRO_AGENT_EVENT, JSON.stringify(["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"]));
+  assert.equal(command.env.MAESTRO_AGENT_EVENT, JSON.stringify(["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"]));
 });
 
 test("agent event omits plugin registration when its built directory is missing", () => {
   const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js"] }, () => false);
   assert.equal(cfg(command).plugin, undefined);
-  assert.equal(command.env.MIESTRO_AGENT_EVENT, '["/usr/bin/node","/w/main.js"]');
+  assert.equal(command.env.MAESTRO_AGENT_EVENT, '["/usr/bin/node","/w/main.js"]');
 });
 
 /** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */
@@ -93,7 +93,7 @@ test("S54: fresh x resume x every access level matches the spec's mapping (compl
 
 test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
   const c = opencode.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
-  const executeHint = 'In OpenCode, call these tools through the execute tool, e.g. `await tools.miestro.ask({ body: "..." })`.';
+  const executeHint = 'In OpenCode, call these tools through the execute tool, e.g. `await tools.maestro.ask({ body: "..." })`.';
   const message = `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${executeHint}\n\nFix the bug.`;
   assert.deepEqual(c.argv, [
     "opencode", "run", "--standalone", "--format", "json", "-m", "opencode/big-pickle", "--auto", "--", message,
@@ -102,10 +102,10 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       mcp: {
         servers: {
-          miestro: {
+          maestro: {
             type: "local", codemode: true,
             command: ["/usr/bin/node", "/w/main.js", "mcp", "--worker"],
-            environment: { MIESTRO_RUN_TOKEN: "{env:MIESTRO_RUN_TOKEN}" },
+            environment: { MAESTRO_RUN_TOKEN: "{env:MAESTRO_RUN_TOKEN}" },
           },
         },
       },

@@ -95,16 +95,16 @@ export type Project = {
   ctx(over?: Partial<Ctx>): Ctx;
 };
 
-/** A temp git repo with a six-tier `.miestro/config.yml` and fake runtimes replaying the Shin fixtures. */
+/** A temp git repo with a six-tier `.maestro/config.yml` and fake runtimes replaying the Shin fixtures. */
 export function makeProject(config = CONFIG): Project {
-  const root = mkdtempSync(join(tmpdir(), "miestro-proj-"));
+  const root = mkdtempSync(join(tmpdir(), "maestro-proj-"));
   execFileSync("git", ["init", "-q", root]);
-  mkdirSync(join(root, ".miestro", "runs"), { recursive: true });
-  writeFileSync(join(root, ".miestro", "config.yml"), config);
+  mkdirSync(join(root, ".maestro", "runs"), { recursive: true });
+  writeFileSync(join(root, ".maestro", "config.yml"), config);
   const binDir = join(root, "bin");
   mkdirSync(binDir);
-  const runsDir = join(root, ".miestro", "runs");
-  const store = openStore(join(root, ".miestro", "miestro.db"));
+  const runsDir = join(root, ".maestro", "runs");
+  const store = openStore(join(root, ".maestro", "maestro.db"));
   const bin = (name: string, cfg: FakeConfig) => fakeBin(binDir, name, cfg);
   bin("claude", { stdout: fixture("claude", "success") });
   bin("codex", { stdout: fixture("codex", "success") });

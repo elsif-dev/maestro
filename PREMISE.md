@@ -1,4 +1,4 @@
-# Miestro — project premise
+# Maestro — project premise
 
 Status: premise only, 2026-10-16. Nothing is built. The name is a working
 title. Read this whole file before brainstorming; it is written to stand on

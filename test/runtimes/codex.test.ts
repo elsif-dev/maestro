@@ -210,10 +210,10 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   const c = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
   assert.deepEqual(c.argv, [
     "codex", "exec", "--json", "-m", "gpt-6", "-s", "workspace-write",
-    "-c", 'mcp_servers.miestro.command="/usr/bin/node"',
-    "-c", 'mcp_servers.miestro.args=["/w/main.js","mcp","--worker"]',
-    "-c", 'mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]',
-    "-c", 'mcp_servers.miestro.default_tools_approval_mode="approve"',
+    "-c", 'mcp_servers.maestro.command="/usr/bin/node"',
+    "-c", 'mcp_servers.maestro.args=["/w/main.js","mcp","--worker"]',
+    "-c", 'mcp_servers.maestro.env_vars=["MAESTRO_RUN_TOKEN"]',
+    "-c", 'mcp_servers.maestro.default_tools_approval_mode="approve"',
     "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-",
   ]);
   assert.deepEqual(c.env, {});
@@ -222,14 +222,14 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
 
 test("Task 6: inbox on resume keeps the same injection flags; no prompt is resent", () => {
   const { argv, stdin } = codex.command({ ...base, resumeSession: "sid-1", inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
-  assert.ok(argv.includes('mcp_servers.miestro.command="/usr/bin/node"'));
-  assert.ok(argv.includes('mcp_servers.miestro.default_tools_approval_mode="approve"'));
+  assert.ok(argv.includes('mcp_servers.maestro.command="/usr/bin/node"'));
+  assert.ok(argv.includes('mcp_servers.maestro.default_tools_approval_mode="approve"'));
   assert.equal(stdin, "Fix the bug.");
 });
 
 test("Task 6: without inbox, argv is unchanged", () => {
   const { argv } = codex.command(base);
-  assert.ok(!argv.some((a) => a.startsWith("mcp_servers.miestro")));
+  assert.ok(!argv.some((a) => a.startsWith("mcp_servers.maestro")));
 });
 
 test("view: agent message, command and patch starts only", () => {

@@ -1,18 +1,18 @@
-# Miestro herdr adapter: design (spec 2.2)
+# Maestro herdr adapter: design (spec 2.2)
 
 Status: design approved in conversation 2026-10-19; awaiting written-spec
 review. This spec builds on spec 2.1
-(`2026-10-19-miestro-mux-agents-design.md`) and targets its
+(`2026-10-19-maestro-mux-agents-design.md`) and targets its
 `Multiplexer` interface (`agentEvent`, `notify`), not `reportAgent`.
 
 ## Goal
 
-Miestro can host its workers in [herdr](https://herdr.dev), a terminal
+Maestro can host its workers in [herdr](https://herdr.dev), a terminal
 workspace manager for coding agents, the same way it hosts them in cmux:
 
 - `multiplexer: herdr` in config, `--mux herdr` on the CLI and
   `mux: "herdr"` in the MCP tools.
-- Workers run in herdr panes. Miestro knows whether each pane is alive and
+- Workers run in herdr panes. Maestro knows whether each pane is alive and
   can close or label it.
 - Each worker shows up as a herdr agent of its runtime with a live state,
   and spec 2.1's notifications show up as herdr notifications.
@@ -26,7 +26,7 @@ workspace manager for coding agents, the same way it hosts them in cmux:
 ## Order of work on this branch
 
 1. Execute the spec 2.1 plan
-   (`docs/superpowers/plans/2026-10-19-miestro-mux-agents.md`) unchanged,
+   (`docs/superpowers/plans/2026-10-19-maestro-mux-agents.md`) unchanged,
    on cmux.
 2. Then implement this spec on top of it, with its own plan.
 
@@ -41,8 +41,8 @@ workspace manager for coding agents, the same way it hosts them in cmux:
 | Lists live panes with their `terminal_id`. A pane moved to another tab gets a new `pane_id`. | `herdr pane list [--workspace <ws>]` |
 | Missing pane: exit 1, `{"error":{"code":"pane_not_found",…}}`. | `herdr pane get\|close <pane>` |
 | No server: exit 1, `{"error":{"code":"server_not_running",…}}`. | any command with `--session <s>` |
-| Makes the pane an agent of kind `<agent>` in state `<s>` (`idle\|working\|blocked\|unknown`). It appears in `agent list`. | `herdr pane report-agent <pane> --source miestro --agent <agent> --state <s>` |
-| Removes that agent. | `herdr pane release-agent <pane> --source miestro --agent <agent>` |
+| Makes the pane an agent of kind `<agent>` in state `<s>` (`idle\|working\|blocked\|unknown`). It appears in `agent list`. | `herdr pane report-agent <pane> --source maestro --agent <agent> --state <s>` |
+| Removes that agent. | `herdr pane release-agent <pane> --source maestro --agent <agent>` |
 | Sets the pane's label. | `herdr pane rename <pane> <label>` |
 | Shows a notification. If the user disabled them it returns `{"shown":false,"reason":"disabled"}` with exit 0. | `herdr notification show <title> --body <b> --sound none\|done\|request` |
 | Inside a herdr pane the env carries `HERDR_ENV=1`, `HERDR_SESSION`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, `HERDR_PANE_ID` and `HERDR_SOCKET_PATH`. | — |
@@ -82,8 +82,8 @@ export type HerdrRef = { session: string | null; workspace: string; tab: string;
 
 1. **Workspace.** If `env.HERDR_WORKSPACE_ID` is set and appears in
    `workspace list`, use it. Otherwise use the workspace labelled
-   `miestro`, creating it with `workspace create --label miestro --cwd
-   <h.cwd> --no-focus` if it does not exist. Miestro never starts or stops
+   `maestro`, creating it with `workspace create --label maestro --cwd
+   <h.cwd> --no-focus` if it does not exist. Maestro never starts or stops
    a herdr server. If none is running, `host()` throws `MuxUnavailable`.
 2. **Slot.** Call `store.panes.claim` with the namespace
    `herdr:<session ?? "default">:<workspace>` as its `mux` key (and the
@@ -146,10 +146,10 @@ event to a state with spec 2.1's table:
 
 | Event | herdr call |
 |---|---|
-| `SessionStart`, `Stop`, `session.created`, `session.idle` | `pane report-agent <pane> --source miestro --agent <source> --state idle` |
+| `SessionStart`, `Stop`, `session.created`, `session.idle` | `pane report-agent <pane> --source maestro --agent <source> --state idle` |
 | `UserPromptSubmit`, `PreToolUse`, `Notification`, plus OpenCode's working event if spec 2.1's verification found one | `… --state working` |
 | `PermissionRequest`, `permission.asked` | `… --state blocked` |
-| `SessionEnd`, plus OpenCode's end event if found | `pane release-agent <pane> --source miestro --agent <source>` |
+| `SessionEnd`, plus OpenCode's end event if found | `pane release-agent <pane> --source maestro --agent <source>` |
 | `SubagentStart` and any other event | no call |
 
 - The map is a module constant in `herdr.ts`, kept in step with the event
@@ -214,7 +214,7 @@ Tests never call a real herdr.
   - With `HERDR_WORKSPACE_ID` set, the first worker gets a new `workers`
     tab in that workspace; workers 2–4 split into it; the fifth gets
     `workers-2`.
-  - Without herdr env, a `miestro` workspace is created once and reused
+  - Without herdr env, a `maestro` workspace is created once and reused
     by later hosts.
   - The launch script is `0600`, deletes itself, and the runner sees
     exactly `h.env`. No `K=V` value appears in any argv the fake

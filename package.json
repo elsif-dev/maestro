@@ -1,5 +1,5 @@
 {
-  "name": "miestro",
+  "name": "maestro",
   "version": "0.1.0",
   "description": "Dispatcher for coding-agent workers on Claude Code, Codex and OpenCode",
   "type": "module",
@@ -7,7 +7,7 @@
     "node": ">=24.16"
   },
   "bin": {
-    "miestro": "dist/cli/main.js"
+    "maestro": "dist/cli/main.js"
   },
   "files": [
     "dist"

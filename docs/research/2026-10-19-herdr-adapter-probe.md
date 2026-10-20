@@ -1,8 +1,8 @@
 # herdr adapter live probe (herdr 0.9.1, 2026-10-19)
 
-Probed against an isolated server (`herdr --session miestro-probe server`),
+Probed against an isolated server (`herdr --session maestro-probe server`),
 every call with stdin closed (`</dev/null`) unless noted. The probe server was
-stopped at the end (`herdr --session miestro-probe server stop`, exit 0, then
+stopped at the end (`herdr --session maestro-probe server stop`, exit 0, then
 `pane list` returned `server_not_running`). Scratch files: the session
 scratchpad `herdr-probe/`. Login shell: `getent passwd $USER | cut -d: -f7`
 and `$SHELL` both print `/usr/bin/bash`.
@@ -13,10 +13,10 @@ Error JSON goes to **stderr only**. stdout is empty. Exit code is 1.
 
 | Case | Command | `error.code` |
 |---|---|---|
-| missing pane | `herdr --session miestro-probe pane get nope` | `pane_not_found` |
+| missing pane | `herdr --session maestro-probe pane get nope` | `pane_not_found` |
 | missing tab | `... tab get nosuchtab` | `tab_not_found` |
 | missing workspace | `... tab list --workspace nosuch` (also `pane list --workspace nosuch`, `tab create --workspace nosuch ...`, `workspace get nosuch`) | `workspace_not_found` |
-| no server | `herdr --session miestro-none pane list` | `server_not_running` |
+| no server | `herdr --session maestro-none pane list` | `server_not_running` |
 
 Exact stderr lines:
 
@@ -24,7 +24,7 @@ Exact stderr lines:
 {"error":{"code":"pane_not_found","message":"pane nope not found"},"id":"cli:pane:get"}
 {"error":{"code":"tab_not_found","message":"tab nosuchtab not found"},"id":"cli:tab:get"}
 {"error":{"code":"workspace_not_found","message":"workspace nosuch not found"},"id":"cli:tab:list"}
-{"id":"cli:pane:list","error":{"code":"server_not_running","message":"no herdr server is running at /home/fugufish/.config/herdr/sessions/miestro-none/herdr.sock; run `herdr session attach miestro-none` to start or attach it"}}
+{"id":"cli:pane:list","error":{"code":"server_not_running","message":"no herdr server is running at /home/fugufish/.config/herdr/sessions/maestro-none/herdr.sock; run `herdr session attach maestro-none` to start or attach it"}}
 ```
 
 `pane close w2:p1` on an already-closed pane: exit 1, `pane_not_found` on
@@ -36,8 +36,8 @@ and exits 2.
 
 ## 2. `--session` with a minimal env
 
-`env -i HOME=$HOME PATH=$PATH herdr --session miestro-probe workspace list`
-returned the workspace list, exit 0. Same env with `--session miestro-none`
+`env -i HOME=$HOME PATH=$PATH herdr --session maestro-probe workspace list`
+returned the workspace list, exit 0. Same env with `--session maestro-none`
 returned `server_not_running`, exit 1. So `--session` needs only `HOME` and
 `PATH` (the socket is under `$HOME/.config/herdr/sessions/<s>/herdr.sock`).
 
@@ -109,7 +109,7 @@ Established:
 Panes run the user's login shell (`/usr/bin/bash`). `pane run` prints the
 command into the pane, runs it, and returns exit 0.
 
-- `herdr --session miestro-probe pane run w2:p2 "exec sh '<dir>/d x/a.sh'"`
+- `herdr --session maestro-probe pane run w2:p2 "exec sh '<dir>/d x/a.sh'"`
   (path contains a space): the pane showed `RAN shell=<dir>/d x/a.sh args=0`,
   the script wrote its pid file, and after the script's 2 s sleep ended the
   pane was gone (`pane get` gave `pane_not_found`; `pane list` no longer had
@@ -122,14 +122,14 @@ command into the pane, runs it, and returns exit 0.
 
 ## 6. `report-agent` / `release-agent`
 
-- `pane report-agent w2:p1 --source miestro --agent claude --state working`:
+- `pane report-agent w2:p1 --source maestro --agent claude --state working`:
   exit 0, **no output**. `agent list` then has `{"agent":"claude",
   "agent_status":"working","pane_id":"w2:p1",...}`.
-- `pane release-agent w2:p1 --source miestro --agent codex` (different
+- `pane release-agent w2:p1 --source maestro --agent codex` (different
   agent): exit 0, no output, and the `claude` agent **stays** in `agent list`.
 - `pane release-agent w2:p1 --source other --agent claude` (different
   source): exit 0, agent stays.
-- `pane release-agent w2:p1 --source miestro --agent claude` (matching):
+- `pane release-agent w2:p1 --source maestro --agent claude` (matching):
   exit 0, `agent list` is empty.
 - Releasing again when nothing is reported: exit 0, no output.
 - States `idle`, `blocked`, `unknown` and `working` are accepted and show in
@@ -139,7 +139,7 @@ command into the pane, runs it, and returns exit 0.
 ## stdin
 
 No command blocked on an open stdin. With a pipe held open for 4 s
-(`sleep 4 | herdr --session miestro-probe ...`), measured inside the
+(`sleep 4 | herdr --session maestro-probe ...`), measured inside the
 receiving shell: `pane list` 3 ms, `pane split` 6 ms,
 `notification show` 3 ms. Closing stdin (`</dev/null`) is not required, but
 harmless.
@@ -173,7 +173,7 @@ were not probed here.
 
 ## Live check (Task 6)
 
-Run from the user's herdr session (`miestro`, workspace `w2`, pane `w2:p1`), `--mux herdr --detach`, the same brief for each (spawn one subagent, ask `continue?`, reply done), answered with `answer <id> --text yes`, then `wait --for 300` (exit 0).
+Run from the user's herdr session (`maestro`, workspace `w2`, pane `w2:p1`), `--mux herdr --detach`, the same brief for each (spawn one subagent, ask `continue?`, reply done), answered with `answer <id> --text yes`, then `wait --for 300` (exit 0).
 
 | Run | Role / tier | Agent kind | Pane | States seen (10 s polling) |
 |---|---|---|---|---|
@@ -187,4 +187,4 @@ Run from the user's herdr session (`miestro`, workspace `w2`, pane `w2:p1`), `--
 - All three runs ended `done`.
 - Notifications: the herdr server log shows `notification.show` calls (two during the asks, three when `wait` collected the reports). I could not see them on screen. A manual `notification show` afterwards returned `{"shown":false,"reason":"rate_limited"}`, so some may have been rate limited. Not treated as a failure.
 - The user's own panes and tabs were not touched; nothing was closed by hand.
-- Observed quirk: `miestro inbox` rejects `--cwd` (CLI usage error); it must run from the repo directory.
+- Observed quirk: `maestro inbox` rejects `--cwd` (CLI usage error); it must run from the repo directory.

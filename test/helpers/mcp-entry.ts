@@ -1,4 +1,4 @@
-// Serves the MCP tools over stdio on a helper project, as `miestro mcp` will.
+// Serves the MCP tools over stdio on a helper project, as `maestro mcp` will.
 // argv[2] is the project root (made by the test); MCP_TEST_ENV is the JSON env workers get.
 import { join } from "node:path";
 import { loadConfig } from "../../src/config/load.ts";
@@ -10,8 +10,8 @@ import { RUN_ENTRY, upProbe } from "./project.ts";
 const root = process.argv[2]!;
 const env = JSON.parse(process.env.MCP_TEST_ENV ?? "{}") as Record<string, string>;
 process.chdir(root);
-const store = openStore(join(root, ".miestro", "miestro.db"));
-const runsDir = join(root, ".miestro", "runs");
+const store = openStore(join(root, ".maestro", "maestro.db"));
+const runsDir = join(root, ".maestro", "runs");
 await runStdio(() => ({
   cfg: loadConfig(root),
   store,

@@ -26,7 +26,7 @@ function setup() {
 
 test("workspace, tab and split return herdr IDs, lists, and call log", () => {
   const x = setup(); try {
-    const created = x.json("workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus");
+    const created = x.json("workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus");
     assert.equal(created.result.workspace.workspace_id, "w1");
     assert.equal(created.result.tab.tab_id, "w1:t1");
     assert.equal(created.result.tab.label, "1");
@@ -40,7 +40,7 @@ test("workspace, tab and split return herdr IDs, lists, and call log", () => {
     assert.equal(split.result.pane.tab_id, "w1:t2");
     assert.equal(x.json("tab", "list").result.tabs.length, 2);
     assert.equal(x.json("pane", "list", "--workspace", "w1").result.panes.length, 3);
-    assert.deepEqual(x.fake.calls()[0]?.argv, ["--session", "unit", "workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus"]);
+    assert.deepEqual(x.fake.calls()[0]?.argv, ["--session", "unit", "workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus"]);
     assert.equal(x.fake.calls()[0]?.env.HERDR_TEST, "retained");
     assert.equal(x.fake.state().nextId, 4);
   } finally { x.done(); }
@@ -48,7 +48,7 @@ test("workspace, tab and split return herdr IDs, lists, and call log", () => {
 
 test("pane run spawns sh in pane cwd, records text, and prunes dead process", async () => {
   const x = setup(); try {
-    const pane = x.json("workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus").result.root_pane.pane_id;
+    const pane = x.json("workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus").result.root_pane.pane_id;
     const script = join(x.dir, "launch.sh"), output = join(x.dir, "cwd.txt");
     writeFileSync(script, `pwd > '${output}'\nsleep 0.2\n`);
     const command = `exec sh '${script}'`;
@@ -63,22 +63,22 @@ test("pane run spawns sh in pane cwd, records text, and prunes dead process", as
 
 test("move keeps terminal; agent release requires matching source and agent", () => {
   const x = setup(); try {
-    const pane = x.json("workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus").result.root_pane;
+    const pane = x.json("workspace", "create", "--label", "maestro", "--cwd", x.dir, "--no-focus").result.root_pane;
     const moved = x.fake.move(pane.pane_id);
     assert.notEqual(moved, pane.pane_id);
     assert.equal(x.json("pane", "get", moved).result.pane.terminal_id, pane.terminal_id);
     assert.equal(x.call("pane", "get", pane.pane_id).status, 1);
-    const report = x.call("pane", "report-agent", moved, "--source", "miestro", "--agent", "claude", "--state", "working");
+    const report = x.call("pane", "report-agent", moved, "--source", "maestro", "--agent", "claude", "--state", "working");
     assert.equal(report.status, 0); assert.equal(report.stdout, ""); assert.equal(report.stderr, "");
     assert.equal(x.json("agent", "list").result.agents[0].agent_status, "working");
-    for (const [source, agent] of [["other", "claude"], ["miestro", "codex"]]) {
+    for (const [source, agent] of [["other", "claude"], ["maestro", "codex"]]) {
       const release = x.call("pane", "release-agent", moved, "--source", source!, "--agent", agent!);
       assert.equal(release.status, 0); assert.equal(release.stdout, "");
       assert.equal(x.json("agent", "list").result.agents.length, 1);
     }
-    assert.equal(x.call("pane", "release-agent", moved, "--source", "miestro", "--agent", "claude").status, 0);
+    assert.equal(x.call("pane", "release-agent", moved, "--source", "maestro", "--agent", "claude").status, 0);
     assert.deepEqual(x.json("agent", "list").result.agents, []);
-    assert.equal(x.call("pane", "report-agent", moved, "--source", "miestro", "--agent", "claude", "--state", "bogus").status, 1);
+    assert.equal(x.call("pane", "report-agent", moved, "--source", "maestro", "--agent", "claude", "--state", "bogus").status, 1);
   } finally { x.done(); }
 });
 

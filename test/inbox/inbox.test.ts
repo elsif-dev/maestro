@@ -11,7 +11,7 @@ import {
 } from "../../src/inbox/inbox.ts";
 
 function tmpDir(prefix: string): string { return mkdtempSync(join(tmpdir(), prefix)); }
-function tmpDb(): string { return join(tmpDir("miestro-inbox-db-"), "db.sqlite"); }
+function tmpDb(): string { return join(tmpDir("maestro-inbox-db-"), "db.sqlite"); }
 
 function run(id: string, overrides: Partial<Run> = {}): Run {
   return {
@@ -22,7 +22,7 @@ function run(id: string, overrides: Partial<Run> = {}): Run {
 
 function setup(): { store: Store; runsDir: string } {
   const store = openStore(tmpDb());
-  return { store, runsDir: tmpDir("miestro-inbox-runs-") };
+  return { store, runsDir: tmpDir("maestro-inbox-runs-") };
 }
 
 test("askQuestion sets the run to input_required and caps deadline_s at the run's deadline_at", () => {
@@ -100,7 +100,7 @@ test("answering twice gives an InboxError mentioning already answered", () => {
 });
 
 test("two processes answer the same question at once; exactly one answer is stored", async () => {
-  const runsDir = tmpDir("miestro-inbox-runs-");
+  const runsDir = tmpDir("maestro-inbox-runs-");
   const p = tmpDb();
   const seeded = openStore(p);
   seeded.insertRun(run("r1"));
@@ -203,7 +203,7 @@ test("Important 2: askStatus marks a returned answer delivered, so it does not s
 
 test("waitAnswer resolves answered as soon as another connection answers", async () => {
   const dbPath = tmpDb();
-  const runsDir = tmpDir("miestro-inbox-runs-");
+  const runsDir = tmpDir("maestro-inbox-runs-");
   // dataVersion only reports writes from *other* connections, so the waiter and the answerer use separate handles.
   const waiter = openStore(dbPath);
   const answerer = openStore(dbPath);
@@ -268,7 +268,7 @@ test("readInbox returns only sent deliveries, marks them delivered, and fills fr
   const first = readInbox(store, { kind: "worker", runId: "r1" }, 1100);
   assert.equal(first.length, 1);
   assert.equal(first[0]!.id, id);
-  assert.match(first[0]!.framed, /<miestro-message id="m_[0-9a-f]{12}" kind="note" from="controller" untrusted="true">/);
+  assert.match(first[0]!.framed, /<maestro-message id="m_[0-9a-f]{12}" kind="note" from="controller" untrusted="true">/);
   assert.match(first[0]!.framed, /hello worker/);
   assert.equal(readInbox(store, { kind: "worker", runId: "r1" }, 1200).length, 0);
   assert.equal(readInbox(store, { kind: "worker", runId: "r1" }, 1200, { all: true }).length, 1);

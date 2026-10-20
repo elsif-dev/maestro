@@ -15,7 +15,7 @@ async function serve(handler: Parameters<typeof createServer>[1]) {
 }
 
 test("onPath finds executables on env.PATH only", () => {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-path-"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-path-"));
   writeFileSync(join(dir, "fakebin"), "#!/bin/sh\n");
   chmodSync(join(dir, "fakebin"), 0o755);
   writeFileSync(join(dir, "notexec"), "x");
@@ -28,7 +28,7 @@ test("onPath finds executables on env.PATH only", () => {
 });
 
 test("S14: a tier without a health URL is reachable only when its binary is on PATH", () => {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-path-only-"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-path-only-"));
   writeFileSync(join(dir, "worker"), "#!/bin/sh\n");
   chmodSync(join(dir, "worker"), 0o755);
   const p = realProbe({ PATH: dir });

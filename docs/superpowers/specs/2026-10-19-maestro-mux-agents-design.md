@@ -1,12 +1,12 @@
-# Miestro mux agents: design (spec 2.1)
+# Maestro mux agents: design (spec 2.1)
 
 Status: design approved in conversation 2026-10-19; awaiting written-spec
-review. This spec extends spec 2 (`2026-10-19-miestro-inbox-design.md`)
+review. This spec extends spec 2 (`2026-10-19-maestro-inbox-design.md`)
 and replaces its "Mux agent registration" section.
 
 ## Goal
 
-The multiplexer should know about every agent Miestro spawns:
+The multiplexer should know about every agent Maestro spawns:
 
 - **Identity.** Each dispatched worker appears as a named agent of its
   runtime (`claude`, `codex` or `opencode`), not an anonymous one.
@@ -21,7 +21,7 @@ The multiplexer should know about every agent Miestro spawns:
 **Done means:**
 - the automated tests below pass;
 - the verification probe shows each runtime's subagent hook reaching
-  Miestro;
+  Maestro;
 - a live run shows the identity, the states and all four notifications in
   cmux.
 
@@ -45,10 +45,10 @@ How native events map to agent states:
 
 ## Design
 
-### One entry point: `miestro _agent-event`
+### One entry point: `maestro _agent-event`
 
 There is a new hidden command,
-`miestro _agent-event <run>/<n> <event> [--detail <text>]`. It:
+`maestro _agent-event <run>/<n> <event> [--detail <text>]`. It:
 
 1. loads the attempt;
 2. builds that attempt's mux from `attempt.mux`;
@@ -94,14 +94,14 @@ best effort.
 
 | When | Raised from | Title | Body | Level |
 |---|---|---|---|---|
-| Worker hosted | `hostAttempt` | `miestro` | `<role>@<tier> started: <label>` | `info` |
-| Question opens | Inbox `askQuestion`, on its CLI and worker-server callers | `miestro: <role> asks` | First line of the question, ≤120 chars, control characters stripped | `warning` |
-| Run concluded | Conclusion in `wait.ts`. The notify call runs **after** the conclusion transaction commits, never inside it. | `miestro: <role> <status>` | First line of the result, ≤120 chars | `info` for `done`, `error` for every other status |
-| Native subagent started | `_agent-event … SubagentStart --detail <type>` | `miestro: <role> spawned a subagent` | The subagent type or description, ≤120 chars | `info` |
+| Worker hosted | `hostAttempt` | `maestro` | `<role>@<tier> started: <label>` | `info` |
+| Question opens | Inbox `askQuestion`, on its CLI and worker-server callers | `maestro: <role> asks` | First line of the question, ≤120 chars, control characters stripped | `warning` |
+| Run concluded | Conclusion in `wait.ts`. The notify call runs **after** the conclusion transaction commits, never inside it. | `maestro: <role> <status>` | First line of the result, ≤120 chars | `info` for `done`, `error` for every other status |
+| Native subagent started | `_agent-event … SubagentStart --detail <type>` | `maestro: <role> spawned a subagent` | The subagent type or description, ≤120 chars | `info` |
 
 ### Native subagent hooks, per runtime
 
-The worker env gains `MIESTRO_AGENT_EVENT`, which holds the exact argv
+The worker env gains `MAESTRO_AGENT_EVENT`, which holds the exact argv
 prefix for `_agent-event` with this attempt's `<run>/<n>` as a JSON array.
 It is added to the worker env allowlist.
 
@@ -119,11 +119,11 @@ It is added to the worker env allowlist.
     file is given to `codex exec` (`-c hooks…` or a file).
   - `--dangerously-bypass-approvals-and-sandbox` stays forbidden.
 - **OpenCode:**
-  - Miestro ships `src/runtimes/opencode-plugin.ts`, built to
+  - Maestro ships `src/runtimes/opencode-plugin.ts`, built to
     `dist/runtimes/opencode-plugin.js`.
   - It is listed in `OPENCODE_CONFIG_CONTENT`'s `plugin` array.
   - On OpenCode's subagent/task event (the probe finds the name), it runs
-    `$MIESTRO_AGENT_EVENT SubagentStart --detail <agent>`.
+    `$MAESTRO_AGENT_EVENT SubagentStart --detail <agent>`.
 
 ## Verification first
 
@@ -135,7 +135,7 @@ or free tier, of a worker that spawns one subagent. It records:
 2. How Codex takes a per-run hooks config.
 3. The OpenCode event that maps to `working` (if any) and the one that
    ends an agent (if any).
-4. That `_agent-event` reached Miestro, using a probe stub.
+4. That `_agent-event` reached Maestro, using a probe stub.
 
 The results go in `docs/research/2026-10-19-mux-agents-verification.md`.
 The adapters follow them, and anything that differs from this spec is

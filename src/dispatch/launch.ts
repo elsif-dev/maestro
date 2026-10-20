@@ -34,7 +34,7 @@ export type Ctx = {
   probe: Probe;
   now: () => number;
   env: Record<string, string>;
-  /** The argv prefix that invokes miestro; the runner is `<self…> _run <run>/<n>`. */
+  /** The argv prefix that invokes maestro; the runner is `<self…> _run <run>/<n>`. */
   self: string[];
 };
 
@@ -118,7 +118,7 @@ export function buildAttempt(
     runtime: place.tier.runtime,
     model: place.model,
     argv: cmd.argv,
-    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token, MIESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
   };
@@ -155,7 +155,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
   try {
     // The runner spawns the worker itself with `a.env` from the store; host() only needs
     // to start the runner, so the worker's token stays out of its argv, logs and reports.
-    const { MIESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
+    const { MAESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
     const mux = resolveMux(ctx, a.mux);
     const ref = await mux.host({
       runId: run.id,

@@ -1,6 +1,6 @@
-.miestro/miestro.db*
-.miestro/runs/
-.miestro/config.local.yml
+.maestro/maestro.db*
+.maestro/runs/
+.maestro/config.local.yml
 node_modules/
 .superpowers/
 dist/

@@ -40,7 +40,7 @@ const cfg = (tiers = LADDER, roles: Record<string, Role> = {}): Config => ({
   tiers,
   roles,
   mainCheckout: "/x",
-  dir: "/x/.miestro",
+  dir: "/x/.maestro",
 });
 
 type FakeOpts = { missing?: string[]; unhealthy?: boolean };

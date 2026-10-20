@@ -46,7 +46,7 @@ function inboxOf(a: Attempt): "ok" | "unavailable" {
     case "claude":
       return a.argv.includes("--mcp-config") ? "ok" : "unavailable";
     case "codex":
-      return a.argv.some((x) => x.startsWith("mcp_servers.miestro.command=")) ? "ok" : "unavailable";
+      return a.argv.some((x) => x.startsWith("mcp_servers.maestro.command=")) ? "ok" : "unavailable";
     case "opencode": {
       let parsed: unknown;
       try {
@@ -55,7 +55,7 @@ function inboxOf(a: Attempt): "ok" | "unavailable" {
         parsed = undefined;
       }
       const servers = (parsed as { mcp?: { servers?: Record<string, unknown> } } | undefined)?.mcp?.servers;
-      return servers !== undefined && Object.hasOwn(servers, "miestro") ? "ok" : "unavailable";
+      return servers !== undefined && Object.hasOwn(servers, "maestro") ? "ok" : "unavailable";
     }
     default:
       return "unavailable";

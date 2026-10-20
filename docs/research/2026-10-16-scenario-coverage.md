@@ -67,7 +67,7 @@ with its reason.
 | S53 | pane closes mid-run | `test/mux/cmux.test.ts` — "S53: closePane in the fake kills the runner's group; the run reports error with pane closed"; `test/dispatch/launch-wait.test.ts` — "S53 (none): a runner gone mid-run makes wait stop the worker's group and report 'pane closed'" | covered |
 | S54 | runtime argv/access/grant mapping | `test/runtimes/claude.test.ts` — "S54: fresh x resume x every access level matches the spec's mapping (complete argv)" (`deepEqual` on the whole argv array); `test/runtimes/codex.test.ts` — "S54: fresh x resume x every access level matches the spec's mapping (complete argv)"; "grants render as -c overrides, with escaping"; "empty grants add nothing"; `test/runtimes/opencode.test.ts` — "S54: fresh x resume x every access level matches the spec's mapping (complete argv)" (complete argv and env) | covered |
 | S55 | unknown runtime lookup | `test/runtimes/claude.test.ts` — "runtimeFor throws on unknown" | covered |
-| S56 | exact worker env allowlist | `test/runtimes/env.test.ts` — "worker env keeps the allowlist and passthrough, drops agent-session vars"; "worker env: every allowlisted name passes, others do not"; "passthrough cannot override MIESTRO_RUN_ID" | covered |
+| S56 | exact worker env allowlist | `test/runtimes/env.test.ts` — "worker env keeps the allowlist and passthrough, drops agent-session vars"; "worker env: every allowlisted name passes, others do not"; "passthrough cannot override MAESTRO_RUN_ID" | covered |
 | S57 | Claude parse success/session/tokens | `test/runtimes/claude.test.ts` — "parse success"; "parse resume keeps the session id" | covered |
 | S58 | Codex cached tokens/non-object lines | `test/runtimes/codex.test.ts` — "parse success: input minus cached, cache_read, session"; "parse: non-object JSON lines are skipped" | covered |
 | S59 | OpenCode steps and v2 export | `test/runtimes/opencode.test.ts` — "S59: tokens are summed across multi_step"; "v2 success with no step_finish: zero tokens and needsExport"; "exportTokens command and parseExport"; `test/dispatch/launch-wait.test.ts` — "OpenCode v2: tokens come from session export after exit, and cost is per attempt" | covered |
@@ -81,7 +81,7 @@ with its reason.
 | S67 | four panes then workers-2 | `test/mux/cmux.test.ts` — "a 5th pane rolls over to a new workers-2 screen"; `test/store/panes.test.ts` — "claims allocate four panes per screen and discard registered panes no longer live" | covered |
 | S68 | earlier-session busy panes/drop stale | `test/store/panes.test.ts` — "live unregistered earlier-session panes count toward screen capacity"; "claims allocate four panes per screen and discard registered panes no longer live" | covered |
 | S69 | concurrent distinct claims | `test/store/panes.test.ts` — "six concurrent processes reserve no more than four panes per screen"; `test/mux/cmux.test.ts` — "concurrent hosts using separate store handles converge on one workspace key" | covered |
-| S70 | label failure releases pane | n/a: in Miestro, label errors are swallowed (spec "Multiplexers": label errors are swallowed) and the pane stays claimed by the run; there is no release-on-label-failure path to exercise. Related: `test/store/panes.test.ts` — "S70: a pane created but then failing to label still releases the reservation" (the generic `PaneRegistry.claim` failure path, not label-specific); `test/mux/cmux.test.ts` — "label renames the surface; errors are swallowed" | n/a |
+| S70 | label failure releases pane | n/a: in Maestro, label errors are swallowed (spec "Multiplexers": label errors are swallowed) and the pane stays claimed by the run; there is no release-on-label-failure path to exercise. Related: `test/store/panes.test.ts` — "S70: a pane created but then failing to label still releases the reservation" (the generic `PaneRegistry.claim` failure path, not label-specific); `test/mux/cmux.test.ts` — "label renames the surface; errors are swallowed" | n/a |
 | S71 | pane label format | `test/dispatch/launch-wait.test.ts` — "S71: the pane is labelled role@tier: label" | covered |
 | S72 | alive false only not-found | `test/mux/cmux.test.ts` — "alive is true while the surface runs, false when the pane closes"; "alive throws MuxUnavailable, never false, when the transport is unreachable" | covered |
 | S73 | cmux socket/env/key/exit/screen recovery | `test/mux/cmux.test.ts` — "Review Focus 1: every call uses --socket and carries none of CMUX_TUI_SOCKET, CMUX_MUX_SOCKET, CLAUDE_CODE_* or HERDR_*"; "a workspace key tombstoned by a closed workspace is rotated and a new workspace is created"; `test/mux/cmux-errors.test.ts` — "exit 3 or a timeout is unavailable, never gone"; `test/mux/cmux.test.ts` — "S73: a workers screen that has gone missing (its last pane closed) is recreated on the next host" | covered |
@@ -89,7 +89,7 @@ with its reason.
 
 ## Note on S29
 
-The spec (`docs/superpowers/specs/2026-10-16-miestro-core-design.md:156-158`)
+The spec (`docs/superpowers/specs/2026-10-16-maestro-core-design.md:156-158`)
 describes `cache_write_1h` purely as an optional *price* key that "falls back
 to `cache_write`". There is no `cache_write_1h` *token* kind anywhere in this
 codebase: `Tokens` (`src/costs/price.ts:5-10`) has only `input`, `output`,
@@ -146,7 +146,7 @@ half of S29 is fully covered as shown.
   directly in the fresh screen's one root pane (no `split` call).
 - **S66**: added a test proving a pane claimed by a run that has not
   concluded is never handed to another claimer.
-- **S70**: marked `n/a` per controller ruling — see the row above. Miestro's
+- **S70**: marked `n/a` per controller ruling — see the row above. Maestro's
   spec has label errors swallowed, with the pane staying claimed by the run;
   there is no release-on-label-failure behavior to test. The round-1 dedicated
   `PaneRegistry.claim` test (`test/store/panes.test.ts:164`) and the cmux

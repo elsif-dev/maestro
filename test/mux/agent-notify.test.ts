@@ -12,10 +12,10 @@ test("notification copy, levels, and bounded first lines", async () => {
   await notifyFinished({ mux, ref: {}, role: "explorer", status: "done", result: "ok\nmore" });
   await notifyFinished({ mux, ref: {}, role: "explorer", status: "error", result: "bad" });
   assert.deepEqual(notices, [
-    { title: "miestro", body: "explorer@luna started: look", level: "info" },
-    { title: "miestro: explorer asks", body: "a".repeat(120), level: "warning" },
-    { title: "miestro: explorer done", body: "ok", level: "info" },
-    { title: "miestro: explorer error", body: "bad", level: "error" },
+    { title: "maestro", body: "explorer@luna started: look", level: "info" },
+    { title: "maestro: explorer asks", body: "a".repeat(120), level: "warning" },
+    { title: "maestro: explorer done", body: "ok", level: "info" },
+    { title: "maestro: explorer error", body: "bad", level: "error" },
   ]);
   assert.equal(noticeBody("a\0b\tc\r\nsecond"), "abc");
 });

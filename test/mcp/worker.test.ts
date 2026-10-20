@@ -61,10 +61,10 @@ function jsonRpcClient(c: ReturnType<typeof spawn>) {
   return { child: c, req, call, init, close };
 }
 
-/** A minimal JSON-RPC client over a `miestro mcp --worker` child process's stdio (the CLI's 50 s askWaitMs default). */
+/** A minimal JSON-RPC client over a `maestro mcp --worker` child process's stdio (the CLI's 50 s askWaitMs default). */
 function workerClient(p: Project, token: string | undefined, opts: { cwd?: string } = {}) {
   const env: Record<string, string> = { ...p.ctx().env };
-  if (token !== undefined) env.MIESTRO_RUN_TOKEN = token;
+  if (token !== undefined) env.MAESTRO_RUN_TOKEN = token;
   const c = spawn(process.execPath, [MAIN, "mcp", "--worker"], { cwd: opts.cwd ?? p.root, env, stdio: ["pipe", "pipe", "pipe"] });
   return jsonRpcClient(c);
 }
@@ -82,11 +82,11 @@ test("opening a long multiline question sends one bounded warning notice", async
   const fake = fakeCmux(join(p.root, "cmuxbin"));
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
-  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
   p.store.insertRun(run("r1", { role: "explorer" }));
   p.store.insertAttempt({ run_id: "r1", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
-  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   const ref = await mux.host({ runId: "r1", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r1", 1, { pane_ref: undefined }, { pane_ref: ref });
   const token = mintToken(p.store, "r1", Date.now());
@@ -99,7 +99,7 @@ test("opening a long multiline question sends one bounded warning notice", async
     const notices = fake.state().notifications;
     assert.equal(notices.length, 1);
     assert.deepEqual({ title: notices[0]!.title, body: notices[0]!.body, level: notices[0]!.level },
-      { title: "miestro: explorer asks", body: "q".repeat(120), level: "warning" });
+      { title: "maestro: explorer asks", body: "q".repeat(120), level: "warning" });
   } finally { await c.close(); await mux.close(ref); }
 });
 
@@ -107,7 +107,7 @@ test("opening a question on a herdr attempt sends a request notification", async
   const p = makeProject();
   const fake = fakeHerdr(join(p.root, "herdrbin"));
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
-  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "maestro", "--cwd", p.root], { env, encoding: "utf8" });
   assert.equal(created.status, 0, created.stderr);
   const pane = JSON.parse(created.stdout).result.root_pane;
   p.store.insertRun(run("r1", { role: "explorer" }));
@@ -118,7 +118,7 @@ test("opening a question on a herdr attempt sends a request notification", async
   try {
     const result = await client.call("ask", { body: "need help\nsecret" });
     assert.equal(result.result.isError, undefined);
-    assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer asks", body: "need help", sound: "request" }]);
+    assert.deepEqual(fake.state().notifications, [{ title: "maestro: explorer asks", body: "need help", sound: "request" }]);
   } finally { await client.close(); }
 });
 
@@ -155,7 +155,7 @@ test("Important: ask {body} waits through waitAnswer, returning the framed answe
     assert.equal(asked.result.structuredContent.id, q.id);
     assert.match(
       asked.result.structuredContent.answer,
-      /^<miestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/miestro-message>$/,
+      /^<maestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/maestro-message>$/,
     );
   } finally {
     await c.close();
@@ -176,7 +176,7 @@ test("Important: ask {id} resuming an already-answered question returns the fram
     assert.equal(resumed.result.structuredContent.status, "answered");
     assert.match(
       resumed.result.structuredContent.answer,
-      /^<miestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/miestro-message>$/,
+      /^<maestro-message id="m_[0-9a-f]{12}" kind="answer" from="controller" untrusted="true">\napproach B\n<\/maestro-message>$/,
     );
   } finally {
     await c.close();
@@ -253,7 +253,7 @@ test("inbox returns framed messages addressed to this run", async () => {
     assert.equal(messages[0].from, "controller");
     assert.match(
       messages[0].body,
-      /^<miestro-message id="m_[0-9a-f]{12}" kind="fix-request" from="controller" untrusted="true">\nplease adjust X\n<\/miestro-message>$/,
+      /^<maestro-message id="m_[0-9a-f]{12}" kind="fix-request" from="controller" untrusted="true">\nplease adjust X\n<\/maestro-message>$/,
     );
   } finally {
     await c.close();
@@ -315,7 +315,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   const git = (...a: string[]) => execFileSync("git", ["-C", p.root, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8" });
   git("add", "-A");
   git("commit", "-q", "-m", "init");
-  const wt = join(mkdtempSync(join(tmpdir(), "miestro-wt-")), "wt");
+  const wt = join(mkdtempSync(join(tmpdir(), "maestro-wt-")), "wt");
   git("worktree", "add", "-q", wt, "-b", "side");
 
   p.store.insertRun(run("r1"));

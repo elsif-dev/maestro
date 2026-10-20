@@ -10,7 +10,7 @@ export type FakeWorkerOpts = {
  * Writes an executable node script `<dir>/<name>` that stands in for a runtime binary
  * (e.g. installed on PATH as `claude`). It pulls the `--mcp-config` the real adapter
  * embeds in its argv, spawns that server (`node <main> mcp --worker`) with its own env
- * (which already carries `MIESTRO_RUN_TOKEN`), asks a question over MCP, keeps resuming
+ * (which already carries `MAESTRO_RUN_TOKEN`), asks a question over MCP, keeps resuming
  * it until the controller answers, then prints the answer as a final stream-json
  * `result` event (Claude's shape) and exits 0.
  */
@@ -23,7 +23,7 @@ const cp = require("child_process");
 const argv = process.argv.slice(2);
 const i = argv.indexOf("--mcp-config");
 const cfg = JSON.parse(argv[i + 1]);
-const server = cfg.mcpServers.miestro;
+const server = cfg.mcpServers.maestro;
 const child = cp.spawn(server.command, server.args, { env: process.env, stdio: ["pipe", "pipe", "pipe"] });
 
 const pending = new Map();

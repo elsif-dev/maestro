@@ -22,9 +22,9 @@ export function handleAgentEvent(event: unknown, prefix: string | undefined, run
 type Context = { event: { subscribe(): AsyncIterable<unknown> } };
 
 export default {
-  id: "miestro.agent-event",
+  id: "maestro.agent-event",
   setup(ctx: Context): void {
-    const prefix = process.env.MIESTRO_AGENT_EVENT;
+    const prefix = process.env.MAESTRO_AGENT_EVENT;
     try {
       void (async () => {
         try {

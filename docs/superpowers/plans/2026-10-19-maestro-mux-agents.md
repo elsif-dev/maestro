@@ -1,8 +1,8 @@
-# Miestro Mux Agents Implementation Plan
+# Maestro Mux Agents Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every agent Miestro spawns shows up in the multiplexer under its
+**Goal:** Every agent Maestro spawns shows up in the multiplexer under its
 runtime's name. Its state is live, and the developer gets notifications
 when a worker starts, asks a question, finishes, or spawns a native
 subagent.
@@ -14,12 +14,12 @@ subagent.
 - The runner sends native lifecycle events.
 - Launch, the worker server and conclusion raise notifications.
 - Each runtime's native subagent hook calls one hidden command,
-  `miestro _agent-event`, which forwards to the attempt's mux.
+  `maestro _agent-event`, which forwards to the attempt's mux.
 
 **Tech Stack:** TypeScript (Node ≥ 24.16), `node:test`. No new
 dependencies.
 
-**Spec:** `docs/superpowers/specs/2026-10-19-miestro-mux-agents-design.md`.
+**Spec:** `docs/superpowers/specs/2026-10-19-maestro-mux-agents-design.md`.
 Read it with this plan. Spec 1, spec 2 and `AGENTS.md` still bind.
 
 ## Global Constraints
@@ -53,7 +53,7 @@ Read it with this plan. Spec 1, spec 2 and `AGENTS.md` still bind.
   - Every Codex worker gets `--enable hooks --dangerously-bypass-hook-trust`
     (the developer's decision, 2026-10-19).
   - `--dangerously-bypass-approvals-and-sandbox` stays forbidden.
-- **Worker env:** gains `MIESTRO_AGENT_EVENT`, a JSON array of the argv
+- **Worker env:** gains `MAESTRO_AGENT_EVENT`, a JSON array of the argv
   prefix `<node> <main> _agent-event <run>/<n>`.
 - **Testing:** tests never use a real model or a real cmux. The only live
   runs are in Tasks 1 and 6.
@@ -198,7 +198,7 @@ function notifyStarted(o: { mux; ref; role: string; tier: string; label: string 
 function notifyQuestion(o: { mux; ref; role: string; body: string }): Promise<void>
 function notifyFinished(o: { mux; ref; role: string; status: string; result: string }): Promise<void>
 function noticeBody(text: string): string   // first line, control chars stripped, ≤120 chars
-// CLI: miestro _agent-event <run>/<n> <event> [--detail <text>] — always exit 0, prints nothing
+// CLI: maestro _agent-event <run>/<n> <event> [--detail <text>] — always exit 0, prints nothing
 ```
 
 - [ ] **Step 1: Write the failing tests.**
@@ -209,7 +209,7 @@ function noticeBody(text: string): string   // first line, control chars strippe
     finish notification; a successful one sends exactly one.
   - `_agent-event r/1 SubagentStart --detail "Explore"` on the fake cmux
     sends `agent hook emit --source <runtime> --event SubagentStart`
-    plus `notification create --title "miestro: <role> spawned a subagent" --body "Explore" --level info`.
+    plus `notification create --title "maestro: <role> spawned a subagent" --body "Explore" --level info`.
   - An unknown attempt exits 0 with no output.
   - Review Focus 3: under `none`, no calls and no output.
   - Review Focus 2: ten `_agent-event` processes in parallel all exit 0,
@@ -227,7 +227,7 @@ function noticeBody(text: string): string   // first line, control chars strippe
 - Modify: `src/runtimes/runtime.ts` (`CommandSpec.agentEvent?: string[]`,
   the argv prefix), `src/runtimes/claude.ts`, `src/runtimes/codex.ts`,
   `src/runtimes/opencode.ts`, `src/runtimes/env.ts` (allowlist adds
-  `MIESTRO_AGENT_EVENT`), `src/dispatch/launch.ts` (fills
+  `MAESTRO_AGENT_EVENT`), `src/dispatch/launch.ts` (fills
   `spec.agentEvent` from `ctx.self` + `["_agent-event", "<run>/<n>"]`)
 - Test: `test/runtimes/*.test.ts`, `test/runtimes/opencode-plugin.test.ts`
 
@@ -249,7 +249,7 @@ function noticeBody(text: string): string   // first line, control chars strippe
     Hooks get the detail from the runtime's stdin JSON, or the plugin
     passes it as an argv element, never through a shell string.
   - **Plugin unit test:** the handler, given a fake `$`/spawn, runs
-    `$MIESTRO_AGENT_EVENT SubagentStart --detail <agent>`.
+    `$MAESTRO_AGENT_EVENT SubagentStart --detail <agent>`.
   - **No agent event set:** argv is unchanged, so the existing exact
     tests stay green.
 - [ ] **Step 2:** Run and expect FAIL.
@@ -271,5 +271,5 @@ function noticeBody(text: string): string   // first line, control chars strippe
   - `cmux notification list` shows the started, asks, subagent and
     finished notifications.
 - [ ] **Step 2:** Update `README.md` (multiplexers section) and
-  `plugin/skills/miestro-dispatch/SKILL.md` (what the developer sees in
+  `plugin/skills/maestro-dispatch/SKILL.md` (what the developer sees in
   cmux). Record the results in the verification doc. Commit.

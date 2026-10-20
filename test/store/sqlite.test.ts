@@ -10,7 +10,7 @@ import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
 
 function tmpDb(): string {
-  return join(mkdtempSync(join(tmpdir(), "miestro-store-")), "miestro.db");
+  return join(mkdtempSync(join(tmpdir(), "maestro-store-")), "maestro.db");
 }
 
 function run(id: string, over: Partial<Run> = {}): Run {
@@ -168,8 +168,8 @@ test("many processes opening a fresh database simultaneously all succeed", async
     import { openStore } from ${JSON.stringify(storeUrl)};
     openStore(process.argv[1]).close();
   `;
-  const rounds = Number(process.env.MIESTRO_STRESS_ROUNDS ?? 3);
-  const procs = Number(process.env.MIESTRO_STRESS_PROCS ?? 10);
+  const rounds = Number(process.env.MAESTRO_STRESS_ROUNDS ?? 3);
+  const procs = Number(process.env.MAESTRO_STRESS_PROCS ?? 10);
   for (let r = 0; r < rounds; r++) {
     const p = tmpDb();
     const results = await Promise.all(Array.from({ length: procs }, () => new Promise<{ code: number | null; err: string }>((resolve) => {

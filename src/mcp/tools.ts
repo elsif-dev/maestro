@@ -45,11 +45,11 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
 const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/value pairs");
 
 /**
- * The Miestro MCP server. `getCtx` is called per tool call, so the context
+ * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
 export function createServer(getCtx: () => Ctx): McpServer {
-  const server = new McpServer({ name: "miestro", version: VERSION });
+  const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

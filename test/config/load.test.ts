@@ -31,7 +31,7 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.equal(cfg.roles.explorer?.name, "explorer");
   assert.equal(tierIndex(cfg, "opus"), 2);
   assert.equal(tierIndex(cfg, "nope"), -1);
-  assert.ok(cfg.dir.endsWith(".miestro"));
+  assert.ok(cfg.dir.endsWith(".maestro"));
 });
 
 test("S6: local file overrides one field of a tier", () => {
@@ -60,7 +60,7 @@ test("local tier with no anchor goes on top of the ladder (end of list)", () => 
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus", "mine"]);
 });
 
-test("prompt_file is resolved relative to .miestro/", () => {
+test("prompt_file is resolved relative to .maestro/", () => {
   const cfg = loadConfig(
     repoWith(BASE.replace("prompt: You explore.", "prompt_file: roles/explorer.md"), undefined, {
       "roles/explorer.md": "File prompt text\n",
@@ -115,7 +115,7 @@ test("S8: validation messages", () => {
       "config.yml: tiers.free.price.input: must be a number >= 0",
     ],
     ["model singular", BASE.replace("models: [local/x]", "model: local/x\n    models: [local/x]"), "config.yml: tiers.free.model: not supported; use models: [local/x]"],
-    ["version", BASE.replace("version: 1", "version: 2"), "config.yml: version: unsupported version 2; this miestro reads 1"],
+    ["version", BASE.replace("version: 1", "version: 2"), "config.yml: version: unsupported version 2; this maestro reads 1"],
     [
       "ref no price",
       BASE.replace("    price: {input: 2, output: 10, cache_read: 0.2, cache_write: 2.5}\n", ""),
@@ -138,7 +138,7 @@ test("missing version, bad YAML, non-mapping, missing file", () => {
   assert.ok(errors(BASE.replace("version: 1\n", "")).includes("config.yml: version: missing"));
   assert.ok(errors("a: [\n").some((m) => /^config\.yml: not valid YAML: .* \(line \d+\)$/.test(m)));
   assert.deepEqual(errors("- 1\n"), ["config.yml: top level must be a mapping"]);
-  assert.deepEqual(errorsOf(makeRepo({})), [".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
+  assert.deepEqual(errorsOf(makeRepo({})), [".maestro/config.yml is missing; create .maestro/config.yml; see docs/setup.md"]);
 });
 
 test("all errors are collected together", () => {

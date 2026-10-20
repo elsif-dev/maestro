@@ -8,8 +8,8 @@ import { openStore } from "../../src/store/sqlite.ts";
 import { until } from "../helpers/project.ts";
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "miestro-none-"));
-  const store = openStore(join(dir, "miestro.db"));
+  const dir = mkdtempSync(join(tmpdir(), "maestro-none-"));
+  const store = openStore(join(dir, "maestro.db"));
   store.insertRun({
     id: "r1", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
     timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending",

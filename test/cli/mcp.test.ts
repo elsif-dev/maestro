@@ -8,7 +8,7 @@ import { fixture, makeProject } from "../helpers/project.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
-/** A minimal JSON-RPC client over an `miestro mcp` child process's stdio. */
+/** A minimal JSON-RPC client over an `maestro mcp` child process's stdio. */
 function mcpClient(p: ReturnType<typeof makeProject>) {
   const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, (m: any) => void>();
@@ -39,7 +39,7 @@ function mcpClient(p: ReturnType<typeof makeProject>) {
   return { child: c, req, call, init, close };
 }
 
-test("miestro mcp serves the nine tools over stdio and routes _run through the CLI", async () => {
+test("maestro mcp serves the nine tools over stdio and routes _run through the CLI", async () => {
   const p = makeProject();
   const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, (m: any) => void>();
@@ -98,7 +98,7 @@ test("MCP dispatch and resume schemas accept herdr", async () => {
   }
 });
 
-test("Important 3: repeated tool calls do not accumulate open handles on miestro.db", async () => {
+test("Important 3: repeated tool calls do not accumulate open handles on maestro.db", async () => {
   const p = makeProject();
   const client = mcpClient(p);
   await client.init();
@@ -106,14 +106,14 @@ test("Important 3: repeated tool calls do not accumulate open handles on miestro
     const dbFds = () => {
       const dir = `/proc/${client.child.pid}/fd`;
       return readdirSync(dir).filter((fd) => {
-        try { return readlinkSync(join(dir, fd)).includes("miestro.db"); } catch { return false; }
+        try { return readlinkSync(join(dir, fd)).includes("maestro.db"); } catch { return false; }
       }).length;
     };
     await client.call("status", {});
     const after1 = await new Promise<number>((r) => setImmediate(() => r(dbFds())));
     for (let i = 0; i < 8; i++) await client.call("status", {});
     const after9 = dbFds();
-    assert.equal(after9, after1, `fds open on miestro.db grew from ${after1} to ${after9} across repeated tool calls`);
+    assert.equal(after9, after1, `fds open on maestro.db grew from ${after1} to ${after9} across repeated tool calls`);
   } finally {
     await client.close();
   }
@@ -121,7 +121,7 @@ test("Important 3: repeated tool calls do not accumulate open handles on miestro
 
 test("Important 2: MCP dispatch's mux argument keeps a rerun on none even when the server's config default is cmux", async () => {
   const p = makeProject();
-  appendFileSync(join(p.root, ".miestro", "config.local.yml"), "multiplexer: cmux\n");
+  appendFileSync(join(p.root, ".maestro", "config.local.yml"), "multiplexer: cmux\n");
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
     byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },

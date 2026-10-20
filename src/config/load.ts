@@ -30,7 +30,7 @@ function readYaml(path: string, file: string): { data?: Obj; errors: string[] } 
   return { data: data as Obj, errors: [] };
 }
 
-/** prompt_file checks: relative to .miestro/, must stay inside the repo, must exist. */
+/** prompt_file checks: relative to .maestro/, must stay inside the repo, must exist. */
 function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: string) => string): string[] {
   const out: string[] = [];
   for (const [name, role] of Object.entries((data.roles ?? {}) as Obj)) {
@@ -80,9 +80,9 @@ function validate(data: Obj, file: string, local: Obj | undefined, dir: string, 
 
 export function loadConfig(cwd: string): Config {
   const mainCheckout = findMainCheckout(cwd);
-  const dir = join(mainCheckout, ".miestro");
+  const dir = join(mainCheckout, ".maestro");
   const committedPath = join(dir, COMMITTED);
-  if (!existsSync(committedPath)) throw new ConfigError([".miestro/config.yml is missing; create .miestro/config.yml; see docs/setup.md"]);
+  if (!existsSync(committedPath)) throw new ConfigError([".maestro/config.yml is missing; create .maestro/config.yml; see docs/setup.md"]);
 
   const base = readYaml(committedPath, COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);
