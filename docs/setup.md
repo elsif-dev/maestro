@@ -14,7 +14,39 @@ npm link        # puts `maestro` on PATH
 
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
-The `maestro:configure` skill can set the multiplexer and `issue_tracker: { kind: github, repo: owner/name }` (not used yet).
+The `maestro:configure` skill can set the multiplexer and `issue_tracker` (see [Issue tracking](#issue-tracking)).
+
+### Issue tracking
+
+With no `issue_tracker` key, Maestro uses GitHub and takes `owner/name` from the main checkout's `origin` remote; only github.com is supported. Set `repo: owner/name` to point at a different repo, or `issue_tracker: { kind: none }` to turn issue tracking off — the commands and tools below then report `issue tracking is off`. GitHub access goes through the `gh` CLI, which must be installed and logged in (`gh auth login`).
+
+```yaml
+issue_tracker: { kind: github, repo: owner/name }   # repo optional; defaults to origin
+# issue_tracker: { kind: none }
+```
+
+Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels plus `severity:0`…`severity:3`; it never creates org issue types (that needs org admin).
+
+```
+maestro issue detect
+maestro issue setup
+maestro issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]...
+maestro issue get REF
+maestro issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
+maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
+                     [--severity N|none] [--add-label L]... [--remove-label L]...
+```
+
+All six print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_search`, `issue_update`.
+
+Severity measures impact, not priority. When two levels fit, pick the more severe. Only bugs carry a severity.
+
+| Level | Name | Definition |
+| --- | --- | --- |
+| `severity:0` | Critical | Outage, data loss or corruption, a security exposure, or a core flow broken for most users; no workaround. |
+| `severity:1` | Major | A major feature broken or badly degraded; no reasonable workaround. |
+| `severity:2` | Moderate | A non-core feature broken, or a core one broken with a workaround; limited reach. |
+| `severity:3` | Minor | Cosmetic, typo, small annoyance or edge case; no loss of function. |
 
 ### Start a feature in its own worktree
 
