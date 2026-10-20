@@ -4,6 +4,7 @@ import { findMainCheckout } from "../config/checkout.ts";
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { namedWorktreePath, startWork } from "../worktree/manage.ts";
 import { serve } from "../serve/lifecycle.ts";
+import { featureRoot } from "./surface.ts";
 import { deriveStage } from "./stage.ts";
 import { resolveRef, type FeatureRef } from "./ref.ts";
 
@@ -31,8 +32,8 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
   const ref = resolveRef(main, o.ref);
   const path = namedWorktreePath(main, ref.branch);
   if (existsSync(path)) {
-    const base = git(main, ctx.env, "rev-parse", "HEAD");
-    const stage = deriveStage(main, ref, base, ctx.env).stage;
+    const info = featureRoot(path, ctx.env);
+    const stage = deriveStage(path, ref, info.base, ctx.env).stage;
     return { ref, path, controller: "started", url: null, existing: true, stage };
   }
 

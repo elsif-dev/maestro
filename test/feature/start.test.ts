@@ -39,6 +39,14 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
     assert.equal(existing.existing, true);
     assert.equal(existing.path, path);
     assert.equal(existing.stage, "design");
+    const architecture = join(path, ".maestro/docs/features/demo/F3-workflow/architecture.md");
+    mkdirSync(join(path, ".maestro/docs/features/demo/F3-workflow"), { recursive: true });
+    writeFileSync(architecture, "# Architecture\n**Status:** Approved\n\n## User-visible\nNo\n\n## Design\nA simple design.\n");
+    execFileSync("git", ["-C", path, "add", "--", architecture]);
+    execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--only", "-m", "architecture: approve demo/F3-workflow", "--", architecture]);
+    const advanced = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
+    assert.equal(advanced.existing, true);
+    assert.equal(advanced.stage, "qa-plan");
     await assert.rejects(startFeature(p.ctx(), { cwd: path, ref: "F3" }), /run feature start from the main checkout/);
   } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
 });
