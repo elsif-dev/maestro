@@ -7,6 +7,7 @@ import test from 'node:test';
 import { commitInit } from '../helpers/project.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
 import { deriveStage } from '../../src/feature/stage.ts';
+import { approvalCommit } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 
@@ -121,5 +122,26 @@ test('non-user-visible feature skips UX; stale or unrecorded approval falls back
     report = deriveStage(f.root, ref, f.base, env);
     assert.equal(report.stage, 'hld');
     assert.match(report.reason, /architecture\.md.*changed since approval/);
+  } finally { f.cleanup(); }
+});
+
+test('a longer approval key does not approve this feature document', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    const path = `${folder}/architecture.md`;
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n');
+    commit(f.root, approvalMessage('architecture', `${ref.key}-extended`));
+    assert.equal(approvalCommit(f.root, path, 'architecture', ref.key, env), null);
+    const report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'hld');
+    assert.equal(report.docs.find((doc) => doc.type === 'architecture')?.changed, true);
+    assert.match(report.reason, /architecture\.md changed since approval/);
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n\nReviewed.\n');
+    commit(f.root, approvalMessage('architecture', ref.key));
+    const exact = git(f.root, 'rev-parse', 'HEAD');
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n\nEdited again.\n');
+    commit(f.root, approvalMessage('architecture', `${ref.key}-extended`));
+    assert.equal(approvalCommit(f.root, path, 'architecture', ref.key, env), exact);
   } finally { f.cleanup(); }
 });
