@@ -14,11 +14,16 @@ export type Ticket = {
   severity: Severity | null;
   state: "open" | "closed";
   labels: string[];
+  assignees: string[];
 };
-export type TicketDraft = { kind: TicketKind; title: string; body: string; labels?: string[]; severity?: Severity };
+export type TicketSummary = { ref: string; title: string; state: "open" | "closed"; kind: TicketKind | null };
+export type Relations = { parent: TicketSummary | null; children: TicketSummary[]; blockedBy: TicketSummary[]; blocking: TicketSummary[] };
+export type Link = { parent: string } | { blockedBy: string } | { blocks: string };
+export type TicketDraft = { kind: TicketKind; title: string; body: string; labels?: string[]; severity?: Severity; parent?: string; blockedBy?: string[] };
 export type TicketPatch = {
   title?: string; body?: string; state?: "open" | "closed"; kind?: TicketKind;
   severity?: Severity | null; addLabels?: string[]; removeLabels?: string[];
+  assignees?: string[];
 };
 export type SearchQuery = { text: string; kind?: TicketKind; state?: "open" | "closed" | "all"; limit?: number };
 
@@ -35,6 +40,10 @@ export interface IssueTracker {
   get(ref: string): Promise<Ticket>;
   search(q: SearchQuery): Promise<Ticket[]>;
   update(ref: string, p: TicketPatch): Promise<Ticket>;
+  comment(ref: string, body: string): Promise<void>;
+  relations?(ref: string): Promise<Relations>;
+  link?(ref: string, l: Link): Promise<void>;
+  unlink?(ref: string, l: Link): Promise<void>;
 }
 
 export class TrackerUnavailable extends Error {
@@ -44,7 +53,7 @@ export class TrackerUnavailable extends Error {
   }
 }
 
-export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "bad_ref";
+export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "bad_ref" | "unsupported" | "limit" | "cycle" | "hierarchy";
 
 export class TrackerError extends Error {
   code: TrackerErrorCode;

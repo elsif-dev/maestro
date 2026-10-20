@@ -173,6 +173,55 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
+test("issue CLI comments and replaces or clears assignees", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1001, number: 1, title: "T", body: "B", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/1" }],
+    nextNumber: 2,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.deepEqual((await run(["comment", "1", "--body-text", "hi"])).json, { ok: true });
+  assert.deepEqual(gh.state().issues[0]?.comments, ["hi"]);
+  assert.equal((await run(["comment", "1"])).code, 2);
+  const assigned = await run(["update", "1", "--assignee", "@me"]);
+  assert.equal(assigned.code, 0, assigned.stderr);
+  assert.deepEqual(assigned.json.assignees, ["me"]);
+  const cleared = await run(["update", "1", "--no-assignees"]);
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.deepEqual(cleared.json.assignees, []);
+  assert.equal((await run(["update", "1", "--assignee", "x", "--no-assignees"])).code, 2);
+});
+
+test("issue CLI relationships and linked create", async () => {
+  const p = makeProject();
+  const issue = (number: number, kind: string) => ({ id: number + 1000, number, title: `issue ${number}`, body: "body", state: "open", labels: [`type:${kind}`], type: null, html_url: `https://github.com/o/r/issues/${number}` });
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    labels: ["epic", "feature", "task"].map(name => ({ name: `type:${name}`, color: "123456", description: "" })),
+    issues: [issue(1, "epic"), issue(2, "feature"), issue(3, "task"), issue(5, "task")], nextNumber: 6,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.equal((await run(["link", "2", "--parent", "1"])).code, 0);
+  assert.equal((await run(["relations", "2"])).json.parent.ref, "#1");
+  assert.deepEqual((await run(["link", "5", "--blocks", "3"])).json, { ok: true });
+  assert.deepEqual((await run(["unlink", "3", "--blocked-by", "5"])).json, { ok: true });
+  assert.deepEqual((await run(["relations", "3"])).json.blockedBy, []);
+  for (const args of [["link", "2"], ["link", "2", "--parent", "1", "--blocks", "3"], ["link", "2", "--blocked-by", "3", "--blocked-by", "5"], ["relations"]]) {
+    assert.equal((await run(args)).code, 2, args.join(" "));
+  }
+  const bad = await run(["link", "1", "--parent", "2"]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /cannot sit under/);
+  const created = await run(["create", "--kind", "task", "--title", "T", "--body-text", "B", "--parent", "2", "--blocked-by", "5"]);
+  assert.equal(created.code, 0, created.stderr);
+  const links = await run(["relations", created.json.ref]);
+  assert.equal(links.json.parent.ref, "#2");
+  assert.equal(links.json.blockedBy[0].ref, "#5");
+});
+
 test("issue CLI round-trip and usage/errors", async () => {
   const p = makeProject();
   const gh = fakeGh(join(p.root, "ghbin"));
