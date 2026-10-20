@@ -88,8 +88,8 @@ Input `{title, body, base?, draft?}`; CLI `maestro pr create --title T
    `src/tracker/repo.ts` detection.
 2. Refuse with a usage error when the worktree has uncommitted changes,
    when HEAD is detached, or when the branch has no commits ahead of base.
-3. `base` defaults to the worktree's recorded base branch, else the repo's
-   default branch.
+3. `base` defaults to the repo's default branch (`GET repos/:r`); worktree
+   state records a base commit, not a branch.
 4. `git push -u origin <branch>` (no force).
 5. If an open PR exists for the branch, reuse it and update title and body
    when given; otherwise create it.
