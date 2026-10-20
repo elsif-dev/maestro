@@ -47,12 +47,14 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
 
   const now = ctx.now();
   const id = newRunId(role.name, now);
+  const muxName = o.mux ?? last.mux;
   let worktree: Run["worktree"];
   if (parent.worktree) {
-    const { finished: _finished, finishing_at: _finishingAt, ...previous } = parent.worktree;
-    worktree = parent.worktree.finished?.removed
-      ? await openWorktree(ctx, readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env), o.mux ?? last.mux, role.name, parent.label)
+    const { finished: _finished, finishing_at: _finishingAt, mux: _mux, ref: _ref, ...previous } = parent.worktree;
+    const checkout = parent.worktree.finished?.removed
+      ? readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env)
       : previous;
+    worktree = await openWorktree(ctx, checkout, muxName, role.name, parent.label);
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
   const run: Run = {
@@ -83,7 +85,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
       store.casDelivery(delivery.message_id, parent.id, ["sent"], { state: "delivered", delivered_at: now });
     }
     const brief = `${digest}${o.brief}`;
-    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, o.mux ?? last.mux);
+    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, muxName);
     writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);

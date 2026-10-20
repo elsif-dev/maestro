@@ -197,7 +197,7 @@ test("resuming a finished worktree run re-adds it from the branch", async () => 
   assert.match(git(p.root, "log", "-1", "--format=%B", parent.branch), new RegExp(`Maestro-Run: ${child.run_id}`));
 });
 
-test("resuming a kept worktree reuses it as is", async () => {
+test("resuming a kept worktree reuses its checkout", async () => {
   const p = finishing();
   const hook = join(p.root, ".git", "hooks", "pre-commit");
   writeFileSync(hook, "#!/bin/sh\nexit 1\n");
@@ -212,11 +212,64 @@ test("resuming a kept worktree reuses it as is", async () => {
   assert.equal(run.cwd, parent.path);
   assert.equal(run.worktree?.path, parent.path);
   assert.equal(run.worktree?.branch, parent.branch);
+  assert.equal(run.worktree?.mux, "none");
+  assert.equal(run.worktree?.ref, null);
   assert.equal(run.worktree?.finished, undefined);
   assert.equal(run.worktree?.finishing_at, undefined);
   assert.equal(readFileSync(join(parent.path, "out.txt"), "utf8"), "kept");
   assert.equal(git(p.root, "worktree", "list", "--porcelain").split(`worktree ${parent.path}`).length - 1, 1);
   await wait(p.ctx(), [child.run_id]);
+});
+
+test("a kept worktree resumed with a mux override opens a workspace on the selected mux", async () => {
+  const p = finishing();
+  const hook = join(p.root, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(hook, 0o755);
+  worker(p, 'fs.writeFileSync("out.txt", "kept");');
+  const parent = await finishedRun(p);
+  assert.equal(p.store.getRun(parent.id)!.worktree!.mux, "none");
+  const mux = workspaceMux();
+  const originalMux = p.ctx().mux;
+  mux.host = async (o) => { mux.hosts.push(o); return originalMux.host(o); };
+  const ctx = p.ctx({ mux });
+  const child = (await resume(ctx, { runId: parent.id, brief: "continue", detach: true, mux: "herdr" })) as { run_id: string };
+  const run = p.store.getRun(child.run_id)!;
+  assert.equal(run.worktree?.path, parent.path);
+  assert.equal(run.worktree?.mux, "herdr");
+  assert.deepEqual(run.worktree?.ref, { session: "s", workspace: "w" });
+  assert.deepEqual(mux.opened, ["ts-writer: "]);
+  assert.deepEqual(mux.hosts[0]?.workspace, run.worktree?.ref);
+  await wait(ctx, [child.run_id]);
+});
+
+test("a kept herdr worktree opens its workspace again on resume", async () => {
+  const p = finishing();
+  const hook = join(p.root, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(hook, 0o755);
+  worker(p, 'fs.writeFileSync("out.txt", "kept");');
+  const mux = workspaceMux();
+  const originalMux = p.ctx().mux;
+  mux.host = async (o) => { mux.hosts.push(o); return originalMux.host(o); };
+  mux.openWorktree = async (o) => {
+    mux.opened.push(o.label);
+    return { session: "s", workspace: `w${mux.opened.length}` };
+  };
+  const ctx = p.ctx({ mux });
+  const parentId = ((await dispatch(ctx, { role: "ts-writer", brief: "write", cwd: p.root, detach: true })) as { run_id: string }).run_id;
+  await wait(ctx, [parentId]);
+  const parent = p.store.getRun(parentId)!;
+  assert.equal(parent.worktree?.finished?.removed, false);
+  assert.deepEqual(parent.worktree?.ref, { session: "s", workspace: "w1" });
+  const child = (await resume(ctx, { runId: parentId, brief: "continue", detach: true })) as { run_id: string };
+  const run = p.store.getRun(child.run_id)!;
+  assert.equal(run.worktree?.path, parent.worktree?.path);
+  assert.equal(run.worktree?.mux, "herdr");
+  assert.deepEqual(run.worktree?.ref, { session: "s", workspace: "w2" });
+  assert.deepEqual(mux.opened, ["ts-writer: ", "ts-writer: "]);
+  assert.deepEqual(mux.hosts[1]?.workspace, run.worktree?.ref);
+  await wait(ctx, [child.run_id]);
 });
 
 test("resuming a run without a worktree stays in its cwd", async () => {
