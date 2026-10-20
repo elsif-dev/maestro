@@ -18,6 +18,7 @@ import { runWorkerStdio } from "../mcp/worker.ts";
 import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
+import { prCreate } from "../pr/create.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -234,6 +235,19 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
         }
         json(io, result);
+        return OK;
+      }
+      case "pr": {
+        if (pos.length !== 1 || pos[0] !== "create") throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]");
+        if (typeof v.title !== "string") throw new UsageError("maestro pr create needs --title T");
+        if ((v.body === undefined) === (v["body-file"] === undefined)) throw new UsageError("give exactly one of --body B, --body-file F");
+        const body = typeof v.body === "string" ? v.body : readFileSync(resolve(cwd, v["body-file"] as string), "utf8");
+        ctx = buildCtx(cwd, io.env);
+        json(io, await prCreate(ctx, {
+          cwd, title: v.title, body,
+          ...(typeof v.base === "string" ? { base: v.base } : {}),
+          ...(v.draft === true ? { draft: true } : {}),
+        }));
         return OK;
       }
       case "ports": {

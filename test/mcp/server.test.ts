@@ -79,7 +79,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "pr_create", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();

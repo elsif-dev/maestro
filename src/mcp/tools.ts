@@ -8,6 +8,7 @@ import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
+import { prCreate } from "../pr/create.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { SEVERITIES } from "../tracker/severity.ts";
@@ -140,6 +141,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     description: "Update an issue. Set severity to null to remove it.",
     inputSchema: z.object({ ref: z.string(), title: z.string().optional(), body: z.string().optional(), state: z.enum(["open", "closed"]).optional(), kind: kind.optional(), severity: severity.nullable().optional(), add_labels: z.array(z.string()).optional(), remove_labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional() }),
   }, (a) => guarded(() => issue().update(a.ref, { title: a.title, body: a.body, state: a.state, kind: a.kind, severity: a.severity as Severity | null | undefined, addLabels: a.add_labels, removeLabels: a.remove_labels, assignees: a.assignees })));
+
+  server.registerTool("pr_create", {
+    description: "Push the current branch and open (or reuse) its pull request. Appends `Closes #N` to the body and comments on the worktree's linked issue when one exists.",
+    inputSchema: z.object({ title: z.string(), body: z.string(), base: z.string().optional(), draft: z.boolean().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

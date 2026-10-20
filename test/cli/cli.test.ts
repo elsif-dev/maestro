@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
@@ -291,6 +291,30 @@ test("issue CLI round-trip and usage/errors", async () => {
   const off = await run(["detect"]);
   assert.equal(off.code, 1, off.stderr);
   assert.match(off.stderr, /issue tracking is off/);
+});
+
+test("pr create pushes the branch and opens a PR", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  const gitRoot = (...args: string[]) => execFileSync("git", ["-C", p.root, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(join(p.root, ".gitignore"), "/.maestro/maestro.db*\n/.maestro/runs/\n/bin/\n/ghbin/\n");
+  commitInit(p.root);
+  gitRoot("branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  gitRoot("remote", "add", "origin", originDir);
+  gitRoot("push", "-q", "origin", "main");
+  gitRoot("checkout", "-q", "-b", "feat/x");
+  writeFileSync(join(p.root, "feature.txt"), "x");
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"));
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const out = await maestro(p, ["pr", "create", "--title", "t", "--body-text", "b"], { env });
+  assert.equal(out.code, 2, out.stderr);
+  const created = await maestro(p, ["pr", "create", "--title", "t", "--body", "b"], { env });
+  assert.equal(created.code, 0, created.stderr);
+  assert.equal(created.json.created, true);
+  const ls = execFileSync("git", ["ls-remote", "origin", "feat/x"], { cwd: p.root, encoding: "utf8" });
+  assert.ok(ls.includes(created.json.head));
 });
 
 function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {

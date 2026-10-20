@@ -25,6 +25,7 @@ export const USAGE = `usage: maestro <command> [options]
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+  pr create --title T (--body B | --body-file F) [--base B] [--draft]
   config check
   mcp [--worker]`;
 
@@ -73,6 +74,10 @@ const SPECS: Record<string, Spec> = {
     parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
     assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+  },
+  pr: {
+    title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
+    base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
