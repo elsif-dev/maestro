@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { commitInit, fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
+import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 
@@ -147,6 +148,24 @@ test("dispatch prints the report and exits 0", async () => {
   assert.equal(r.json.role, "ts-writer");
   assert.equal(r.json.tier, "sonnet");
   assert.equal(p.calls("claude").length, 1);
+});
+
+test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {
+  const p = makeProject();
+  fakeMcpWorker(p.binDir, "claude");
+  const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "pick a database"]);
+  assert.equal(out.code, 4, out.stderr);
+  assert.equal(typeof out.json?.run_id, "string");
+  assert.deepEqual(out.json.pending, [out.json.run_id]);
+  assert.equal(out.json.questions.length, 1);
+  assert.equal(out.json.questions[0].run_id, out.json.run_id);
+  assert.doesNotMatch(out.stdout, /undefined/);
+  assert.doesNotMatch(out.stderr, /TypeError/);
+  const answered = await maestro(p, ["answer", out.json.questions[0].id, "--text", "sqlite"]);
+  assert.equal(answered.code, 0, answered.stderr);
+  const finished = await maestro(p, ["wait", out.json.run_id]);
+  assert.equal(finished.code, 0, finished.stderr);
+  assert.equal(finished.json.reports[0].status, "done");
 });
 
 test("dispatch worktree flags override the role and conflict is a usage error", async () => {

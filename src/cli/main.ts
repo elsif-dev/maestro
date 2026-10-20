@@ -158,7 +158,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
         });
         json(io, out);
-        return "status" in out ? reportCode(out) : OK;
+        return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "wait": {
         if (pos.length < 1) throw new UsageError("usage: maestro wait <run>... [--for SEC]");
@@ -184,7 +184,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
         });
         json(io, out);
-        return "status" in out ? reportCode(out) : OK;
+        return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "stop": {
         if (pos.length < 1) throw new UsageError("usage: maestro stop <run>... [--reason R]");

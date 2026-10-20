@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
 import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
@@ -25,7 +25,7 @@ export type ResumeOpts = {
  * same tier, runtime and model. Floor, context and reachability are not
  * checked, and a resume is never rerun on another model.
  */
-export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report> {
+export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report | QuestionPending> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   let parent = store.getRun(o.runId);
@@ -107,5 +107,6 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     throw e;
   }
   if (o.detach) return { run_id: id };
-  return (await wait(ctx, [id])).reports[0] as Report;
+  const result = await wait(ctx, [id]);
+  return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
 }

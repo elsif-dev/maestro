@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
@@ -16,11 +17,49 @@ import { noneMux } from "../../src/mux/none.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
+import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
+const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+
+test("non-detached dispatch returns its open question and concludes after the answer", async () => {
+  const p = makeProject();
+  fakeMcpWorker(p.binDir, "claude");
+  const ctx = p.ctx({ self: [process.execPath, MAIN] });
+  const out = await dispatch(ctx, { role: "ts-writer", brief: "pick a database", cwd: p.root, detach: false });
+  const id = runIdOf(out);
+  assert.equal(typeof id, "string");
+  assert.deepEqual("pending" in out ? out.pending : undefined, [id]);
+  assert.equal("questions" in out ? out.questions.length : 0, 1);
+  if (!("questions" in out)) return;
+  assert.equal(out.questions[0]!.run_id, id);
+  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  const finished = await wait(ctx, [id]);
+  assert.equal(finished.reports[0]!.status, "done");
+  assert.match((finished.reports[0] as Report).result, /sqlite/);
+});
+
+test("non-detached resume returns its open question and concludes after the answer", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ self: [process.execPath, MAIN] });
+  const parent = (await dispatch(ctx, { role: "ts-writer", brief: "first", cwd: p.root, detach: false })) as Report;
+  fakeMcpWorker(p.binDir, "claude");
+  const out = await resume(ctx, { runId: parent.run_id, brief: "continue", detach: false });
+  const id = runIdOf(out);
+  assert.equal(typeof id, "string");
+  assert.notEqual(id, parent.run_id);
+  assert.deepEqual("pending" in out ? out.pending : undefined, [id]);
+  assert.equal("questions" in out ? out.questions.length : 0, 1);
+  if (!("questions" in out)) return;
+  assert.equal(out.questions[0]!.run_id, id);
+  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  const finished = await wait(ctx, [id]);
+  assert.equal(finished.reports[0]!.status, "done");
+  assert.match((finished.reports[0] as Report).result, /sqlite/);
+});
 
 test("wait sends a finish notification for a herdr attempt", async () => {
   const p = makeProject();
