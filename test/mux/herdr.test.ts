@@ -46,9 +46,23 @@ test("openWorktree passes path, cwd, label and --no-focus as argv", async () => 
   const path = join(x.dir, "linked");
   const label = '-x: "y"';
   const ref = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label });
-  assert.deepEqual(ref, { session: "s1", workspace: "w2" });
+  assert.deepEqual(ref, { session: "s1", workspace: "w2", root: x.fake.state().panes.find(p => p.workspace === "w2")?.terminal });
   assert.deepEqual(x.fake.calls()[0]?.argv, ["--session", "s1", "worktree", "open", "--path", path, "--cwd", x.dir, "--label", label, "--no-focus"]);
   assert.ok(Object.keys(x.fake.calls()[0]!.env).every(k => !k.startsWith("HERDR_")));
+});
+
+test("startController uses the recorded root terminal even when a split is listed first", async () => {
+  const x = setup();
+  const linked = join(x.dir, "linked");
+  mkdirSync(linked);
+  const ref = await x.mux.openWorktree!({ path: linked, mainCheckout: x.dir, label: "linked" }) as { workspace: string; root: string };
+  const root = x.fake.state().panes.find(p => p.workspace === ref.workspace)!;
+  const split = x.call("pane", "split", root.id, "--direction", "right", "--cwd", x.dir, "--no-focus");
+  assert.equal(split.status, 0, split.stderr);
+  const splitId = JSON.parse(split.stdout).result.pane.pane_id as string;
+  x.fake.listPaneFirst(splitId);
+  await x.mux.startController!(ref, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {} });
+  assert.deepEqual(x.fake.calls().findLast(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", root.id]);
 });
 
 test("host with worktree workspace creates workers tab there without workspace create", async () => {

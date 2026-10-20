@@ -145,6 +145,20 @@ export function buildAttempt(
   return a;
 }
 
+function workspaceFor(ctx: Ctx, run: Run, a: Attempt): unknown | undefined {
+  if (run.worktree?.ref != null) return run.worktree.ref;
+  const raw = ctx.store.muxState.get("worktree", run.checkout);
+  if (raw === undefined) return undefined;
+  try {
+    const saved: unknown = JSON.parse(raw);
+    if (saved !== null && typeof saved === "object" && "mux" in saved && "ref" in saved &&
+      saved.mux === a.mux && saved.ref != null) return saved.ref;
+  } catch {
+    // Invalid saved state leaves the attempt in the mux's default workspace.
+  }
+  return undefined;
+}
+
 /**
  * Hosts an unhosted attempt, exactly once: claiming `launched_at` is the
  * compare-and-set, so concurrent callers start one runner. A host failure is
@@ -176,6 +190,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
     // to start the runner, so the worker's token stays out of its argv, logs and reports.
     const { MAESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
     const mux = resolveMux(ctx, a.mux);
+    const workspace = workspaceFor(ctx, run, a);
     const ref = await mux.host({
       runId: run.id,
       n: a.n,
@@ -183,7 +198,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       cwd: run.cwd,
       env: hostEnv,
       label: `${run.role}@${a.tier}: ${run.label}`,
-      ...(run.worktree?.ref != null ? { workspace: run.worktree.ref } : {}),
+      ...(workspace != null ? { workspace } : {}),
     });
     if (ref !== undefined && ref !== null) {
       store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });

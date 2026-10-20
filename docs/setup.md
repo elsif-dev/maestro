@@ -16,6 +16,20 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 The `maestro:configure` skill can set the multiplexer and `issue_tracker: { kind: github, repo: owner/name }` (not used yet).
 
+### Start a feature in its own worktree
+
+Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The controller dispatches its workers from its worktree.
+
+```sh
+maestro start feat/my-change --prompt "Implement my change and review it."
+```
+
+### Run a role in a worktree
+
+Set `worktree: true` on a `docs` or `write` role to isolate its run. Override the role for one CLI dispatch with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts the optional `worktree` boolean. This repo links `node_modules` into each worktree through the top-level `worktree_links` setting.
+
+Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
+
 ## Built-in agents
 
 Maestro provides nine agents. If `agents` is omitted, all nine are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
@@ -53,12 +67,6 @@ roles:
 Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
 
 The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); see also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution).
-
-### Run a role in a worktree
-
-Set `worktree: true` on a `docs` or `write` role to isolate its run. Override the role for one CLI dispatch with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts the optional `worktree` boolean. This repo links `node_modules` into each worktree through the top-level `worktree_links` setting.
-
-Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
 
 ## Claude Code
 

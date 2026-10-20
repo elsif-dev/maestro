@@ -27,7 +27,7 @@ function locked<T>(path: string, fn: () => T): T {
 
 export function fakeHerdr(dir: string): {
   bin: string; state(): FakeHerdrState; calls(): Array<{ argv: string[]; env: Record<string, string> }>;
-  move(paneId: string): string; freeze(): void; failRunOnce(): void; failRenameOnce(): void; removeOnNextSplit(kind: "pane" | "tab"): void; closeWorkspace(id: string): void; malformedOnce(): void;
+  move(paneId: string): string; listPaneFirst(paneId: string): void; freeze(): void; failRunOnce(): void; failRenameOnce(): void; removeOnNextSplit(kind: "pane" | "tab"): void; closeWorkspace(id: string): void; malformedOnce(): void;
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
@@ -91,6 +91,7 @@ try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.s
     bin, state,
     calls: () => locked(lockPath, () => readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; env: Record<string, string> })),
     move: (paneId) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }),
+    listPaneFirst: (paneId) => mutate(s => { const index = s.panes.findIndex(p => p.id === paneId); if (index < 0) throw new Error(`pane ${paneId} not found`); s.panes.unshift(s.panes.splice(index, 1)[0]!); }),
     freeze: () => mutate(s => { s.frozen = true; }),
     failRunOnce: () => mutate(s => { s.failNextRun = true; }),
     failRenameOnce: () => mutate(s => { s.failNextRename = true; }),

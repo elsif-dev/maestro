@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { openWorktree, resolveMux, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { openWorktree, resolveMux, runsDir, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { git, headOf, linkExisting, removeWorktree, WorktreeError } from "./worktree.ts";
 
@@ -54,6 +55,28 @@ export async function createWorktree(
   const opened = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, o.branch);
   ctx.store.muxState.set("worktree", path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links: added.links } satisfies Saved));
   return { branch: o.branch, path, base, workspace: opened.ref };
+}
+
+export async function startWork(
+  ctx: Ctx,
+  o: { branch: string; prompt: string; base?: string; mux?: MuxName },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; controller: "started" | { command: string } }> {
+  if (!o.prompt || o.prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
+  const created = await createWorktree(ctx, { branch: o.branch, base: o.base, mux: o.mux });
+  const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
+  if (created.workspace !== null && mux.startController) {
+    try {
+      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", o.prompt], env: {} });
+      return { ...created, controller: "started" };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`maestro: could not start the controller for ${o.branch}: ${message.split("\n")[0]}\n`);
+    }
+  }
+  const promptFile = join(runsDir(ctx.cfg), `start-${o.branch.replaceAll("/", "-")}.prompt.md`);
+  mkdirSync(runsDir(ctx.cfg), { recursive: true });
+  writeFileSync(promptFile, o.prompt, { mode: 0o600 });
+  return { ...created, controller: { command: `cd ${shQuote(created.path)} && claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
 export async function removeNamedWorktree(

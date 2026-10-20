@@ -2,7 +2,7 @@
 .maestro/runs/
 .maestro/worktrees/
 .maestro/config.local.yml
-node_modules/
+node_modules
 .superpowers/
 dist/
 .claude/worktrees/

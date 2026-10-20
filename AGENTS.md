@@ -18,9 +18,12 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 
 ## Dispatching work
 
-After milestone A, dispatch implementation and review tasks through Maestro (the `maestro` MCP tools or the `maestro` CLI) with this repo's roles: `explorer`, `reviewer`, `dev`, `tech-writer` (see `.maestro/config.yml`). Planning agents `analyst`, `pm`, `ux-designer`, `architect` and `po` are also available. Use native subagents only for read-only exploration under one minute.
+1. A task, feature or bug starts.
+2. Create a new worktree for it.
+3. Spawn a Claude controller session in that worktree with the task, feature or bug prompt. `start_work` / `maestro start` does steps 2–3.
+4. The controller dispatches implementation and review work through Maestro (the `maestro` MCP tools or CLI), using this repo's roles: `explorer`, `reviewer`, `dev`, `tech-writer` (see `.maestro/config.yml`). Planning agents `analyst`, `pm`, `ux-designer`, `architect` and `po` are also available. Runs use the controller's cwd (the worktree); roles do not use per-run worktrees.
 
-Review the worker's changes before committing them.
+Use native subagents only for read-only exploration under one minute. The controller reviews each diff with `git diff` and the reviewer role, commits in its worktree, and the feature branch is merged when ready.
 
 ## Commits
 

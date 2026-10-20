@@ -258,6 +258,30 @@ test("--brief - reads stdin, --brief FILE reads a file", async () => {
   assert.match(JSON.stringify(p.calls("claude")), /FILEMARK/);
 });
 
+test("start accepts exactly one prompt source and one branch", async () => {
+  const p = makeProject();
+  const { commitInit } = await import("../helpers/project.ts");
+  commitInit(p.root);
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(p.root, "start-prompt.md"), "file prompt");
+  for (const [branch, args, expected, stdin] of [
+    ["feat/text", ["--prompt", "text prompt"], "text prompt", ""],
+    ["feat/file", ["--prompt-file", "start-prompt.md"], "file prompt", ""],
+    ["feat/stdin", ["--prompt", "-"], "stdin prompt", "stdin prompt"],
+  ] as const) {
+    const out = await maestro(p, ["start", branch, ...args, "--mux", "none"], { stdin });
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.json.branch, branch);
+    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), expected);
+  }
+  for (const args of [
+    ["start", "feat/both", "--prompt", "x", "--prompt-file", "start-prompt.md"],
+    ["start", "feat/none"],
+    ["start", "--prompt", "x"],
+    ["start", "feat/a", "feat/b", "--prompt", "x"],
+  ]) assert.equal((await maestro(p, args)).code, 2);
+});
+
 test("resume continues a run's session", async () => {
   const p = makeProject();
   const d = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "one"]);
