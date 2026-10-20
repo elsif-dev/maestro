@@ -62,7 +62,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     const checkout = parent.worktree.finished?.removed || !existsSync(previous.path)
       ? readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env)
       : previous;
-    worktree = await openWorktree(ctx, checkout, muxName, role.name, parent.label);
+    worktree = await openWorktree(ctx, checkout, muxName, `${role.name}: ${parent.label}`);
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
   const run: Run = {
