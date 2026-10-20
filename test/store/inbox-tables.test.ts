@@ -21,7 +21,7 @@ function msg(id: string, created_at: number): Message {
 test("v5 migration preserves existing v4 runs", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (let i = 0; i < 4; i++) db.exec(migrations[i]!);
+  for (let i = 0; i < 4; i++) db.exec(migrations[i]!.sql);
   db.exec("PRAGMA user_version = 4");
   db.exec("INSERT INTO runs VALUES ('r1','impl','t','l','{}','b','c','w',1,2,3,'running',NULL,NULL,NULL)");
   db.close();

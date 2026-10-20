@@ -151,5 +151,7 @@ export interface Store {
   findToken(hash: string): TokenRow | undefined;
   revokeTokens(runId: string, at: number): void;
   dataVersion(): number;
+  /** Migration ids recorded in schema_migrations that this build doesn't know about, likely applied by another branch's build against the shared database. */
+  readonly unknownMigrations: string[];
   close(): void;
 }
