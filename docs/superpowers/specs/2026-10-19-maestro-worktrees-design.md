@@ -36,7 +36,8 @@ the report field, and the docs below.
 
 **Out of scope:**
 - Merging branches, or deleting them. Branches are never deleted.
-- Dev stacks, ports or other per-worktree setup (Shin's `bin/dev-start`).
+- Dev stacks, ports, setup commands or other per-worktree setup beyond
+  `worktree_links` (Shin's `bin/dev-start`).
 - Adopting worktrees Maestro did not make.
 - A `maestro worktree` command. Nothing needs manual cleanup in the
   normal path; a kept worktree is removed with plain `git worktree remove`.
@@ -91,12 +92,29 @@ correct this spec where they differ.
   worktree root. `run.checkout` is the worktree root, so runtime
   sandboxing (Claude's `--add-dir`, docs paths) applies to it unchanged.
 
+### Linked paths
+
+A fresh worktree has none of the main checkout's ignored files, so for
+example `npm test` has no `node_modules`.
+
+- The config gains a top-level `worktree_links: RelPath[]`, default `[]`.
+  This repo sets `worktree_links: [node_modules]`.
+- After `git worktree add`, Maestro symlinks each listed path to the same
+  path in the main checkout (`<worktree>/<p>` → `<main>/<p>`), creating
+  parent directories. A path missing from the main checkout, or already
+  present in the worktree (it is tracked), is skipped.
+- Git does not match a symlink against a directory pattern like
+  `node_modules/`, so `commitAll` excludes every linked path with an
+  `:(exclude,top)<p>` pathspec, and `removeWorktree` deletes the links it
+  made before `git worktree remove`.
+- The links made are stored in `WorktreeState.links`.
+
 ### New module: `src/worktree/worktree.ts`
 
 Plain git through `execFileSync`, with `env` passed in (no `process.env`).
 
 ```ts
-export type Worktree = { path: string; branch: string; base: string };
+export type Worktree = { path: string; branch: string; base: string; /** Symlinks Maestro made, relative to path. */ links: string[] };
 export type WorktreeState = Worktree & {
   mux: MuxName;
   /** The mux's workspace ref, or null when it has none or opening failed. */
@@ -107,9 +125,9 @@ export type WorktreeState = Worktree & {
   finished?: { commit: string | null; removed: boolean; kept_reason?: string };
 };
 
-export function addWorktree(main: string, runId: string, base: string, env): Worktree;
-/** Re-adds the path from the existing branch (resume). */
-export function readdWorktree(main: string, w: Worktree, env): void;
+export function addWorktree(main: string, runId: string, base: string, linkPaths: string[], env): Worktree;
+/** Re-adds the path from the existing branch (resume), linking again. */
+export function readdWorktree(main: string, w: Worktree, linkPaths: string[], env): Worktree;
 /** Stages everything and commits when anything changed; returns the sha or null. */
 export function commitAll(w: Worktree, message: string, env): string | null;
 export function removeWorktree(main: string, w: Worktree, env): void;
@@ -117,13 +135,13 @@ export function removeWorktree(main: string, w: Worktree, env): void;
 
 - `addWorktree` runs `git -C <main> worktree add -b <branch> <path> <base>`.
   Any git failure throws `WorktreeError` with git's stderr.
-- `commitAll` runs `git -C <path> add -A`, then, when
+- `commitAll` runs `git -C <path> add -A -- . <exclusions for links>`, then, when
   `git diff --cached --quiet` reports changes, `git commit -m <message>`.
   The message is `maestro: <role> run <id>: <label>` and ends with the
   trailer `Maestro-Run: <id>`. Commit hooks run; signing follows the
   repo's config. It never passes `--no-verify`.
-- `removeWorktree` runs `git -C <main> worktree remove <path>` (no
-  `--force`), so git itself refuses if anything is still uncommitted.
+- `removeWorktree` unlinks `links`, then runs
+  `git -C <main> worktree remove <path>` (no `--force`), so git itself refuses if anything is still uncommitted.
 
 ### Store
 
@@ -264,7 +282,11 @@ Real git in temp repos, as `test/config/checkout.test.ts` does. Fake
 canned JSON, as the existing adapter tests do. No real mux and no model
 CLI.
 
-- Schema: `worktree` defaults to false; `true` on a read role is
+- Links: `node_modules` in the main checkout is linked into a new
+  worktree; a missing source is skipped; the link is never committed;
+  removal succeeds with the link present.
+- Schema: `worktree_links` defaults to `[]` and rejects absolute and
+  `..` paths; `worktree` defaults to false; `true` on a read role is
   rejected; this repo's config loads with it on the two writer roles.
 - CLI: `--worktree` and `--no-worktree` override the role; both at once
   is exit 2. MCP `dispatch` passes `worktree` through.
