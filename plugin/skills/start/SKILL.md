@@ -10,3 +10,5 @@ Maestro appends a short section telling the controller to coordinate with parall
 Pass your own Claude session name as `report_to`; `ListAgents` prints "This session is <name>".
 
 If the result's `controller` is `"started"`, tell the user the session is running in its workspace. If it has a `command`, give the user that command to run. Then stop; the new controller does the work.
+
+If the user has a raw idea that still needs shaping, use `maestro:idea` first.
