@@ -54,3 +54,14 @@ test("fake gh auth and one-shot rate limit", t => {
   assert.equal(auth.status, 4);
   assert.match(auth.stderr, /gh auth login/);
 });
+
+test("failOnce fails exactly one matching call", t => {
+  const gh = fixture(t);
+  gh.set({ failOnce: { path: "repos/o/r/pulls", stderr: "gh: injected failure", exit: 7 } });
+  const first = run(gh.bin, ["repos/o/r/pulls?head=o:feat&state=open"]);
+  assert.equal(first.status, 7);
+  assert.match(first.stderr, /injected failure/);
+  const second = run(gh.bin, ["repos/o/r/pulls?head=o:feat&state=open"]);
+  assert.equal(second.status, 0);
+  assert.deepEqual(JSON.parse(second.stdout), []);
+});

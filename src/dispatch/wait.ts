@@ -7,6 +7,7 @@ import { openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
+import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
@@ -101,7 +102,7 @@ function waiter(ctx: Ctx) {
     if (a.tokens === undefined && a.exit_code !== undefined) {
       let tokens = parsed.tokens;
       if (parsed.needsExport && parsed.sessionId) tokens = exported(run, a, parsed.sessionId) ?? tokens;
-      const price = cfg.tiers.find((t) => t.name === a.tier)?.price;
+      const price = a.tier === WATCH_TIER ? WATCH_PRICE : cfg.tiers.find((t) => t.name === a.tier)?.price;
       store.casAttempt(run.id, a.n, { tokens: undefined }, {
         tokens,
         cost_usd: cost(tokens, price) ?? undefined,

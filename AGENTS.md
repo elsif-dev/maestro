@@ -16,6 +16,7 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - Work test first.
 - Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.
 - Always use the `maestro` MCP tools when one exists for the job, instead of manual Bash: `start_work`, `create_worktree` and `remove_worktree` rather than `git worktree`; `dispatch`, `wait`, `answer`, `resume`, `stop` and `status` rather than the `maestro` CLI; `issue_*` rather than `gh issue`; `ports` rather than picking ports by hand. Fall back to the CLI or Bash only when no MCP tool covers it or the MCP server is unavailable.
+- Migrations in `src/store/migrations.ts` are append-only `{ id, sql }` entries; never edit, reorder, remove or reuse an id.
 
 ## Dispatching work
 

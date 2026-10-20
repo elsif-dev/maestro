@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { classify, GitHubAuthError, isAuthFailure, TIMEOUT_EXIT } from "./github-errors.ts";
+import { ghJson } from "./gh-api.ts";
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
 import { PRIORITIES, PRIORITY_KINDS, SECURITY_LABEL, parsePriority, priorityLabel } from "./priority.ts";
 import { STAGE_LABELS } from "./stages.ts";
@@ -7,7 +6,6 @@ import { IN_PROGRESS_LABEL } from "./claim.ts";
 import { checkParent, cycleError, findCycle, normalize } from "./links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary, type Priority } from "./tracker.ts";
 
-const TIMEOUT_MS = 15_000;
 const QUERY = "query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ owner{__typename} issueTypes(first:50){ nodes{ name isEnabled } } } }";
 
 type GhLabel = { name: string; color: string; description: string };
@@ -31,25 +29,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
   let login: Promise<string> | undefined;
 
   async function call(args: string[], input?: unknown): Promise<any> {
-    let stdout: string;
-    try {
-      stdout = await new Promise<string>((resolve, reject) => {
-        const child = execFile(bin, ["api", "-H", "Accept: application/vnd.github+json", ...args], { env: o.env, encoding: "utf8", timeout: TIMEOUT_MS, killSignal: "SIGKILL" },
-          (error, output, stderr) => {
-            if (error) { Object.assign(error, { stdout: output, stderr }); reject(error); }
-            else resolve(output);
-          });
-        child.stdin?.end(input === undefined ? undefined : JSON.stringify(input));
-      });
-    } catch (error) {
-      const e = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; killed?: boolean; signal?: string };
-      const exit = e.killed || e.signal || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
-      const kind = classify(exit, e.stderr ?? "");
-      const message = e.killed || e.signal ? `gh api timed out` : e.stderr?.trim() || e.message || "gh api failed";
-      if (kind === "unavailable") throw isAuthFailure(exit, e.stderr ?? "") ? new GitHubAuthError(message) : new TrackerUnavailable(message);
-      throw Object.assign(new TrackerError(kind === "ok" ? "invalid" : kind, message), { stdout: e.stdout ?? "" });
-    }
-    return stdout.trim() ? JSON.parse(stdout) : {};
+    return ghJson({ bin, env: o.env }, args, input);
   }
 
   async function detectFresh(): Promise<KindSupport[]> {

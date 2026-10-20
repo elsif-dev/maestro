@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
-import { migrations } from "./migrations.ts";
+import { LEGACY_ORDER, migrations } from "./migrations.ts";
+import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
@@ -84,17 +85,80 @@ const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown a
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
 const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
 
-function migrate(db: DatabaseSync): void {
-  const current = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-  if (current() >= migrations.length) return;
+// Any build still running the old index-based user_version scheme sees this and
+// treats the database as fully migrated under that scheme, so it never ALTERs a
+// shared database another branch's build has already migrated past it.
+export const SCHEMA_VERSION_SENTINEL = 1_000_000;
+
+function hasTable(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+}
+
+function readAppliedIds(db: DatabaseSync): Set<string> {
+  return new Set((db.prepare("SELECT id FROM schema_migrations").all() as { id: string }[]).map((row) => row.id));
+}
+
+/**
+ * Applies every migration in `list` not yet recorded in schema_migrations, in
+ * file order, bootstrapping that table from a legacy PRAGMA user_version on
+ * first run. Returns ids recorded in schema_migrations that `list` doesn't
+ * know about (applied by some other branch's build against this shared
+ * database) so callers can surface them rather than treat them as an error.
+ */
+export function migrate(db: DatabaseSync, list: Migration[] = migrations): string[] {
+  const known = new Set(list.map((m) => m.id));
+
+  if (hasTable(db, "schema_migrations")) {
+    const applied = readAppliedIds(db);
+    if (list.every((m) => applied.has(m.id))) return [...applied].filter((id) => !known.has(id));
+  }
+
   db.exec("BEGIN IMMEDIATE");
   try {
     // Re-read inside the write lock: another process may have migrated meanwhile.
-    for (let v = current(); v < migrations.length; v++) {
-      db.exec(migrations[v]!);
-      db.exec(`PRAGMA user_version = ${v + 1}`);
+    if (!hasTable(db, "schema_migrations")) {
+      db.exec(`
+        CREATE TABLE schema_migrations (
+          id TEXT PRIMARY KEY,
+          applied_at INTEGER NOT NULL
+        );
+      `);
+      const legacyVersion = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      if (legacyVersion > 0) {
+        const now = Date.now();
+        const insertLegacy = db.prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)");
+        for (let i = 0; i < legacyVersion; i++) {
+          // Indices beyond LEGACY_ORDER were applied by an old-scheme build this
+          // one doesn't know about (e.g. another branch, never merged here). Record
+          // a placeholder id instead of forgetting them, so they still surface via
+          // the unknownMigrations return value and, if a later migration collides
+          // with whatever they did, the failure names them instead of looking like
+          // an unexplained SQL error.
+          insertLegacy.run(i < LEGACY_ORDER.length ? LEGACY_ORDER[i]! : `legacy-index-${i}`, now);
+        }
+      }
     }
+
+    const applied = readAppliedIds(db);
+    const insert = db.prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)");
+    for (const m of list) {
+      if (applied.has(m.id)) continue;
+      try {
+        db.exec(m.sql);
+      } catch (e) {
+        const unknown = [...applied].filter((id) => !known.has(id));
+        const hint = unknown.length > 0
+          ? ` Unknown applied migrations [${unknown.join(", ")}] were likely applied by another branch's build against this shared database.`
+          : "";
+        throw new Error(`migration '${m.id}' failed: ${(e as Error).message}${hint}`);
+      }
+      insert.run(m.id, Date.now());
+      applied.add(m.id);
+    }
+
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION_SENTINEL}`);
     db.exec("COMMIT");
+    return [...applied].filter((id) => !known.has(id));
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
@@ -136,10 +200,11 @@ export interface OpenOptions {
 export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
   const db = new DatabaseSync(dbPath);
   const deadline = Date.now() + (opts.openDeadlineMs ?? OPEN_DEADLINE_MS);
+  let unknownMigrations: string[] = [];
   try {
     retryBusy(db, () => db.exec("PRAGMA journal_mode = WAL"), deadline);
     retryBusy(db, () => db.exec("PRAGMA synchronous = NORMAL"), deadline);
-    retryBusy(db, () => migrate(db), deadline);
+    retryBusy(db, () => { unknownMigrations = migrate(db); }, deadline);
   } catch (e) {
     db.close();
     throw e;
@@ -404,6 +469,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     },
     revokeTokens(runId, at) { db.prepare("UPDATE tokens SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL").run(at, runId); },
     dataVersion() { return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version; },
+    unknownMigrations,
     close: () => db.close(),
   };
   store.panes = createPaneRegistry(store);
