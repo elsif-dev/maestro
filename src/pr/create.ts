@@ -42,7 +42,15 @@ export async function prCreate(
   const ahead = Number(git(worktree, env, "rev-list", "--count", `origin/${base}..HEAD`));
   if (ahead === 0) throw new UsageError(`no commits ahead of ${base}`);
 
-  git(worktree, env, "push", "-u", "origin", branch);
+  try {
+    git(worktree, env, "push", "-u", "origin", branch);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const lines = message.split("\n").map((l) => l.trim()).filter(Boolean);
+    // `git push`'s stderr leads with `To <url>`; the `[rejected]` summary is the line worth surfacing.
+    const summary = lines.find((l) => l.includes("rejected")) ?? lines[0] ?? message;
+    throw new UsageError(`push rejected: ${summary}`);
+  }
   const head = headOf(worktree, env);
   const baseCommit = git(worktree, env, "rev-parse", `origin/${base}`);
 

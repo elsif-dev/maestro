@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { UsageError } from "../../src/dispatch/launch.ts";
 import { prCreate } from "../../src/pr/create.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
@@ -105,7 +106,7 @@ test("never force-pushes", async () => {
   const ctx = p.ctx();
   const first = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--amend", "-q", "-m", "amended"]);
-  await assert.rejects(prCreate(ctx, { cwd: p.root, title: "t", body: "b" }), /rejected/);
+  await assert.rejects(prCreate(ctx, { cwd: p.root, title: "t", body: "b" }), (e: unknown) => e instanceof UsageError && /rejected/.test(e.message));
   const ls = execFileSync("git", ["ls-remote", "origin", "feat/x"], { cwd: p.root, encoding: "utf8" });
   assert.ok(ls.includes(first.head));
 });
