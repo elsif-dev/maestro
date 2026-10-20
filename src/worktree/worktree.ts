@@ -58,7 +58,8 @@ export function readdWorktree(main: string, w: Worktree, linkPaths: string[], en
 }
 
 export function commitAll(w: Worktree, message: string, env: Record<string, string>): string | null {
-  git(w.path, env, "add", "-A", "--", ".", ...w.links.map((p) => `:(exclude,top)${p}`));
+  git(w.path, env, "add", "-A");
+  for (const p of w.links) git(w.path, env, "reset", "-q", "--", p);
   try {
     git(w.path, env, "diff", "--cached", "--quiet");
     return null;

@@ -84,6 +84,19 @@ test("commitAll commits new and changed files, never links", () => {
   assert.equal(message.endsWith("Maestro-Run: r1"), true);
 });
 
+test("commitAll skips a linked path ignored by info/exclude and allows removal", () => {
+  const { root, base, env, git } = repo();
+  mkdirSync(join(root, "node_modules/x"), { recursive: true });
+  writeFileSync(join(root, ".git/info/exclude"), "node_modules\n");
+  const w = addWorktree(root, "r1", base, ["node_modules"], env);
+  writeFileSync(join(w.path, "a.txt"), "new");
+  const sha = commitAll(w, "message", env);
+  assert.equal(sha, git(w.path, "rev-parse", "HEAD"));
+  assert.deepEqual(git(w.path, "show", "--pretty=format:", "--name-only").split("\n").filter(Boolean), ["a.txt"]);
+  removeWorktree(root, w, env);
+  assert.equal(existsSync(w.path), false);
+});
+
 test("commitAll returns null when clean", () => {
   const { root, base, env } = repo();
   const w = addWorktree(root, "r1", base, [], env);
