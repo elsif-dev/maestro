@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrations } from "./migrations.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, Run, Store, TokenRow, Tokens } from "./store.ts";
+import { PortConflictError } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -224,6 +225,46 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       delete(mux, key) {
         db.prepare("DELETE FROM mux_state WHERE mux = ? AND key = ?").run(mux, key);
       },
+    },
+    ports: {
+      list(branch) {
+        const rows = branch === undefined
+          ? db.prepare("SELECT branch, service, port FROM port_assignments ORDER BY port").all()
+          : db.prepare("SELECT branch, service, port FROM port_assignments WHERE branch = ? ORDER BY port").all(branch);
+        return rows.map((row) => {
+          const value = row as { branch: string; service: string; port: number };
+          return { branch: value.branch, service: value.service, port: value.port };
+        });
+      },
+      insert(rows, at) {
+        if (rows.length === 0) return;
+        try {
+          tx(() => {
+            const values = rows.map(() => "(?, ?, ?, ?)").join(", ");
+            const args = rows.flatMap((row) => [row.branch, row.service, row.port, at]);
+            db.prepare(`INSERT INTO port_assignments (branch, service, port, assigned_at) VALUES ${values}`).run(...args);
+          });
+        } catch (e) {
+          const message = (e as { message?: string }).message ?? "";
+          if (/UNIQUE constraint failed|PRIMARY KEY constraint failed/.test(message)) {
+            let port: number | undefined;
+            if (message.includes("port_assignments.port")) {
+              const existingPorts = new Set(db.prepare(
+                `SELECT port FROM port_assignments WHERE port IN (${rows.map(() => "?").join(",")})`,
+              ).all(...rows.map((row) => row.port)).map((row) => (row as { port: number }).port));
+              port = rows.find((row) => existingPorts.has(row.port))?.port;
+            } else {
+              const existing = db.prepare(
+                `SELECT branch, service, port FROM port_assignments WHERE ${rows.map(() => "(branch = ? AND service = ?)").join(" OR ")}`,
+              ).all(...rows.flatMap((row) => [row.branch, row.service])) as Array<{ branch: string; service: string; port: number }>;
+              port = rows.find((row) => existing.some((stored) => stored.branch === row.branch && stored.service === row.service))?.port;
+            }
+            throw new PortConflictError(port ?? rows[0]!.port);
+          }
+          throw e;
+        }
+      },
+      release(branch) { db.prepare("DELETE FROM port_assignments WHERE branch = ?").run(branch); },
     },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {

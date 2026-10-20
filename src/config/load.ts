@@ -128,6 +128,8 @@ export function loadConfig(cwd: string): Config {
   const cfg: Config = {
     version: 1,
     multiplexer: final.multiplexer,
+    services: final.services,
+    ports: final.ports,
     docs_paths: final.docs_paths,
     worktree_links: final.worktree_links,
     env_passthrough: final.env_passthrough,
