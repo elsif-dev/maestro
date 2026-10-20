@@ -1,0 +1,87 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export type FakeHerdrState = {
+  frozen: boolean; nextId: number;
+  workspaces: Array<{ id: string; label: string; nextTab: number; nextPane: number }>;
+  tabs: Array<{ id: string; workspace: string; label: string; number: number }>;
+  panes: Array<{ id: string; tab: string; workspace: string; terminal: string; cwd: string; label?: string; pid?: number; typed: string[] }>;
+  agents: Record<string, { agent: string; state: string; source: string }>;
+  notifications: Array<{ title: string; body: string; sound: string }>;
+};
+
+function locked<T>(path: string, fn: () => T): T {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  while (true) {
+    try { mkdirSync(path); break; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; Atomics.wait(wait, 0, 0, 10); }
+  }
+  try { return fn(); } finally { rmSync(path, { recursive: true, force: true }); }
+}
+
+export function fakeHerdr(dir: string): {
+  bin: string; state(): FakeHerdrState; calls(): Array<{ argv: string[]; env: Record<string, string> }>;
+  move(paneId: string): string; freeze(): void;
+} {
+  mkdirSync(dir, { recursive: true });
+  const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
+  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, workspaces: [], tabs: [], panes: [], agents: {}, notifications: [] } satisfies FakeHerdrState));
+  if (!existsSync(callsPath)) writeFileSync(callsPath, "");
+  const script = String.raw`#!/usr/bin/env node
+const fs = require('node:fs'), cp = require('node:child_process');
+const statePath = ${JSON.stringify(statePath)}, lockPath = ${JSON.stringify(lockPath)}, callsPath = ${JSON.stringify(callsPath)};
+function locked(fn) { const wait = new Int32Array(new SharedArrayBuffer(4)); while (true) { try { fs.mkdirSync(lockPath); break; } catch (e) { if (e.code !== 'EEXIST') throw e; Atomics.wait(wait, 0, 0, 10); } } try { const s = JSON.parse(fs.readFileSync(statePath, 'utf8')); const result = fn(s); fs.writeFileSync(statePath, JSON.stringify(s)); return result; } finally { fs.rmSync(lockPath, { recursive: true, force: true }); } }
+function alive(pid) { if (!(pid > 0)) return false; try { return fs.readFileSync('/proc/' + pid + '/stat', 'utf8').split(')').pop().trim().split(' ')[0] !== 'Z'; } catch { try { process.kill(pid, 0); return true; } catch { return false; } } }
+function prune(s) { for (const p of [...s.panes]) if (p.pid && !alive(p.pid)) { s.panes = s.panes.filter(x => x !== p); delete s.agents[p.terminal]; } }
+const all = process.argv.slice(2);
+const args = all[0] === '--session' ? all.slice(2) : all;
+const option = name => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
+const ok = result => ({ result });
+const error = (code, message, id) => ({ error: { code, message }, id, exit: 1 });
+const gone = (kind, id, op) => error(kind + '_not_found', kind + ' ' + id + ' not found', 'cli:' + op);
+const usage = message => ({ usage: message || 'invalid invocation', exit: 2 });
+function workspace(s, id) { return s.workspaces.find(x => x.id === id); }
+function tab(s, id) { return s.tabs.find(x => x.id === id); }
+function pane(s, id) { return s.panes.find(x => x.id === id); }
+function paneJSON(p) { return { pane_id: p.id, tab_id: p.tab, workspace_id: p.workspace, terminal_id: p.terminal, cwd: p.cwd, ...(p.label === undefined ? {} : { label: p.label }) }; }
+function tabJSON(s, t) { return { tab_id: t.id, workspace_id: t.workspace, label: t.label, number: t.number, pane_count: s.panes.filter(p => p.tab === t.id).length, focused: t.number === 1, agent_status: 'unknown' }; }
+function workspaceJSON(w) { return { workspace_id: w.id, label: w.label }; }
+function addPane(s, t, cwd) { const w = workspace(s, t.workspace); const p = { id: w.id + ':p' + w.nextPane++, tab: t.id, workspace: w.id, terminal: 'term_' + (s.nextId++).toString(16), cwd, typed: [] }; s.panes.push(p); return p; }
+function addTab(s, w, label, cwd) { const number = w.nextTab++; const t = { id: w.id + ':t' + number, workspace: w.id, label, number }; s.tabs.push(t); return { tab: t, root: addPane(s, t, cwd) }; }
+function parseScript(command) { const match = /^exec sh '((?:[^']|'\\'')*)'$/.exec(command); return match ? match[1].replace(/'\\''/g, "'") : null; }
+function value(s) {
+ const [scope, action, target] = args; const cwd = option('--cwd') || process.cwd();
+ if (scope === 'workspace' && action === 'list') return ok({ workspaces: s.workspaces.map(workspaceJSON) });
+ if (scope === 'workspace' && action === 'create') { if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const id = 'w' + (s.workspaces.length + 1); const w = { id, label: option('--label'), nextTab: 1, nextPane: 1 }; s.workspaces.push(w); const made = addTab(s, w, '1', cwd); return ok({ workspace: workspaceJSON(w), tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root) }); }
+ if (scope === 'workspace' && action === 'get') { const w = workspace(s, target); return w ? ok({ workspace: workspaceJSON(w) }) : gone('workspace', target, 'workspace:get'); }
+ if (scope === 'tab' && action === 'list') { const ws = option('--workspace'); if (ws && !workspace(s, ws)) return gone('workspace', ws, 'tab:list'); return ok({ tabs: s.tabs.filter(t => !ws || t.workspace === ws).map(t => tabJSON(s, t)) }); }
+ if (scope === 'tab' && action === 'create') { const ws = option('--workspace'), w = workspace(s, ws); if (!w) return gone('workspace', ws, 'tab:create'); if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const made = addTab(s, w, option('--label'), cwd); return ok({ tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root) }); }
+ if (scope === 'tab' && action === 'get') { const t = tab(s, target); return t ? ok({ tab: tabJSON(s, t) }) : gone('tab', target, 'tab:get'); }
+ if (scope === 'tab' && action === 'rename') { const t = tab(s, target); if (!t) return gone('tab', target, 'tab:rename'); t.label = args[3] || ''; return ok({ tab: tabJSON(s, t) }); }
+ if (scope === 'pane' && action === 'list') { const ws = option('--workspace'); if (ws && !workspace(s, ws)) return gone('workspace', ws, 'pane:list'); return ok({ panes: s.panes.filter(p => !ws || p.workspace === ws).map(paneJSON) }); }
+ if (scope === 'pane' && action === 'get') { const p = pane(s, target); return p ? ok({ pane: paneJSON(p) }) : gone('pane', target, 'pane:get'); }
+ if (scope === 'pane' && action === 'split') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:split'); if (option('--direction') !== 'right' || option('--cwd') === undefined) return usage(); return ok({ pane: paneJSON(addPane(s, tab(s, p.tab), cwd)) }); }
+ if (scope === 'pane' && action === 'run') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:run'); const command = args[3], path = parseScript(command || ''); if (!path) return usage('invalid pane run command'); p.typed.push(command); try { const child = cp.spawn('sh', [path], { cwd: p.cwd, stdio: 'ignore', detached: true }); p.pid = child.pid; child.unref(); } catch (e) { return error('pane_run_failed', String(e), 'cli:pane:run'); } return ok({ pane: paneJSON(p) }); }
+ if (scope === 'pane' && action === 'rename') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:rename'); const label = args.slice(3).join(' '); if (label === '--clear') delete p.label; else p.label = label; return ok({ pane: paneJSON(p) }); }
+ if (scope === 'pane' && action === 'close') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:close'); if (p.pid) try { process.kill(p.pid, 'SIGHUP'); } catch {} s.panes = s.panes.filter(x => x !== p); delete s.agents[p.terminal]; return ok({}); }
+ if (scope === 'pane' && action === 'report-agent') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:report-agent'); const state = option('--state'); if (!['idle', 'working', 'blocked', 'unknown'].includes(state)) return { plain: 'Error: invalid pane agent state: ' + state + ' (expected idle, working, blocked, or unknown)', exit: 1 }; if (!option('--source') || !option('--agent')) return usage(); s.agents[p.terminal] = { source: option('--source'), agent: option('--agent'), state }; return { silent: true }; }
+ if (scope === 'pane' && action === 'release-agent') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:release-agent'); const old = s.agents[p.terminal]; if (old && old.source === option('--source') && old.agent === option('--agent')) delete s.agents[p.terminal]; return { silent: true }; }
+ if (scope === 'agent' && action === 'list') return ok({ agents: s.panes.flatMap(p => { const a = s.agents[p.terminal]; return a ? [{ agent: a.agent, agent_status: a.state, pane_id: p.id, terminal_id: p.terminal, source: a.source, tab_id: p.tab, workspace_id: p.workspace }] : []; }) });
+ if (scope === 'notification' && action === 'show') { if (target === undefined || args[3] !== '--body' || args[4] === undefined || args[5] !== '--sound' || !['none', 'done', 'request'].includes(args[6])) return usage('unknown option: ' + (target || '')); s.notifications.push({ title: target, body: args[4], sound: args[6] }); return ok({ type: 'notification_show', shown: false, reason: 'disabled' }); }
+ return usage();
+}
+try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.stringify({ argv: all, env: process.env }) + '\n'); if (s.frozen) return error('server_not_running', 'no herdr server is running', 'cli:' + args.slice(0, 2).join(':')); return value(s); }); if (result.exit) { process.stderr.write(result.exit === 2 ? result.usage + '\n' : result.plain ? result.plain + '\n' : JSON.stringify({ error: result.error, id: result.id }) + '\n'); process.exitCode = result.exit; } else if (!result.silent) process.stdout.write(JSON.stringify(result) + '\n'); } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 1; }
+`;
+  writeFileSync(bin, script); chmodSync(bin, 0o755);
+  const state = () => locked(lockPath, () => JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState);
+  const mutate = <T>(fn: (s: FakeHerdrState) => T): T => locked(lockPath, () => {
+    const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState;
+    const result = fn(s); writeFileSync(statePath, JSON.stringify(s)); return result;
+  });
+  return {
+    bin, state,
+    calls: () => locked(lockPath, () => readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; env: Record<string, string> })),
+    move: (paneId) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }),
+    freeze: () => mutate(s => { s.frozen = true; }),
+  };
+}
