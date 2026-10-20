@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
+import { STAGE_LABELS } from "./stages.ts";
 import { checkParent, cycleError, findCycle, normalize } from "./links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary } from "./tracker.ts";
 
@@ -9,7 +10,7 @@ const QUERY = "query($owner:String!,$name:String!){ repository(owner:$owner,name
 
 type GhLabel = { name: string; color: string; description: string };
 type GhIssueType = { name: string; isEnabled: boolean };
-type GhIssue = { id: number; number: number; html_url: string; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; type: { name: string } | null; pull_request?: unknown };
+type GhIssue = { id: number; number: number; html_url: string; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; assignees?: { login: string }[]; type: { name: string } | null; pull_request?: unknown };
 
 function parseRef(ref: string, repo: string): number {
   const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -25,6 +26,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
   const capabilities = new Set<TrackerCapability>(["parent", "blocking"]);
   let cache: KindSupport[] | undefined;
   let knownLabels: GhLabel[] = [];
+  let login: Promise<string> | undefined;
 
   async function call(args: string[], input?: unknown): Promise<any> {
     let stdout: string;
@@ -90,7 +92,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const labelKind = support.find(s => s.via === "label" && labels.some(l => l.toLowerCase() === s.name?.toLowerCase()))?.kind;
     const fallbackKind = KINDS.find(k => labels.some(l => l.toLowerCase() === `type:${k}` || l.toLowerCase() === k));
     return { ref: `#${json.number}`, url: json.html_url, title: json.title, body: json.body ?? "", kind: typeKind ?? labelKind ?? fallbackKind ?? null,
-      severity: parseSeverity(labels), state: json.state, labels };
+      severity: parseSeverity(labels), state: json.state, labels, assignees: (json.assignees ?? []).map(a => a.login) };
   }
 
   async function rawIssue(number: number): Promise<GhIssue> {
@@ -181,6 +183,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const support = await (cache ?? detectFresh());
       for (const item of support) if (item.via === "missing") await createLabel(`type:${item.kind}`, "Maestro issue kind");
       for (const severity of SEVERITIES) await createLabel(severityLabel(severity.level), `${severity.name}: ${severity.definition}`);
+      for (const stage of STAGE_LABELS) if (!knownLabels.some(l => l.name.toLowerCase() === stage.toLowerCase())) await createLabel(stage, "Maestro feature stage");
       return detectFresh();
     },
     async create(d: TicketDraft) {
@@ -215,6 +218,11 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const number = parseRef(ref, o.repo);
       const support = await (cache ?? detectFresh());
       return toTicket(await rawIssue(number), support);
+    },
+    async comment(ref: string, body: string) {
+      const number = parseRef(ref, o.repo);
+      await rawIssue(number);
+      await call(["--method", "POST", `${base}/issues/${number}/comments`, "--input", "-"], { body });
     },
     async relations(ref: string) {
       const number = parseRef(ref, o.repo);
@@ -253,6 +261,23 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       if (p.severity !== undefined && p.severity !== null && effectiveKind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
       const patch: Record<string, unknown> = {};
       for (const field of ["title", "body", "state"] as const) if (p[field] !== undefined) patch[field] = p[field];
+      if (p.assignees !== undefined) {
+        let resolvedLogin: string | undefined;
+        if (p.assignees.includes("@me")) {
+          login ??= call(["user"]).then((user: { login: string }) => user.login).catch(error => {
+            login = undefined;
+            throw error;
+          });
+          resolvedLogin = await login;
+        }
+        const seen = new Set<string>();
+        patch.assignees = p.assignees.map(name => name === "@me" ? resolvedLogin! : name).filter(name => {
+          const key = name.toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      }
       let kindLabel: string | undefined;
       if (p.kind) {
         const item = supportFor(p.kind, support);

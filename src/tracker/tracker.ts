@@ -14,6 +14,7 @@ export type Ticket = {
   severity: Severity | null;
   state: "open" | "closed";
   labels: string[];
+  assignees: string[];
 };
 export type TicketSummary = { ref: string; title: string; state: "open" | "closed"; kind: TicketKind | null };
 export type Relations = { parent: TicketSummary | null; children: TicketSummary[]; blockedBy: TicketSummary[]; blocking: TicketSummary[] };
@@ -22,6 +23,7 @@ export type TicketDraft = { kind: TicketKind; title: string; body: string; label
 export type TicketPatch = {
   title?: string; body?: string; state?: "open" | "closed"; kind?: TicketKind;
   severity?: Severity | null; addLabels?: string[]; removeLabels?: string[];
+  assignees?: string[];
 };
 export type SearchQuery = { text: string; kind?: TicketKind; state?: "open" | "closed" | "all"; limit?: number };
 
@@ -38,6 +40,7 @@ export interface IssueTracker {
   get(ref: string): Promise<Ticket>;
   search(q: SearchQuery): Promise<Ticket[]>;
   update(ref: string, p: TicketPatch): Promise<Ticket>;
+  comment(ref: string, body: string): Promise<void>;
   relations?(ref: string): Promise<Relations>;
   link?(ref: string, l: Link): Promise<void>;
   unlink?(ref: string, l: Link): Promise<void>;

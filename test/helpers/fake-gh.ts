@@ -5,6 +5,7 @@ export type FakeGhIssue = {
   id: number; number: number; title: string; body: string; state: "open" | "closed";
   labels: string[]; type: string | null; pull_request?: true; html_url: string;
   parent?: number | null; blockedBy?: number[];
+  assignees?: string[]; comments?: string[];
 };
 export type FakeGhState = {
   owner: "User" | "Organization";
@@ -15,6 +16,7 @@ export type FakeGhState = {
   loggedOut?: boolean; rateLimitOnce?: boolean; dropType?: boolean; lastSearch?: string;
   duplicateResponse?: "malformed" | "empty";
   linkLimitOnce?: boolean;
+  login?: string;
 };
 
 type Call = { argv: string[]; stdin: string };
@@ -32,7 +34,7 @@ export function fakeGh(dir: string, init: Partial<FakeGhState> = {}): {
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "gh"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = join(dir, "calls.jsonl");
-  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ owner: "User", issueTypes: null, labels: [], issues: [], nextNumber: 1, ...init } satisfies FakeGhState));
+  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ owner: "User", issueTypes: null, labels: [], issues: [], nextNumber: 1, login: "me", ...init } satisfies FakeGhState));
   if (!existsSync(callsPath)) writeFileSync(callsPath, "");
   const script = String.raw`#!/usr/bin/env node
 const fs = require('node:fs');
@@ -45,14 +47,15 @@ const body = () => stdin ? JSON.parse(stdin) : {};
 const ok = value => ({ value });
 const fail = (status, stderr, value) => ({ status, stderr, value });
 const notFound = () => fail(1, 'gh: Not Found (HTTP 404)');
-const json = issue => ({ ...issue, labels: issue.labels.map(name => ({ name })), type: issue.type ? { name: issue.type } : null });
+const json = issue => ({ ...issue, labels: issue.labels.map(name => ({ name })), assignees: (issue.assignees || []).map(login => ({ login })), type: issue.type ? { name: issue.type } : null });
 const same = (a,b) => a.toLowerCase() === b.toLowerCase();
 function route(s) {
   if (s.loggedOut) return fail(4, 'To get started with GitHub CLI, please run:  gh auth login');
   if (s.rateLimitOnce) { s.rateLimitOnce = false; return fail(1, 'gh: API rate limit exceeded (HTTP 403)'); }
   if (argv[0] !== 'api') return notFound();
   const method = opt('--method') || 'GET';
-  const path = args.find(a => a === 'graphql' || a === 'search/issues' || a.startsWith('repos/'));
+  const path = args.find(a => a === 'graphql' || a === 'user' || a === 'search/issues' || a.startsWith('repos/'));
+  if (path === 'user' && method === 'GET') return ok({ login: s.login || 'me' });
   if (path === 'graphql' && method === 'GET' && (field('query') || '').includes('repository')) return ok({ data: { repository: { owner: { __typename: s.owner }, issueTypes: s.issueTypes === null ? null : { nodes: s.issueTypes } } } });
   const repo = /^repos\/([^/]+)\/([^/]+)\//.exec(path || '');
   const root = repo ? 'repos/' + repo[1] + '/' + repo[2] : '';
@@ -101,6 +104,12 @@ function route(s) {
       const blocker = byId(relation[3]); if (!blocker) return notFound();
       source.blockedBy = (source.blockedBy || []).filter(n => n !== blocker.number); return { silent: true };
     }
+  }
+  const comment = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(path || '');
+  if (comment && method === 'POST') {
+    const issue = s.issues.find(i => i.number === Number(comment[1])); if (!issue) return notFound();
+    const posted = body(); issue.comments ||= []; issue.comments.push(posted.body);
+    return ok({ id: issue.comments.length, body: posted.body });
   }
   const match = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)(?:\/labels(?:\/(.+))?)?$/.exec(path || '');
   if (match) {

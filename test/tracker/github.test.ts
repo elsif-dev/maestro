@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
 import { githubTracker } from "../../src/tracker/github.ts";
 import { SEVERITIES } from "../../src/tracker/severity.ts";
+import { STAGE_LABELS } from "../../src/tracker/stages.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
@@ -69,13 +70,48 @@ for (const response of ["malformed", "empty"] as const) {
 test("setup creates missing kind and severity labels and is idempotent", async t => {
   const { tracker, fake } = fixture(t, { labels: [label("bug")] });
   assert.deepEqual((await tracker.setup()).map(s => s.via), ["label", "label", "label", "label"]);
-  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3"]);
+  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3", ...STAGE_LABELS]);
+  for (const stage of STAGE_LABELS) assert.equal(fake.state().labels.find(l => l.name === stage)?.description, "Maestro feature stage");
   for (const severity of SEVERITIES) {
     assert.equal(fake.state().labels.find(l => l.name === `severity:${severity.level}`)?.description,
       `${severity.name}: ${severity.definition}`.slice(0, 100));
   }
   await tracker.setup();
-  assert.equal(fake.state().labels.length, 8);
+  assert.equal(fake.state().labels.length, 8 + STAGE_LABELS.length);
+  for (const stage of STAGE_LABELS) {
+    assert.equal(posts(fake.calls(), "labels").filter(call => bodyOf(call).name === stage).length, 1);
+  }
+});
+
+test("comment posts the exact body and rejects pull requests", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1), issue(2, [], null, { pull_request: true })] });
+  const body = "hi `$(x)`\n";
+  await tracker.comment("#1", body);
+  assert.deepEqual(fake.state().issues[0]?.comments, [body]);
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues/1/comments")[0]!), { body });
+  await assert.rejects(tracker.comment("#2", body), e => e instanceof TrackerError && e.code === "not_found");
+  assert.deepEqual(fake.state().issues[1]?.comments, undefined);
+});
+
+test("update replaces and clears assignees, resolves @me once, and deduplicates", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1)] });
+  assert.deepEqual((await tracker.get("#1")).assignees, []);
+  assert.deepEqual((await tracker.update("#1", { assignees: ["@me", "bob"] })).assignees, ["me", "bob"]);
+  assert.deepEqual(bodyOf(fake.calls().find(c => c.argv.includes("PATCH"))!).assignees, ["me", "bob"]);
+  assert.deepEqual((await tracker.update("#1", { assignees: [] })).assignees, []);
+  assert.deepEqual((await tracker.update("#1", { assignees: ["@me"] })).assignees, ["me"]);
+  assert.deepEqual((await tracker.update("#1", { assignees: ["me", "@me"] })).assignees, ["me"]);
+  assert.equal(fake.calls().filter(c => c.argv.includes("user")).length, 1);
+});
+
+test("concurrent @me updates share one user lookup", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1), issue(2)] });
+  const tickets = await Promise.all([
+    tracker.update("#1", { assignees: ["@me"] }),
+    tracker.update("#2", { assignees: ["@me"] }),
+  ]);
+  assert.deepEqual(tickets.map(ticket => ticket.assignees), [["me"], ["me"]]);
+  assert.equal(fake.calls().filter(c => c.argv.includes("user")).length, 1);
 });
 
 test("empty stdout is parsed as an empty object", async t => {
