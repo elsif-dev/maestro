@@ -104,6 +104,27 @@ test('currentRef uses the existing task folder when its slug contains another ta
   } finally { f.cleanup(); }
 });
 
+test('currentRef prefers a known PRD slug among ambiguous task-branch markers', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.root, '.maestro/docs/prd/2026-10-03-zzz-t10-alpha.md'), '# Zzz\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n| --- | --- | --- | --- | --- | --- |\n');
+    const ref = currentRef(f.root, 'feat/zzz-t10-alpha-t57-fix');
+    assert.equal(ref?.prd, 'zzz-t10-alpha');
+    assert.equal(ref?.id, 'T57');
+    assert.equal(ref?.slug, 'fix');
+  } finally { f.cleanup(); }
+});
+
+test('currentRef falls back to the last marker when no candidate prd is known', () => {
+  const f = fixture();
+  try {
+    const ref = currentRef(f.root, 'feat/qqq-t3-beta-t8-gamma');
+    assert.equal(ref?.prd, 'qqq-t3-beta');
+    assert.equal(ref?.id, 'T8');
+    assert.equal(ref?.slug, 'gamma');
+  } finally { f.cleanup(); }
+});
+
 test('a new PRD branch has a dated ref before its document exists', () => {
   const f = fixture();
   try {

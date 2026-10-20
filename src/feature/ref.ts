@@ -116,7 +116,9 @@ export function currentRef(root: string, branch: string, today?: string): Featur
     if (feature) return feature;
   }
   const name = branch.slice('feat/'.length);
-  let fallback: FeatureRef | null = null;
+  const prds = listPrds(root);
+  const prdSlugs = new Set(prds.map((item) => item.prd));
+  const candidates: FeatureRef[] = [];
   for (const marker of name.matchAll(/-t([1-9]\d*)(?=-)/gi)) {
     const prd = name.slice(0, marker.index);
     const slug = name.slice(marker.index + marker[0].length + 1);
@@ -130,14 +132,13 @@ export function currentRef(root: string, branch: string, today?: string): Featur
       } catch { /* No matching task folder exists on this branch. */ }
       continue;
     }
-    if (!fallback) {
-      const prdPath = listPrds(root).find((candidate) => candidate.prd === prd)?.path ?? '';
-      fallback = { kind: 'feature', prd, prdPath, id: id.toUpperCase(), title: slug.replaceAll('-', ' '),
-        slug, key: `${prd}/${folderName}`, folder: `.maestro/docs/features/${prd}/${folderName}`,
-        branch, issue: `#${marker[1]}` };
-    }
+    const prdPath = prds.find((candidate) => candidate.prd === prd)?.path ?? '';
+    candidates.push({ kind: 'feature', prd, prdPath, id: id.toUpperCase(), title: slug.replaceAll('-', ' '),
+      slug, key: `${prd}/${folderName}`, folder: `.maestro/docs/features/${prd}/${folderName}`,
+      branch, issue: `#${marker[1]}` });
   }
-  return fallback;
+  if (!candidates.length) return null;
+  return candidates.find((candidate) => prdSlugs.has(candidate.prd) || candidate.prd === 'tasks') ?? candidates.at(-1)!;
 }
 
 function featuresIn(prd: Prd): FeatureRef[] {
