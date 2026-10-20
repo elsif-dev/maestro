@@ -7,6 +7,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { portsFor } from "../ports/assign.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
@@ -49,27 +50,34 @@ const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/v
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("create_worktree", {
-    description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path.",
+    description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",
     inputSchema: z.object({
       branch: z.string(),
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
+      services: z.array(z.string()).optional(),
     }),
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
 
   server.registerTool("start_work", {
-    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it.",
+    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it. Assigns ports for configured services plus `services` and returns them as `ports`.",
     inputSchema: z.object({
       branch: z.string(),
       prompt: z.string(),
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
+      services: z.array(z.string()).optional(),
     }),
   }, (a) => guarded(() => startWork(getCtx(), a)));
+
+  server.registerTool("ports", {
+    description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
+    inputSchema: z.object({ services: z.array(z.string()).optional(), branch: z.string().optional() }),
+  }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
 
   server.registerTool("remove_worktree", {
     description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",

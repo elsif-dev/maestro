@@ -1,11 +1,11 @@
 ---
 name: configure
-description: Use when creating or updating a project's Maestro configuration for the multiplexer and issue tracker.
+description: Use when creating or updating a project's Maestro configuration for the multiplexer, issue tracker, services and the dynamic ports rule.
 ---
 
 # Configure Maestro
 
-Configure only `multiplexer` and `issue_tracker` in a project's Maestro files. Never commit, edit other existing keys, or store credentials.
+Configure `multiplexer`, `issue_tracker` and `services` in a project's Maestro files, and maintain its AGENTS.md dynamic ports rule. Never commit, edit other existing keys, or store credentials.
 
 ## Find the config
 
@@ -35,8 +35,31 @@ Offer `github` or `none` for `issue_tracker`. For GitHub, use `git remote get-ur
 
 Use the host's question tool when available (for example, `AskUserQuestion`), putting the recommended option first. Show current values and detected choices in the questions.
 
+## Services
+
+Ask which services the project runs and their default ports, prefilled from the existing `services` key. Write the `services` map to committed `config.yml` with a targeted edit, as with the other keys. Leave `ports` alone unless the user asks for a different range.
+
+## AGENTS.md rule
+
+In the main checkout's `AGENTS.md` (or `CLAUDE.md` if there is no `AGENTS.md`), add or replace a section headed `## Dynamic ports` with exactly this text:
+
+```markdown
+## Dynamic ports
+
+Each git worktree gets its own ports for this project's services. In a
+worktree, start services only on their assigned ports: read
+`<NAME>_PORT` from the environment or `.env.worktree` at the worktree
+root. Never hard-code a default port. If a service has no assigned port,
+get one with the `maestro` MCP `ports` tool or `maestro ports <service>`
+before starting it.
+```
+
+Replace the section if it exists; never duplicate or commit it.
+
 ## Edit and validate
 
 Make targeted edits to the YAML lines for these keys only, preserving comments, ordering, and all other content. Add a missing key near related top-level keys. Do not rewrite the whole file. For a new config, create the minimal file described above.
 
 Show the committed-file change from the main checkout with `git -C <main> diff -- .maestro/config.yml`. If `config.yml` was newly created and is untracked, show its full content with `cat <main>/.maestro/config.yml` because `git diff` omits it. When `config.local.yml` changed, show its content or changed lines directly from `<main>/.maestro/config.local.yml` because it is gitignored. Validate by loading the config with the `maestro` MCP `status` tool or `maestro status` CLI. Report any config error verbatim and offer to revert this skill's edit.
+
+Show the AGENTS.md change from the main checkout with `git -C <main> diff -- AGENTS.md` (or `CLAUDE.md` when there is no AGENTS.md). Do not commit this change.
