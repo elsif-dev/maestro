@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { UsageError } from '../../src/dispatch/launch.ts';
 import { FeatureError, currentRef, listPrds, resolveRef, slugify } from '../../src/feature/ref.ts';
 
 function fixture(): { root: string; cleanup: () => void } {
@@ -61,7 +62,24 @@ test('ambiguous and unknown feature refs carry stable errors', () => {
 test('slugify normalizes unicode and truncates on a dash boundary', () => {
   assert.equal(slugify('Export → CSV (beta)', 'f3'), 'export-csv-beta');
   assert.equal(slugify('日本', 'f3'), 'f3');
-  assert.equal(slugify(`${'a'.repeat(38)}-${'b'.repeat(20)}`, 'f3'), 'a'.repeat(38));
+  const subFeatureName = `${'a'.repeat(38)}-${'b'.repeat(21)}`;
+  assert.equal(subFeatureName.length, 60);
+  const slug = slugify(subFeatureName, 'f3');
+  assert.equal(slug, 'a'.repeat(38));
+  assert.ok(slug.length <= 40);
+});
+
+test('issue refs require the tracker', () => {
+  const f = fixture();
+  try {
+    for (const ref of ['#42', 'T57']) {
+      assert.throws(() => resolveRef(f.root, ref), (error: unknown) => {
+        assert.ok(error instanceof UsageError);
+        assert.equal(error.message, 'issue refs need the tracker (slice A2)');
+        return true;
+      });
+    }
+  } finally { f.cleanup(); }
 });
 
 test('currentRef resolves PRD and computed feature branches only', () => {
