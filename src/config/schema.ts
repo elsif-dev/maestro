@@ -17,7 +17,8 @@ export type Tier = {
   health?: string;
   price?: Price;
 };
-export type Grants = { network: boolean; writable: string[]; hooks: boolean };
+/** `host_commands` are Bash patterns that need host services such as a localhost database. */
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; host_commands?: string[] };
 export type Role = {
   name: string;
   description: string;
@@ -108,6 +109,7 @@ const GrantsSchema = z.strictObject({
   network: z.boolean(BOOL_MSG).default(false),
   writable: z.array(RelPath).default([]),
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
+  host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
 });
 
 export const RoleObject = z.strictObject({
@@ -133,6 +135,10 @@ export const RoleSchema = RoleObject.superRefine((r, ctx) => {
   }
   if (r.access === "read" && r.worktree) {
     ctx.addIssue({ code: "custom", path: ["worktree"], message: "only applies to docs or write access" });
+  }
+  if (r.grants.host_commands?.length) {
+    if (r.access !== "write") ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "only applies to write access" });
+    else if (!r.grants.network) ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "needs network: true" });
   }
 });
 

@@ -50,4 +50,6 @@ export interface RuntimeAdapter {
   promptCountsTowardContext: boolean;
   /** Warning text for config check / report, or null when confinement is full. */
   weakerConfinement(access: Access, docsPaths?: string[]): string | null;
+  /** Warning text for config check when these grants loosen confinement, or null. */
+  grantWarning(grants: Grants): string | null;
 }
