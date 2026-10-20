@@ -275,8 +275,11 @@ adds it. Templates exist for `prd`, `notes`, `architecture`, `ux`,
 - **Feature or task branch:**
   1. checks the sign-off gate;
   2. checks that the worktree is clean and that the main checkout is clean
-     and on its default branch;
-  3. runs `git -C <main> merge --no-ff <branch> -m "Merge <branch>: <title>"`;
+     and on a branch (not a detached HEAD);
+  3. runs `git -C <main> merge --no-ff <branch> -m "Merge <branch>: <title>"`,
+     into the branch the main checkout has checked out, and reports it as
+     `into`. There is no project-agnostic way to find a "default branch"
+     without a remote, and the main checkout is where the user lands work;
   4. on a conflict, aborts the merge and fails with "merge conflicts with
      main; merge main into <branch>, resolve, and run finish again";
   5. stops the server and removes the worktree, releasing its ports;
