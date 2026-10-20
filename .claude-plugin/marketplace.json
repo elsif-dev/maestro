@@ -1,0 +1,11 @@
+{
+  "name": "maestro",
+  "owner": {"name": "Jarod Reid"},
+  "plugins": [
+    {
+      "name": "maestro",
+      "source": "./plugin",
+      "description": "Dispatch coding-agent workers across a cost-tier ladder through the maestro MCP server"
+    }
+  ]
+}
