@@ -36,9 +36,12 @@ export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; ho
 
   try {
     git(main, ctx.env, 'merge', '--no-ff', ref.branch, '-m', `Merge ${ref.branch}: ${ref.title}`);
-  } catch {
+  } catch (error) {
+    const conflicts = git(main, ctx.env, 'diff', '--name-only', '--diff-filter=U').length > 0;
     try { git(main, ctx.env, 'merge', '--abort'); } catch { /* Git did not start a merge. */ }
-    throw new FeatureError('gate', `merge conflicts with main; merge main into ${ref.branch}, resolve, and run finish again`);
+    if (conflicts) throw new FeatureError('gate', `merge conflicts with main; merge main into ${ref.branch}, resolve, and run finish again`);
+    const firstLine = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+    throw new FeatureError('gate', `merge failed: ${firstLine}`);
   }
   const merge = git(main, ctx.env, 'rev-parse', 'HEAD');
   await finishDeps.stopServe(ctx, { cwd: root });

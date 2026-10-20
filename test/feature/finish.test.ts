@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import test from 'node:test';
@@ -44,6 +44,8 @@ function setup(kind: 'feature' | 'prd' = 'feature') {
 
 test('finish merges with two parents, stops serving, removes worktree, then calls hook', async () => {
   const f = setup(); const calls: string[] = [];
+  f.p.store.ports.insert([{ branch, service: 'web', port: 24567 }], Date.now());
+  assert.equal(f.p.store.ports.list(branch).length, 1);
   const stop = finishDeps.stopServe, remove = finishDeps.removeNamedWorktree;
   finishDeps.stopServe = async (...args) => { calls.push('stop'); return stop(...args); };
   finishDeps.removeNamedWorktree = async (...args) => { calls.push('remove'); return remove(...args); };
@@ -54,6 +56,7 @@ test('finish merges with two parents, stops serving, removes worktree, then call
     assert.equal(git(f.p.root, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ').length, 3);
     assert.equal(git(f.p.root, 'log', '-1', '--format=%s'), `Merge ${branch}: Workflow`);
     assert.equal(out.removed, true); assert.equal(existsSync(f.path), false);
+    assert.deepEqual(f.p.store.ports.list(branch), []);
     assert.deepEqual(calls, ['stop', 'remove', 'hook']);
   } finally { finishDeps.stopServe = stop; finishDeps.removeNamedWorktree = remove; f.p.store.close(); }
 });
@@ -77,6 +80,20 @@ test('conflict aborts merge and leaves main HEAD and tree unchanged', async () =
     assert.equal(git(f.p.root, 'rev-parse', 'HEAD'), head);
     assert.equal(readFileSync(join(f.p.root, 'collision.txt'), 'utf8'), 'main\n');
     assert.equal(git(f.p.root, 'status', '--porcelain'), '');
+  } finally { f.p.store.close(); }
+});
+
+test('non-conflict merge failure aborts and reports git stderr', async () => {
+  const f = setup(); try {
+    const hook = join(f.p.root, '.git/hooks/pre-merge-commit');
+    writeFileSync(hook, '#!/bin/sh\necho merge hook refused >&2\nexit 1\n');
+    chmodSync(hook, 0o755);
+    const head = git(f.p.root, 'rev-parse', 'HEAD');
+    await assert.rejects(finishFeature(f.ctx(), { cwd: f.path }), /merge failed: merge hook refused/);
+    assert.equal(git(f.p.root, 'rev-parse', 'HEAD'), head);
+    assert.equal(git(f.p.root, 'status', '--porcelain'), '');
+    assert.equal(existsSync(join(f.p.root, '.git/MERGE_HEAD')), false);
+    assert.equal(existsSync(f.path), true);
   } finally { f.p.store.close(); }
 });
 
