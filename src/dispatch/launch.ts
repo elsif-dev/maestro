@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
 import { expireOverdue } from "../inbox/inbox.ts";
 import { mintToken } from "../inbox/tokens.ts";
@@ -16,6 +16,10 @@ import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait } from "./wait.ts";
+import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
+import { addWorktree, headOf } from "../worktree/worktree.ts";
+import type { Worktree } from "../worktree/worktree.ts";
+import type { WorktreeState } from "../worktree/state.ts";
 
 export { RoutingError };
 
@@ -49,11 +53,26 @@ export type DispatchOpts = {
   detach: boolean;
   /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
   mux?: MuxName;
+  worktree?: boolean;
 };
 
 /** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
 export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
   return muxName === ctx.mux.name ? ctx.mux : muxFor(muxName as MuxName, { runsDir: runsDir(ctx.cfg), store: ctx.store, env: ctx.env });
+}
+
+/** Opens a mux workspace when supported, keeping the git worktree usable if opening fails. */
+export async function openWorktree(ctx: Ctx, added: Worktree, muxName: string, role: string, label: string): Promise<WorktreeState> {
+  const mux = resolveMux(ctx, muxName);
+  let ref: unknown = null;
+  if (mux.capabilities.has("worktree") && mux.openWorktree) {
+    try {
+      ref = await mux.openWorktree({ path: added.path, label: `${role}: ${label}`, mainCheckout: ctx.cfg.mainCheckout });
+    } catch (e) {
+      process.stderr.write(`maestro: could not open a workspace for ${added.path}: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+  return { ...added, mux: mux.name, ref };
 }
 
 /** Briefs larger than this many bytes are passed as a file the worker is told to read. */
@@ -164,6 +183,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       cwd: run.cwd,
       env: hostEnv,
       label: `${run.role}@${a.tier}: ${run.label}`,
+      ...(run.worktree?.ref != null ? { workspace: run.worktree.ref } : {}),
     });
     if (ref !== undefined && ref !== null) {
       store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
@@ -191,7 +211,7 @@ function parseAttempt(a: Attempt): Parsed {
  * attempt fails outright), so it never sits in `status --active` forever
  * with no way for the caller to `wait` on it.
  */
-export function concludeHostFailure(ctx: Ctx, run: Run): void {
+export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
   const { store, cfg } = ctx;
   store.tx(() => {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
@@ -201,11 +221,13 @@ export function concludeHostFailure(ctx: Ctx, run: Run): void {
     store.revokeTokens(run.id, ctx.now());
     expireOverdue(store, ctx.now());
   });
+  await finishWorktree(ctx, run.id);
 }
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
 export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report> {
   const { cfg, store } = ctx;
+  await sweepWorktrees(ctx);
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
@@ -214,6 +236,19 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
 
   const now = ctx.now();
   const id = newRunId(role.name, now);
+  const checkout = checkoutOf(o.cwd, ctx.env);
+  let runCheckout = checkout;
+  let runCwd = o.cwd;
+  let worktree: Run["worktree"];
+  if (o.worktree ?? role.worktree) {
+    const base = headOf(checkout, ctx.env);
+    const added = addWorktree(cfg.mainCheckout, id, base, cfg.worktree_links, ctx.env);
+    worktree = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, role.name, o.label ?? "");
+    runCheckout = added.path;
+    const subdir = relative(checkout, o.cwd);
+    const mapped = join(added.path, subdir);
+    runCwd = subdir && !subdir.startsWith("..") && !isAbsolute(subdir) && existsSync(mapped) ? mapped : added.path;
+  }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
   const run: Run = {
     id,
@@ -222,8 +257,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     label: o.label ?? "",
     tags: o.tags ?? {},
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
-    checkout: checkoutOf(o.cwd, ctx.env),
-    cwd: o.cwd,
+    checkout: runCheckout,
+    cwd: runCwd,
+    ...(worktree ? { worktree } : {}),
     timeout_s,
     deadline_at: now + timeout_s * 1000,
     created_at: now,
@@ -239,7 +275,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   try {
     await hostAttempt(ctx, run, first);
   } catch (e) {
-    concludeHostFailure(ctx, run);
+    await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }

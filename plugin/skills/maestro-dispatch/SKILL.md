@@ -25,11 +25,12 @@ Roles come from the project's `.maestro/config.yml`. Each role has an access lev
 Always `dispatch`, then `wait`. `dispatch` returns `{run_id}` immediately.
 
 ```
-dispatch {role, brief, tier?, label?, tags?, timeout_min?, cwd?}  ->  {run_id}
+dispatch {role, brief, tier?, label?, tags?, timeout_min?, cwd?, worktree?}  ->  {run_id}
 wait     {ids: [run_id, ...], for?}                               ->  {reports, pending, questions}
 ```
 
 - Write a self-contained brief: goal, the files involved, constraints, how to verify, what to report.
+- Pass `worktree: true` when a `docs` or `write` run should be isolated in its own git worktree; omit it to use the role default. The CLI equivalents are `--worktree` and `--no-worktree`. A worktree run's report gives `worktree.branch` and `worktree.base`; review it with `git diff <base>..<branch>` and merge the branch when ready.
 - `wait` blocks for at most `for` seconds (default 50, max 110) and may return before the runs finish. Loop: call `wait` again with the `pending` ids until `pending` is empty. Never assume a run finished because one `wait` returned.
 - Dispatch several runs first, then `wait` on all their ids together.
 - `status {ids?, active?}` shows where runs stand without blocking.

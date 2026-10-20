@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { commitInit, fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
@@ -147,6 +147,36 @@ test("dispatch prints the report and exits 0", async () => {
   assert.equal(r.json.role, "ts-writer");
   assert.equal(r.json.tier, "sonnet");
   assert.equal(p.calls("claude").length, 1);
+});
+
+test("dispatch worktree flags override the role and conflict is a usage error", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const yes = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--worktree"]);
+  assert.equal(yes.code, 0, yes.stderr);
+  assert.equal(p.store.getRun(yes.json.run_id)?.worktree?.path, join(p.root, ".maestro", "worktrees", yes.json.run_id));
+  const no = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--no-worktree"]);
+  assert.equal(no.code, 0, no.stderr);
+  assert.equal(p.store.getRun(no.json.run_id)?.worktree, undefined);
+  const both = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--worktree", "--no-worktree"]);
+  assert.equal(both.code, 2);
+  assert.match(both.stderr, /use --worktree or --no-worktree, not both/);
+});
+
+test("dirty dispatcher checkout warns and still dispatches a worktree", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  writeFileSync(join(p.root, "dirty.txt"), "not committed");
+  const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--worktree"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stderr, new RegExp(`maestro: uncommitted changes in ${p.root} are not in the worktree`));
+  assert.equal(existsSync(join(p.store.getRun(out.json.run_id)!.checkout, "dirty.txt")), false);
+});
+
+test("the CLI git checkout probe declares all three stdio streams", () => {
+  const source = readFileSync(MAIN, "utf8");
+  assert.ok(/execFileSync\("git", \["-C", cwd, "rev-parse", "--show-toplevel"\], \{ env: io\.env, encoding: "utf8", stdio: \["ignore", "pipe", "pipe"\] \}\)/.test(source),
+    "the checkout probe must declare ignored stdin and piped stdout/stderr");
 });
 
 test("dispatch --detach prints run_id; wait, status, costs, stop work on it", async () => {

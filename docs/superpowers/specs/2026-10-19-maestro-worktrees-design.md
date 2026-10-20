@@ -9,9 +9,9 @@ spec 2.2 (`2026-10-19-maestro-herdr-adapter-design.md`).
 A run can get a git worktree of its own, so workers that write can run in
 parallel without touching each other's files or the dispatcher's checkout.
 Maestro makes and removes the worktree with git, the same way under every
-multiplexer. The multiplexer only decides how the worktree is shown: herdr
-and cmux give it a workspace of its own, and `none` just runs the worker
-in the directory.
+multiplexer. The multiplexer only decides how the worktree is shown: herdr,
+this repo's multiplexer, gives it a workspace of its own; cmux and `none`
+just run the worker in the directory.
 
 When the run concludes, Maestro commits whatever the worker left, removes
 the worktree and its workspace, and keeps the branch. The report names the
@@ -25,16 +25,18 @@ branch, its base and the commit, so the controller reviews
   seeing each other's changes, and conclude with a branch
   `maestro/<run-id>` holding one Maestro commit each, their worktrees and
   workspaces gone;
-- the same with `--mux cmux` and `--mux none`.
+- the same with `--mux none`.
 
 ## Scope
 
 **In scope:** the role flag and dispatch overrides, worktree creation,
 reuse across attempts and resume, the conclusion commit and removal, the
-sweep, the `worktree` mux capability for herdr and cmux, the store column,
+sweep, the `worktree` mux capability for herdr, the store column,
 the report field, and the docs below.
 
 **Out of scope:**
+- A cmux workspace per worktree. This repo uses herdr; cmux keeps hosting
+  workers in its shared `workers` workspace, with the worktree as cwd.
 - Merging branches, or deleting them. Branches are never deleted.
 - Dev stacks, ports, setup commands or other per-worktree setup beyond
   `worktree_links` (Shin's `bin/dev-start`).
@@ -52,11 +54,10 @@ correct this spec where they differ.
   creates a root tab), what it does when `<p>` is already open, and
   `herdr workspace close <id>`: its output, whether it asks for
   confirmation when panes are live, and its error for an unknown id.
-- cmux: whether `workspace create` takes a cwd, and what
-  `workspace close` (or its equivalent) returns for a live and an unknown
-  workspace.
 - `git worktree add` / `remove` when the path is under `.maestro/` of the
   main checkout, from inside a linked worktree.
+
+Done: findings in the research note; this spec reflects them.
 
 ## Design
 
@@ -243,23 +244,22 @@ export interface Multiplexer {
 **herdr.**
 - `openWorktree`: `herdr worktree open --path <path> --cwd <mainCheckout>
   --label <label> --no-focus` (with `--session` as spec 2.2 says). It
-  resolves to `{ session, workspace }`.
+  resolves to `{ session, workspace }`, `workspace` being
+  `.result.workspace.workspace_id`. herdr gives the new workspace a root
+  tab `1` with a shell pane, which stays a plain shell as in spec 2.2.
+  Opening an already-open path returns `already_open: true` with the same
+  workspace, relabelled. If the main checkout has no workspace, herdr
+  opens one for it too.
 - `host()` with `workspace` set uses that workspace instead of step 1 of
   spec 2.2's `host()`. Slots, the `workers` tabs and the launch script
   work as before. The slot namespace is already per workspace.
-- `closeWorktree`: `herdr workspace close <workspace>`. An unknown
-  workspace returns `"gone"`. Maestro never calls `herdr worktree remove`,
+- `closeWorktree`: `herdr workspace close <workspace>` (`{"type":"ok"}`,
+  no confirmation even with live panes). `workspace_not_found` returns
+  `"gone"`; `server_not_running` throws `MuxUnavailable`. Maestro never calls `herdr worktree remove`,
   because git removes the checkout.
 
-**cmux.**
-- `openWorktree`: `workspace create --empty --name <label>
-  --correlation-key <random uuid>` (plus the cwd flag if Step 0 finds
-  one). It resolves to `{ workspace }`. Keys are random because a closed
-  workspace's key is tombstoned.
-- `host()` with `workspace` set skips `ensureWorkspace` and uses it.
-- `closeWorktree`: close that workspace. An unknown one returns `"gone"`.
-
-**none.** No capability. The worker runs in the worktree directory.
+**cmux and none.** No capability. The worker runs in the worktree
+directory.
 
 A mux that lacks the capability is never asked: dispatch checks
 `capabilities.has("worktree")`.
@@ -277,8 +277,8 @@ A mux that lacks the capability is never asked: dispatch checks
 
 ## Tests
 
-Real git in temp repos, as `test/config/checkout.test.ts` does. Fake
-`herdr` and `cmux` executables on `PATH` that log their argv and print
+Real git in temp repos, as `test/config/checkout.test.ts` does. A fake
+`herdr` executable on `PATH` that log their argv and print
 canned JSON, as the existing adapter tests do. No real mux and no model
 CLI.
 
@@ -309,8 +309,7 @@ CLI.
   `workers` tab in that workspace; `closeWorktree` returns `"gone"` for an
   unknown workspace; a failing `openWorktree` falls back to the shared
   workspace.
-- cmux: the same three behaviours.
-- none: no `openWorktree` call; the worker runs in the worktree.
+- cmux and none: no `openWorktree` call; the worker runs in the worktree.
 - Report: `worktree` is `null` without a worktree, and filled after the
   finish with a worktree.
 

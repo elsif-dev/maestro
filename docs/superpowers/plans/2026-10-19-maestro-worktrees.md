@@ -11,8 +11,8 @@ removed and the branch kept.
 - `src/worktree/worktree.ts` does all git work (add, link, commit,
   remove) the same way under every mux.
 - `Multiplexer` gains an optional `"worktree"` capability
-  (`openWorktree`, `closeWorktree`) and `HostOpts.workspace`; herdr and
-  cmux implement it, `none` does not.
+  (`openWorktree`, `closeWorktree`) and `HostOpts.workspace`; only herdr
+  (this repo's multiplexer) implements it. cmux and `none` do not change.
 - `launch.ts` creates the worktree before inserting the run; a new
   `src/worktree/finish.ts` commits and removes it after every conclusion,
   and a sweep on each dispatch catches crashed finishes.
@@ -28,7 +28,7 @@ Read it with this plan.
 - **Code rules** (`AGENTS.md`): erasable TypeScript only; relative
   imports end in `.ts`; no new dependencies; `process.env` only in
   `src/config/` and `src/runner/` — the worktree module takes `env`.
-- **Tests** never call a real model CLI, herdr or cmux. Git is real, in
+- **Tests** never call a real model CLI or herdr. Git is real, in
   temp repos. `makeProject()` repos have no commit: worktree tests first
   run `git commit --allow-empty -qm init` (with `-c user.name=t -c
   user.email=t@t`) via a new `commitInit(root)` helper in
@@ -46,19 +46,19 @@ Read it with this plan.
 
 1. **The dispatcher's cwd is a subdirectory that is untracked or ignored**
    (so it does not exist in the worktree). The run's cwd is the worktree
-   root, not a missing path (Task 7).
+   root, not a missing path (Task 6).
 2. **The worker leaves untracked new files and an ignored build output**
    (e.g. `dist/`). The new files are in the commit; the ignored output
    does not block `git worktree remove` — if Step 0 shows it does, the
-   worktree is kept with a `kept_reason`, never force-removed (Tasks 2, 8).
+   worktree is kept with a `kept_reason`, never force-removed (Tasks 2, 7).
 3. **The run's label contains a newline, quotes or a leading `-`.** The
-   commit message and mux label carry it verbatim and git/herdr/cmux
-   never read it as a flag (Tasks 2, 5, 6).
+   commit message and mux label carry it verbatim and git and herdr
+   never read it as a flag (Tasks 2, 5).
 4. **Two `wait` callers conclude the same worktree run at once.** One
-   commit, one removal, and both get the final report (Task 8).
+   commit, one removal, and both get the final report (Task 7).
 5. **The worker itself committed on the branch and left nothing
    uncommitted.** No Maestro commit, `commit: null`, worktree removed,
-   the worker's commits on the branch (Task 8).
+   the worker's commits on the branch (Task 7).
 
 ---
 
@@ -70,14 +70,14 @@ Read it with this plan.
 
 - [ ] **Step 1:** Run every probe in the spec's "Step 0" against a
   throwaway repo under the scratch dir: herdr with `--session
-  maestro-probe`, cmux in a throwaway workspace. Also record whether
+  maestro-probe`. Also record whether
   `git worktree remove` refuses when only ignored files (e.g. `dist/`)
   or a symlink excluded from the index remain.
 - [ ] **Step 2:** Write the findings as a table (fact, command, output),
   as `docs/research/2026-10-19-herdr-adapter-probe.md` does. Note every
   JSON key the adapters will read.
 - [ ] **Step 3:** Correct the spec where a finding differs, and update
-  the fake herdr/cmux expectations named in Tasks 5–6 to match.
+  the fake herdr expectations named in Task 5 to match.
 - [ ] **Step 4:** Remove the probe workspaces, session state and repo.
   Commit the research note and any spec change.
 
@@ -220,7 +220,8 @@ Read it with this plan.
     calls `workspace create`.
   - `closeWorktree returns closed, then gone`.
   - `closeWorktree throws MuxUnavailable when the server is down`.
-  - `capabilities has worktree`.
+  - `capabilities has worktree`; `cmuxMux` and `noneMux` capabilities
+    lack it and they have no `openWorktree`.
 - [ ] **Step 3:** Run them. Expected: FAIL.
 - [ ] **Step 4: Implement.** In `host()`, when `h.workspace` is a valid
   herdr workspace ref, use its `workspace` instead of the `workspace()`
@@ -228,30 +229,7 @@ Read it with this plan.
 - [ ] **Step 5:** Run `npm test`. Expected: PASS.
 - [ ] **Step 6: Commit.**
 
-### Task 6: cmux capability
-
-**Files:**
-- Modify: `src/mux/cmux.ts`, `test/helpers/fake-cmux.ts`
-- Test: `test/mux/cmux.test.ts`, `test/mux/none.test.ts`
-
-**Interfaces:**
-- Consumes: Task 5's interface. cmux ref: `{ workspace: string }`.
-
-- [ ] **Step 1: Extend the fake** with `workspace create --name
-  --correlation-key` returning a fresh id per key, and the close command
-  Task 1 recorded.
-- [ ] **Step 2: Write the failing tests:** `openWorktree` creates a
-  workspace named `<label>` with a lowercase-UUID key that differs on
-  each call; `host` with `workspace` creates its `workers` screen in that
-  workspace and never calls `ensureWorkspace`'s create; `closeWorktree`
-  returns `"closed"` then `"gone"`; `noneMux().capabilities` lacks
-  `"worktree"` and it has no `openWorktree`.
-- [ ] **Step 3:** Run them. Expected: FAIL.
-- [ ] **Step 4: Implement.** Pass the cwd flag only if Task 1 found one.
-- [ ] **Step 5:** Run `npm test`. Expected: PASS.
-- [ ] **Step 6: Commit.**
-
-### Task 7: Dispatch creates the worktree; CLI and MCP flags
+### Task 6: Dispatch creates the worktree; CLI and MCP flags
 
 **Files:**
 - Modify: `src/dispatch/launch.ts` (`DispatchOpts.worktree`, `dispatch`, `hostAttempt`)
@@ -259,7 +237,7 @@ Read it with this plan.
 - Test: `test/dispatch/worktree.test.ts` (new), `test/cli/cli.test.ts`, `test/cli/mcp.test.ts`
 
 **Interfaces:**
-- Consumes: Tasks 2–6.
+- Consumes: Tasks 2–5.
 - Produces: `DispatchOpts.worktree?: boolean`. A worktree run has
   `run.worktree` set before `insertRun`, and every `host()` of its
   attempts gets `workspace: run.worktree.ref` when non-null.
@@ -299,7 +277,7 @@ Read it with this plan.
 - [ ] **Step 4:** Run `npm test`. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
-### Task 8: Finish and sweep
+### Task 7: Finish and sweep
 
 **Files:**
 - Create: `src/worktree/finish.ts`
@@ -351,7 +329,7 @@ Read it with this plan.
 - [ ] **Step 4:** Run `npm test`. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
-### Task 9: Resume
+### Task 8: Resume
 
 **Files:**
 - Modify: `src/dispatch/resume.ts`
@@ -369,11 +347,11 @@ Read it with this plan.
   - `resuming a run without a worktree stays in its cwd`.
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3: Implement.** Re-add when `parent.worktree.finished?.removed`,
-  reuse when it was kept; open the workspace as Task 7 does.
+  reuse when it was kept; open the workspace as Task 6 does.
 - [ ] **Step 4:** Run `npm test`. Expected: PASS.
 - [ ] **Step 5: Commit.**
 
-### Task 10: Live check and docs
+### Task 9: Live check and docs
 
 **Files:**
 - Modify: `README.md`, `docs/setup.md`, `plugin/skills/maestro-dispatch/SKILL.md`, `AGENTS.md`
@@ -384,7 +362,7 @@ Read it with this plan.
   one distinct file and run `npm test`. Check each appears as its own
   herdr workspace, `npm test` runs (linked `node_modules`), and each
   concludes with branch `maestro/<id>` holding one Maestro commit, the
-  worktree and workspace gone. Repeat with `--mux cmux` and `--mux none`.
+  worktree and workspace gone. Repeat with `--mux none`.
 - [ ] **Step 2:** Record commands and outputs in the verification note.
   Delete the test branches afterwards.
 - [ ] **Step 3:** Write the docs the spec's "Docs" section lists.

@@ -1,6 +1,7 @@
 import { relative } from "node:path";
 import type { Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
+import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
 
 export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "stopped" | "timeout" | "never_started";
 export type FinalStatus = Exclude<RunStatus, "pending" | "running">;
@@ -29,13 +30,14 @@ export type Report = {
   log: string;
   /** Whether the worker inbox MCP server was injected into the last attempt. */
   inbox: "ok" | "unavailable";
+  worktree: ReportWorktree | null;
 };
 
 export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
 
 export const REPORT_KEYS: (keyof Report)[] = [
   "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox",
+  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
 ];
 
 /** Detects the worker inbox MCP injection from an attempt's recorded argv/env, since that is the
@@ -156,5 +158,6 @@ export function buildReport(
     attempts: summaries,
     log: relative(mainCheckout, last.log_path),
     inbox: inboxOf(last),
+    worktree: reportWorktree(run.worktree),
   };
 }

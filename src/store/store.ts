@@ -1,6 +1,7 @@
 import type { Tokens } from "../costs/price.ts";
 import type { ErrorKind } from "../runtimes/runtime.ts";
 import type { PaneRegistry } from "./panes.ts";
+import type { WorktreeState } from "../worktree/state.ts";
 
 export type RunStatus =
   | "pending"
@@ -31,6 +32,7 @@ export type Run = {
   concluded_at?: number;
   /** JSON; later tasks narrow this to their Report type. */
   report?: unknown;
+  worktree?: WorktreeState;
 };
 
 export type Attempt = {

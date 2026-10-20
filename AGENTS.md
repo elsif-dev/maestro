@@ -20,6 +20,8 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 
 After milestone A, dispatch implementation and review tasks through Maestro (the `maestro` MCP tools or the `maestro` CLI) with this repo's roles: `explorer`, `reviewer`, `ts-writer`, `docs-writer` (see `.maestro/config.yml`). Use native subagents only for read-only exploration under one minute.
 
+Writer roles run in per-run git worktrees. Review a run's branch with `git diff <base>..<branch>` using the report's worktree base and branch, then merge the branch when ready.
+
 ## Commits
 
 Every commit message ends with:

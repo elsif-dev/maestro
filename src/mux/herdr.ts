@@ -7,6 +7,7 @@ import { classify, TIMEOUT_EXIT } from "./herdr-errors.ts";
 import { MuxUnavailable, type Multiplexer } from "./mux.ts";
 
 export type HerdrRef = { session: string | null; workspace: string; tab: string; pane: string; terminal: string };
+export type HerdrWorkspaceRef = { session: string | null; workspace: string };
 
 const TIMEOUT_MS = 12_000;
 const WORKER_TAB = /^workers(-\d+)?$/;
@@ -28,6 +29,12 @@ function isRef(value: unknown): value is HerdrRef {
   const r = value as Record<string, unknown>;
   return (r.session === null || typeof r.session === "string") &&
     ["workspace", "tab", "pane", "terminal"].every(k => typeof r[k] === "string" && Boolean(r[k]));
+}
+
+function isWorkspaceRef(value: unknown): value is HerdrWorkspaceRef {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (r.session === null || typeof r.session === "string") && typeof r.workspace === "string" && r.workspace.length > 0;
 }
 
 export function shQuote(s: string): string { return `'${s.replaceAll("'", "'\\''")}'`; }
@@ -136,11 +143,29 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
 
   return {
     name: "herdr",
-    capabilities: new Set(["agent", "notify"]),
-    async host(h) {
+    capabilities: new Set(["agent", "notify", "worktree"]),
+    async openWorktree({ path, label, mainCheckout }) {
       const session = o.env.HERDR_SESSION || null;
+      const result = await call(session, ["worktree", "open", "--path", path, "--cwd", mainCheckout, "--label", label, "--no-focus"]);
+      const workspaceId = result?.result?.workspace?.workspace_id;
+      if (typeof workspaceId !== "string" || !workspaceId) throw new HerdrCallError("malformed herdr worktree response", "error");
+      return { session, workspace: workspaceId } satisfies HerdrWorkspaceRef;
+    },
+    async closeWorktree(value) {
+      if (!isWorkspaceRef(value)) return "gone";
       try {
-        const ws = await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
+        await call(value.session, ["workspace", "close", value.workspace]);
+        return "closed";
+      } catch (error) {
+        if (error instanceof HerdrCallError && error.kind === "gone") return "gone";
+        throw error instanceof MuxUnavailable ? error : new MuxUnavailable(String(error));
+      }
+    },
+    async host(h) {
+      const worktree = isWorkspaceRef(h.workspace) ? h.workspace : null;
+      const session = worktree ? worktree.session : (o.env.HERDR_SESSION || null);
+      try {
+        const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
           () => listLive(session, ws), screen => create(session, ws, screen, h),

@@ -25,6 +25,7 @@ export type Role = {
   grants: Grants;
   floor?: string;
   default_tier?: string;
+  worktree: boolean;
   prompt: string;
 };
 export type Access = Role["access"];
@@ -33,6 +34,7 @@ export type Config = {
   reference_tier?: string;
   multiplexer: MuxName;
   docs_paths: string[];
+  worktree_links: string[];
   env_passthrough: string[];
   default_timeout_min: number;
   tiers: Tier[];
@@ -116,6 +118,7 @@ export const RoleObject = z.strictObject({
   default_tier: Name.optional(),
   prompt: z.string().trim().min(1, "is empty").optional(),
   prompt_file: z.string().min(1).optional(),
+  worktree: z.boolean(BOOL_MSG).default(false),
 });
 
 export const RoleSchema = RoleObject.superRefine((r, ctx) => {
@@ -127,6 +130,9 @@ export const RoleSchema = RoleObject.superRefine((r, ctx) => {
   }
   if (r.access === "read" && r.grants.writable.length) {
     ctx.addIssue({ code: "custom", path: ["grants", "writable"], message: "only applies to docs or write access" });
+  }
+  if (r.access === "read" && r.worktree) {
+    ctx.addIssue({ code: "custom", path: ["worktree"], message: "only applies to docs or write access" });
   }
 });
 
@@ -152,6 +158,7 @@ export const ConfigSchema = z
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
+    worktree_links: z.array(RelPath).default([]),
     env_passthrough: z.array(z.string()).default([]),
     default_timeout_min: z.number(TIMEOUT_MSG).int(TIMEOUT_MSG).positive(TIMEOUT_MSG).default(60),
     tiers: z.array(TierSchema).min(1, "must list at least one tier"),

@@ -83,6 +83,14 @@ export function fakeClock(start = Date.now()): Clock {
 
 export const upProbe: Probe = { onPath: () => true, healthy: async () => true };
 
+/** Make an initial commit in a test repo without depending on global git identity. */
+export function commitInit(root: string): string {
+  const args = ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t"];
+  execFileSync("git", [...args, "add", "-A"]);
+  execFileSync("git", [...args, "commit", "-qm", "init"]);
+  return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+}
+
 export type Project = {
   root: string;
   binDir: string;

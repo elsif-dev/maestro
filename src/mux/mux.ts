@@ -10,7 +10,7 @@ import type { Runtime } from "../config/schema.ts";
 
 export type AgentEvent = { source: Runtime; event: string };
 export type Notice = { title: string; body: string; level: "info" | "warning" | "error" };
-export type Capability = "agent" | "notify";
+export type Capability = "agent" | "notify" | "worktree";
 export type MuxName =
   | "none"
   | "cmux"
@@ -25,6 +25,7 @@ export type HostOpts = {
   env: Record<string, string>;
   /** `<role>@<tier>: <label>`. */
   label: string;
+  workspace?: unknown;
 };
 
 /** Hosts runners. It never decides run state: the store does. */
@@ -43,4 +44,6 @@ export interface Multiplexer {
   agentEvent?(ref: unknown, e: AgentEvent): Promise<void>;
   /** Creates a user notification. Errors are swallowed. */
   notify?(ref: unknown, n: Notice): Promise<void>;
+  openWorktree?(o: { path: string; label: string; mainCheckout: string }): Promise<unknown>;
+  closeWorktree?(ref: unknown): Promise<"closed" | "gone">;
 }

@@ -62,6 +62,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
       timeout_min: z.number().positive().optional().describe("Per-run timeout in minutes"),
       cwd: z.string().optional().describe("Directory the worker runs in; defaults to the server's cwd"),
       mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Multiplexer override; defaults to the config's"),
+      worktree: z.boolean().optional().describe("Override the role's worktree setting"),
     }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
@@ -70,6 +71,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
     if (a.tags !== undefined) o.tags = a.tags;
     if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
     if (a.mux !== undefined) o.mux = a.mux;
+    if (a.worktree !== undefined) o.worktree = a.worktree;
     return dispatch(getCtx(), o);
   }));
 

@@ -9,6 +9,8 @@ import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { muxFor } from "../../src/mux/select.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
+import { noneMux } from "../../src/mux/none.ts";
 
 function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
   const dir = mkdtempSync(join(tmpdir(), "maestro-herdr-"));
@@ -28,6 +30,50 @@ const SLEEP = [process.execPath, "-e", "setTimeout(()=>{},30000)"];
 test("muxFor selects herdr", () => {
   const x = setup();
   assert.equal(muxFor("herdr", { env: x.env, store: x.store, runsDir: x.dir }).name, "herdr");
+});
+
+test("worktree capability belongs only to herdr", () => {
+  const x = setup();
+  assert.equal(x.mux.capabilities.has("worktree"), true);
+  for (const mux of [cmuxMux({ env: x.env, store: x.store }), noneMux({ runsDir: x.dir, store: x.store })]) {
+    assert.equal(mux.capabilities.has("worktree"), false);
+    assert.equal(mux.openWorktree, undefined);
+  }
+});
+
+test("openWorktree passes path, cwd, label and --no-focus as argv", async () => {
+  const x = setup({ HERDR_SESSION: "s1", HERDR_SOCKET_PATH: "hidden" });
+  const path = join(x.dir, "linked");
+  const label = '-x: "y"';
+  const ref = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label });
+  assert.deepEqual(ref, { session: "s1", workspace: "w2" });
+  assert.deepEqual(x.fake.calls()[0]?.argv, ["--session", "s1", "worktree", "open", "--path", path, "--cwd", x.dir, "--label", label, "--no-focus"]);
+  assert.ok(Object.keys(x.fake.calls()[0]!.env).every(k => !k.startsWith("HERDR_")));
+});
+
+test("host with worktree workspace creates workers tab there without workspace create", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorktree!({ path: join(x.dir, "linked"), mainCheckout: x.dir, label: "linked" });
+  x.addRun("r1");
+  const pane = await x.mux.host({ runId: "r1", n: 1, argv: SLEEP, env: {}, cwd: x.dir, label: "r1", workspace: ref }) as HerdrRef;
+  assert.equal(pane.workspace, (ref as { workspace: string }).workspace);
+  assert.equal(x.fake.state().tabs.find(t => t.id === pane.tab)?.label, "workers");
+  assert.equal(x.fake.calls().filter(c => c.argv.includes("workspace") && c.argv.includes("create")).length, 0);
+});
+
+test("closeWorktree returns closed then gone", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorktree!({ path: join(x.dir, "linked"), mainCheckout: x.dir, label: "linked" });
+  assert.equal(await x.mux.closeWorktree!(ref), "closed");
+  assert.equal(await x.mux.closeWorktree!(ref), "gone");
+  assert.deepEqual(x.fake.calls().slice(-2).map(c => c.argv), [["workspace", "close", "w2"], ["workspace", "close", "w2"]]);
+});
+
+test("closeWorktree throws MuxUnavailable when server is down", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorktree!({ path: join(x.dir, "linked"), mainCheckout: x.dir, label: "linked" });
+  x.fake.freeze();
+  await assert.rejects(x.mux.closeWorktree!(ref), MuxUnavailable);
 });
 async function host(x: ReturnType<typeof setup>, id: string, argv = SLEEP, env: Record<string, string> = {}): Promise<HerdrRef> {
   x.addRun(id);
@@ -241,7 +287,7 @@ test("agent events map runner and hook sequences, resolve moved panes, and ignor
   assert.equal(x.fake.calls().length, count);
   await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
   assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "report-agent", moved, "--source", "maestro", "--agent", "claude", "--state", "idle"]);
-  assert.deepEqual(x.mux.capabilities, new Set(["agent", "notify"]));
+  assert.deepEqual(x.mux.capabilities, new Set(["agent", "notify", "worktree"]));
 });
 
 test("notify maps sound and preserves dash-leading text; event errors are swallowed", async () => {

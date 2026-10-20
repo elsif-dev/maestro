@@ -3,12 +3,13 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, concludeHostFailure, hostAttempt, runsDir, UsageError, type Ctx } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx } from "./launch.ts";
 import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 import { frame } from "../inbox/framing.ts";
 import type { MuxName } from "../mux/mux.ts";
+import { readdWorktree } from "../worktree/worktree.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -27,7 +28,7 @@ export type ResumeOpts = {
 export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
-  const parent = store.getRun(o.runId);
+  let parent = store.getRun(o.runId);
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   const last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
@@ -46,6 +47,23 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
 
   const now = ctx.now();
   const id = newRunId(role.name, now);
+  const muxName = o.mux ?? last.mux;
+  let worktree: Run["worktree"];
+  if (parent.worktree && !parent.worktree.finished) {
+    // Its finish would commit, close and remove the worktree under the child: run it first.
+    await wait(ctx, [parent.id], 0);
+    parent = store.getRun(parent.id)!;
+    if (!parent.worktree?.finished) {
+      throw new UsageError(`the worktree of run ${parent.id} is still being finished; retry shortly`);
+    }
+  }
+  if (parent.worktree) {
+    const { finished: _finished, finishing_at: _finishingAt, mux: _mux, ref: _ref, ...previous } = parent.worktree;
+    const checkout = parent.worktree.finished?.removed || !existsSync(previous.path)
+      ? readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env)
+      : previous;
+    worktree = await openWorktree(ctx, checkout, muxName, role.name, parent.label);
+  }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
   const run: Run = {
     id,
@@ -56,6 +74,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: parent.checkout,
     cwd: parent.cwd,
+    ...(worktree ? { worktree } : {}),
     timeout_s,
     deadline_at: now + timeout_s * 1000,
     created_at: now,
@@ -74,7 +93,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
       store.casDelivery(delivery.message_id, parent.id, ["sent"], { state: "delivered", delivered_at: now });
     }
     const brief = `${digest}${o.brief}`;
-    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, o.mux ?? last.mux);
+    const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, muxName);
     writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);
@@ -83,7 +102,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   try {
     await hostAttempt(ctx, run, first);
   } catch (e) {
-    concludeHostFailure(ctx, run);
+    await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }

@@ -50,11 +50,14 @@ roles:
     floor: free-cloud
     default_tier: sonnet
     prompt_file: roles/docs-writer.md
+    worktree: true                # optional; isolate this role's run
 ```
 
 Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. Grants default off: `network` allows network access, `writable` lists additional relative writable paths (without `..`), and `hooks` has no effect because Codex hooks are always enabled. The `docs` access level uses `docs_paths`.
 
 An optional, git-ignored `.maestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement are appended. It cannot move or remove tiers. Run `maestro config check` to validate the base and merged configuration and probe tier reachability.
+
+Set `worktree: true` on a `docs` or `write` role to give its runs an isolated worktree. `worktree_links` lists ignored paths to symlink from the main checkout (this repo links `node_modules`). Dispatch can override the role with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts an optional `worktree` boolean.
 
 ## CLI
 
@@ -62,7 +65,7 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 
 | Command | Result |
 |---|---|
-| `maestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--detach]` | Report, or `{run_id}` when detached. |
+| `maestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--worktree\|--no-worktree] [--detach]` | Report, or `{run_id}` when detached. |
 | `maestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
 | `maestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux\|herdr] [--detach]` | Resumed run report, or `{run_id}` when detached. |
 | `maestro stop <run>… [--reason R]` | Stops the named runs. |
@@ -81,8 +84,10 @@ A dispatch report contains these JSON keys:
 ```text
 run_id, status, role, requested_tier, tier, runtime, model,
 fell_back, fell_back_reason, session_id, result, tokens,
-cost_usd, duration_s, attempts, log
+cost_usd, duration_s, attempts, log, worktree
 ```
+
+For a worktree run, `worktree` reports its `branch`, `base`, commit and removal status. Review the branch with `git diff <base>..<branch>` and merge it when ready. Worktrees live under `.maestro/worktrees/<run-id>` on branches named `maestro/<run-id>`; they start from the dispatcher's checkout HEAD, and uncommitted changes are not copied. Maestro commits leftover changes on conclusion and removes the worktree while keeping its branch.
 
 `tokens` contains `input`, `output`, `cache_read`, and `cache_write`. Each attempt has `n`, `tier`, `model`, `outcome`, and `reason`. `cost_usd` is null when an attempt's price is unknown. For an unknown run ID, `wait` returns `{run_id, status: "error", result: "unknown run"}`; `status` reports a usage error and `stop` lists unknown IDs in its result.
 

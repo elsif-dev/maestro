@@ -25,10 +25,12 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.equal(cfg.multiplexer, "none");
   assert.deepEqual(cfg.docs_paths, ["docs/**", "**/*.md"]);
   assert.deepEqual(cfg.env_passthrough, []);
+  assert.deepEqual(cfg.worktree_links, []);
   assert.equal(cfg.default_timeout_min, 60);
   assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false });
   assert.equal(cfg.roles.explorer?.prompt, "You explore.");
   assert.equal(cfg.roles.explorer?.name, "explorer");
+  assert.equal(cfg.roles.explorer?.worktree, false);
   assert.equal(tierIndex(cfg, "opus"), 2);
   assert.equal(tierIndex(cfg, "nope"), -1);
   assert.ok(cfg.dir.endsWith(".maestro"));
@@ -77,6 +79,9 @@ test("S8: validation messages", () => {
     ["both prompts", BASE.replace("prompt: You explore.", "prompt: x\n    prompt_file: a.md"), "config.yml: roles.explorer: give prompt or prompt_file, not both"],
     ["no prompt", BASE.replace("    prompt: You explore.\n", ""), "config.yml: roles.explorer: missing prompt or prompt_file"],
     ["bad access", BASE.replace("access: read", "access: root"), "config.yml: roles.explorer.access: unknown access root; known: read, docs, write"],
+    ["worktree with read access", BASE.replace("access: read", "access: read\n    worktree: true"), "config.yml: roles.explorer.worktree: only applies to docs or write access"],
+    ["absolute worktree link", BASE + "worktree_links: [/abs]\n", "config.yml: worktree_links[0]: must be a relative path inside the repository"],
+    ["parent worktree link", BASE + "worktree_links: [../x]\n", "config.yml: worktree_links[0]: must be a relative path inside the repository"],
     ["root unknown key", BASE + "bogus: 1\n", "config.yml: unknown key bogus"],
     ["tier unknown key", BASE.replace("context: 65536", "context: 65536\n    colour: red"), "config.yml: tiers.free: unknown key colour"],
     ["controller tier", BASE.replace("name: free", "name: controller"), 'config.yml: tiers[0].name: name "controller" is reserved'],
