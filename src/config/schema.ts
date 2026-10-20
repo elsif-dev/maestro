@@ -47,6 +47,7 @@ export type Config = {
   agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
+  workflow: { test_command: string; signoff_url?: string };
   mainCheckout: string;
   dir: string;
 };
@@ -182,6 +183,10 @@ const IssueTracker = z.discriminatedUnion("kind", [
   error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github`,
 });
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
+const Workflow = z.strictObject({
+  test_command: z.string().trim().min(1, "must be a non-empty string").default("npm test"),
+  signoff_url: z.string().refine((url) => url.startsWith("http://") || url.startsWith("https://"), "must start with http:// or https://").optional(),
+});
 const WeightsSchema = z.strictObject({
   light: Name.optional(),
   standard: Name.optional(),
@@ -210,6 +215,7 @@ export const ConfigSchema = z
     agents: z.array(Name).optional(),
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
+    workflow: Workflow.default({ test_command: "npm test" }),
   })
   .superRefine((c, ctx) => {
     const [lo, hi] = c.ports.range;
@@ -272,6 +278,7 @@ export const LocalConfigSchema = z.strictObject({
   agents: z.array(Name).optional(),
   roles: z.record(RoleKey, RoleObject.partial()).optional(),
   billing: BillingSchema.optional(),
+  workflow: Workflow.partial().optional(),
 });
 
 type Path = PropertyKey[];
