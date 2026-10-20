@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
+import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
 import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
@@ -36,7 +37,7 @@ test("start with issue URL derives branch and prompt, claims it, and records ref
   const out = await startWork(p.ctx(), { issue: "https://github.com/O/R/issues/42" });
   assert.equal(out.branch, "fix/42-fix-login-flow");
   assert.deepEqual(out.issue, { ref: "#42", url: "https://github.com/o/r/issues/42", claimed: true });
-  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-fix-login-flow.prompt.md"), "utf8"), "Work on https://github.com/o/r/issues/42: Fix login flow\n\nDetails");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-fix-login-flow.prompt.md"), "utf8"), withCoordination("Work on https://github.com/o/r/issues/42: Fix login flow\n\nDetails"));
   assert.deepEqual(fake.state().issues[0]?.assignees, ["bob", "me"]);
   assert.deepEqual(fake.state().issues[0]?.labels, ["status:in-progress"]);
   assert.deepEqual(fake.state().issues[0]?.comments, ["Started on branch `fix/42-fix-login-flow`."]);
@@ -47,7 +48,7 @@ test("explicit branch and prompt override defaults while labels are added", asyn
   const { p, fake } = issueProject();
   const out = await startWork(p.ctx(), { issue: "42", branch: "custom/name", prompt: "custom", issueLabels: ["working"] });
   assert.equal(out.branch, "custom/name");
-  assert.equal(readFileSync(join(p.runsDir, "start-custom-name.prompt.md"), "utf8"), "custom");
+  assert.equal(readFileSync(join(p.runsDir, "start-custom-name.prompt.md"), "utf8"), withCoordination("custom"));
   assert.deepEqual(fake.state().issues[0]?.labels, ["status:in-progress", "working"]);
 });
 
@@ -216,14 +217,16 @@ test("startWork runs one quoted prompt in the opened worktree's root pane", asyn
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }) });
   const prompt = `single ' double " dollar $HOME backtick \`here\`\nsecond line`;
-  const out = await startWork(ctx, { branch: "feat/start", prompt });
+  const out = await startWork(ctx, { branch: "feat/start", prompt, reportTo: "main-session" });
   assert.equal(out.controller, "started");
   const ws = (out.workspace as { workspace: string }).workspace;
   const root = fake.state().panes.find(pane => pane.workspace === ws && pane.tab === `${ws}:t1`);
   assert.ok(root);
   assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", root.id]);
   await until(() => p.calls("claude").length > 0);
-  assert.deepEqual(p.calls("claude")[0]?.argv, [prompt]);
+  assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
+  assert.match(p.calls("claude")[0]?.argv[0] ?? "", /main-session/);
+  assert.equal(p.calls("claude")[0]?.argv[0]?.split(COORDINATION_SECTION).length - 1, 1);
   const [script, mode] = Object.entries(fake.state().launchModes ?? {})[0] ?? [];
   assert.equal(mode, 0o600);
   await until(() => !existsSync(script!));
@@ -232,17 +235,27 @@ test("startWork runs one quoted prompt in the opened worktree's root pane", asyn
 test("startWork with none mux returns a working command and preserves the prompt", async () => {
   const { p } = project();
   const prompt = `quote ' and " and $HOME and \`tick\`\nnext line`;
-  const out = await startWork(p.ctx(), { branch: "feat/fallback", prompt, mux: "none" });
+  const out = await startWork(p.ctx(), { branch: "feat/fallback", prompt, mux: "none", reportTo: "main-session" });
   assert.equal(out.workspace, null);
   assert.equal(typeof out.controller, "object");
   const command = (out.controller as { command: string }).command;
   const promptFile = join(p.runsDir, "start-feat-fallback.prompt.md");
-  assert.equal(readFileSync(promptFile, "utf8"), prompt);
+  assert.equal(readFileSync(promptFile, "utf8"), withCoordination(prompt, { reportTo: "main-session" }));
+  assert.match(readFileSync(promptFile, "utf8"), /main-session/);
+  assert.equal(readFileSync(promptFile, "utf8").split(COORDINATION_SECTION).length - 1, 1);
   assert.equal(lstatSync(promptFile).mode & 0o777, 0o600);
   execFileSync("sh", ["-c", command], { env: p.ctx().env });
-  assert.deepEqual(p.calls("claude")[0]?.argv, [prompt]);
+  assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
   await assert.rejects(startWork(p.ctx(), { branch: "feat/empty", prompt: "" }), UsageError);
   await assert.rejects(startWork(p.ctx(), { branch: "feat/nul", prompt: "x\0y" }), UsageError);
+});
+
+test("startWork rejects invalid reportTo before creating a worktree", async () => {
+  const { p } = project();
+  for (const reportTo of ["", "  ", "main\nsession", "main\rsession", "main\0session", "x".repeat(301)]) {
+    await assert.rejects(startWork(p.ctx(), { branch: "feat/invalid-report-to", prompt: "Task", reportTo }), UsageError);
+  }
+  assert.equal(existsSync(namedWorktreePath(p.root, "feat/invalid-report-to")), false);
 });
 
 test("startWork creates a missing runs directory for a prompt file", async () => {
@@ -250,7 +263,7 @@ test("startWork creates a missing runs directory for a prompt file", async () =>
   rmSync(p.runsDir, { recursive: true, force: true });
   const out = await startWork(p.ctx(), { branch: "feat/fresh-none", prompt: "fresh prompt", mux: "none" });
   assert.equal(typeof out.controller, "object");
-  assert.equal(readFileSync(join(p.runsDir, "start-feat-fresh-none.prompt.md"), "utf8"), "fresh prompt");
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-fresh-none.prompt.md"), "utf8"), withCoordination("fresh prompt"));
 });
 
 test("startWork creates a missing runs directory for a Herdr launch script", async () => {
@@ -262,7 +275,7 @@ test("startWork creates a missing runs directory for a Herdr launch script", asy
   assert.equal(out.controller, "started");
   assert.equal(Object.values(fake.state().launchModes ?? {})[0], 0o600);
   await until(() => p.calls("claude").length > 0);
-  assert.deepEqual(p.calls("claude")[0]?.argv, ["fresh prompt"]);
+  assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination("fresh prompt")]);
 });
 
 test("startWork returns command when herdr cannot open the workspace", async () => {
@@ -286,7 +299,7 @@ test("startWork preserves the worktree and removes the launch script when pane r
   const [script] = Object.keys(fake.state().launchModes ?? {});
   assert.ok(script);
   assert.equal(existsSync(script), false);
-  assert.equal(readFileSync(join(p.runsDir, "start-feat-run-failed.prompt.md"), "utf8"), "keep going");
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-run-failed.prompt.md"), "utf8"), withCoordination("keep going"));
 });
 
 test("remove refuses untracked and modified files, keeping the worktree", async () => {

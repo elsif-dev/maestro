@@ -25,7 +25,7 @@ function commandErrors(usage: string, body: string, file: string): string[] {
   const feature = new Set(featureEntry.split(/ \| /).map((part) => part.match(/^[a-z][\w-]*/)?.[0]).filter(Boolean));
   const issue = new Set([...usage.matchAll(/^  issue ([a-z][\w-]*(?:\|[a-z][\w-]*)?)/gm)]
     .flatMap((match) => match[1]!.split("|")));
-  for (const match of body.matchAll(/`maestro (\w+)(?: (\w+))?[^`]*`/g)) {
+  for (const match of body.matchAll(/`maestro ([\w-]+)(?: ([\w-]+))?[^`]*`/g)) {
     const [, command, sub] = match;
     if (!commands.has(command)) errors.push(`${file}: unknown maestro ${command}`);
     if (command === "feature" && (!sub || !feature.has(sub))) errors.push(`${file}: unknown maestro feature ${sub}`);

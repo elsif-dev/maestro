@@ -5,6 +5,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 
@@ -79,11 +80,37 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
   }
+});
+
+test("bug report tools ignore the project's disabled issue tracker", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: none}\n");
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const context = await c.call("bug_report_context", {});
+    assert.equal(context.structuredContent.multiplexer, "none");
+    const fields = { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited" };
+    const report = await c.call("bug_report_file", { ...fields, dry_run: true });
+    assert.equal(report.structuredContent.repo, "elsif-dev/maestro");
+    assert.equal(gh.calls().length, 0);
+    const missing = await c.call("bug_report_file", fields);
+    assert.equal(missing.structuredContent.previewChanged, true);
+    assert.equal(gh.calls().length, 0);
+    const filed = await c.call("bug_report_file", { ...fields, confirm_digest: report.structuredContent.digest });
+    assert.match(filed.structuredContent.filed, /elsif-dev\/maestro\/issues\/\d+/);
+    const search = await c.call("bug_report_search", { text: "Crash" });
+    assert.equal(search.isError, undefined);
+    assert.equal(search.structuredContent.results[0].title, "Crash");
+    assert.match(gh.state().lastSearch ?? "", /repo:elsif-dev\/maestro/);
+  } finally { await c.close(); }
 });
 
 test("issue relationship tools link, unlink, validate, and create with links", async () => {
@@ -193,12 +220,13 @@ test("start_work accepts task arguments and guards an empty prompt", async () =>
     await c.init();
     const bad = await c.call("start_work", { branch: "feat/empty", prompt: "" });
     assert.equal(bad.isError, true);
-    const out = await c.call("start_work", { branch: "feat/mcp", prompt: "MCP prompt", base, mux: "none" });
+    const out = await c.call("start_work", { branch: "feat/mcp", prompt: "MCP prompt", base, mux: "none", report_to: "main-session" });
     assert.equal(out.isError, undefined);
     assert.equal(out.structuredContent.branch, "feat/mcp");
     assert.equal(out.structuredContent.base, base);
     assert.equal(typeof out.structuredContent.controller.command, "string");
-    assert.equal(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), "MCP prompt");
+    assert.equal(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), withCoordination("MCP prompt", { reportTo: "main-session" }));
+    assert.match(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), /main-session/);
   } finally { await c.close(); }
 });
 

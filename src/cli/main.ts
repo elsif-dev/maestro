@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
+import { loadConfig } from "../config/load.ts";
+import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -28,7 +30,6 @@ import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
 import { serve, stopServe, runServe } from "../serve/lifecycle.ts";
 import { expandEnvFile } from "../serve/expand.ts";
-import { loadConfig } from "../config/load.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
@@ -177,8 +178,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
-      ctx = buildCtx(io.cwd, io.env);
-      await runStdio(() => ctx!, io.cwd);
+      let configError: ConfigError | undefined;
+      try { ctx = buildCtx(io.cwd, io.env); }
+      catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env);
       return OK;
     }
     switch (cmd) {
@@ -221,6 +224,58 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const root = resolve(pos[0]!);
         const signoff = loadConfig(root).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
+        return OK;
+      }
+      case "bug-report": {
+        const { collectDiagnostics, projectRootFor } = await import("../bugreport/diagnostics.ts");
+        const { fileReport, searchDuplicates } = await import("../bugreport/file.ts");
+        const [sub, ...args] = pos;
+        if ((sub !== "context" && sub !== "search" && sub !== "file") || args.length !== (sub === "search" ? 1 : 0)) throw new UsageError("usage: maestro bug-report context|search|file ...");
+        const allowed = sub === "context" ? ["run"] : sub === "search" ? [] : ["run", "input", "title", "summary", "happened", "repro", "expected", "actual", "severity", "severity-reason", "comment-on", "dry-run", "confirm-digest"];
+        for (const flag of Object.keys(v)) if (!allowed.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro bug-report ${sub}`);
+        const runs = v.run as string[] | undefined;
+        let cfg: ReturnType<typeof loadConfig> | undefined;
+        try { cfg = loadConfig(io.cwd); }
+        catch (error) { if (!(error instanceof ConfigError)) throw error; }
+        const projectRoot = cfg ? dirname(cfg.dir) : projectRootFor(io.cwd);
+        if (sub === "context") {
+          json(io, collectDiagnostics({ env: io.env, cwd: io.cwd, projectRoot, cfg, runs }));
+          return OK;
+        }
+        if (sub === "search") {
+          json(io, await searchDuplicates(args[0]!, { env: io.env, projectRoot }));
+          return OK;
+        }
+        const keys = ["title", "summary", "happened", "repro", "expected", "actual", "severity", "severity-reason"] as const;
+        let raw: Record<string, unknown>;
+        if (v.input !== undefined) {
+          if (keys.some(key => v[key] !== undefined)) throw new UsageError("use --input or field flags, not both");
+          const path = v.input as string;
+          try { raw = JSON.parse(path === "-" ? await readAll(io.stdin ?? process.stdin) : readFileSync(resolve(io.cwd, path), "utf8")); }
+          catch (error) { throw new UsageError(`cannot read bug-report input: ${error instanceof Error ? error.message : String(error)}`); }
+          if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new UsageError("bug-report input must be a JSON object");
+          if (Object.keys(raw).some(key => ![...keys, "severity_reason", "runs", "comment_on", "dry_run", "confirm_digest"].includes(key))) throw new UsageError("unknown bug-report input field");
+        } else raw = v;
+        const field = (name: string) => raw[name] ?? (name === "severity_reason" ? raw["severity-reason"] : undefined);
+        for (const key of ["title", "summary", "happened", "repro", "expected", "actual", "severity_reason"]) {
+          if (typeof field(key) !== "string") throw new UsageError(`bug-report file needs ${key}`);
+        }
+        const severityValue = field("severity");
+        if ((typeof severityValue !== "string" && typeof severityValue !== "number") || !/^[0-3]$/.test(String(severityValue))) throw new UsageError("bad --severity; use 0, 1, 2, 3");
+        const input: BugReportInput = { title: field("title") as string, summary: field("summary") as string, happened: field("happened") as string,
+          repro: field("repro") as string, expected: field("expected") as string, actual: field("actual") as string,
+          severity: Number(severityValue) as Severity, severityReason: field("severity_reason") as string };
+        const inputRuns = raw.runs;
+        if (inputRuns !== undefined && (!Array.isArray(inputRuns) || !inputRuns.every(x => typeof x === "string"))) throw new UsageError("runs must be an array of run ids");
+        input.runs = runs ?? inputRuns as string[] | undefined;
+        const commentOn = v["comment-on"] ?? raw.comment_on;
+        if (commentOn !== undefined && typeof commentOn !== "string") throw new UsageError("comment_on must be a string");
+        const dryRun = v["dry-run"] ?? raw.dry_run;
+        if (dryRun !== undefined && typeof dryRun !== "boolean") throw new UsageError("dry_run must be a boolean");
+        const confirmDigest = v["confirm-digest"] ?? raw.confirm_digest;
+        if (confirmDigest !== undefined && typeof confirmDigest !== "string") throw new UsageError("confirm_digest must be a string");
+        const diagnostics = collectDiagnostics({ env: io.env, cwd: io.cwd, projectRoot, cfg, runs: input.runs });
+        json(io, await fileReport({ input, diagnostics, commentOn: commentOn as string | undefined, dryRun: dryRun as boolean | undefined, confirmDigest: confirmDigest as string | undefined }, { env: io.env, projectRoot }));
         return OK;
       }
       case "issue": {
@@ -305,6 +360,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(mux !== undefined ? { mux } : {}),
           ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
+          ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}),
         }));
         return OK;
       }
