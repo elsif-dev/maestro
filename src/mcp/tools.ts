@@ -7,6 +7,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { createWorktree, removeNamedWorktree } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
@@ -50,6 +51,20 @@ const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/v
  */
 export function createServer(getCtx: () => Ctx): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+
+  server.registerTool("create_worktree", {
+    description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path.",
+    inputSchema: z.object({
+      branch: z.string(),
+      base: z.string().optional(),
+      mux: z.enum(["cmux", "herdr", "none"]).optional(),
+    }),
+  }, (a) => guarded(() => createWorktree(getCtx(), a)));
+
+  server.registerTool("remove_worktree", {
+    description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",
+    inputSchema: z.object({ branch: z.string() }),
+  }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

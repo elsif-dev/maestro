@@ -11,7 +11,7 @@ export type Worktree = { path: string; branch: string; base: string; links: stri
 
 export const worktreePath = (main: string, runId: string): string => join(main, ".maestro", "worktrees", runId);
 
-function git(checkout: string, env: Record<string, string>, ...args: string[]): string {
+export function git(checkout: string, env: Record<string, string>, ...args: string[]): string {
   try {
     return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch (error) {
@@ -30,7 +30,7 @@ export function isDirty(checkout: string, env: Record<string, string>): boolean 
   return git(checkout, env, "status", "--porcelain").length > 0;
 }
 
-function linkExisting(main: string, w: Worktree, linkPaths: string[]): Worktree {
+export function linkExisting(main: string, w: Worktree, linkPaths: string[]): Worktree {
   const links: string[] = [];
   for (const p of linkPaths) {
     const source = join(main, p);

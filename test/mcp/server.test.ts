@@ -71,13 +71,13 @@ test("clampFor: default 50, cap 110, floor 0", () => {
   assert.equal(clampFor(0), 0);
 });
 
-test("tools/list returns exactly the nine tools", async () => {
+test("tools/list returns the controller tools", async () => {
   const c = new Client(makeProject());
   try {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "dispatch", "inbox", "resume", "send", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "remove_worktree", "resume", "send", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();

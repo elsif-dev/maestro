@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, readdirSync, readlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,7 @@ function mcpClient(p: ReturnType<typeof makeProject>) {
   return { child: c, req, call, init, close };
 }
 
-test("maestro mcp serves the nine tools over stdio and routes _run through the CLI", async () => {
+test("maestro mcp serves the tools over stdio and routes _run through the CLI", async () => {
   const p = makeProject();
   const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, (m: any) => void>();
@@ -67,7 +67,7 @@ test("maestro mcp serves the nine tools over stdio and routes _run through the C
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await req("tools/list", {});
     assert.deepEqual(list.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "dispatch", "inbox", "resume", "send", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "remove_worktree", "resume", "send", "status", "stop", "wait",
     ]);
     const d = await req("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "find it" } });
     const id = d.result.structuredContent.run_id as string;
@@ -79,6 +79,25 @@ test("maestro mcp serves the nine tools over stdio and routes _run through the C
       c.once("exit", () => r());
       c.stdin.end();
     });
+  }
+});
+
+test("MCP named worktree tools pass branch and base through", async () => {
+  const p = makeProject();
+  const base = commitInit(p.root);
+  const client = mcpClient(p);
+  await client.init();
+  try {
+    const created = await client.call("create_worktree", { branch: "feat/mcp", base: "HEAD", mux: "none" });
+    assert.equal(created.result.structuredContent.branch, "feat/mcp");
+    assert.equal(created.result.structuredContent.base, base);
+    const path = join(p.root, ".maestro", "worktrees", "feat-mcp");
+    assert.equal(created.result.structuredContent.path, path);
+    assert.equal(existsSync(path), true);
+    const removed = await client.call("remove_worktree", { branch: "feat/mcp" });
+    assert.deepEqual(removed.result.structuredContent, { branch: "feat/mcp", path, removed: true, branch_deleted: true });
+  } finally {
+    await client.close();
   }
 });
 

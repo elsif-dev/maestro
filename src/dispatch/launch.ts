@@ -62,12 +62,12 @@ export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
 }
 
 /** Opens a mux workspace when supported, keeping the git worktree usable if opening fails. */
-export async function openWorktree(ctx: Ctx, added: Worktree, muxName: string, role: string, label: string): Promise<WorktreeState> {
+export async function openWorktree(ctx: Ctx, added: Worktree, muxName: string, label: string): Promise<WorktreeState> {
   const mux = resolveMux(ctx, muxName);
   let ref: unknown = null;
   if (mux.capabilities.has("worktree") && mux.openWorktree) {
     try {
-      ref = await mux.openWorktree({ path: added.path, label: `${role}: ${label}`, mainCheckout: ctx.cfg.mainCheckout });
+      ref = await mux.openWorktree({ path: added.path, label, mainCheckout: ctx.cfg.mainCheckout });
     } catch (e) {
       process.stderr.write(`maestro: could not open a workspace for ${added.path}: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -245,7 +245,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   if (o.worktree ?? role.worktree) {
     const base = headOf(checkout, ctx.env);
     const added = addWorktree(cfg.mainCheckout, id, base, cfg.worktree_links, ctx.env);
-    worktree = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, role.name, o.label ?? "");
+    worktree = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, `${role.name}: ${o.label ?? ""}`);
     runCheckout = added.path;
     const subdir = relative(checkout, o.cwd);
     const mapped = join(added.path, subdir);
