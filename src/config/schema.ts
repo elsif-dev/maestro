@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MuxName } from "../mux/mux.ts";
+import { normalizeWeights } from "./pools.ts";
 
 /** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
 export type Runtime = "claude" | "codex" | "opencode" | "watch";
@@ -19,7 +20,7 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; host_commands?: string[] };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
 export type Role = {
   name: string;
   description: string;
@@ -27,6 +28,7 @@ export type Role = {
   grants: Grants;
   floor?: string;
   default_tier?: string;
+  pool?: string[];
   weight?: Weight;
   worktree: boolean;
   prompt: string;
@@ -46,7 +48,7 @@ export type Config = {
   env_passthrough: string[];
   default_timeout_min: number;
   tiers: Tier[];
-  weights: Partial<Record<Weight, string>>;
+  weights: Partial<Record<Weight, string[]>>;
   agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
@@ -125,13 +127,14 @@ const GrantsSchema = z.strictObject({
   network: z.boolean(BOOL_MSG).default(false),
   writable: z.array(RelPath).default([]),
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
+  issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
 });
 
 export const RoleObject = z.strictObject({
   description: z.string().min(1, "missing"),
   access: AccessEnum,
-  grants: GrantsSchema.default({ network: false, writable: [], hooks: false }),
+  grants: GrantsSchema.default({ network: false, writable: [], hooks: false, issues: false }),
   floor: Name.optional(),
   default_tier: Name.optional(),
   weight: z.enum(WEIGHTS).optional(),
@@ -187,10 +190,12 @@ const IssueTracker = z.discriminatedUnion("kind", [
   error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github, none`,
 });
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
+const unique = (arr: string[]) => new Set(arr).size === arr.length;
+const Pool = z.union([Name, z.array(Name).min(1, "must list at least one tier").refine(unique, "must not repeat a tier")]);
 const WeightsSchema = z.strictObject({
-  light: Name.optional(),
-  standard: Name.optional(),
-  heavy: Name.optional(),
+  light: Pool.optional(),
+  standard: Pool.optional(),
+  heavy: Pool.optional(),
 });
 const TIMEOUT_MSG = "must be a positive integer (minutes)";
 const PR_COUNT_MSG = "must be a positive integer";
@@ -221,7 +226,7 @@ export const ConfigSchema = z
     env_passthrough: z.array(z.string()).default([]),
     default_timeout_min: z.number(TIMEOUT_MSG).int(TIMEOUT_MSG).positive(TIMEOUT_MSG).default(60),
     tiers: z.array(TierSchema).min(1, "must list at least one tier"),
-    weights: WeightsSchema.default({}),
+    weights: WeightsSchema.optional(),
     agents: z.array(Name).optional(),
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
@@ -255,17 +260,37 @@ export const ConfigSchema = z
       if (t && !order.has(t)) ctx.addIssue({ code: "custom", path, message: `unknown tier ${t}` });
     };
     ref(["reference_tier"], c.reference_tier);
-    for (const weight of WEIGHTS) ref(["weights", weight], c.weights[weight]);
+    for (const weight of WEIGHTS) {
+      const v = c.weights?.[weight];
+      if (v === undefined) continue;
+      if (Array.isArray(v)) v.forEach((name, i) => ref(["weights", weight, i], name));
+      else ref(["weights", weight], v);
+    }
     if (c.reference_tier && order.has(c.reference_tier) && !c.tiers[order.get(c.reference_tier)!]?.price) {
       ctx.addIssue({ code: "custom", path: ["reference_tier"], message: `tier ${c.reference_tier} has no price` });
     }
+    const pools = normalizeWeights(c.weights, c.tiers.map((t) => t.name));
     for (const [name, r] of Object.entries(c.roles)) {
       ref(["roles", name, "floor"], r.floor);
       ref(["roles", name, "default_tier"], r.default_tier);
-      const derived = r.default_tier === undefined && r.weight !== undefined;
-      const defaultTier = r.default_tier ?? (r.weight === undefined ? undefined : c.weights[r.weight]);
-      if (r.floor && defaultTier && order.has(r.floor) && order.has(defaultTier) && order.get(defaultTier)! < order.get(r.floor)!) {
-        ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${defaultTier}${derived ? ` (from weights.${r.weight})` : ""} is below its floor ${r.floor}` });
+      if (r.default_tier !== undefined) {
+        if (r.floor && order.has(r.floor) && order.has(r.default_tier) && order.get(r.default_tier)! < order.get(r.floor)!) {
+          ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${r.default_tier} is below its floor ${r.floor}` });
+        }
+        continue;
+      }
+      if (r.weight === undefined || !r.floor || !order.has(r.floor)) continue;
+      const pool = pools[r.weight];
+      if (!pool) continue;
+      const floorRank = order.get(r.floor)!;
+      const known = pool.filter((t) => order.has(t));
+      const entirelyBelow = known.length > 0 && known.every((t) => order.get(t)! < floorRank);
+      if (entirelyBelow) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["roles", name, "weight"],
+          message: `${r.weight} pool (from weights.${r.weight}) is entirely below its floor ${r.floor}`,
+        });
       }
     }
   });

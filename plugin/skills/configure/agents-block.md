@@ -10,7 +10,7 @@ From the worktree, dispatch implementation, review, exploration and docs work th
 
 Review each diff with `git diff`, and with the `reviewer` role when the project has one. Commit in the worktree; merge the feature branch when ready.
 
-Track tasks, bugs and features with the `issue_create`, `issue_get`, `issue_search` and `issue_update` MCP tools or `maestro issue`.
+Track tasks, bugs and features with the `issue_create`, `issue_get`, `issue_search` and `issue_update` MCP tools or `maestro issue`. Dispatch `triager` to file tickets, then dispatch `pm` with `prioritise epic <ref>` for each ref in `needsPriority`.
 
 ### Dynamic ports
 

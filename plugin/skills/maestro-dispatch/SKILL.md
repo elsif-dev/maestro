@@ -17,10 +17,9 @@ Roles come from the project's `.maestro/config.yml`. Each role has an access lev
 
 ## Choosing a tier
 
-1. Pass `tier` explicitly when the task's plan names one. A role with no default tier requires it.
-2. Otherwise omit `tier` and the role's default applies.
-3. Pick the cheapest tier that can do the task. Cheap tiers fit exploration, mechanical edits and well-specified tasks; spend more for design judgment, tricky debugging and final review.
-4. A tier below the role's floor is rejected. Do not try to go under it.
+Omit `tier` by default: the role's weight pool balances runs across runtimes. Pass `tier` only when the plan names a specific tier or model, or to escalate after a weak result. An explicit tier or the role's fixed `default_tier` wins over pool selection. A tier below the role's floor is rejected.
+
+For a review, use `tags: {reviews: "<run_id>"}` so Maestro can prefer a different runtime from the run being reviewed.
 
 ## The dispatch loop
 
@@ -40,7 +39,9 @@ wait     {ids: [run_id, ...], for?}                               ->  {reports, 
 
 ## Reading a report
 
-Each report has `status` (`done`, `error`, ...), `result` (the worker's final message), `tier`, `model`, `tokens`, `cost_usd`, `session_id` and `log`.
+Each report has `status` (`done`, `error`, ...), `result` (the worker's final message), `tier`, `model`, `tokens`, `cost_usd`, `session_id`, `log` and `tier_reason`.
+
+- `tier_reason` explains why the tier was chosen: an explicit request, the role's default, or the pool choice. It is `null` on older runs.
 
 - `status: "error"`: read `result` and the file named by `log` before retrying.
 - `fell_back: true` means the run did not stay on the requested tier. `fell_back_reason` says why (for example the tier's health check failed or a model was unavailable). Compare `requested_tier` with `tier` and `model`. If the lower quality matters for the task, re-dispatch on the tier you want, or fix the cause the reason names.
@@ -60,4 +61,4 @@ With the `cmux` multiplexer each worker's terminal is a registered agent named f
 
 ## Costs
 
-`costs {since?, tags?, by?}` groups spend by `tier` (default), `model` or `tag:<key>`. Tag dispatches (`tags: {task: "13"}`) to attribute cost.
+`costs {since?, tags?, by?}` groups spend by `tier` (default), `model`, `runtime` or `tag:<key>`. `costs by: runtime` also shows each runtime's share of runs. Tag dispatches (`tags: {task: "13"}`) to attribute cost.

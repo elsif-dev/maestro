@@ -19,19 +19,19 @@ function copyOfRepoConfig(): string {
 
 test("this repo's .maestro/config.yml loads with the built-in agents", () => {
   const cfg = loadConfig(copyOfRepoConfig());
-  assert.deepEqual(Object.keys(cfg.roles).sort(), ["analyst", "architect", "dev", "explorer", "pm", "po", "reviewer", "tech-writer", "ux-designer"]);
+  assert.deepEqual(Object.keys(cfg.roles).sort(), ["analyst", "architect", "dev", "explorer", "pm", "po", "reviewer", "tech-writer", "triager", "ux-designer"]);
   assert.equal(cfg.multiplexer, "herdr");
   assert.equal(cfg.reference_tier, "sonnet");
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);
-  assert.equal(cfg.roles.dev!.default_tier, "sol");
+  assert.deepEqual(cfg.roles.dev!.pool, ["sonnet", "sol"]);
   assert.equal(cfg.roles.dev!.floor, "luna");
   assert.equal(cfg.roles.dev!.grants.network, true);
-  assert.equal(cfg.roles.reviewer!.default_tier, "sol");
+  assert.deepEqual(cfg.roles.reviewer!.pool, ["sonnet", "sol"]);
   assert.equal(cfg.roles.reviewer!.floor, "luna");
-  assert.equal(cfg.roles.explorer!.default_tier, "free-cloud");
-  assert.equal(cfg.roles["tech-writer"]!.default_tier, "free-cloud");
-  assert.equal(cfg.roles.pm!.default_tier, "sol");
-  assert.equal(cfg.roles.analyst!.default_tier, "luna");
+  assert.deepEqual(cfg.roles.explorer!.pool, ["free-cloud", "luna"]);
+  assert.deepEqual(cfg.roles["tech-writer"]!.pool, ["free-cloud", "luna"]);
+  assert.deepEqual(cfg.roles.pm!.pool, ["sonnet", "sol"]);
+  assert.deepEqual(cfg.roles.analyst!.pool, ["free-cloud", "luna", "sonnet"]);
   assert.match(cfg.roles.dev!.prompt, /Amelia/);
   assert.match(cfg.roles.dev!.prompt, /erasable TypeScript/);
   assert.deepEqual(cfg.worktree_links, ["node_modules"]);

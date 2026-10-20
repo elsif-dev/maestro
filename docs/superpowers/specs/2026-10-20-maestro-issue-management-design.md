@@ -470,23 +470,137 @@ Requested by the `feat/bmad-feature-workflow` design (its section
 
 ## Slice 3: the triager
 
-- A `triager` built-in agent: in `agents/agents.yml` if `feat/bmad-agents`
-  has merged by then, otherwise a role in `.maestro/config.yml` moved
-  across at merge. Weight light, access `docs` (decompose edits the PRD), plus a new grant that
-  exposes the `issue_*` tools on the worker MCP server.
-- **Draft mode:** the brief is a ticket draft (kind, title, body, hints).
-  The triager runs at least two lexical searches (title keywords, key
-  terms) over open and recently closed tickets; on a duplicate, it comments
-  the new context on the existing ticket and returns it; otherwise it
-  creates the ticket, chooses and validates the parent (an open epic or
-  feature), sets blockers, and rates bugs on the severity scale with a
-  one-line rationale.
-- **Audit mode:** `triage <ref>` checks and repairs links under a ticket:
-  orphan children, wrong-level parents, cycles, closed blockers.
-- **Report:** `{action: "created" | "duplicate" | "updated", ref,
-  candidates, links, severity, rationale}`.
-- **Decompose mode** (for the BMad feature workflow): the brief is
-  `PRD <path>@<sha>` plus the `po`'s proposed tasks.
+Slice 3 adds the `triager` built-in agent and issue priority. The triager
+files and repairs tickets; `pm` chooses epic priority.
+
+### Priority (`src/tracker/priority.ts`)
+
+`PRIORITIES` is the single source of truth, like `SEVERITIES`. Labels,
+`issue setup`, the MCP tool descriptions and the triager prompt all read
+from it.
+
+| Label | Name | Definition |
+|---|---|---|
+| `priority:0` | P0 Security | A security bug. Reserved for security bugs only. |
+| `priority:1` | P1 Urgent | Fix next: a severe bug for most users, a flaky test, or a bug that blocks efficient development; or an urgent epic. |
+| `priority:2` | P2 Normal | Planned work: a real bug with limited reach; or a normal epic. |
+| `priority:3` | P3 Low | When convenient: a minor bug; or a low-priority epic. |
+
+- Only **epics and bugs** carry a priority. Features and tasks never do.
+- `security` (`SECURITY_LABEL`) marks every security bug.
+- Exports: `priorityLabel(p)`, `parsePriority(labels)`, `SECURITY_LABEL`
+  and a pure `bugPriority({ security, devBlocking, severity, reach })`,
+  where `reach` is `"most"` (most or all users) or `"some"` (some or few).
+
+**Bug priority rules.** They apply in order:
+
+1. A security bug is **always P0** and is labelled `security`.
+2. A flaky-test bug, or a bug that blocks efficient development (broken
+   tooling, CI, the dev workflow), is **always P1**.
+3. Every other bug gets its priority from severity and user reach:
+
+| Severity | Most users | Some or few |
+|---|---|---|
+| 0 Critical | P1 | P1 |
+| 1 Major | P1 | P2 |
+| 2 Moderate | P2 | P3 |
+| 3 Minor | P3 | P3 |
+
+A non-security severity-0 bug is P1 at most, because P0 is for security only.
+
+**Epic priority** is chosen by `pm` (see below), never by the triager.
+
+### Tracker field
+
+- `Ticket.priority: Priority | null`, read from a `priority:N` label.
+- `TicketDraft.priority` and `TicketPatch.priority` (`null` removes it).
+  Setting a priority swaps out any existing `priority:*` label, the same
+  way severity does. A missing `priority:N` label is created on demand.
+- Errors:
+  - `priority_kind`: a priority on a feature or task.
+  - `p0_not_security`: P0 on anything other than a bug whose resulting
+    labels include `security`. This includes removing `security` from a
+    P0 bug.
+  - `security_not_p0`: a bug whose resulting labels include `security`
+    and whose resulting priority is P1, P2 or P3. A null priority is allowed.
+- `issue setup` also creates `priority:0` … `priority:3`, each with its
+  table row as the description, and `security`.
+- Surfaces: `issue_create` and `issue_update` take `priority`, and their
+  descriptions list the table and rules. `maestro issue create|update`
+  take `--priority N`, and `--priority none` on update. `issue_get` and
+  `issue_search` results include `priority`.
+
+### Worker access: the `issues` grant
+
+- New role grant `grants.issues: boolean` (default `false`).
+- When the run's role has it, the per-run worker MCP server also registers
+  `issue_search`, `issue_get`, `issue_create`, `issue_update`, `issue_link`,
+  `issue_unlink`, `issue_comment` and `issue_relations`. They use the same
+  tracker selection as the controller's tools. Without the grant, none of
+  them are registered.
+- `triager` and `pm` have the grant.
+
+### The `triager` agent
+
+- Defined in `agents/agents.yml` plus `agents/triager.md`: weight `light`,
+  access `read`, `grants.issues: true`, worktree `false`.
+- **Draft mode.** The brief is a ticket draft (kind, title, body, hints).
+  1. Run at least two lexical searches (title keywords, key terms) over
+     open and recently closed tickets.
+  2. On a duplicate, comment the new context on the existing ticket and
+     return it.
+  3. Otherwise, create the ticket:
+     - choose and validate the parent (an open epic or feature);
+     - set blockers;
+     - for a bug, rate severity on the scale with a one-line rationale,
+       decide whether it is a security issue, a flaky test or a
+       dev-productivity bug, judge the reach, and set the priority with
+       `bugPriority`, adding `security` where it applies.
+  4. Never set a priority on an epic, feature or task. A new or found epic
+     without a priority sets `needsPriority: true` in the report.
+- **Audit mode.** `triage <ref>` checks and repairs the tree under a ticket:
+  - orphan children, wrong-level parents, cycles and closed blockers;
+  - bugs missing a severity or priority, or with a priority that breaks
+    the rules (for example, P0 without `security`);
+  - epics without a priority, listed in `needsPriority`.
+- **Report:** `{action: "created" | "duplicate" | "updated" | "audited",
+  ref, candidates, links, severity, priority, security, rationale,
+  needsPriority: string[]}`.
+- Runs only when dispatched. There are no hooks or automatic sweeps. Plain
+  `issue_create` stays available. The dispatch and configure skills
+  recommend dispatching `triager` to file tickets, then dispatching `pm`
+  for each ref in `needsPriority`.
+
+### Epic priority by `pm`
+
+- `agents/pm.md` gains an epic-priority mode. Given the brief
+  `prioritise epic #N`, `pm`:
+  1. reads the epic, its children and any linked PRD;
+  2. sets `priority:1`–`priority:3` with `issue_update`. P0 is never
+     available for epics;
+  3. comments a short rationale on the epic.
+- `pm` keeps access `docs` and gains `grants.issues: true`.
+
+### Testing (slice 3)
+
+- `priority.ts`: every cell of the matrix, the security and dev-blocking
+  overrides, and `parsePriority`.
+- GitHub adapter against the fake `gh`:
+  - create and update with a priority, including the label swap;
+  - `priority_kind`, `p0_not_security`, and removing `security` from a
+    P0 bug;
+  - `setup` creating the priority and `security` labels.
+- Worker MCP server: the issue tools are present with the `issues` grant
+  and absent without it.
+- Built-in agents load `triager`, and `pm` has the grant.
+
+### Deferred: decompose mode
+
+Decompose and re-sync are built after `feat/bmad-feature-workflow` merges,
+because they depend on its PRD format.
+
+- **Decompose mode.** The brief is `PRD <path>@<sha>` plus the `po`'s
+  proposed tasks.
   1. Search for duplicates, then write a proposal to
      `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md` and stop. The
      proposal contains:
@@ -503,13 +617,11 @@ Requested by the `feat/bmad-feature-workflow` design (its section
      answer plus the proposal's sha256 in `approval-<n>.md` beside it.
   3. The triager is resumed. It files and links only if the hash matches,
      then writes the issue refs into the PRD's Issue column. That edit
-     makes the triager's access `docs`, not `read`.
-- **Re-sync:** when an amended PRD is re-approved, decompose compares each
+     will need `docs` access for the triager.
+- **Re-sync.** When an amended PRD is re-approved, decompose compares each
   issue's marker sha with the PRD. It updates changed issues, files new
-  F-sections, and comments on issues whose F-section was dropped (it
-  never closes them).
-- Plain `issue_create` stays available; the dispatch and configure skills
-  recommend dispatching `triager` to file tickets.
+  F-sections, and comments on issues whose F-section was dropped (it never
+  closes them).
 - Overlap with BMad: `po` writes epic and story *documents*; the triager
   files and links *tickets*, and a controller can hand it the `po`'s
   output.

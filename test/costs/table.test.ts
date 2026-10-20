@@ -8,7 +8,7 @@ import type { Project } from "../helpers/project.ts";
 const T = (input: number, output = 0, cache_read = 0, cache_write = 0): Tokens => ({ input, output, cache_read, cache_write });
 let seq = 0;
 
-type Att = { tier: string; model: string; tokens?: Tokens };
+type Att = { tier: string; model: string; runtime?: string; tokens?: Tokens };
 
 function addRun(p: Project, o: Att & { tags?: Record<string, string>; created?: number; exit?: number; extra?: Att[] }): string {
   const id = `r${++seq}`;
@@ -17,10 +17,10 @@ function addRun(p: Project, o: Att & { tags?: Record<string, string>; created?: 
     id, role: "explorer", requested_tier: o.tier, label: "", tags: o.tags ?? {}, brief_path: "b", checkout: p.root, cwd: p.root,
     timeout_s: 60, deadline_at: created + 60_000, created_at: created, status: "done",
   });
-  const atts: Att[] = [{ tier: o.tier, model: o.model, tokens: o.tokens }, ...(o.extra ?? [])];
+  const atts: Att[] = [{ tier: o.tier, model: o.model, runtime: o.runtime, tokens: o.tokens }, ...(o.extra ?? [])];
   atts.forEach((a, i) => {
     p.store.insertAttempt({
-      run_id: id, n: i + 1, tier: a.tier, runtime: "claude", model: a.model, argv: [], env: {}, mux: "none", log_path: "l",
+      run_id: id, n: i + 1, tier: a.tier, runtime: a.runtime ?? "claude", model: a.model, argv: [], env: {}, mux: "none", log_path: "l",
       exit_code: i === atts.length - 1 ? 0 : (o.exit ?? 1), ...(a.tokens ? { tokens: a.tokens } : {}),
     });
   });
@@ -103,4 +103,32 @@ test("billing footer only when billing is present", () => {
   const t = costTable(rows, { openai: { mode: "subscription", plan: "Pro", fee: 200, as_of: "2026-10-01" }, anthropic: { mode: "api" } });
   assert.match(t, /openai: Pro \(\$200\/month\)/);
   assert.doesNotMatch(t, /anthropic/);
+});
+
+test("grouping by runtime with share", () => {
+  const p = makeProject();
+  addRun(p, { tier: "sol", model: "gpt-6-sol", runtime: "codex", tokens: T(1) });
+  addRun(p, { tier: "sonnet", model: "claude-sonnet-5", runtime: "codex", tokens: T(2) });
+  addRun(p, { tier: "sol", model: "gpt-6-sol", runtime: "codex", tokens: T(3) });
+  addRun(p, { tier: "sonnet", model: "claude-sonnet-5", runtime: "claude", tokens: T(4) });
+
+  const rows = costRows(p.ctx().cfg, p.store, { by: "runtime" });
+  assert.deepEqual(rows.map(({ group, runs, share }) => [group, runs, share]), [
+    ["codex", 3, 75],
+    ["claude", 1, 25],
+  ]);
+  assert.equal(rows.find((r) => r.group === "codex")!.tier, "sol,sonnet");
+  assert.equal(rows.find((r) => r.group === "codex")!.model, "gpt-6-sol,claude-sonnet-5");
+  assert.match(costTable(rows), /share/);
+});
+
+test("runtime share rounds to one decimal in the table", () => {
+  const p = makeProject();
+  addRun(p, { tier: "sol", model: "gpt-6-sol", runtime: "codex", tokens: T(1) });
+  addRun(p, { tier: "sol", model: "gpt-6-sol", runtime: "claude", tokens: T(1) });
+  addRun(p, { tier: "sol", model: "gpt-6-sol", runtime: "claude", tokens: T(1) });
+
+  const rows = costRows(p.ctx().cfg, p.store, { by: "runtime" });
+  assert.equal(rows.find((r) => r.group === "codex")!.share, 33.3);
+  assert.match(costTable(rows), /33\.3%/);
 });

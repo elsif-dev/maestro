@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
+import { classify, GitHubAuthError, isAuthFailure, TIMEOUT_EXIT } from "./github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "./tracker.ts";
 
 export async function ghApi(o: { bin?: string; env: Record<string, string>; timeoutMs?: number; maxBuffer?: number }, args: string[], input?: unknown): Promise<string> {
@@ -20,7 +20,7 @@ export async function ghApi(o: { bin?: string; env: Record<string, string>; time
     const exit = e.killed || e.signal || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
     const kind = classify(exit, e.stderr ?? "");
     const message = e.killed || e.signal ? `gh api timed out` : e.stderr?.trim() || e.message || "gh api failed";
-    if (kind === "unavailable") throw new TrackerUnavailable(message);
+    if (kind === "unavailable") throw isAuthFailure(exit, e.stderr ?? "") ? new GitHubAuthError(message) : new TrackerUnavailable(message);
     throw Object.assign(new TrackerError(kind === "ok" ? "invalid" : kind, message), { stdout: e.stdout ?? "" });
   }
 }
