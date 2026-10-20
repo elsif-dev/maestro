@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { checkDoc } from '../../src/feature/check.ts';
+import { checkDoc, checkPath, planTasks } from '../../src/feature/check.ts';
 import { parseDoc } from '../../src/feature/doc.ts';
+import { scenarios } from '../../src/feature/signoff.ts';
 
 const dir = new URL('../fixtures/feature/', import.meta.url);
 const load = (name: string) => readFileSync(new URL(name, dir), 'utf8');
@@ -42,4 +45,57 @@ test('architecture requires rejected alternatives and a user-visible field', () 
 test('UX screen entries must name existing mockup files', () => {
   const original = load('ux.md');
   finding('ux.md', original.replace('`mockups/list.html`', '`mockups/missing.html`'), 'List screen names missing mockup mockups/missing.html', 7, { exists: () => false });
+});
+
+test('passing QA plan and build plan have no findings; plan tasks parse both field styles', () => {
+  const qa = parse('qa-plan.md');
+  const plan = parse('plan.md');
+  assert.deepEqual(checkDoc(qa), []);
+  assert.deepEqual(checkDoc(plan, { scenarios: scenarios(qa), roles: ['dev'] }), []);
+  assert.deepEqual(planTasks(plan).map(({ n, name, role, tier, wave, dependsOn, files, covers, line }) =>
+    ({ n, name, role, tier, wave, dependsOn, files, covers, line })), [
+    { n: 1, name: 'Write tests', role: 'dev', tier: 'sol', wave: 1, dependsOn: [], files: ['test/item.test.ts'], covers: ['S1', 'S2'], line: 10 },
+    { n: 2, name: 'Create item', role: 'dev', tier: 'sol', wave: 2, dependsOn: [1], files: ['src/item.ts'], covers: ['S1'], line: 18 },
+    { n: 3, name: 'Delete item', role: 'dev', tier: 'sol', wave: 2, dependsOn: [1], files: ['src/delete.ts'], covers: ['S2'], line: 26 },
+  ]);
+});
+
+test('QA plan reports each invalid scenario value at its row and missing risk section', () => {
+  const original = load('qa-plan.md');
+  finding('qa-plan.md', original.replace('S1 | Create item | F1 | automated', 'S1 | Create item | F1 | scripted'), 'scenario S1: Mode must be automated or manual', 8);
+  finding('qa-plan.md', original.replace('automated | y |', 'automated | yes |'), 'scenario S1: User-facing must be y or n', 8);
+  finding('qa-plan.md', original.replace('test/item.test.ts: creates item', ''), 'scenario S1: automated scenario names no Test', 8);
+  const withoutRisks = original.replace('## Risk areas\n', '');
+  finding('qa-plan.md', withoutRisks, 'missing section Risk areas', parse('qa-plan.md', withoutRisks).lines.length + 1);
+});
+
+test('plan reports missing fields, scenario coverage, wave conflicts and unknown roles', () => {
+  const original = load('plan.md');
+  const ctx = { scenarios: scenarios(parse('qa-plan.md')), roles: ['dev'] };
+  finding('plan.md', original.replace('**Tier:** sol\n**Wave:** 2', '**Wave:** 2'), 'Task 3 missing Tier', 26, ctx);
+  finding('plan.md', original.replace('**Covers:** S1, S2', '**Covers:** S1'), 'Task 1 must cover every automated scenario (missing S2)', 10, ctx);
+  finding('plan.md', original.replace('**Wave:** 2\n**Depends on:** 1', '**Wave:** 1\n**Depends on:** none'), 'Task 1 must be the only task in wave 1', 10, ctx);
+  finding('plan.md', original.replace('**Covers:** S2', '**Covers:** S3'), 'automated scenario S2 is not covered by any task after Task 1', 10, ctx);
+  finding('plan.md', original.replace('**Depends on:** 1\n**Files:** src/delete.ts', '**Depends on:** 2\n**Files:** src/delete.ts'), 'Task 2 and Task 3 share wave 2 but Task 3 depends on Task 2', 26, ctx);
+  finding('plan.md', original.replace('**Files:** src/delete.ts', '**Files:** src/item.ts'), 'Task 2 and Task 3 share wave 2 and both touch src/item.ts', 26, ctx);
+  finding('plan.md', original.replace('- Role: dev', '- Role: intern'), 'Task 2: unknown role intern', 18, ctx);
+});
+
+test('checkPath loads sibling QA plan and reports missing sibling or unknown doc', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-check-'));
+  try {
+    mkdirSync(join(root, 'feature'));
+    writeFileSync(join(root, 'feature/plan.md'), load('plan.md'));
+    assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), [{ path: 'feature/plan.md', line: 1, message: 'missing qa-plan.md' }]);
+    writeFileSync(join(root, 'feature/qa-plan.md'), load('qa-plan.md'));
+    assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), []);
+    assert.deepEqual(checkPath(root, 'feature/unknown.md', ['dev']), [{ path: 'feature/unknown.md', line: 1, message: 'not a workflow doc' }]);
+    writeFileSync(join(root, 'feature/ux.md'), load('ux.md'));
+    assert.deepEqual(checkPath(root, 'feature/ux.md', ['dev']), [{ path: 'feature/ux.md', line: 7, message: 'List screen names missing mockup mockups/list.html' }]);
+    mkdirSync(join(root, 'feature/mockups'));
+    writeFileSync(join(root, 'feature/mockups/list.html'), 'list');
+    assert.deepEqual(checkPath(root, 'feature/ux.md', ['dev']), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
