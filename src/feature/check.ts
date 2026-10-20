@@ -47,7 +47,7 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
       const dependencies = (row.cells[4] ?? '').split(/[,;]/).map((item) => item.trim()).filter((item) => /^F\d+$/.test(item));
       edges.set(id, dependencies);
       for (const dep of dependencies) if (!ids.has(dep)) add(row.line, `${id} depends on unknown ${dep}`);
-      const featureSection = d.sections.find((candidate) => candidate.level === 3 && new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(candidate.title));
+      const featureSection = d.sections.find((candidate) => candidate.level === 3 && new RegExp(`^${id}\\.\\s+.+$`).test(candidate.title));
       if (!featureSection) {
         add(row.line, `${id} has no ### ${id} section`);
       } else if (!d.lines.slice(featureSection.line, featureSection.end).some((line) => /^\s*[-*+]\s+.*Given\b.*When\b.*Then\b/i.test(line))) {
@@ -82,9 +82,12 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
   }
 
   function checkArchitecture(): void {
-    for (const decision of d.sections.filter((candidate) => candidate.level === 3 && section(d, 'Decisions')!.line < candidate.line && candidate.line <= section(d, 'Decisions')!.end)) {
-      const hasRejected = d.lines.slice(decision.line, decision.end).some((line) => /^\s*Rejected:\s*.+/i.test(line));
-      if (!hasRejected) add(decision.line, `decision ${decision.title} has no Rejected: line`);
+    const decisions = section(d, 'Decisions');
+    if (decisions) {
+      for (const decision of d.sections.filter((candidate) => candidate.level === 3 && decisions.line < candidate.line && candidate.line <= decisions.end)) {
+        const hasRejected = d.lines.slice(decision.line, decision.end).some((line) => /^\s*Rejected:\s*.+/i.test(line));
+        if (!hasRejected) add(decision.line, `decision ${decision.title} has no Rejected: line`);
+      }
     }
     const field = d.fields['user-visible'];
     if (!field || !/^(yes|no) — .+/i.test(field.value)) add(field?.line ?? 2, 'missing User-visible');

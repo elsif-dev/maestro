@@ -42,6 +42,17 @@ test('architecture requires rejected alternatives and a user-visible field', () 
   finding('architecture.md', original.replace('**User-visible:** yes — users interact with this feature.\n', ''), 'missing User-visible', 2);
 });
 
+test('architecture reports a missing Decisions section without throwing', () => {
+  const source = load('architecture.md').replace('## Decisions\n### Storage\nUse files.\nRejected: database.\n', '').replace('## Risks\nNone.', '## Risks\n### Note\nNone.');
+  const doc = parse('architecture.md', source);
+  assert.deepEqual(checkDoc(doc), [{ path: 'architecture.md', line: doc.lines.length + 1, message: 'missing section Decisions' }]);
+});
+
+test('PRD requires feature headings to use the F<n>. <name> form', () => {
+  const malformed = load('prd.md').replace('### F1. Example', '### F1 anything');
+  finding('prd.md', malformed, 'F1 has no ### F1 section', 13);
+});
+
 test('UX screen entries must name existing mockup files', () => {
   const original = load('ux.md');
   finding('ux.md', original.replace('`mockups/list.html`', '`mockups/missing.html`'), 'List screen names missing mockup mockups/missing.html', 7, { exists: () => false });
