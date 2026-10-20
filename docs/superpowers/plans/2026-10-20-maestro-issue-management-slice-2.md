@@ -225,12 +225,12 @@ Spec: "Additions for the BMad feature workflow".
     - Routes: `GET user` → `{login}`, and `POST …/issues/{n}/comments` → appends the body and returns `{id, body}`.
     - The issue JSON includes `assignees: [{login}]`. The PATCH route already merges the body, so `assignees` arrives as logins and is stored as they are.
 - `setup` creates the eight stage labels after the severity labels, each with the description `Maestro feature stage`.
-- In `update`, `assignees` goes in the same PATCH; `"@me"` maps to `GET user`'s `login`, fetched at most once per tracker instance.
+- In `update`, `assignees` goes in the same PATCH. `"@me"` maps to `GET user`'s `login`, fetched at most once per tracker instance. The list is then deduplicated case-insensitively, so `["me", "@me"]` sends `["me"]`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `setup creates stage labels`: after `setup()`, every `STAGE_LABELS` name is in fake state; a second `setup()` makes no new label POSTs for them.
   - `comment posts the body`: `comment("#1", "hi `$(x)`\n")` stores the body byte-for-byte; on a PR it throws `not_found`.
-  - `update assignees`: `update("#1", {assignees: ["@me", "bob"]})` gives `ticket.assignees` deep-equal to `["me", "bob"]`; then `{assignees: []}` clears them; two `@me` updates make one `GET user` call.
+  - `update assignees`: `update("#1", {assignees: ["@me", "bob"]})` gives `ticket.assignees` deep-equal to `["me", "bob"]`; then `{assignees: []}` clears them; two `@me` updates make one `GET user` call; `{assignees: ["me", "@me"]}` gives `["me"]`.
   - `get` on an issue without assignees gives `assignees: []`.
 - [ ] **Step 2: Run them and confirm they fail.**
 - [ ] **Step 3: Implement.**
