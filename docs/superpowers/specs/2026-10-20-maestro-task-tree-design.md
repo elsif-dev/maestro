@@ -94,10 +94,11 @@ CREATE TABLE task_events (
   from_state TEXT,
   to_state   TEXT,
   note       TEXT,
+  run_id     TEXT,                   -- the run the event concerns: claimer, releasing run, rebound child
   at         INTEGER NOT NULL
 );
 CREATE TABLE task_cursors (
-  consumer   TEXT PRIMARY KEY,       -- 'controller'
+  consumer   TEXT PRIMARY KEY,       -- '<consumer>:<tree-id>', e.g. 'controller:tt_…': one cursor per tree
   seq        INTEGER NOT NULL
 );
 ALTER TABLE runs ADD COLUMN task_tree TEXT;  -- the tree this run may see, or NULL
@@ -238,6 +239,7 @@ its tasks are already released. In the tx that inserts the child run,
 
 - copies `parent.task_tree` to the child;
 - re-binds every task whose latest event is the parent's `released` event
+  (matched by the event's `run_id`)
   and which is either `open` and unassigned, or `failed` with the parent
   as assignee. Each becomes `in_progress`, assigned to the child, with a
   `rebound` event.
@@ -249,7 +251,8 @@ alone.
 
 - `WaitResult` gains `tasks: TaskEvent[]`, always present and possibly
   empty: the events in the trees of the waited runs whose actor is not
-  `controller` and whose `seq` is above the `controller` cursor. Each
+  `controller` and whose `seq` is above that tree's `controller` cursor (one cursor per
+  tree, so a `wait` on one tree never skips another tree's unread events). Each
   event carries `{seq, tree_id, task_id, actor, kind, from_state,
   to_state, note}`, with the note framed. Returning them advances the
   cursor.
