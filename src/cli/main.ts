@@ -143,7 +143,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env, mux);
         const worktree = v.worktree === true ? true : v["no-worktree"] === true ? false : undefined;
         if (worktree ?? ctx.cfg.roles[pos[0]!]?.worktree) {
-          const checkout = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env: io.env, encoding: "utf8" }).trim();
+          const checkout = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env: io.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
           if (isDirty(checkout, io.env)) io.stderr.write(`maestro: uncommitted changes in ${checkout} are not in the worktree\n`);
         }
         const out = await dispatch(ctx, {

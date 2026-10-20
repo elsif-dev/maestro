@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { commitInit, fixture, makeProject, until, type Project } from "../helpers/project.ts";
@@ -171,6 +171,12 @@ test("dirty dispatcher checkout warns and still dispatches a worktree", async ()
   assert.equal(out.code, 0, out.stderr);
   assert.match(out.stderr, new RegExp(`maestro: uncommitted changes in ${p.root} are not in the worktree`));
   assert.equal(existsSync(join(p.store.getRun(out.json.run_id)!.checkout, "dirty.txt")), false);
+});
+
+test("the CLI git checkout probe declares all three stdio streams", () => {
+  const source = readFileSync(MAIN, "utf8");
+  assert.ok(/execFileSync\("git", \["-C", cwd, "rev-parse", "--show-toplevel"\], \{ env: io\.env, encoding: "utf8", stdio: \["ignore", "pipe", "pipe"\] \}\)/.test(source),
+    "the checkout probe must declare ignored stdin and piped stdout/stderr");
 });
 
 test("dispatch --detach prints run_id; wait, status, costs, stop work on it", async () => {
