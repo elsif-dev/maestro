@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { dirname } from "node:path";
+import { ConfigError } from "../config/schema.ts";
 import { costRows } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -9,7 +11,7 @@ import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { requireTracker } from "../tracker/select.ts";
-import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
+import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
@@ -42,7 +44,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError) return fail(e.message);
     throw e;
   }
 }
@@ -53,7 +55,7 @@ const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/v
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("create_worktree", {
@@ -67,15 +69,18 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
 
   server.registerTool("start_work", {
-    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it. Assigns ports for configured services plus `services` and returns them as `ports`.",
+    description: "Begin work in a worktree and start a Claude controller. With `issue`, branch and prompt default from the issue; Maestro assigns it to the current gh user, adds status:in-progress plus any `issue_labels`, and comments the branch. Assigns ports for configured services plus `services`.",
     inputSchema: z.object({
-      branch: z.string(),
-      prompt: z.string(),
+      branch: z.string().optional(),
+      prompt: z.string().optional(),
+      issue: z.string().optional(),
+      issue_labels: z.array(z.string()).optional().describe("Extra labels to add alongside status:in-progress"),
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
       services: z.array(z.string()).optional(),
+      report_to: z.string().optional().describe("Claude session name of the session that started this work"),
     }),
-  }, (a) => guarded(() => startWork(getCtx(), a)));
+  }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels, reportTo: a.report_to })));
 
   server.registerTool("ports", {
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
@@ -83,7 +88,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
 
   server.registerTool("remove_worktree", {
-    description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",
+    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged. Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 
@@ -91,6 +96,42 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     const ctx = getCtx();
     return requireTracker(ctx.cfg, { env: ctx.env });
   };
+  const bugSettings = async () => {
+    try {
+      const c = getCtx();
+      return { env: c.env, projectRoot: dirname(c.cfg.dir), cfg: c.cfg };
+    } catch (error) {
+      if (!(error instanceof ConfigError) || !bugEnv) throw error;
+      const { projectRootFor } = await import("../bugreport/diagnostics.ts");
+      return { env: bugEnv, projectRoot: projectRootFor(cwd), cfg: undefined };
+    }
+  };
+  server.registerTool("bug_report_context", {
+    description: "Collect redacted Maestro, runtime and run-log diagnostics for a bug report to elsif-dev/maestro.",
+    inputSchema: z.object({ runs: z.array(z.string()).optional() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { collectDiagnostics } = await import("../bugreport/diagnostics.ts");
+    return collectDiagnostics({ ...o, cwd, runs: a.runs });
+  }));
+  server.registerTool("bug_report_search", {
+    description: "Search bug reports in elsif-dev/maestro, independent of the project's issue tracker.",
+    inputSchema: z.object({ text: z.string() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { searchDuplicates } = await import("../bugreport/file.ts");
+    return searchDuplicates(a.text, o);
+  }));
+  server.registerTool("bug_report_file", {
+    description: "Always call with dry_run first, show the user the target and full body, and get explicit confirmation. On approval pass confirm_digest from that target's preview; if previewChanged, show the new target and body and confirm again. Files to elsif-dev/maestro, never the project's tracker.",
+    inputSchema: z.object({ title: z.string(), summary: z.string(), happened: z.string(), repro: z.string(), expected: z.string(), actual: z.string(), severity: z.number().int().min(0).max(3), severity_reason: z.string(), runs: z.array(z.string()).optional(), comment_on: z.string().optional(), dry_run: z.boolean().optional(), confirm_digest: z.string().optional() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { collectDiagnostics } = await import("../bugreport/diagnostics.ts");
+    const { fileReport } = await import("../bugreport/file.ts");
+    const diagnostics = collectDiagnostics({ ...o, cwd, runs: a.runs });
+    return fileReport({ input: { title: a.title, summary: a.summary, happened: a.happened, repro: a.repro, expected: a.expected, actual: a.actual, severity: a.severity as Severity, severityReason: a.severity_reason, runs: a.runs }, diagnostics, commentOn: a.comment_on, dryRun: a.dry_run, confirmDigest: a.confirm_digest }, o);
+  }));
   registerIssueTools(server, issue, guarded, { admin: true });
 
   server.registerTool("dispatch", {
@@ -148,7 +189,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
         }
       }
     } catch (e) {
-      if (e instanceof UsageError || e instanceof RoutingError) return fail(e.message);
+      if (e instanceof UsageError || e instanceof RoutingError || e instanceof ConfigError) return fail(e.message);
       throw e;
     }
     const reports = [...new Set(a.ids)].flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));

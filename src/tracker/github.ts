@@ -3,6 +3,7 @@ import { classify, GitHubAuthError, isAuthFailure, TIMEOUT_EXIT } from "./github
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
 import { PRIORITIES, PRIORITY_KINDS, SECURITY_LABEL, parsePriority, priorityLabel } from "./priority.ts";
 import { STAGE_LABELS } from "./stages.ts";
+import { IN_PROGRESS_LABEL } from "./claim.ts";
 import { checkParent, cycleError, findCycle, normalize } from "./links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary, type Priority } from "./tracker.ts";
 
@@ -15,12 +16,12 @@ type GhIssue = { id: number; number: number; html_url: string; title: string; bo
 
 function parseRef(ref: string, repo: string): number {
   const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${escaped}/issues/([1-9]\\d*)$`).exec(ref);
+  const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${escaped}/issues/([1-9]\\d*)$`, "i").exec(ref);
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new TrackerError("bad_ref", `invalid issue ref: ${ref}`);
   return Number(match[1]);
 }
 
-export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string }): IssueTracker {
+export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string; createMissingSeverity?: boolean }): IssueTracker {
   const bin = o.bin ?? "gh";
   const [owner, name] = o.repo.split("/");
   const base = `repos/${o.repo}`;
@@ -171,6 +172,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const name = severityLabel(level);
     const existing = knownLabels.find(l => l.name.toLowerCase() === name);
     if (existing) return existing.name;
+    if (o.createMissingSeverity === false) throw new TrackerError("kind_missing", `no label for ${name}`);
     const row = SEVERITIES.find(s => s.level === level)!;
     await createLabel(name, `${row.name}: ${row.definition}`);
     knownLabels.push({ name, color: "ededed", description: "" });
@@ -212,6 +214,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
         await createLabel(priorityLabel(priority.level), `${priority.name}: ${priority.definition}`);
       if (!knownLabels.some(l => l.name.toLowerCase() === SECURITY_LABEL)) await createLabel(SECURITY_LABEL, "Security bug; always P0");
       for (const stage of STAGE_LABELS) if (!knownLabels.some(l => l.name.toLowerCase() === stage.toLowerCase())) await createLabel(stage, "Maestro feature stage");
+      if (!knownLabels.some(l => l.name.toLowerCase() === IN_PROGRESS_LABEL)) await createLabel(IN_PROGRESS_LABEL, "Maestro: work in progress");
       return detectFresh();
     },
     async create(d: TicketDraft) {
@@ -296,22 +299,24 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       checkPriority(effectiveKind, p.priority === undefined ? parsePriority(resultingLabels) : p.priority, resultingLabels);
       const patch: Record<string, unknown> = {};
       for (const field of ["title", "body", "state"] as const) if (p[field] !== undefined) patch[field] = p[field];
-      if (p.assignees !== undefined) {
-        let resolvedLogin: string | undefined;
-        if (p.assignees.includes("@me")) {
+      let resolvedLogin: string | undefined;
+      if (p.assignees !== undefined || p.addAssignees !== undefined || p.removeAssignees !== undefined) {
+        if (p.assignees?.includes("@me") || p.addAssignees?.includes("@me") || p.removeAssignees?.includes("@me")) {
           login ??= call(["user"]).then((user: { login: string }) => user.login).catch(error => {
             login = undefined;
             throw error;
           });
           resolvedLogin = await login;
         }
-        const seen = new Set<string>();
-        patch.assignees = p.assignees.map(name => name === "@me" ? resolvedLogin! : name).filter(name => {
-          const key = name.toLowerCase();
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
+        if (p.assignees !== undefined) {
+          const seen = new Set<string>();
+          patch.assignees = p.assignees.map(name => name === "@me" ? resolvedLogin! : name).filter(name => {
+            const key = name.toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        }
       }
       let kindLabel: string | undefined;
       if (p.kind) {
@@ -320,6 +325,12 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
         else { patch.type = null; kindLabel = item.name; }
       }
       const patched = Object.keys(patch).length ? await call(["--method", "PATCH", `${base}/issues/${number}`, "--input", "-"], patch) as GhIssue : current;
+      const assignees = (names: string[]) => [...new Map(names.map(name => {
+        const resolved = name === "@me" ? resolvedLogin! : name;
+        return [resolved.toLowerCase(), resolved] as const;
+      })).values()];
+      if (p.addAssignees?.length) await call(["--method", "POST", `${base}/issues/${number}/assignees`, "--input", "-"], { assignees: assignees(p.addAssignees) });
+      if (p.removeAssignees?.length) await call(["--method", "DELETE", `${base}/issues/${number}/assignees`, "--input", "-"], { assignees: assignees(p.removeAssignees) });
       const remove = [...(p.removeLabels ?? [])];
       const add = [...(p.addLabels ?? [])];
       let addedKindLabel = kindLabel;

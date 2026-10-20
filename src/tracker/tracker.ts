@@ -25,7 +25,7 @@ export type TicketDraft = { kind: TicketKind; title: string; body: string; label
 export type TicketPatch = {
   title?: string; body?: string; state?: "open" | "closed"; kind?: TicketKind;
   severity?: Severity | null; priority?: Priority | null; addLabels?: string[]; removeLabels?: string[];
-  assignees?: string[];
+  assignees?: string[]; addAssignees?: string[]; removeAssignees?: string[];
 };
 export type SearchQuery = { text: string; kind?: TicketKind; state?: "open" | "closed" | "all"; limit?: number };
 
