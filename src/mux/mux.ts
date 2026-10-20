@@ -8,7 +8,11 @@ export class MuxUnavailable extends Error {
 
 export type AgentState = "working" | "blocked" | "idle" | "done" | "unknown";
 
-export type Capability = "agent";
+import type { Runtime } from "../config/schema.ts";
+
+export type AgentEvent = { source: Runtime; event: string };
+export type Notice = { title: string; body: string; level: "info" | "warning" | "error" };
+export type Capability = "agent" | "notify";
 
 export type HostOpts = {
   runId: string;
@@ -35,4 +39,8 @@ export interface Multiplexer {
   label(ref: unknown, text: string): Promise<void>;
   /** Registers `ref` as an agent in state `state` with the multiplexer. Errors are swallowed. */
   reportAgent?(ref: unknown, state: AgentState): Promise<void>;
+  /** Emits a native runtime event to the multiplexer. Errors are swallowed. */
+  agentEvent?(ref: unknown, e: AgentEvent): Promise<void>;
+  /** Creates a user notification. Errors are swallowed. */
+  notify?(ref: unknown, n: Notice): Promise<void>;
 }

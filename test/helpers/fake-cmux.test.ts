@@ -138,3 +138,52 @@ test("exited commands remove terminal and tab by default, or report exited when 
     } finally { x.done(); }
   }
 });
+
+test("agent hooks preserve first identity, map native events, and ignore socket reports", () => {
+  const x = setup(); try {
+    x.start();
+    const ws = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value;
+    const terminal = ws.terminal_id;
+    const emit = (source: string, event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
+    assert.equal(emit("claude", "SessionStart").status, 0);
+    assert.deepEqual({ ...x.fake.state().agents[terminal], updated_at_ms: 0 }, { id: `agent_${terminal}`, terminal_id: terminal, state: "idle", source: "hook", extra: { agent: "claude" }, updated_at_ms: 0 });
+    assert.equal(emit("codex", "UserPromptSubmit").status, 0);
+    assert.equal(x.fake.state().agents[terminal]!.state, "working");
+    assert.deepEqual((x.fake.state().agents[terminal] as any).extra, { agent: "claude" });
+    assert.deepEqual(json(x.call("agent", "list"))[0].extra, { agent: "claude" });
+    assert.equal(x.call("agent", "report", "--terminal", terminal, "--state", "idle", "--source", "socket").status, 0);
+    assert.equal(x.fake.state().agents[terminal]!.state, "working");
+    assert.equal(emit("claude", "PermissionRequest").status, 0);
+    assert.equal(x.fake.state().agents[terminal]!.state, "blocked");
+    assert.equal(emit("claude", "SessionEnd").status, 0);
+    assert.equal(x.fake.state().agents[terminal], undefined);
+  } finally { x.done(); }
+});
+
+test("OpenCode hook events use verified cmux state mapping", () => {
+  const x = setup(); try {
+    x.start();
+    const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+    const emit = (event: string) => x.call("agent", "hook", "emit", "--source", "opencode", "--event", event, "--terminal", terminal);
+    for (const [event, state] of [["session.created", "idle"], ["UserPromptSubmit", "working"], ["user_prompt_submit", "working"], ["permission.asked", "blocked"], ["question.asked", "blocked"], ["session.error", "blocked"], ["session.idle", "idle"]]) {
+      assert.equal(emit(event).status, 0, event);
+      assert.equal(x.fake.state().agents[terminal]!.state, state, event);
+    }
+    emit("UserPromptSubmit"); emit("session.created");
+    assert.equal(x.fake.state().agents[terminal]!.state, "working", "session.created does not reset an existing agent");
+    for (const event of ["session.deleted", "session.end", "SessionEnd"]) {
+      assert.equal(emit("session.created").status, 0);
+      assert.equal(emit(event).status, 0, event);
+      assert.equal(x.fake.state().agents[terminal], undefined, event);
+    }
+  } finally { x.done(); }
+});
+
+test("notification create and list retain title, body, and level", () => {
+  const x = setup(); try {
+    x.start();
+    assert.equal(x.call("notification", "create", "--title", "one", "--body", "hello").status, 0);
+    assert.equal(x.call("notification", "create", "--title", "two", "--body", "question", "--level", "warning").status, 0);
+    assert.deepEqual(json(x.call("notification", "list")).map((n: any) => [n.title, n.body, n.level]), [["one", "hello", "info"], ["two", "question", "warning"]]);
+  } finally { x.done(); }
+});

@@ -214,7 +214,26 @@ test("every call has a 12 s timeout", async () => {
 
 test("the cmux multiplexer advertises the agent capability", () => {
   const x = setup();
-  assert.deepEqual([...x.mux.capabilities], ["agent"]);
+  assert.deepEqual([...x.mux.capabilities], ["agent", "notify"]);
+});
+
+test("agentEvent emits the exact native event command and swallows errors", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
+  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["agent", "hook", "emit", "--source", "claude", "--event", "SessionStart", "--terminal", ref.surface]);
+  assert.equal(x.fake.state().agents[ref.surface]!.state, "idle");
+  await assert.doesNotReject(x.mux.agentEvent!(null, { source: "claude", event: "Stop" }));
+  await x.mux.close(ref);
+  await assert.doesNotReject(x.mux.agentEvent!(ref, { source: "claude", event: "Stop" }));
+});
+
+test("notify creates a notification with explicit level and swallows errors", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.notify!(ref, { title: "miestro: asks", body: "question?", level: "warning" });
+  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["notification", "create", "--title", "miestro: asks", "--body", "question?", "--level", "warning"]);
+  assert.equal(JSON.parse(x.call("notification", "list").stdout)[0].level, "warning");
+  x.fake.freeze();
+  await assert.doesNotReject(x.mux.notify!(ref, { title: "x", body: "y", level: "error" }));
 });
 
 test("reportAgent issues agent report with the surface and state, and agent list shows it", async () => {

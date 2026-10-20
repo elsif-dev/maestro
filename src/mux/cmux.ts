@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./cmux-errors.ts";
-import { MuxUnavailable, type AgentState, type HostOpts, type Multiplexer } from "./mux.ts";
+import { MuxUnavailable, type AgentEvent, type AgentState, type HostOpts, type Multiplexer, type Notice } from "./mux.ts";
 
 const execFileAsync = promisify(execFile);
 export type CmuxRef = { workspace: string; screen: string; pane: string; surface: string; tab?: string };
@@ -144,7 +144,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
     return { ref: ref(await run(old.pane, h)), screen: pane.screen, createdAt: now() };
   }
   return { name: "cmux",
-    capabilities: new Set(["agent"]),
+    capabilities: new Set(["agent", "notify"]),
     async host(h) {
       await ensureServer(); const workspace = await ensureWorkspace();
       const pane = await o.store.panes.claim("cmux", h.runId, h.n, () => listLive(workspace), (name) => createPane(workspace, name, h), (live) => reusePane(live, h));
@@ -167,6 +167,13 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
     async reportAgent(value, state: AgentState) {
       if (!isRef(value)) return;
       try { await call(["agent", "report", "--terminal", value.surface, "--state", state, "--source", "socket"]); } catch { /* registration is best effort */ }
+    },
+    async agentEvent(value, e: AgentEvent) {
+      if (!isRef(value)) return;
+      try { await call(["agent", "hook", "emit", "--source", e.source, "--event", e.event, "--terminal", value.surface]); } catch { /* event is best effort */ }
+    },
+    async notify(_value, n: Notice) {
+      try { await call(["notification", "create", "--title", n.title, "--body", n.body, "--level", n.level]); } catch { /* notification is best effort */ }
     },
   };
 }
