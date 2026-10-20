@@ -21,7 +21,7 @@ Create `.miestro/config.yml` in each project and check it with `miestro config c
 ```yaml
 version: 1
 reference_tier: sonnet             # optional; used for cost comparisons
-multiplexer: cmux                  # cmux or none; dispatch --mux overrides
+multiplexer: cmux                  # cmux, herdr or none; dispatch --mux overrides
 docs_paths: ["docs/**", "**/*.md"] # paths allowed to docs roles
 env_passthrough: [ANTHROPIC_API_KEY, OPENAI_API_KEY]
 default_timeout_min: 60
@@ -62,9 +62,9 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 
 | Command | Result |
 |---|---|
-| `miestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux] [--detach]` | Report, or `{run_id}` when detached. |
+| `miestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--detach]` | Report, or `{run_id}` when detached. |
 | `miestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
-| `miestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux] [--detach]` | Resumed run report, or `{run_id}` when detached. |
+| `miestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux\|herdr] [--detach]` | Resumed run report, or `{run_id}` when detached. |
 | `miestro stop <run>… [--reason R]` | Stops the named runs. |
 | `miestro status [<run>…] [--active]` | Status rows for selected or active runs. |
 | `miestro costs [--since DATE] [--tag k=v]… [--by tier\|model\|tag:K] [--json]` | Cost totals or JSON rows. |
@@ -94,9 +94,9 @@ cost_usd, duration_s, attempts, log
 
 ## Multiplexers and access
 
-Choose `none` or `cmux` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.miestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `miestro` workspace and workers screen. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Miestro keeps waiting on the run store instead of treating the worker as gone.
+Choose `none`, `cmux` or `herdr` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.miestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `miestro` workspace and workers screen. `herdr` hosts each worker in a herdr pane. Started from a herdr pane (`HERDR_WORKSPACE_ID` set), the workers go into a `workers` tab of that workspace (further tabs `workers-2`, and so on, when it fills); otherwise they go into a `miestro` workspace, which Miestro creates if needed. Miestro never starts a herdr server: with none running, a herdr launch fails. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Miestro keeps waiting on the run store instead of treating the worker as gone.
 
-Under `cmux` a worker is also a registered agent. Its terminal shows the runtime (`claude`, `codex` or `opencode`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Miestro also raises cmux notifications: `miestro` when a worker starts, `miestro: <role> asks` (warning) when it asks a question, `miestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `miestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `miestro _agent-event` command is how runtime hooks report subagent starts.
+Under `cmux` or `herdr` a worker is also a registered agent (under herdr, `herdr agent list` shows it as `claude`, `codex` or `opencode`, and it is released and its pane closed when the run ends). Its terminal shows the runtime (`claude`, `codex` or `opencode`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Miestro also raises cmux (or herdr) notifications: `miestro` when a worker starts, `miestro: <role> asks` (warning) when it asks a question, `miestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `miestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `miestro _agent-event` command is how runtime hooks report subagent starts.
 
 Miestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `miestro config check` to see weaker-confinement warnings for configured roles and tiers.
 

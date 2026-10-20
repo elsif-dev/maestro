@@ -170,3 +170,21 @@ harmless.
 
 The `HERDR_*` pane env vars and the "moved pane gets a new `pane_id`" fact
 were not probed here.
+
+## Live check (Task 6)
+
+Run from the user's herdr session (`miestro`, workspace `w2`, pane `w2:p1`), `--mux herdr --detach`, the same brief for each (spawn one subagent, ask `continue?`, reply done), answered with `answer <id> --text yes`, then `wait --for 300` (exit 0).
+
+| Run | Role / tier | Agent kind | Pane | States seen (10 s polling) |
+|---|---|---|---|---|
+| 20261020T021344-ts-writer-5471e1 | ts-writer / sonnet | claude | w2:p2 | working, blocked, working, removed |
+| 20261020T021344-explorer-3faafe | explorer / luna | codex | w2:p3 | working, blocked, working, removed |
+| 20261020T021345-explorer-fca93f | explorer / free-cloud | opencode | w2:p4 | working, blocked, working, removed |
+
+- All three panes were in one new tab `w2:t2` with label `workers`, in the dispatcher's workspace `w2`. Per-pane labels did not show in `pane list` or `pane get` (no `label` key, so only the tab label is confirmed).
+- While questions were open, each agent showed `blocked`; after answering they returned to `working`, then left `agent list` when the run ended. `idle` was not seen at the polling interval.
+- When all runs ended, `pane list --workspace w2` returned only `w2:p1` and the `workers` tab was gone (herdr closes an empty tab).
+- All three runs ended `done`.
+- Notifications: the herdr server log shows `notification.show` calls (two during the asks, three when `wait` collected the reports). I could not see them on screen. A manual `notification show` afterwards returned `{"shown":false,"reason":"rate_limited"}`, so some may have been rate limited. Not treated as a failure.
+- The user's own panes and tabs were not touched; nothing was closed by hand.
+- Observed quirk: `miestro inbox` rejects `--cwd` (CLI usage error); it must run from the repo directory.

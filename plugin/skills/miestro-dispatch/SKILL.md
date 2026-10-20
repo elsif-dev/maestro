@@ -47,9 +47,9 @@ Each report has `status` (`done`, `error`, ...), `result` (the worker's final me
 
 To continue a finished run with the same session context, call `resume {run_id, brief, timeout_min?}`. It starts a new run and returns `{run_id}`; `wait` on it like any other. Use it for review fixes and clarifications instead of re-briefing from scratch. A run that is still going cannot be resumed.
 
-## What the developer sees in cmux
+## What the developer sees in cmux and herdr
 
-With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`miestro: <role> asks`), a run concluding (`miestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `none` there is none of this.
+With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`miestro: <role> asks`), a run concluding (`miestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `herdr` the workers sit in a `workers` tab of the dispatcher's herdr workspace, each pane is a herdr agent (`claude`, `codex` or `opencode`) that is `working`, then `blocked` while a question is open, and the pane closes when the run ends; herdr notifications may be suppressed by the user's herdr settings or rate limits. Under `none` there is none of this.
 
 ## Stopping
 
