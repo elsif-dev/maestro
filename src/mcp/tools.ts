@@ -232,15 +232,15 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }));
 
   server.registerTool("costs", {
-    description: "Token and cost rows over runs, grouped by tier, model, or tag:<key>.",
+    description: "Token and cost rows over runs, grouped by tier, model, runtime, or tag:<key>.",
     inputSchema: z.object({
       since: z.string().optional().describe("A date such as 2026-10-01"),
       tags,
-      by: z.string().regex(/^(tier|model|tag:.+)$/).optional().describe("tier (default), model, or tag:<key>"),
+      by: z.string().regex(/^(tier|model|runtime|tag:.+)$/).optional().describe("tier (default), model, runtime, or tag:<key>"),
     }),
   }, (a) => guarded(() => {
     const c = getCtx();
-    const o: Parameters<typeof costRows>[2] = { by: (a.by ?? "tier") as "tier" };
+    const o: Parameters<typeof costRows>[2] = { by: (a.by ?? "tier") as Parameters<typeof costRows>[2]["by"] };
     if (a.since !== undefined) o.since = a.since;
     if (a.tags !== undefined) o.tags = a.tags;
     return { rows: costRows(c.cfg, c.store, o) };
