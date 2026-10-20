@@ -73,12 +73,14 @@ function route(s) {
     const issue = s.issues.find(i => i.number === Number(match[1])); if (!issue) return notFound();
     if (!path.includes('/labels')) {
       if (method === 'GET') return ok(json(issue));
-      if (method === 'PATCH') { Object.assign(issue, body()); return ok(json(issue)); }
+      if (method === 'PATCH') { const b = body(); if (s.dropType && b.type) delete b.type; Object.assign(issue, b); return ok(json(issue)); }
     } else if (match[2] === undefined && method === 'POST') {
       for (const name of body().labels || []) if (!issue.labels.some(l => same(l, name))) issue.labels.push(name);
       return ok(issue.labels.map(name => ({ name })));
     } else if (match[2] !== undefined && method === 'DELETE') {
-      const name = decodeURIComponent(match[2]); issue.labels = issue.labels.filter(l => !same(l, name)); return { silent: true };
+      const name = decodeURIComponent(match[2]);
+      if (!issue.labels.some(l => same(l, name))) return fail(1, 'gh: Label does not exist (HTTP 404)');
+      issue.labels = issue.labels.filter(l => !same(l, name)); return { silent: true };
     }
   }
   if (path === 'search/issues' && method === 'GET') {

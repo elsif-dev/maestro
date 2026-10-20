@@ -1,13 +1,21 @@
 import { execFile } from "node:child_process";
 import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
-import { SEVERITIES, severityLabel } from "./severity.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability } from "./tracker.ts";
+import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery } from "./tracker.ts";
 
 const TIMEOUT_MS = 15_000;
 const QUERY = "query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ owner{__typename} issueTypes(first:50){ nodes{ name isEnabled } } } }";
 
 type GhLabel = { name: string; color: string; description: string };
 type GhIssueType = { name: string; isEnabled: boolean };
+type GhIssue = { number: number; html_url: string; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; type: { name: string } | null; pull_request?: unknown };
+
+function parseRef(ref: string, repo: string): number {
+  const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${escaped}/issues/([1-9]\\d*)$`).exec(ref);
+  if (!match || !Number.isSafeInteger(Number(match[1]))) throw new TrackerError("bad_ref", `invalid issue ref: ${ref}`);
+  return Number(match[1]);
+}
 
 export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string }): IssueTracker {
   const bin = o.bin ?? "gh";
@@ -15,6 +23,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
   const base = `repos/${o.repo}`;
   const capabilities = new Set<TrackerCapability>();
   let cache: KindSupport[] | undefined;
+  let knownLabels: GhLabel[] = [];
 
   async function call(args: string[], input?: unknown): Promise<any> {
     let stdout: string;
@@ -44,6 +53,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     if (issueTypes) capabilities.add("types"); else capabilities.delete("types");
     const pages = await call(["--paginate", "--slurp", `${base}/labels?per_page=100`]) as GhLabel[][];
     const labels = pages.flat();
+    knownLabels = labels;
     cache = KINDS.map(kind => {
       const type = issueTypes?.nodes.find(t => t.isEnabled && t.name.toLowerCase() === kind);
       if (type) return { kind, via: "type", name: type.name };
@@ -67,6 +77,55 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     }
   }
 
+  function supportFor(kind: TicketKind, support: KindSupport[]): KindSupport {
+    const item = support.find(s => s.kind === kind)!;
+    if (item.via === "missing") throw new TrackerError("kind_missing", `no type or label for ${kind}; run maestro issue setup`);
+    return item;
+  }
+
+  function toTicket(json: GhIssue, support: KindSupport[]): Ticket {
+    const labels = json.labels.map(l => l.name);
+    const typeKind = KINDS.find(k => k === json.type?.name.toLowerCase());
+    const labelKind = support.find(s => s.via === "label" && labels.some(l => l.toLowerCase() === s.name?.toLowerCase()))?.kind;
+    const fallbackKind = KINDS.find(k => labels.some(l => l.toLowerCase() === `type:${k}` || l.toLowerCase() === k));
+    return { ref: `#${json.number}`, url: json.html_url, title: json.title, body: json.body ?? "", kind: typeKind ?? labelKind ?? fallbackKind ?? null,
+      severity: parseSeverity(labels), state: json.state, labels };
+  }
+
+  async function rawIssue(number: number): Promise<GhIssue> {
+    const json = await call([`${base}/issues/${number}`]) as GhIssue;
+    if (json.pull_request) throw new TrackerError("not_found", `issue #${number} not found`);
+    return json;
+  }
+
+  async function addLabels(number: number, labels: string[]): Promise<void> {
+    if (labels.length) await call(["--method", "POST", `${base}/issues/${number}/labels`, "--input", "-"], { labels });
+  }
+
+  async function removeLabels(number: number, labels: string[], current: string[]): Promise<void> {
+    for (const label of [...new Set(labels.map(name => current.find(l => l.toLowerCase() === name.toLowerCase())).filter((name): name is string => name !== undefined))]) {
+      await call(["--method", "DELETE", `${base}/issues/${number}/labels/${encodeURIComponent(label)}`]);
+    }
+  }
+
+  async function fallbackLabel(kind: TicketKind): Promise<string | undefined> {
+    const find = () => knownLabels.find(l => l.name.toLowerCase() === `type:${kind}`) ?? knownLabels.find(l => l.name.toLowerCase() === kind);
+    const cached = find();
+    if (cached) return cached.name;
+    await detectFresh();
+    return find()?.name;
+  }
+
+  async function ensureSeverity(level: 0 | 1 | 2 | 3): Promise<string> {
+    const name = severityLabel(level);
+    const existing = knownLabels.find(l => l.name.toLowerCase() === name);
+    if (existing) return existing.name;
+    const row = SEVERITIES.find(s => s.level === level)!;
+    await createLabel(name, `${row.name}: ${row.definition}`);
+    knownLabels.push({ name, color: "ededed", description: "" });
+    return name;
+  }
+
   return {
     name: "github", capabilities,
     detect: async () => cache ?? detectFresh(),
@@ -76,9 +135,78 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       for (const severity of SEVERITIES) await createLabel(severityLabel(severity.level), `${severity.name}: ${severity.definition}`);
       return detectFresh();
     },
-    async create() { throw new Error("not implemented"); },
-    async get() { throw new Error("not implemented"); },
-    async search() { throw new Error("not implemented"); },
-    async update() { throw new Error("not implemented"); },
+    async create(d: TicketDraft) {
+      const support = await (cache ?? detectFresh());
+      const item = supportFor(d.kind, support);
+      if (d.severity !== undefined && d.kind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
+      const labels = [...(d.labels ?? [])];
+      if (item.via === "label") labels.push(item.name!);
+      if (d.severity !== undefined) labels.push(await ensureSeverity(d.severity));
+      const payload: Record<string, unknown> = { title: d.title, body: d.body, labels };
+      if (item.via === "type") payload.type = item.name;
+      const created = await call(["--method", "POST", `${base}/issues`, "--input", "-"], payload) as GhIssue;
+      if (item.via === "type" && !created.type) {
+        const fallback = await fallbackLabel(d.kind);
+        if (!fallback) throw new TrackerError("type_dropped", `GitHub dropped the type for #${created.number}`);
+        await addLabels(created.number, [fallback]);
+      }
+      return toTicket(await rawIssue(created.number), support);
+    },
+    async get(ref: string) {
+      const number = parseRef(ref, o.repo);
+      const support = await (cache ?? detectFresh());
+      return toTicket(await rawIssue(number), support);
+    },
+    async search(q: SearchQuery) {
+      const support = await (cache ?? detectFresh());
+      const text = q.text.replace(/(?:^|\s)(?:repo|org|user):(?:"[^"]*"|\S+)/gi, " ").trim().replace(/\s+/g, " ");
+      const parts = [text, `repo:${o.repo}`, "is:issue"];
+      if (q.state !== "all") parts.push(`state:${q.state ?? "open"}`);
+      if (q.kind) {
+        const item = supportFor(q.kind, support);
+        parts.push(`${item.via === "type" ? "type" : "label"}:"${item.name}"`);
+      }
+      const limit = Math.min(50, Math.max(1, q.limit ?? 10));
+      const result = await call(["--method", "GET", "search/issues", "-f", `q=${parts.filter(Boolean).join(" ")}`, "-F", `per_page=${limit}`]) as { items: GhIssue[] };
+      return result.items.map(item => toTicket(item, support));
+    },
+    async update(ref: string, p: TicketPatch) {
+      const number = parseRef(ref, o.repo);
+      const support = await (cache ?? detectFresh());
+      const current = await rawIssue(number);
+      const ticket = toTicket(current, support);
+      const effectiveKind = p.kind ?? ticket.kind;
+      if (p.severity !== undefined && p.severity !== null && effectiveKind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
+      const patch: Record<string, unknown> = {};
+      for (const field of ["title", "body", "state"] as const) if (p[field] !== undefined) patch[field] = p[field];
+      let kindLabel: string | undefined;
+      if (p.kind) {
+        const item = supportFor(p.kind, support);
+        if (item.via === "type") patch.type = item.name;
+        else { patch.type = null; kindLabel = item.name; }
+      }
+      const patched = Object.keys(patch).length ? await call(["--method", "PATCH", `${base}/issues/${number}`, "--input", "-"], patch) as GhIssue : current;
+      const remove = [...(p.removeLabels ?? [])];
+      const add = [...(p.addLabels ?? [])];
+      let addedKindLabel = kindLabel;
+      if (p.kind && patch.type && patched.type?.name.toLowerCase() !== String(patch.type).toLowerCase()) {
+        const fallback = await fallbackLabel(p.kind);
+        if (!fallback) throw new TrackerError("type_dropped", `GitHub dropped the type for #${number}`);
+        if (patched.type) await call(["--method", "PATCH", `${base}/issues/${number}`, "--input", "-"], { type: null });
+        addedKindLabel = fallback;
+      }
+      if (p.kind) {
+        remove.push(...ticket.labels.filter(l => KINDS.some(k => l.toLowerCase() === k || l.toLowerCase() === `type:${k}`)
+          && l.toLowerCase() !== addedKindLabel?.toLowerCase()));
+        if (addedKindLabel) add.push(addedKindLabel);
+      }
+      if (p.severity !== undefined) {
+        remove.push(...ticket.labels.filter(l => /^severity:/i.test(l)));
+        if (p.severity !== null) add.push(await ensureSeverity(p.severity));
+      }
+      await removeLabels(number, remove, ticket.labels);
+      await addLabels(number, [...new Set(add)]);
+      return toTicket(await rawIssue(number), support);
+    },
   };
 }

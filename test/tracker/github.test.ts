@@ -97,3 +97,214 @@ test("unavailable gh is TrackerUnavailable", async t => {
   const missing = githubTracker({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: "/nonexistent/gh" });
   await assert.rejects(missing.detect(), TrackerUnavailable);
 });
+
+const issue = (number: number, labels: string[] = [], type: string | null = null, extra = {}) => ({
+  id: number, number, title: "old", body: "body", state: "open" as const, labels, type,
+  html_url: `https://github.com/o/r/issues/${number}`, ...extra,
+});
+const bodyOf = (call: { stdin: string }) => JSON.parse(call.stdin) as Record<string, unknown>;
+const posts = (calls: { argv: string[] }[], suffix: string) => calls.filter(c => c.argv.includes("POST") && c.argv.includes(`repos/o/r/${suffix}`));
+
+test("create with a type kind", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }] });
+  const ticket = await tracker.create({ kind: "bug", title: "T", body: "B" });
+  const input = bodyOf(posts(fake.calls(), "issues")[0] as { stdin: string });
+  assert.equal(input.type, "Bug"); assert.deepEqual(input.labels, []); assert.equal(ticket.kind, "bug"); assert.equal(ticket.ref, "#1");
+});
+
+test("create with a label kind", async t => {
+  const { tracker, fake } = fixture(t); await tracker.setup();
+  const ticket = await tracker.create({ kind: "task", title: "T", body: "B" });
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues")[0] as { stdin: string }).labels, ["type:task"]);
+  assert.equal(ticket.kind, "task");
+});
+
+test("create with a missing kind", async t => {
+  const { tracker, fake } = fixture(t);
+  await assert.rejects(tracker.create({ kind: "epic", title: "T", body: "B" }), e => e instanceof TrackerError && e.code === "kind_missing" && /maestro issue setup/.test(e.message));
+  assert.equal(posts(fake.calls(), "issues").length, 0);
+});
+
+test("create a bug with severity", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")] });
+  const ticket = await tracker.create({ kind: "bug", title: "T", body: "B", severity: 1 });
+  assert.equal(ticket.severity, 1);
+  assert.ok(fake.state().labels.some(l => l.name === "severity:1"));
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues")[0] as { stdin: string }).labels, ["bug", "severity:1"]);
+});
+
+test("create severity on a non-bug", async t => {
+  const { tracker } = fixture(t, { labels: [label("type:task")] });
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", severity: 1 }), e => e instanceof TrackerError && e.code === "severity_not_bug");
+});
+
+test("create with a dropped type and a fallback label", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], labels: [label("bug")], dropType: true });
+  const ticket = await tracker.create({ kind: "bug", title: "T", body: "B" });
+  assert.equal(ticket.kind, "bug"); assert.deepEqual(fake.state().issues[0]?.labels, ["bug"]);
+});
+
+test("create with a dropped type and no fallback", async t => {
+  const { tracker } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], dropType: true });
+  await assert.rejects(tracker.create({ kind: "bug", title: "T", body: "B" }), e => e instanceof TrackerError && e.code === "type_dropped" && /#1/.test(e.message));
+});
+
+test("create preserves hostile text", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")] });
+  const title = 'a "b" `c` $(d) ü', body = "x\n'y'\\z";
+  const created = await tracker.create({ kind: "bug", title, body });
+  const input = posts(fake.calls(), "issues")[0] as { argv: string[]; stdin: string };
+  assert.deepEqual(input.argv.slice(-2), ["--input", "-"]);
+  assert.equal(bodyOf(input).title, title); assert.equal(bodyOf(input).body, body);
+  const fetched = await tracker.get(created.ref);
+  assert.equal(fetched.title, title); assert.equal(fetched.body, body);
+});
+
+test("get ref forms", async t => {
+  const { tracker } = fixture(t, { issues: [issue(3)] });
+  for (const ref of ["#3", "3", "https://github.com/o/r/issues/3"]) assert.equal((await tracker.get(ref)).ref, "#3");
+  for (const ref of ["https://github.com/x/y/issues/3", "abc", "#0"]) await assert.rejects(tracker.get(ref), e => e instanceof TrackerError && e.code === "bad_ref");
+});
+
+test("get a pull request", async t => {
+  const { tracker } = fixture(t, { issues: [issue(3, [], null, { pull_request: true })] });
+  await assert.rejects(tracker.get("#3"), e => e instanceof TrackerError && e.code === "not_found");
+});
+
+test("update title body state in one PATCH and returns fresh ticket", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(3)] });
+  const ticket = await tracker.update("#3", { title: "new", body: "new body", state: "closed" });
+  const patches = fake.calls().filter(c => c.argv.includes("PATCH"));
+  assert.equal(patches.length, 1); assert.deepEqual(bodyOf(patches[0]!), { title: "new", body: "new body", state: "closed" });
+  assert.equal(ticket.title, "new"); assert.equal(ticket.body, "new body"); assert.equal(ticket.state, "closed");
+});
+
+test("update kind swaps labels", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("type:task"), label("type:feature")], issues: [issue(3, ["type:task"])] });
+  const ticket = await tracker.update("#3", { kind: "feature" });
+  assert.equal(ticket.kind, "feature"); assert.deepEqual(fake.state().issues[0]?.labels, ["type:feature"]);
+});
+
+test("update kind PATCHes native type", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Task", isEnabled: true }, { name: "Bug", isEnabled: true }], issues: [issue(3, [], "Task")] });
+  assert.equal((await tracker.update("#3", { kind: "bug" })).kind, "bug");
+  assert.equal(bodyOf(fake.calls().find(c => c.argv.includes("PATCH"))!).type, "Bug");
+});
+
+test("update from a kind label to a native type removes the prior kind label", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], labels: [label("Type:Task")], issues: [issue(3, ["Type:Task", "priority:high"])] });
+  const ticket = await tracker.update("#3", { kind: "bug" });
+  assert.equal(ticket.kind, "bug");
+  assert.deepEqual(ticket.labels, ["priority:high"]);
+  assert.equal(fake.state().issues[0]?.type, "Bug");
+  assert.ok(fake.calls().some(c => c.argv.includes("DELETE") && c.argv.includes("repos/o/r/issues/3/labels/Type%3ATask")));
+});
+
+test("update from native type to label clears the type", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Task", isEnabled: true }], labels: [label("Type:Feature")], issues: [issue(3, [], "Task")] });
+  const ticket = await tracker.update("#3", { kind: "feature" });
+  assert.equal(ticket.kind, "feature");
+  assert.equal(fake.state().issues[0]?.type, null);
+  assert.equal(bodyOf(fake.calls().find(c => c.argv.includes("PATCH"))!).type, null);
+  assert.deepEqual(ticket.labels, ["Type:Feature"]);
+});
+
+test("update uses a label when GitHub drops the native type", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Task", isEnabled: true }, { name: "Bug", isEnabled: true }], labels: [label("Type:Bug")], issues: [issue(3, [], "Task")], dropType: true });
+  const ticket = await tracker.update("#3", { kind: "bug" });
+  assert.equal(ticket.kind, "bug");
+  assert.equal(fake.state().issues[0]?.type, null);
+  assert.deepEqual(ticket.labels, ["Type:Bug"]);
+});
+
+test("update keeps an existing dropped-type fallback while removing prior kind labels", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], labels: [label("Type:Bug")], issues: [issue(3, ["type:task", "Type:Bug"])], dropType: true });
+  const ticket = await tracker.update("#3", { kind: "bug" });
+  assert.equal(ticket.kind, "bug");
+  assert.deepEqual(ticket.labels, ["Type:Bug"]);
+  assert.ok(fake.calls().some(c => c.argv.includes("DELETE") && c.argv.includes("repos/o/r/issues/3/labels/type%3Atask")));
+  assert.ok(!fake.calls().some(c => c.argv.includes("DELETE") && c.argv.includes("repos/o/r/issues/3/labels/Type%3ABug")));
+});
+
+test("update refreshes labels after a dropped type", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], issues: [issue(3)], dropType: true });
+  await tracker.detect();
+  const initialLabelReads = fake.calls().filter(c => c.argv.includes("repos/o/r/labels?per_page=100")).length;
+  fake.set({ labels: [label("Bug")] });
+  const ticket = await tracker.update("#3", { kind: "bug" });
+  assert.equal(ticket.kind, "bug");
+  assert.deepEqual(ticket.labels, ["Bug"]);
+  const calls = fake.calls();
+  assert.equal(calls.filter(c => c.argv.includes("repos/o/r/labels?per_page=100")).length, initialLabelReads + 1);
+  const patchIndex = calls.findIndex(c => c.argv.includes("PATCH"));
+  const refreshIndex = calls.findIndex((c, i) => i > patchIndex && c.argv.includes("repos/o/r/labels?per_page=100"));
+  const fallbackIndex = calls.findIndex((c, i) => i > refreshIndex && c.argv.includes("POST") && c.argv.includes("repos/o/r/issues/3/labels"));
+  assert.ok(patchIndex >= 0 && refreshIndex > patchIndex && fallbackIndex > refreshIndex);
+});
+
+test("update reports an issue when a dropped type has no fallback", async t => {
+  const { tracker } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], issues: [issue(3)], dropType: true });
+  await assert.rejects(tracker.update("#3", { kind: "bug" }), e => e instanceof TrackerError && e.code === "type_dropped" && /#3/.test(e.message));
+});
+
+test("update severity replaces or removes labels through empty DELETE output", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")], issues: [issue(3, ["bug", "severity:2"])] });
+  assert.equal((await tracker.update("#3", { severity: 0 })).severity, 0);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["bug", "severity:0"]);
+  assert.equal((await tracker.update("#3", { severity: null })).severity, null);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["bug"]);
+});
+
+test("update addLabels and removeLabels", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(3, ["old"])] });
+  const ticket = await tracker.update("#3", { addLabels: ["new"], removeLabels: ["old"] });
+  assert.deepEqual(ticket.labels, ["new"]); assert.deepEqual(fake.state().issues[0]?.labels, ["new"]);
+});
+
+test("update ignores absent labels and deletes using the issue's label case", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(3, ["MixedCase"])] });
+  const ticket = await tracker.update("#3", { removeLabels: ["mixedcase", "missing"] });
+  assert.deepEqual(ticket.labels, []);
+  const deletes = fake.calls().filter(c => c.argv.includes("DELETE"));
+  assert.deepEqual(deletes.map(c => c.argv.find(a => a.includes("/labels/"))), ["repos/o/r/issues/3/labels/MixedCase"]);
+});
+
+test("create refreshes labels after a dropped type", async t => {
+  const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], dropType: true });
+  await tracker.detect();
+  fake.set({ labels: [label("Type:Bug")] });
+  const ticket = await tracker.create({ kind: "bug", title: "T", body: "B" });
+  assert.equal(ticket.kind, "bug");
+  assert.deepEqual(ticket.labels, ["Type:Bug"]);
+});
+
+test("update severity follows the effective kind", async t => {
+  const { tracker } = fixture(t, { labels: [label("bug")], issues: [issue(3)] });
+  await assert.rejects(tracker.update("#3", { severity: 1 }), e => e instanceof TrackerError && e.code === "severity_not_bug");
+  const ticket = await tracker.update("#3", { kind: "bug", severity: 1 });
+  assert.equal(ticket.kind, "bug"); assert.equal(ticket.severity, 1);
+});
+
+test("search query and limits", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("type:bug")] });
+  await tracker.search({ text: "login fails" });
+  assert.equal(fake.state().lastSearch, "login fails repo:o/r is:issue state:open");
+  assert.equal(fake.calls().at(-1)?.argv.find(a => a === "per_page=10"), "per_page=10");
+  await tracker.search({ text: "", state: "all", kind: "bug", limit: 100 });
+  assert.equal(fake.state().lastSearch, 'repo:o/r is:issue label:"type:bug"');
+  assert.equal(fake.calls().at(-1)?.argv.find(a => a === "per_page=50"), "per_page=50");
+  const org = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }] });
+  await org.tracker.search({ text: "", kind: "bug" });
+  assert.match(org.fake.state().lastSearch ?? "", /type:"Bug"/);
+});
+
+test("search strips scope qualifiers", async t => {
+  const { tracker, fake } = fixture(t);
+  await tracker.search({ text: "repo:x/y org:z user:u crash" });
+  assert.ok(fake.state().lastSearch?.startsWith("crash repo:o/r"));
+});
+
+test("rate limited search", async t => {
+  const { tracker, fake } = fixture(t); await tracker.detect(); fake.set({ rateLimitOnce: true });
+  await assert.rejects(tracker.search({ text: "crash" }), e => e instanceof TrackerError && e.code === "rate_limited");
+});
