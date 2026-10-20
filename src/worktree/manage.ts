@@ -48,7 +48,7 @@ export async function createWorktree(
     ? git(main, ctx.env, "rev-parse", "--verify", `refs/heads/${o.branch}^{commit}`)
     : git(main, ctx.env, "rev-parse", "--verify", `${o.base ?? headOf(main, ctx.env)}^{commit}`);
   mkdirSync(dirname(path), { recursive: true });
-  if (existing) git(main, ctx.env, "worktree", "add", path, `refs/heads/${o.branch}`);
+  if (existing) git(main, ctx.env, "worktree", "add", path, o.branch);
   else git(main, ctx.env, "worktree", "add", "-b", o.branch, path, base);
   const added = linkExisting(main, { path, branch: o.branch, base, links: [] }, linkPaths);
   const opened = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, o.branch);
@@ -71,12 +71,12 @@ export async function removeNamedWorktree(
   }
   const raw = ctx.store.muxState.get("worktree", path);
   const saved = raw === undefined ? undefined : JSON.parse(raw) as Saved;
-  const links = saved?.links ?? ctx.cfg.worktree_links.filter((p) => lstatSync(join(path, p), { throwIfNoEntry: false })?.isSymbolicLink());
+  const links = saved?.links ?? ctx.cfg.worktree_links.filter((p) => lstatSync(join(path, p), { throwIfNoEntry: false }) !== undefined);
   const validLinks = links.filter((p) => isOriginalLink(main, path, p));
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
-  const dirty = git(path, ctx.env, "status", "--porcelain", "--untracked-files=all")
+  const dirty = git(path, ctx.env, "status", "--porcelain", "--ignored", "--untracked-files=all")
     .split("\n").filter(Boolean).map((line) => line.slice(3))
-    .filter((entry) => !validLinks.includes(entry));
+    .filter((entry) => !validLinks.some((p) => entry === p || entry === `${p}/`));
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
   if (saved?.ref != null) {

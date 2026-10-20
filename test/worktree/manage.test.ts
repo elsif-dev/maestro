@@ -43,6 +43,7 @@ test("create checks out an existing branch and records that branch's HEAD", asyn
   const out = await createWorktree(p.ctx(), { branch: "feat/existing", base: "HEAD" });
   assert.equal(out.base, expected);
   assert.equal(git(out.path, "rev-parse", "HEAD"), expected);
+  assert.equal(git(out.path, "branch", "--show-current"), "feat/existing");
 });
 
 test("existing branch base uses its head when a same-named tag points elsewhere", async () => {
@@ -53,6 +54,7 @@ test("existing branch base uses its head when a same-named tag points elsewhere"
   const out = await createWorktree(p.ctx(), { branch: "feat/tagged" });
   assert.equal(out.base, base);
   assert.equal(git(out.path, "rev-parse", "HEAD"), base);
+  assert.equal(git(out.path, "branch", "--show-current"), "feat/tagged");
 });
 
 test("create resolves an explicit base and rejects bad, reserved, or occupied names", async () => {
@@ -127,6 +129,33 @@ test("remove refuses a recorded link replaced by an ignored real directory", asy
   assert.equal(lstatSync(link).isDirectory(), true);
   assert.equal(existsSync(join(link, "mine.txt")), true);
   assert.notEqual(p.store.muxState.get("worktree", out.path), undefined);
+});
+
+test("remove refuses a replaced link even when its saved state is missing", async () => {
+  const { p } = project(true);
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  p.store.muxState.delete("worktree", out.path);
+  const link = join(out.path, "node_modules");
+  rmSync(link);
+  mkdirSync(link);
+  writeFileSync(join(link, "mine.txt"), "keep");
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
+    e instanceof UsageError && /node_modules/.test(e.message));
+  assert.equal(lstatSync(link).isDirectory(), true);
+  assert.equal(existsSync(join(link, "mine.txt")), true);
+});
+
+test("remove refuses ignored build output outside Maestro links", async () => {
+  const { p } = project();
+  writeFileSync(join(p.root, ".gitignore"), "dist/\n");
+  git(p.root, "add", ".gitignore");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore build output");
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  mkdirSync(join(out.path, "dist"));
+  writeFileSync(join(out.path, "dist", "out.js"), "keep");
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
+    e instanceof UsageError && /dist/.test(e.message));
+  assert.equal(existsSync(join(out.path, "dist", "out.js")), true);
 });
 
 test("remove ignores recorded links and deletes a clean merged branch", async () => {
