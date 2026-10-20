@@ -51,7 +51,7 @@ const SPECS: Record<string, Spec> = {
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
   _run: {},
-  "_agent-event": { detail: { type: "string" } },
+  "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
 };
 
 export type Parsed = {

@@ -19,7 +19,12 @@ export type CommandSpec = {
   checkout: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
   inbox?: { node: string; main: string };
+  /** Fixed argv prefix for this attempt's `_agent-event` command. */
+  agentEvent?: string[];
 };
+
+/** Quote fixed argv for a hook command run by `sh -c`; payloads never enter this string. */
+export const shellQuoteArgv = (argv: string[]): string => argv.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 
 export type Command = { argv: string[]; env: Record<string, string>; stdin?: string };
 

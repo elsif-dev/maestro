@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { ROLE_PREAMBLE } from "../inbox/framing.ts";
-import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
 const MODEL_UNAVAILABLE = /issue with the selected model/i;
@@ -25,7 +25,8 @@ function sandboxSettings(spec: CommandSpec): string {
         : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
   const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
   if (spec.grants.network) sandbox.network = { allowedDomains: ["*"] };
-  return JSON.stringify({ sandbox });
+  const hooks = spec.agentEvent ? { SubagentStart: [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }] } : undefined;
+  return JSON.stringify({ sandbox, ...(hooks ? { hooks } : {}) });
 }
 
 function accessFlags(spec: CommandSpec): string[] {

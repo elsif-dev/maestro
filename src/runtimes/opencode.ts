@@ -1,4 +1,6 @@
 import { ROLE_PREAMBLE } from "../inbox/framing.ts";
+import { dirname, resolve, basename } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -11,6 +13,10 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function permissionJson(spec: CommandSpec): string {
   const config: Json = {};
+  if (spec.agentEvent) {
+    const moduleDir = dirname(fileURLToPath(import.meta.url));
+    config.plugin = [resolve(moduleDir, basename(dirname(moduleDir)) === "src" ? "../../dist/runtimes/opencode-plugin" : "opencode-plugin")];
+  }
   switch (spec.access) {
     case "read":
       config.permission = { edit: "deny" };
@@ -61,7 +67,7 @@ export const opencode: RuntimeAdapter & {
   command(spec: CommandSpec): Command {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
-    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec) };
+    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec), ...(spec.agentEvent ? { MIESTRO_AGENT_EVENT: spec.agentEvent.join(" ") } : {}) };
     const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}\n\n${EXECUTE_HINT}` : spec.prompt;
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.

@@ -92,6 +92,7 @@ export function buildAttempt(
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
   const token = mintToken(ctx.store, run.id, ctx.now());
+  const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -101,6 +102,7 @@ export function buildAttempt(
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
     inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
+    agentEvent,
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
@@ -116,7 +118,7 @@ export function buildAttempt(
     runtime: place.tier.runtime,
     model: place.model,
     argv: cmd.argv,
-    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token, MIESTRO_AGENT_EVENT: agentEvent.join(" ") }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
   };

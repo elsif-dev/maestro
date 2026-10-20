@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
 import { runtimeFor, opencode } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
@@ -51,6 +53,13 @@ test("docs: edit denied except docs paths; bash and shell denied", () => {
 
 test("write: empty config", () => {
   assert.deepEqual(cfg(opencode.command(base)), {});
+});
+
+test("agent event adds the built plugin directory and argv prefix", () => {
+  const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"] });
+  const config = cfg(command);
+  assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
+  assert.equal(command.env.MIESTRO_AGENT_EVENT, "/usr/bin/node /w/main.js _agent-event r/1");
 });
 
 /** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */

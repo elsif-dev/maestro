@@ -1,5 +1,5 @@
 import { ROLE_PREAMBLE } from "../inbox/framing.ts";
-import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
 const MODEL_UNAVAILABLE = /is not supported/i;
@@ -86,8 +86,9 @@ export const codex: RuntimeAdapter = {
       // Grants render only under sandbox_workspace_write; a profile carries its own.
       ...(mode === null ? [] : grantFlags(spec.grants)),
       ...inboxFlags,
-      "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check",
-      ...(spec.grants.hooks ? ["--enable", "hooks", "--dangerously-bypass-hook-trust"] : []),
+      "-c", 'approval_policy="never"', "--skip-git-repo-check",
+      "--enable", "hooks", "--dangerously-bypass-hook-trust",
+      ...(spec.agentEvent ? ["-c", `hooks.SubagentStart=[{hooks=[{type="command",command=${q(shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]))}}]}]`] : []),
       "-",
     ];
     const brief = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;

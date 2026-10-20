@@ -44,6 +44,32 @@ test("_agent-event with the none mux has no output or notification", async () =>
   assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
 });
 
+test("_agent-event reads agent_type from hook stdin without interpreting shell payload", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"));
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "codex", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
+  try {
+    for (const agent of ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one\nline two"]) {
+      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
+      assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+    }
+    for (const stdin of ["", "{broken", "{}"] ) {
+      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
+      assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+    }
+    assert.deepEqual(fake.state().notifications.map((n) => n.body),
+      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "", "", ""]);
+  } finally { await mux.close(ref); }
+});
+
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
 function miestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {

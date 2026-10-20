@@ -1,0 +1,23 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { handleAgentEvent } from "../../src/runtimes/opencode-plugin/index.ts";
+
+test("child session invokes agent event with literal hostile detail as one argv element", () => {
+  for (const agent of ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one\nline two"]) {
+    const calls: { file: string; argv: string[]; options: unknown }[] = [];
+    handleAgentEvent({ type: "session.created", data: { parentID: "parent", agent } },
+      "node /w/main.js _agent-event r/1",
+      (file, argv, options) => { calls.push({ file, argv, options }); return undefined as never; });
+    assert.deepEqual(calls, [{ file: "node", argv: ["/w/main.js", "_agent-event", "r/1", "SubagentStart", "--detail", agent],
+      options: { stdio: "ignore" } }]);
+  }
+});
+
+test("root sessions, invalid events and spawn errors are silent", () => {
+  let calls = 0;
+  const spawn = () => { calls++; throw new Error("unavailable"); };
+  handleAgentEvent({ type: "session.created", data: { agent: "general" } }, "node main", spawn);
+  handleAgentEvent({ type: "other", data: { parentID: "p", agent: "general" } }, "node main", spawn);
+  handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } }, "node main", spawn);
+  assert.equal(calls, 1);
+});

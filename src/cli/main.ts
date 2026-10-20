@@ -267,6 +267,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const slash = spec.lastIndexOf("/");
         const n = Number(spec.slice(slash + 1));
         if (pos.length !== 2 || slash < 1 || !Number.isInteger(n) || n < 1 || !pos[1]) return OK;
+        let detail = typeof v.detail === "string" ? v.detail : "";
+        if (v["detail-from-stdin"] === true) {
+          try {
+            const payload = JSON.parse(await readAll(io.stdin ?? process.stdin));
+            detail = payload && typeof payload === "object" && typeof payload.agent_type === "string" ? payload.agent_type : "";
+          } catch { detail = ""; }
+        }
         ctx = buildCtx(cwd, io.env, "none");
         const runId = spec.slice(0, slash);
         const found = attemptMux({ cfg: ctx.cfg, store: ctx.store, env: io.env, runId, n });
@@ -278,7 +285,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;
           if (role) {
-            try { await mux.notify(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(typeof v.detail === "string" ? v.detail : ""), level: "info" }); } catch { /* best effort */ }
+            try { await mux.notify(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(detail), level: "info" }); } catch { /* best effort */ }
           }
         }
         return OK;
