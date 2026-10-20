@@ -168,3 +168,52 @@ test("close and label resolve moved pane IDs; --clear is treated as text", async
   assert.equal(await x.mux.close(ref), "gone");
   x.fake.freeze(); await assert.doesNotReject(x.mux.label(ref, "ignored"));
 });
+
+test("agent events map runner and hook sequences, resolve moved panes, and ignore unmapped events", async () => {
+  const sequences = [
+    ["claude", ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"]],
+    ["codex", ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"]],
+    ["opencode", ["session.created", "UserPromptSubmit", "permission.asked", "UserPromptSubmit", "session.deleted"]],
+  ] as const;
+  for (const [runtime, events] of sequences) {
+    const x = setup(); const ref = await host(x, runtime);
+    const states = ["idle", "working", "blocked", "working"];
+    for (let i = 0; i < events.length; i++) {
+      await x.mux.agentEvent!(ref, { source: runtime, event: events[i]! });
+      if (i < 4) assert.equal(x.fake.state().agents[ref.terminal]?.state, states[i]);
+      else assert.equal(x.fake.state().agents[ref.terminal], undefined);
+    }
+    const calls = x.fake.calls().map(c => c.argv).filter(a => a.includes("report-agent") || a.includes("release-agent"));
+    assert.deepEqual(calls, [
+      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "idle"],
+      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "working"],
+      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "blocked"],
+      ["pane", "report-agent", ref.pane, "--source", "miestro", "--agent", runtime, "--state", "working"],
+      ["pane", "release-agent", ref.pane, "--source", "miestro", "--agent", runtime],
+    ]);
+  }
+  const x = setup(); const ref = await host(x, "moved"); const moved = x.fake.move(ref.pane);
+  let count = x.fake.calls().length;
+  await x.mux.agentEvent!(ref, { source: "claude", event: "SubagentStart" });
+  await x.mux.agentEvent!(ref, { source: "claude", event: "unknown" });
+  assert.equal(x.fake.calls().length, count);
+  await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
+  assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "report-agent", moved, "--source", "miestro", "--agent", "claude", "--state", "idle"]);
+  assert.deepEqual(x.mux.capabilities, new Set(["agent", "notify"]));
+});
+
+test("notify maps sound and preserves dash-leading text; event errors are swallowed", async () => {
+  const x = setup(); const ref = await host(x, "notify");
+  for (const [level, sound] of [["warning", "request"], ["info", "done"], ["error", "done"]] as const) {
+    await x.mux.notify!(ref, { title: "-x", body: "--y", level });
+    assert.deepEqual(x.fake.calls().at(-1)?.argv, ["notification", "show", "-x", "--body", "--y", "--sound", sound]);
+  }
+  assert.deepEqual(x.fake.state().notifications, [
+    { title: "-x", body: "--y", sound: "request" },
+    { title: "-x", body: "--y", sound: "done" },
+    { title: "-x", body: "--y", sound: "done" },
+  ]);
+  x.fake.freeze();
+  await assert.doesNotReject(x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" }));
+  await assert.doesNotReject(x.mux.notify!(ref, { title: "t", body: "b", level: "info" }));
+});

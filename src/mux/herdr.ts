@@ -11,6 +11,13 @@ export type HerdrRef = { session: string | null; workspace: string; tab: string;
 const TIMEOUT_MS = 12_000;
 const WORKER_TAB = /^workers(-\d+)?$/;
 
+export const HERDR_EVENT_STATE: Record<string, "idle" | "working" | "blocked" | "release"> = {
+  SessionStart: "idle", Stop: "idle", "session.created": "idle", "session.idle": "idle",
+  UserPromptSubmit: "working", user_prompt_submit: "working", PreToolUse: "working", Notification: "working",
+  PermissionRequest: "blocked", "permission.asked": "blocked", "question.asked": "blocked", "session.error": "blocked",
+  SessionEnd: "release", "session.deleted": "release", "session.end": "release",
+};
+
 class HerdrCallError extends Error {
   kind: "gone" | "error";
   constructor(message: string, kind: "gone" | "error") { super(message); this.kind = kind; }
@@ -155,6 +162,23 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         const pane = await resolvePane(value);
         if (pane) await call(value.session, ["pane", "rename", pane, text === "--clear" ? " --clear" : text]);
       } catch { /* Best effort. */ }
+    },
+    async agentEvent(value, event) {
+      if (!isRef(value)) return;
+      const state = HERDR_EVENT_STATE[event.event];
+      if (!state) return;
+      try {
+        const pane = await resolvePane(value);
+        if (!pane) return;
+        if (state === "release") await call(value.session, ["pane", "release-agent", pane, "--source", "miestro", "--agent", event.source]);
+        else await call(value.session, ["pane", "report-agent", pane, "--source", "miestro", "--agent", event.source, "--state", state]);
+      } catch { /* Best effort. */ }
+    },
+    async notify(value, notice) {
+      if (!isRef(value)) return;
+      const sound = notice.level === "warning" ? "request" : "done";
+      try { await call(value.session, ["notification", "show", notice.title, "--body", notice.body, "--sound", sound]); }
+      catch { /* Best effort. */ }
     },
   };
 }
