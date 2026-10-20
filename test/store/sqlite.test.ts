@@ -46,6 +46,30 @@ test("run and attempt round-trip JSON columns", () => {
   assert.equal(s.getAttempt("r1", 9), undefined);
 });
 
+test("tierUsage counts launched attempts by tier since the requested time", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("r1"));
+  s.insertRun(run("r2"));
+  s.insertRun(run("r3"));
+  s.insertRun(run("r4"));
+  s.insertRun(run("r5"));
+  s.insertAttempt(attempt("r1", 1, { tier: "sol", launched_at: 100 }));
+  s.insertAttempt(attempt("r2", 1, { tier: "sol", launched_at: 101 }));
+  s.insertAttempt(attempt("r3", 1, { tier: "sol", launched_at: 99 }));
+  s.insertAttempt(attempt("r4", 1, { tier: "sonnet", launched_at: 102 }));
+  const { launched_at: _, ...unlaunched } = attempt("r5", 1, { tier: "sol" });
+  s.insertAttempt(unlaunched);
+
+  assert.deepEqual(s.tierUsage(100), new Map([["sol", 2], ["sonnet", 1]]));
+});
+
+test("tier_reason round-trips on a run", () => {
+  const s = openStore(tmpDb());
+  const r = run("r1", { tier_reason: "pool heavy: sol least used (0 vs sonnet 1 in 24h)" });
+  s.insertRun(r);
+  assert.deepEqual(s.getRun("r1"), r);
+});
+
 test("worktree round-trips as JSON and casRun compares its serialized value", () => {
   const s = openStore(tmpDb());
   const initial = { path: "/c/.maestro/worktrees/r1", branch: "maestro/r1", base: "abc", links: ["node_modules"], mux: "none" as const, ref: null };

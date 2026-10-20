@@ -215,4 +215,5 @@ export const migrations: string[] = [
   );
   ALTER TABLE runs ADD COLUMN task_tree TEXT;
   `,
+  `ALTER TABLE runs ADD COLUMN tier_reason TEXT;`,
 ];
