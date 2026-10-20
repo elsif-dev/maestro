@@ -74,3 +74,22 @@ test("scalars and billing; inputs not mutated", () => {
   assert.deepEqual(m.billing, { claude: { mode: "api" } });
   assert.deepEqual(b, snapshot);
 });
+
+test("weights merge per key", () => {
+  const merged = mergeConfig({ ...base(), weights: { light: "a" } }, { weights: { heavy: "b" } }).merged;
+  assert.deepEqual(merged.weights, { light: "a", heavy: "b" });
+});
+
+test("agents replace", () => {
+  const merged = mergeConfig({ ...base(), agents: ["explorer", "dev"] }, { agents: ["reviewer"] }).merged;
+  assert.deepEqual(merged.agents, ["reviewer"]);
+});
+
+test("prompt_append and prompt_append_file displace each other", () => {
+  const first = mergeConfig({ ...base(), roles: { r: { prompt: "p", prompt_append_file: "x.md" } } }, { roles: { r: { prompt_append: "inline" } } }).merged;
+  assert.equal(first.roles.r.prompt_append, "inline");
+  assert.equal("prompt_append_file" in first.roles.r, false);
+  const second = mergeConfig({ ...base(), roles: { r: { prompt: "p", prompt_append: "old" } } }, { roles: { r: { prompt_append_file: "y.md" } } }).merged;
+  assert.equal(second.roles.r.prompt_append_file, "y.md");
+  assert.equal("prompt_append" in second.roles.r, false);
+});

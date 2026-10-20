@@ -26,6 +26,7 @@ export type Role = {
   grants: Grants;
   floor?: string;
   default_tier?: string;
+  weight?: Weight;
   worktree: boolean;
   prompt: string;
 };
@@ -40,6 +41,8 @@ export type Config = {
   env_passthrough: string[];
   default_timeout_min: number;
   tiers: Tier[];
+  weights: Partial<Record<Weight, string>>;
+  agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
   mainCheckout: string;
@@ -57,6 +60,8 @@ export class ConfigError extends Error {
 
 export const RUNTIMES = ["claude", "codex", "opencode"] as const;
 export const ACCESS = ["read", "docs", "write"] as const;
+export const WEIGHTS = ["light", "standard", "heavy"] as const;
+export type Weight = (typeof WEIGHTS)[number];
 export const NAME_RE = /^[a-z][a-z0-9-]*$/;
 
 const NAME_MSG = "must match [a-z][a-z0-9-]*";
@@ -119,8 +124,11 @@ export const RoleObject = z.strictObject({
   grants: GrantsSchema.default({ network: false, writable: [], hooks: false }),
   floor: Name.optional(),
   default_tier: Name.optional(),
+  weight: z.enum(WEIGHTS).optional(),
   prompt: z.string().trim().min(1, "is empty").optional(),
   prompt_file: z.string().min(1).optional(),
+  prompt_append: z.string().trim().min(1, "is empty").optional(),
+  prompt_append_file: z.string().min(1).optional(),
   worktree: z.boolean(BOOL_MSG).default(false),
 });
 
@@ -130,6 +138,9 @@ export const RoleSchema = RoleObject.superRefine((r, ctx) => {
       code: "custom",
       message: r.prompt !== undefined ? "give prompt or prompt_file, not both" : "missing prompt or prompt_file",
     });
+  }
+  if (r.prompt_append !== undefined && r.prompt_append_file !== undefined) {
+    ctx.addIssue({ code: "custom", path: ["prompt_append"], message: "give prompt_append or prompt_append_file, not both" });
   }
   if (r.access === "read" && r.grants.writable.length) {
     ctx.addIssue({ code: "custom", path: ["grants", "writable"], message: "only applies to docs or write access" });
@@ -165,6 +176,11 @@ const IssueTracker = z.discriminatedUnion("kind", [
   error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github`,
 });
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
+const WeightsSchema = z.strictObject({
+  light: Name.optional(),
+  standard: Name.optional(),
+  heavy: Name.optional(),
+});
 const TIMEOUT_MSG = "must be a positive integer (minutes)";
 
 export const ConfigSchema = z
@@ -178,6 +194,8 @@ export const ConfigSchema = z
     env_passthrough: z.array(z.string()).default([]),
     default_timeout_min: z.number(TIMEOUT_MSG).int(TIMEOUT_MSG).positive(TIMEOUT_MSG).default(60),
     tiers: z.array(TierSchema).min(1, "must list at least one tier"),
+    weights: WeightsSchema.default({}),
+    agents: z.array(Name).optional(),
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
   })
@@ -191,14 +209,17 @@ export const ConfigSchema = z
       if (t && !order.has(t)) ctx.addIssue({ code: "custom", path, message: `unknown tier ${t}` });
     };
     ref(["reference_tier"], c.reference_tier);
+    for (const weight of WEIGHTS) ref(["weights", weight], c.weights[weight]);
     if (c.reference_tier && order.has(c.reference_tier) && !c.tiers[order.get(c.reference_tier)!]?.price) {
       ctx.addIssue({ code: "custom", path: ["reference_tier"], message: `tier ${c.reference_tier} has no price` });
     }
     for (const [name, r] of Object.entries(c.roles)) {
       ref(["roles", name, "floor"], r.floor);
       ref(["roles", name, "default_tier"], r.default_tier);
-      if (r.floor && r.default_tier && order.has(r.floor) && order.has(r.default_tier) && order.get(r.default_tier)! < order.get(r.floor)!) {
-        ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${r.default_tier} is below its floor ${r.floor}` });
+      const derived = r.default_tier === undefined && r.weight !== undefined;
+      const defaultTier = r.default_tier ?? (r.weight === undefined ? undefined : c.weights[r.weight]);
+      if (r.floor && defaultTier && order.has(r.floor) && order.has(defaultTier) && order.get(defaultTier)! < order.get(r.floor)!) {
+        ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${defaultTier}${derived ? ` (from weights.${r.weight})` : ""} is below its floor ${r.floor}` });
       }
     }
   });
@@ -216,6 +237,8 @@ export const LocalConfigSchema = z.strictObject({
   multiplexer: Multiplexer.optional(),
   issue_tracker: IssueTracker.optional(),
   tiers: z.array(LocalTierSchema).optional(),
+  weights: WeightsSchema.optional(),
+  agents: z.array(Name).optional(),
   roles: z.record(RoleKey, RoleObject.partial()).optional(),
   billing: BillingSchema.optional(),
 });

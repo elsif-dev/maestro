@@ -24,7 +24,7 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus"]);
   assert.equal(cfg.multiplexer, "none");
   assert.equal(cfg.issue_tracker, undefined);
-  assert.deepEqual(cfg.docs_paths, ["docs/**", "**/*.md"]);
+  assert.deepEqual(cfg.docs_paths, ["docs/**", "**/*.md", ".maestro/docs/**"]);
   assert.deepEqual(cfg.env_passthrough, []);
   assert.deepEqual(cfg.worktree_links, []);
   assert.equal(cfg.default_timeout_min, 60);
@@ -35,6 +35,59 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.equal(tierIndex(cfg, "opus"), 2);
   assert.equal(tierIndex(cfg, "nope"), -1);
   assert.ok(cfg.dir.endsWith(".maestro"));
+});
+
+test("weights give the default tier", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n") + "weights: {heavy: opus}\n"));
+  assert.equal(cfg.roles.explorer?.default_tier, "opus");
+  assert.equal(cfg.roles.explorer?.weight, "heavy");
+  assert.deepEqual(cfg.weights, { heavy: "opus" });
+});
+
+test("default_tier beats weights", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    prompt: You explore.", "    weight: heavy\n    prompt: You explore.") + "weights: {heavy: opus}\n"));
+  assert.equal(cfg.roles.explorer?.default_tier, "sonnet");
+});
+
+test("weight-derived default below floor is an error", () => {
+  const cfg = BASE.replace("floor: free", "floor: opus").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: free}\n";
+  assert.ok(errors(cfg).includes("config.yml: roles.explorer.default_tier: free (from weights.light) is below its floor opus"));
+});
+
+test("local weight causing a role to fall below its floor is attributed to local config", () => {
+  const cfg = BASE.replace("floor: free", "floor: opus").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: opus}\n";
+  assert.deepEqual(errors(cfg, "weights: {light: free}\n"), [
+    "config.local.yml: roles.explorer.default_tier: free (from weights.light) is below its floor opus",
+  ]);
+});
+
+test("unknown tier in weights", () => {
+  assert.ok(errors(BASE + "weights: {light: nope}\n").includes("config.yml: weights.light: unknown tier nope"));
+});
+
+test("prompt_append appends after a blank line", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    prompt: You explore.", "    prompt: You explore.\n    prompt_append: More.")));
+  assert.equal(cfg.roles.explorer?.prompt, "You explore.\n\nMore.");
+});
+
+test("prompt_append_file appends", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    prompt: You explore.", "    prompt: You explore.\n    prompt_append_file: roles/x.md"), undefined, { "roles/x.md": "More." }));
+  assert.equal(cfg.roles.explorer?.prompt, "You explore.\n\nMore.");
+});
+
+test("both append fields", () => {
+  const cfg = BASE.replace("    prompt: You explore.", "    prompt: You explore.\n    prompt_append: More.\n    prompt_append_file: roles/x.md");
+  assert.ok(errors(cfg).includes("config.yml: roles.explorer.prompt_append: give prompt_append or prompt_append_file, not both"));
+});
+
+test("missing prompt_append_file", () => {
+  const cfg = BASE.replace("    prompt: You explore.", "    prompt: You explore.\n    prompt_append_file: roles/x.md");
+  assert.ok(errors(cfg).includes("config.yml: roles.explorer.prompt_append_file: roles/x.md not found"));
+});
+
+test(".maestro/docs/** is always a docs path", () => {
+  const cfg = loadConfig(repoWith(BASE + "docs_paths: [.maestro/docs/**]\n"));
+  assert.deepEqual(cfg.docs_paths, [".maestro/docs/**"]);
 });
 
 test("host_commands loads on a write role with network", () => {
