@@ -151,7 +151,7 @@ issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
 
 `repo` stays `owner/name` (same pattern). Existing configs keep validating.
 
-`trackerFor(cfg, { env, cwd, run? })`:
+`trackerFor(cfg, { env, bin? })` (the repo is inferred in `cfg.mainCheckout`):
 
 - `{kind: "none"}`: returns `null`; callers raise `TrackerError("off",
   "issue tracking is off (issue_tracker.kind: none)")`.
@@ -164,9 +164,8 @@ issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   supported.
 - `github` with `repo`: that repo.
 
-`run` is the injected process runner (default: `execFile` with a timeout,
-`env` passed through), so tests substitute the fake `gh`. `src/tracker/`
-never reads `process.env`.
+`bin` (default `gh`) is the binary to run, as in the herdr adapter, so
+tests substitute the fake `gh`. `src/tracker/` never reads `process.env`.
 
 ## GitHub adapter
 
@@ -253,8 +252,7 @@ definition) so labels, docs and the triager prompt use one source.
 `issue_detect`, `issue_setup`, `issue_create`, `issue_get`,
 `issue_search`, `issue_update`. Inputs mirror the interface, with `ref`
 as a string and `severity` an integer 0–3 (`null` allowed on update).
-Each builds the tracker with `trackerFor(ctx.cfg, {env: ctx.env, cwd:
-<main checkout>})`. `guarded` also maps `TrackerError` and
+Each builds the tracker with `requireTracker(ctx.cfg, {env: ctx.env})`. `guarded` also maps `TrackerError` and
 `TrackerUnavailable` to tool errors.
 
 ### CLI (`maestro issue …`)
