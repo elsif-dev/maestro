@@ -52,7 +52,7 @@ export async function removeNamedWorktree(
     throw new UsageError(`no worktree for branch ${o.branch}`);
   }
   const raw = ctx.store.muxState.get("worktree", path);
-  const saved = raw ? JSON.parse(raw) as Saved : undefined;
+  const saved = raw === undefined ? undefined : JSON.parse(raw) as Saved;
   const links = saved?.links ?? ctx.cfg.worktree_links.filter((p) => lstatSync(join(path, p), { throwIfNoEntry: false })?.isSymbolicLink());
   const dirty = git(path, ctx.env, "status", "--porcelain", "--untracked-files=all")
     .split("\n").filter(Boolean).map((line) => line.slice(3))
@@ -67,7 +67,7 @@ export async function removeNamedWorktree(
     }
   }
   removeWorktree(main, { path, branch: o.branch, base: "", links }, ctx.env);
-  ctx.store.muxState.set("worktree", path, "");
+  ctx.store.muxState.delete("worktree", path);
   try {
     git(main, ctx.env, "branch", "-d", o.branch);
     return { branch: o.branch, path, removed: true, branch_deleted: true };

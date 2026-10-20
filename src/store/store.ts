@@ -87,6 +87,7 @@ export interface Store {
   muxState: {
     get(mux: string, key: string): string | undefined;
     set(mux: string, key: string, value: string): void;
+    delete(mux: string, key: string): void;
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */

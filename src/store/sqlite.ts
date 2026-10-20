@@ -221,6 +221,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           "INSERT INTO mux_state (mux, key, value) VALUES (?, ?, ?) ON CONFLICT (mux, key) DO UPDATE SET value = excluded.value",
         ).run(mux, key, value);
       },
+      delete(mux, key) {
+        db.prepare("DELETE FROM mux_state WHERE mux = ? AND key = ?").run(mux, key);
+      },
     },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {

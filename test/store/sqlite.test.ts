@@ -148,6 +148,18 @@ test("muxState get/set", () => {
   assert.equal(s.muxState.get("cmux", "ws"), "u2");
 });
 
+test("muxState delete removes only the selected key", () => {
+  const s = openStore(tmpDb());
+  s.muxState.set("worktree", "/one", "ref-1");
+  s.muxState.set("worktree", "/two", "ref-2");
+  s.muxState.set("cmux", "/one", "cmux-ref");
+  s.muxState.delete("worktree", "/one");
+  assert.equal(s.muxState.get("worktree", "/one"), undefined);
+  assert.equal(s.muxState.get("worktree", "/two"), "ref-2");
+  assert.equal(s.muxState.get("cmux", "/one"), "cmux-ref");
+  s.muxState.delete("worktree", "/one");
+});
+
 test("migrations set user_version and reopen is idempotent", () => {
   const p = tmpDb();
   openStore(p).insertRun(run("r1"));

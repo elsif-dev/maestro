@@ -63,7 +63,7 @@ test("fake herdr opens by path and branch label, then closes the stored workspac
   assert.equal(typeof ref.workspace, "string");
   await removeNamedWorktree(ctx, { branch: "feat/x" });
   assert.ok(fake.calls().some(c => c.argv[0] === "workspace" && c.argv[1] === "close" && c.argv.includes(ref.workspace)));
-  assert.equal(p.store.muxState.get("worktree", out.path), "");
+  assert.equal(p.store.muxState.get("worktree", out.path), undefined);
 });
 
 test("remove refuses untracked and modified files, keeping the worktree", async () => {
@@ -83,7 +83,7 @@ test("remove refuses untracked and modified files, keeping the worktree", async 
 test("remove ignores recorded links and deletes a clean merged branch", async () => {
   const { p } = project(true);
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });
-  p.store.muxState.set("worktree", out.path, "");
+  p.store.muxState.delete("worktree", out.path);
   const result = await removeNamedWorktree(p.ctx(), { branch: "feat/x" });
   assert.deepEqual(result, { branch: "feat/x", path: out.path, removed: true, branch_deleted: true });
   assert.equal(existsSync(out.path), false);
