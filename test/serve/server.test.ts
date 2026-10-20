@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createDocsServer, resolveDocsPath } from '../../src/serve/server.ts';
+
+const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
+
+test('serves docs and mockups with safe paths and feedback overlay', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-serve-'));
+  const docs = join(root, '.maestro/docs');
+  const mockups = join(docs, 'features/cart/mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(docs, 'guide.md'), '# Guide\n</textarea><script>alert(1)</script>');
+  writeFileSync(join(docs, 'features/cart/ux.md'), '# Screens\n## Checkout Screen\nMockup: checkout.html');
+  writeFileSync(join(mockups, 'checkout.html'), '<html><body><h1>Checkout</h1></body></html>');
+  writeFileSync(join(mockups, 'plain.html'), '<h1>Plain</h1>');
+  writeFileSync(join(mockups, 'style.css'), 'body { color: red }');
+  for (const [file, body] of [['app.js', 'void 0'], ['icon.svg', '<svg/>'], ['pixel.png', 'png'], ['photo.jpg', 'jpg'], ['data.json', '{}']] as const) {
+    writeFileSync(join(mockups, file), body);
+  }
+  writeFileSync(join(root, 'secret.html'), 'SECRET');
+  symlinkSync(join(root, 'secret.html'), join(mockups, 'escape.html'));
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const get = (path: string) => new Promise<{ status: number; type: string; csp?: string; body: string }>((resolve, reject) => {
+    request({ hostname: '127.0.0.1', port, path }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? ''), csp: res.headers['content-security-policy'], body: Buffer.concat(chunks).toString() }));
+    }).on('error', reject).end();
+  });
+  try {
+    const health = await get('/__maestro');
+    assert.equal(health.status, 200);
+    assert.match(health.type, /application\/json/);
+    assert.deepEqual(JSON.parse(health.body), { ok: true, root });
+
+    const index = await get('/mockups/cart/');
+    assert.equal(index.status, 200);
+    assert.match(index.type, /text\/html/);
+    assert.match(index.body, /Checkout Screen/);
+    assert.match(index.body, /href="\/mockups\/cart\/checkout\.html"/);
+    assert.match(index.body, /plain\.html/);
+
+    const mockup = await get('/mockups/cart/checkout.html');
+    assert.equal(mockup.status, 200);
+    assert.match(mockup.type, /text\/html/);
+    assert.equal(mockup.csp, csp);
+    assert.equal(mockup.body.match(/new EventSource\("\/events"\)/g)?.length, 1);
+    assert.equal(mockup.body.match(/>Feedback</g)?.length, 1);
+    assert.match(mockup.body, /\/feedback/);
+    assert.ok(mockup.body.indexOf('new EventSource') < mockup.body.indexOf('</body>'));
+    const plain = await get('/mockups/cart/plain.html');
+    assert.equal(plain.body.match(/new EventSource/g)?.length, 1);
+    const css = await get('/mockups/cart/style.css');
+    assert.equal(css.status, 200);
+    assert.match(css.type, /text\/css/);
+    assert.equal(css.body, 'body { color: red }');
+    for (const [file, type, body] of [
+      ['app.js', 'text/javascript', 'void 0'], ['icon.svg', 'image/svg+xml', '<svg/>'],
+      ['pixel.png', 'image/png', 'png'], ['photo.jpg', 'image/jpeg', 'jpg'],
+      ['data.json', 'application/json', '{}'],
+    ]) {
+      const asset = await get(`/mockups/cart/${file}`);
+      assert.equal(asset.status, 200, file);
+      assert.ok(asset.type.startsWith(type), file);
+      assert.equal(asset.body, body, file);
+    }
+
+    const page = await get('/docs/guide.md');
+    assert.equal(page.status, 200);
+    assert.match(page.type, /text\/html/);
+    assert.equal(page.csp, undefined);
+    assert.match(page.body, /<h1 id="guide">Guide<\/h1>/);
+    assert.match(page.body, /&lt;\/textarea&gt;&lt;script&gt;/);
+    assert.doesNotMatch(page.body, /<\/textarea><script>/);
+    assert.equal(page.body.match(/new EventSource/g)?.length, 1);
+
+    for (const path of ['/mockups/cart/../secret.html', '/mockups/cart/%2e%2e/secret.html', '/mockups/cart/%252e%252e/secret.html', '/mockups/cart//etc/passwd', '/mockups/cart/escape.html', '/docs/../secret.md', '/missing']) {
+      assert.equal((await get(path)).status, 404, path);
+    }
+    assert.equal(resolveDocsPath(root, '/etc/passwd'), null);
+    assert.equal(resolveDocsPath(root, '/mockups/cart/%252e%252e/secret.html'), null);
+    assert.equal(resolveDocsPath(root, '/mockups/cart/%00bad'), null);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
