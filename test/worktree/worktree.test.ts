@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -52,6 +52,21 @@ test("links existing paths and skips missing ones", () => {
   assert.deepEqual(w.links, ["node_modules"]);
   assert.equal(lstatSync(join(w.path, "node_modules")).isSymbolicLink(), true);
   assert.equal(readlinkSync(join(w.path, "node_modules")), join(root, "node_modules"));
+});
+
+test("add and readd preserve a tracked dangling symlink", () => {
+  const { root, env, git } = repo();
+  symlinkSync("payload", join(root, "shared"));
+  writeFileSync(join(root, "payload"), "main checkout only");
+  git(root, "add", "shared");
+  git(root, "commit", "-qm", "tracked symlink");
+  const w = addWorktree(root, "r1", headOf(root, env), ["shared"], env);
+  assert.deepEqual(w.links, []);
+  assert.equal(readlinkSync(join(w.path, "shared")), "payload");
+  removeWorktree(root, w, env);
+  const restored = readdWorktree(root, w, ["shared"], env);
+  assert.deepEqual(restored.links, []);
+  assert.equal(readlinkSync(join(restored.path, "shared")), "payload");
 });
 
 test("commitAll commits new and changed files, never links", () => {

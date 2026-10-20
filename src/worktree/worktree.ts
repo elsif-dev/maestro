@@ -35,7 +35,7 @@ function linkExisting(main: string, w: Worktree, linkPaths: string[]): Worktree 
   for (const p of linkPaths) {
     const source = join(main, p);
     const target = join(w.path, p);
-    if (!existsSync(source) || existsSync(target)) continue;
+    if (!existsSync(source) || lstatSync(target, { throwIfNoEntry: false }) !== undefined) continue;
     mkdirSync(dirname(target), { recursive: true });
     symlinkSync(source, target);
     links.push(p);
