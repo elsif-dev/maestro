@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { ROLE_PREAMBLE } from "../inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../inbox/framing.ts";
 import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -75,7 +75,7 @@ export const claude: RuntimeAdapter = {
 
   command(spec: CommandSpec): Command {
     const hostCommands = spec.grants.host_commands ?? [];
-    const notes = [...(hostCommands.length ? [hostCommandsNote(hostCommands)] : []), ...(spec.inbox ? [ROLE_PREAMBLE] : [])];
+    const notes = [...(hostCommands.length ? [hostCommandsNote(hostCommands)] : []), ...(spec.inbox ? [ROLE_PREAMBLE] : []), ...(spec.task ? [taskPreamble(spec.task.id)] : [])];
     const prompt = [spec.prompt, ...notes].join("\n\n");
     const argv = [
       "claude", "-p", "--model", spec.model, "--output-format", "stream-json", "--verbose",
@@ -97,6 +97,7 @@ export const claude: RuntimeAdapter = {
         "--strict-mcp-config",
         "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
         ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
+        ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
       );
     }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs

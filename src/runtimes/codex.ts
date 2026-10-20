@@ -1,4 +1,4 @@
-import { ROLE_PREAMBLE } from "../inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../inbox/framing.ts";
 import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
@@ -95,9 +95,10 @@ export const codex: RuntimeAdapter = {
       "-",
     ];
     const brief = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
-    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}` : spec.prompt;
+    const prompt = [spec.prompt, ...(spec.inbox ? [ROLE_PREAMBLE] : []), ...(spec.task ? [taskPreamble(spec.task.id)] : [])].join("\n\n");
     if (spec.resumeSession) {
-      return { argv: ["codex", "exec", "resume", spec.resumeSession, "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: brief };
+      return { argv: ["codex", "exec", "resume", spec.resumeSession, "--json", "-m", spec.model, ...sandbox, ...rest], env: {},
+        stdin: spec.task ? `${taskPreamble(spec.task.id)}\n\n${brief}` : brief };
     }
     return { argv: ["codex", "exec", "--json", "-m", spec.model, ...sandbox, ...rest], env: {}, stdin: `${prompt}\n\n${brief}` };
   },

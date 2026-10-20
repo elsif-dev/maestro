@@ -573,7 +573,7 @@ test("exit 3: wait --for elapses with a run pending", async () => {
   await until(() => p.store.getAttempt(id, 1)?.pid);
   const w = await maestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 3, w.stderr);
-  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [], tasks: [] });
   const st = await maestro(p, ["stop", id]);
   assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
   const w2 = await maestro(p, ["wait", id, "--for", "30"]);

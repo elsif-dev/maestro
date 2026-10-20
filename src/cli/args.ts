@@ -6,7 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
@@ -29,6 +29,12 @@ export const USAGE = `usage: maestro <command> [options]
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
                   [--run ID]... [--comment-on REF] [--dry-run | --confirm-digest D]
+  task tree new <title> [--issue R] [--file plan.json] [--json]
+  task tree list [--all] [--json]
+  task tree show|close <tree> [--json]
+  task add <tree> <title> [--parent T] [--body B] [--dep T]... [--json]
+  task update <task> [--state S] [--assignee R|--unassign] [--parent T|--top]
+              [--dep T]... [--note N] [--title T] [--body B] [--json]
   config check
   mcp [--worker]`;
 
@@ -49,6 +55,7 @@ const SPECS: Record<string, Spec> = {
     detach: { type: "boolean" },
     worktree: { type: "boolean" },
     "no-worktree": { type: "boolean" },
+    task: { type: "string" },
   },
   wait: { for: { type: "string" } },
   resume: {
@@ -83,6 +90,12 @@ const SPECS: Record<string, Spec> = {
     summary: { type: "string" }, happened: { type: "string" }, repro: { type: "string" },
     expected: { type: "string" }, actual: { type: "string" }, severity: { type: "string" },
     "severity-reason": { type: "string" }, "comment-on": { type: "string" }, "dry-run": { type: "boolean" }, "confirm-digest": { type: "string" },
+  },
+  task: {
+    issue: { type: "string" }, file: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" },
+    parent: { type: "string" }, body: { type: "string" }, dep: { type: "string", multiple: true },
+    state: { type: "string" }, assignee: { type: "string" }, unassign: { type: "boolean" },
+    top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

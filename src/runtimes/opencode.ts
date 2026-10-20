@@ -1,4 +1,4 @@
-import { ROLE_PREAMBLE } from "../inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../inbox/framing.ts";
 import { existsSync } from "node:fs";
 import { dirname, resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,12 +71,12 @@ export const opencode: RuntimeAdapter & {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
     const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists), ...(spec.agentEvent ? { MAESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}) };
-    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}\n\n${EXECUTE_HINT}` : spec.prompt;
+    const prompt = [spec.prompt, ...(spec.inbox ? [ROLE_PREAMBLE, EXECUTE_HINT] : []), ...(spec.task ? [taskPreamble(spec.task.id)] : [])].join("\n\n");
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.
       argv.push("-f", spec.briefFile, "--", `${prompt}\n\nRead your brief from the attached file ${spec.briefFile}.`);
     } else {
-      argv.push("--", spec.resumeSession ? spec.brief : `${prompt}\n\n${spec.brief}`);
+      argv.push("--", spec.resumeSession ? (spec.task ? `${taskPreamble(spec.task.id)}\n\n${spec.brief}` : spec.brief) : `${prompt}\n\n${spec.brief}`);
     }
     return { argv, env };
   },

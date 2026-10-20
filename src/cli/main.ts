@@ -28,6 +28,9 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
+import { taskItemsSchema } from "../tasks/schema.ts";
+import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
+import { renderChecklist } from "../tasks/view.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
@@ -48,6 +51,7 @@ const ERROR = 1;
 const USAGE_ERR = 2;
 const PENDING = 3;
 const QUESTIONS = 4;
+const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
@@ -186,6 +190,78 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "task": {
+        const [group, action, ...args] = pos;
+        const treeAction = group === "tree" && ["new", "list", "show", "close"].includes(action ?? "");
+        const operation = treeAction ? `tree ${action}` : group ?? "";
+        const expected = operation === "tree new" || operation === "tree show" || operation === "tree close" || operation === "update" ? 1
+          : operation === "add" ? 2 : operation === "tree list" ? 0 : -1;
+        const actual = treeAction ? args : pos.slice(1);
+        if (expected < 0 || actual.length !== expected) throw new UsageError("usage: maestro task tree new|list|show|close or task add|update ...");
+        const allowed: Record<string, string[]> = {
+          "tree new": ["issue", "file", "json"], "tree list": ["all", "json"],
+          "tree show": ["json"], "tree close": ["json"],
+          add: ["parent", "body", "dep", "json"],
+          update: ["state", "assignee", "unassign", "parent", "top", "dep", "note", "title", "body", "json"],
+        };
+        for (const flag of Object.keys(v)) {
+          if (!allowed[operation]!.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro task ${operation}`);
+        }
+        if (v.assignee !== undefined && v.unassign === true) throw new UsageError("use --assignee or --unassign, not both");
+        if (v.parent !== undefined && v.top === true) throw new UsageError("use --parent or --top, not both");
+        const states = ["open", "in_progress", "done", "failed", "cancelled"] as const;
+        if (v.state !== undefined && !states.includes(v.state as typeof states[number])) throw new UsageError(`bad --state ${String(v.state)}`);
+        let items: Item[] | undefined;
+        if (operation === "tree new" && v.file !== undefined) {
+          let raw: unknown;
+          try {
+            raw = JSON.parse(readFileSync(resolve(io.cwd, v.file as string), "utf8"));
+          } catch (e) { throw new UsageError(`cannot read plan ${String(v.file)}: ${e instanceof Error ? e.message : String(e)}`); }
+          const parsed = taskItemsSchema.safeParse(raw);
+          if (!parsed.success) {
+            const summary = parsed.error.issues.map(issue => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+            throw new TaskError(`tasks: invalid plan file: ${summary}`);
+          }
+          items = parsed.data;
+        }
+        ctx = buildCtx(cwd, io.env);
+        const store = ctx.store;
+        const now = ctx.now();
+        const controller = { kind: "controller" as const };
+        let out: unknown;
+        switch (operation) {
+          case "tree new": out = createTree(store, { title: actual[0]!, worktree: cwd,
+            ...(v.issue !== undefined ? { issue_ref: v.issue as string } : {}), ...(items !== undefined ? { tasks: items } : {}) }, now, runsDir(ctx.cfg)); break;
+          case "tree list": out = { items: listTrees(store, v.all === true) }; break;
+          case "tree show": {
+            const view = readTree(store, controller, actual[0]!);
+            if (v.json === true) json(io, view);
+            else io.stdout.write(renderChecklist(store.tasks.getTree(actual[0]!)!, view.tasks, id => store.getRun(id)?.role) + "\n");
+            return OK;
+          }
+          case "tree close": closeTree(store, actual[0]!, now); out = { id: actual[0] }; break;
+          case "add": out = addTask(store, controller, { tree_id: actual[0]!, title: actual[1]!,
+            ...(v.parent !== undefined ? { parent_id: v.parent as string } : {}),
+            ...(v.body !== undefined ? { body: v.body as string } : {}),
+            ...(v.dep !== undefined ? { depends_on: v.dep as string[] } : {}) }, now, runsDir(ctx.cfg)); break;
+          case "update": {
+            const patch: TaskPatch = {
+              ...(v.state !== undefined ? { state: v.state as TaskPatch["state"] } : {}),
+              ...(v.assignee !== undefined || v.unassign === true ? { assignee: v.unassign === true ? null : v.assignee as string } : {}),
+              ...(v.parent !== undefined || v.top === true ? { parent_id: v.top === true ? null : v.parent as string } : {}),
+              ...(v.dep !== undefined ? { depends_on: v.dep as string[] } : {}),
+              ...(v.note !== undefined ? { note: v.note as string } : {}),
+              ...(v.title !== undefined ? { title: v.title as string } : {}),
+              ...(v.body !== undefined ? { body: v.body as string } : {}),
+            };
+            updateTask(store, controller, actual[0]!, patch, now, runsDir(ctx.cfg));
+            out = presentUpdatedTask(store, actual[0]!);
+            break;
+          }
+        }
+        json(io, out);
+        return OK;
+      }
       case "bug-report": {
         const { collectDiagnostics, projectRootFor } = await import("../bugreport/diagnostics.ts");
         const { fileReport, searchDuplicates } = await import("../bugreport/file.ts");
@@ -348,6 +424,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
           ...(typeof v.label === "string" ? { label: v.label } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+          ...(typeof v.task === "string" ? { task: v.task } : {}),
         });
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
@@ -359,6 +436,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const out = await wait(ctx, pos, forSec);
         json(io, out);
         if (out.questions.length) return QUESTIONS;
+        if (out.tasks.some(WAKING)) return TASKS;
         if (out.pending.length) return PENDING;
         return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
       }
@@ -501,7 +579,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   }
 }
 
-/** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 wait pending). */
+/** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 pending, 4 questions, 5 tasks). */
 export async function main(argv: string[], io: IO): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === "_agent-event") {
@@ -515,6 +593,10 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (!isCommand(cmd)) throw new UsageError(`unknown command ${cmd}`);
     return await runCommand(cmd, rest, io);
   } catch (e) {
+    if (e instanceof TaskError) {
+      io.stderr.write(`maestro: ${e.message}\n`);
+      return USAGE_ERR;
+    }
     if (e instanceof UsageError || e instanceof RoutingError) {
       io.stderr.write(`maestro: ${e.message}\n`);
       if (e instanceof UsageError) io.stderr.write(USAGE + "\n");
