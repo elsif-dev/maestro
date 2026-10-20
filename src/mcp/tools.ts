@@ -10,6 +10,9 @@ import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
+import { prCreate } from "../pr/create.ts";
+import { prRerun } from "../pr/rerun.ts";
+import { startWatch } from "../pr/watch.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -136,6 +139,32 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     return fileReport({ input: { title: a.title, summary: a.summary, happened: a.happened, repro: a.repro, expected: a.expected, actual: a.actual, severity: a.severity as Severity, severityReason: a.severity_reason, runs: a.runs }, diagnostics, commentOn: a.comment_on, dryRun: a.dry_run, confirmDigest: a.confirm_digest }, o);
   }));
   registerIssueTools(server, issue, guarded, { admin: true });
+
+  server.registerTool("pr_create", {
+    description: "Push the current branch and open (or reuse) its pull request. Appends `Closes #N` to the body and comments on the worktree's linked issue when one exists.",
+    inputSchema: z.object({ title: z.string(), body: z.string(), base: z.string().optional(), draft: z.boolean().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
+
+  server.registerTool("pr_watch", {
+    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch; refuses past the configured max_rounds.",
+    inputSchema: z.object({
+      interval_s: z.number().positive().optional(),
+      appear_s: z.number().positive().optional(),
+      timeout_min: z.number().positive().optional(),
+      cwd: z.string().optional(),
+    }),
+  }, (a) => guarded(() => {
+    const o: Parameters<typeof startWatch>[1] = { cwd: a.cwd ?? cwd };
+    if (a.interval_s !== undefined) o.intervalS = a.interval_s;
+    if (a.appear_s !== undefined) o.appearS = a.appear_s;
+    if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
+    return startWatch(getCtx(), o);
+  }));
+
+  server.registerTool("pr_rerun", {
+    description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap.",
+    inputSchema: z.object({ check: z.string(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prRerun(getCtx(), { cwd: a.cwd ?? cwd, check: a.check })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

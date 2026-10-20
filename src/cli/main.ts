@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { loadConfig } from "../config/load.ts";
@@ -20,6 +21,11 @@ import { runWorkerStdio } from "../mcp/worker.ts";
 import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
+import { prCreate } from "../pr/create.ts";
+import { prRerun } from "../pr/rerun.ts";
+import { prClient } from "../pr/github-pr.ts";
+import { poll } from "../pr/poll.ts";
+import { startWatch } from "../pr/watch.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -375,6 +381,74 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         json(io, result);
         return OK;
+      }
+      case "pr": {
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+          (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+        }
+        if (pos[0] === "rerun") {
+          if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");
+          ctx = buildCtx(cwd, io.env);
+          json(io, await prRerun(ctx, { cwd, check: pos[1]! }));
+          return OK;
+        }
+        if (pos[0] === "watch") {
+          const intervalS = parseNumber("interval", v.interval);
+          const appearS = parseNumber("appear", v.appear);
+          const timeoutMin = parseNumber("timeout", v.timeout);
+          ctx = buildCtx(cwd, io.env);
+          json(io, await startWatch(ctx, {
+            cwd,
+            ...(intervalS !== undefined ? { intervalS } : {}),
+            ...(appearS !== undefined ? { appearS } : {}),
+            ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+          }));
+          return OK;
+        }
+        if (typeof v.title !== "string") throw new UsageError("maestro pr create needs --title T");
+        if ((v.body === undefined) === (v["body-file"] === undefined)) throw new UsageError("give exactly one of --body B, --body-file F");
+        const body = typeof v.body === "string" ? v.body : readFileSync(resolve(cwd, v["body-file"] as string), "utf8");
+        ctx = buildCtx(cwd, io.env);
+        json(io, await prCreate(ctx, {
+          cwd, title: v.title, body,
+          ...(typeof v.base === "string" ? { base: v.base } : {}),
+          ...(v.draft === true ? { draft: true } : {}),
+        }));
+        return OK;
+      }
+      case "_pr-poll": {
+        if (typeof v.repo !== "string" || typeof v.pr !== "string" || typeof v.head !== "string" ||
+          typeof v.interval !== "string" || typeof v.appear !== "string" || typeof v["log-prefix"] !== "string") {
+          throw new UsageError("usage: maestro _pr-poll --repo o/r --pr N --head SHA --interval S --appear S --log-prefix P");
+        }
+        const pr = Number(v.pr);
+        const intervalSec = Number(v.interval);
+        const appearSec = Number(v.appear);
+        if (!Number.isInteger(pr) || pr < 1) throw new UsageError(`bad --pr ${v.pr}`);
+        if (!Number.isFinite(intervalSec) || intervalSec < 0) throw new UsageError(`bad --interval ${v.interval}`);
+        if (!Number.isFinite(appearSec) || appearSec < 0) throw new UsageError(`bad --appear ${v.appear}`);
+        ctx = buildCtx(cwd, io.env, "none");
+        const pollCtx = ctx;
+        const client = prClient({ repo: v.repo, env: io.env });
+        const rerunAfter: Record<string, number> = {};
+        for (const entry of (v["rerun-after"] as string[] | undefined) ?? []) {
+          const i = entry.indexOf("=");
+          if (i > 0) rerunAfter[entry.slice(0, i)] = Number(entry.slice(i + 1));
+        }
+        const report = await poll({
+          client, pr, head: v.head,
+          intervalMs: intervalSec * 1000,
+          appearMs: appearSec * 1000,
+          logDir: runsDir(pollCtx.cfg),
+          logPrefix: v["log-prefix"],
+          rerunAfter,
+          now: pollCtx.now,
+          sleep: (ms) => sleep(ms),
+          emit: (line) => json(io, line),
+        });
+        json(io, { type: "verdict", ...report });
+        return report.verdict === "error" ? ERROR : OK;
       }
       case "ports": {
         ctx = buildCtx(io.cwd, io.env, undefined, io.ports);

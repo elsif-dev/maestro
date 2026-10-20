@@ -25,6 +25,9 @@ export const USAGE = `usage: maestro <command> [options]
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                [--severity N|none] [--priority N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+  pr create --title T (--body B | --body-file F) [--base B] [--draft]
+  pr watch [--interval S] [--appear S] [--timeout MIN]
+  pr rerun <check>
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -85,6 +88,11 @@ const SPECS: Record<string, Spec> = {
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
     assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
   },
+  pr: {
+    title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
+    base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
+  },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
     summary: { type: "string" }, happened: { type: "string" }, repro: { type: "string" },
@@ -99,6 +107,11 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
+  "_pr-poll": {
+    repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, "log-prefix": { type: "string" },
+    "rerun-after": { type: "string", multiple: true },
+  },
 };
 
 export type Parsed = {

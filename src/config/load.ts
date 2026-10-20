@@ -148,6 +148,7 @@ export function loadConfig(cwd: string): Config {
   const cfg: Config = {
     version: 1,
     multiplexer: final.multiplexer,
+    pr: final.pr,
     services: final.services,
     ports: final.ports,
     docs_paths: final.docs_paths.includes(".maestro/docs/**") ? final.docs_paths : [...final.docs_paths, ".maestro/docs/**"],

@@ -37,6 +37,27 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.ok(cfg.dir.endsWith(".maestro"));
 });
 
+test("pr config defaults", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE)).pr, {
+    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+  });
+});
+
+test("pr config accepts overrides and keeps other defaults", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
+    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+  });
+});
+
+test("pr config rejects zero with a field-specific error", () => {
+  assert.ok(errors(BASE + "pr: {interval_s: 0}\n").some((e) => e.includes("pr.interval_s")));
+});
+
+test("tier named watch is reserved", () => {
+  const config = BASE.replace("name: free", "name: watch");
+  assert.ok(errors(config).some((e) => e.includes("tier name watch is reserved")));
+});
+
 test("issues grant parses and defaults to false", () => {
   const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: You explore.\n    grants: {issues: true}")));
   assert.equal(cfg.roles.explorer?.grants.issues, true);

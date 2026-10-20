@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
@@ -80,7 +80,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "wait",
+      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "pr_create", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "wait",
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
@@ -383,6 +383,37 @@ test("wait: a sleeping run is pending after `for`, with progress notifications a
     assert.deepEqual(st.structuredContent.stopped, [id]);
     const w2 = await c.call("wait", { ids: [id], for: 30 });
     assert.equal(w2.structuredContent.reports[0].status, "stopped");
+  } finally {
+    await c.close();
+  }
+});
+
+test("pr_create reports a rejected push as a tool error, not a protocol error", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  const gitRoot = (...args: string[]) => execFileSync("git", ["-C", p.root, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(join(p.root, ".gitignore"), "/.maestro/maestro.db*\n/.maestro/runs/\n/bin/\n/ghbin/\n");
+  commitInit(p.root);
+  gitRoot("branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-mcp-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  gitRoot("remote", "add", "origin", originDir);
+  gitRoot("push", "-q", "origin", "main");
+  gitRoot("checkout", "-q", "-b", "feat/x");
+  writeFileSync(join(p.root, "feature.txt"), "x");
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"));
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const first = await c.call("pr_create", { title: "t", body: "b" });
+    assert.equal(first.isError, undefined, JSON.stringify(first));
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "-q", "-m", "amended"]);
+    const r = await c.request("tools/call", { name: "pr_create", arguments: { title: "t", body: "b" } });
+    assert.equal(r.error, undefined, JSON.stringify(r));
+    assert.equal(r.result.isError, true);
+    assert.match(r.result.content[0].text, /rejected/);
   } finally {
     await c.close();
   }
