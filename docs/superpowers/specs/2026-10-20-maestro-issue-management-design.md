@@ -315,27 +315,128 @@ once, drop type on create, 404 for a path.
 
 ## Slice 2: relationships
 
-Optional methods, present when the matching capability is set:
+Status: design approved in conversation 2026-10-20.
+
+**Done means (slice 2):** the tests below pass with `npm test` and
+`npm run typecheck` green, no test calls the real `gh`, and a live
+`maestro issue link 7 --parent 3` followed by `maestro issue relations 7`
+on a personal GitHub repo shows #3 as the parent.
+
+### Types
 
 ```ts
-relations?(ref: string): Promise<{ parent: string | null; children: string[]; blockedBy: string[]; blocking: string[] }>;
-link?(ref: string, r: { parent: string } | { blockedBy: string }): Promise<void>;
-unlink?(ref: string, r: { parent: string } | { blockedBy: string }): Promise<void>;
+export type TicketSummary = { ref: string; title: string; state: "open" | "closed"; kind: TicketKind | null };
+export type Relations = { parent: TicketSummary | null; children: TicketSummary[]; blockedBy: TicketSummary[]; blocking: TicketSummary[] };
+/** Exactly one key. `{blocks: X}` on A means A blocks X, stored as blocked_by on X. */
+export type Link = { parent: string } | { blockedBy: string } | { blocks: string };
+
+// TicketDraft gains:
+parent?: string; blockedBy?: string[];
+
+// IssueTracker gains, present only with the matching capability:
+relations?(ref: string): Promise<Relations>;
+link?(ref: string, l: Link): Promise<void>;
+unlink?(ref: string, l: Link): Promise<void>;
 ```
 
-- GitHub sets `parent` and `blocking` on every github.com repo. It reads
-  each issue's numeric `id` with a GET, then uses the `sub_issues` and
-  `dependencies/blocked_by` endpoints. "A blocks B" is stored as
-  `blocked_by` on B.
-- Before calling the tracker, Maestro rejects: a link to itself; a
-  blocking cycle (walk `blocked_by` from the blocker); a parent of the wrong
-  level (hierarchy: epic > feature > task; a bug may sit under an epic,
-  feature or task; nothing sits under a bug). GitHub's 422 for its limits
-  becomes `limit`.
-- A tracker without a capability omits the method; tools report
-  `unsupported`. No relationships are faked in issue bodies.
-- `TicketDraft` gains `parent?` and `blockedBy?`; surfaces gain
-  `issue link|unlink|relations` and the matching MCP tools.
+`TrackerErrorCode` gains `unsupported`, `limit`, `cycle` and `hierarchy`.
+The GitHub tracker adds `parent` and `blocking` to `capabilities` when it
+is built (both are GA on every github.com repo), not in `detect`.
+
+### Rules (`src/tracker/links.ts`)
+
+Tracker-agnostic and checked before the tracker is called:
+
+- **Self-link:** `invalid` ("an issue cannot be linked to itself").
+- **Hierarchy** (`checkParent(childKind, parentKind)`): ranks epic 3,
+  feature 2, task 1, bug 0. The parent must rank strictly higher, so an
+  epic holds features, tasks and bugs, a feature holds tasks and bugs, a
+  task holds bugs, and a bug holds nothing. If either kind is `null`, the
+  check is skipped. A violation is `hierarchy`, naming both kinds.
+- **Cycle** (`findCycle(blocked, blocker, blockedByOf)`): a breadth-first
+  walk of `blocked_by` starting at the blocker, with a visited set. If the
+  walk reaches the issue being blocked, the link fails with `cycle`, naming
+  the path.
+
+### GitHub `link` / `unlink`
+
+- `{blocks: X}` on A becomes `blockedBy: A` on X.
+- Both issues are read with `GET /issues/{n}` for their numeric `id` and
+  kind. A pull request is `not_found`.
+- **link parent:** run the hierarchy check, then `GET /issues/{child}/parent`
+  (404 = none). If the existing parent is the same one, it is a no-op. A
+  different parent is `invalid` ("#7 already has parent #2; unlink it
+  first"); Maestro never sends `replace_parent`. Otherwise
+  `POST /issues/{parent}/sub_issues {sub_issue_id: child.id}`.
+- **link blockedBy:** if the link already exists, it is a no-op. Otherwise
+  run the cycle check, then
+  `POST /issues/{blocked}/dependencies/blocked_by {issue_id: blocker.id}`.
+- **unlink:** check that the link exists (else `not_found`, e.g. "#7 is not
+  a child of #3"), then `DELETE /issues/{parent}/sub_issue
+  {sub_issue_id}` or `DELETE /issues/{blocked}/dependencies/blocked_by/{blocker.id}`.
+- A 422 whose message mentions a limit or maximum (100 children, 8 levels,
+  50 dependencies) becomes `limit`; other 422s stay `invalid`.
+
+### GitHub `relations`
+
+`GET /issues/{n}/parent` (404 = `null`), and `…/sub_issues`,
+`…/dependencies/blocked_by`, `…/dependencies/blocking` with
+`per_page=100 --paginate --slurp`. Each issue maps to a `TicketSummary`
+with the slice 1 kind rules.
+
+### create with links
+
+1. Before creating: get the parent and every blocker (`not_found` if any is
+   missing) and run the hierarchy check against `d.kind`. No cycle check is
+   needed, because nothing can be blocked by a new issue.
+2. Create the issue as in slice 1.
+3. Link the parent, then each blocker. If a link fails, throw a
+   `TrackerError` with the cause's code and the message "created #N, but
+   linking failed: <cause>; run maestro issue link". There is no rollback,
+   because REST cannot delete issues.
+
+A tracker without `parent` or `blocking` that is given these draft fields
+fails with `unsupported` before creating anything.
+
+### Surfaces
+
+- A tracker without a capability omits the method, and the surfaces report
+  `TrackerError("unsupported")`. Relationships are never faked in issue
+  bodies.
+- MCP:
+  - `issue_relations {ref}`.
+  - `issue_link` and `issue_unlink`, each taking
+    `{ref, parent? | blocked_by? | blocks?}` with exactly one of the three.
+  - `issue_create` gains `parent` and `blocked_by` (array of refs).
+- CLI (JSON on stdout; `link`/`unlink` print `{"ok":true}`):
+
+```
+maestro issue relations REF
+maestro issue link REF (--parent R | --blocked-by R | --blocks R)
+maestro issue unlink REF (--parent R | --blocked-by R | --blocks R)
+maestro issue create … [--parent R] [--blocked-by R]…
+```
+
+  Giving none or more than one of the three link flags is a usage error
+  (exit 2).
+
+### Testing (slice 2)
+
+- The fake `gh` gains state on each issue (`parent: number | null`,
+  `blockedBy: number[]`, keyed by issue number with numeric `id`s distinct
+  from numbers), routes for `sub_issues`, `sub_issue`, `parent` and
+  `dependencies/blocked_by|blocking`, and a switch that makes the next link
+  POST return a 422 limit message.
+- `links.test.ts`: the full hierarchy matrix, null kinds, and cycles
+  (direct, transitive, none).
+- `github.test.ts`: relations (empty and full); link parent, including
+  no-op, re-parent rejected, hierarchy and self; link blockedBy, including
+  `blocks` sugar, no-op, cycle and self; unlink of present and absent
+  links; `limit`; that the POST body uses `id`, not the number; create
+  with parent/blockers, with a missing ref, and with a link failure after
+  creation.
+- MCP and CLI: each new tool and command round-trips; `unsupported` when
+  the method is absent; usage errors for zero or several link flags.
 
 ## Slice 3: the triager
 
