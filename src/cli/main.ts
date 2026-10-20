@@ -17,7 +17,8 @@ import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type Severity, type TicketKind } from "../tracker/tracker.ts";
+import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Link, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -172,18 +173,25 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     switch (cmd) {
       case "issue": {
         const [sub, ...args] = pos;
-        const arity = { detect: 0, setup: 0, create: 0, get: 1, search: 1, update: 1 } as const;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, search: 1, update: 1 } as const;
         if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
-          throw new UsageError("usage: maestro issue detect|setup|create|get|search|update ...");
+          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|search|update ...");
         }
         const allowed: Record<keyof typeof arity, readonly string[]> = {
-          detect: [], setup: [], get: [],
-          create: ["kind", "title", "body", "body-text", "severity", "label"],
+          detect: [], setup: [], get: [], relations: [],
+          link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
+          create: ["kind", "title", "body", "body-text", "severity", "label", "parent", "blocked-by"],
           search: ["kind", "state", "limit"],
           update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label"],
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
+        }
+        if (sub === "link" || sub === "unlink") {
+          const blockedBy = v["blocked-by"] as string[] | undefined;
+          if (Number(v.parent !== undefined) + Number(blockedBy !== undefined) + Number(v.blocks !== undefined) !== 1 || (blockedBy !== undefined && blockedBy.length !== 1)) {
+            throw new UsageError("give exactly one of --parent, --blocked-by, --blocks");
+          }
         }
         if (sub === "create" && typeof v.title !== "string") throw new UsageError("issue create needs --title T");
         const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
@@ -200,8 +208,21 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         switch (sub) {
           case "detect": result = await tracker.detect(); break;
           case "setup": result = await tracker.setup(); break;
-          case "create": result = await tracker.create({ kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}) }); break;
+          case "create": {
+            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
+            requireDraftSupport(tracker, draft);
+            result = await tracker.create(draft);
+            break;
+          }
           case "get": result = await tracker.get(args[0]!); break;
+          case "relations": result = await requireMethod(tracker, "relations")(args[0]!); break;
+          case "link":
+          case "unlink": {
+            const link = { ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: (v["blocked-by"] as string[])[0]! } : {}), ...(typeof v.blocks === "string" ? { blocks: v.blocks } : {}) } as Link;
+            await requireMethod(tracker, sub)(args[0]!, link);
+            result = { ok: true };
+            break;
+          }
           case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
           case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}) }); break;
         }
