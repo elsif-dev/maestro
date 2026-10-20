@@ -5,8 +5,8 @@ import { createServer } from "./tools.ts";
 export { createServer };
 
 /** Serves the Maestro tools over stdio until the client closes the connection. */
-export async function runStdio(getCtx: () => Ctx): Promise<void> {
-  const server = createServer(getCtx);
+export async function runStdio(getCtx: () => Ctx, cwd?: string): Promise<void> {
+  const server = createServer(getCtx, cwd);
   const closed = new Promise<void>((resolve) => {
     server.server.onclose = () => resolve();
     process.stdin.once("end", () => resolve());

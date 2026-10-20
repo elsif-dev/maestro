@@ -2,18 +2,74 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commitInit, fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { commitInit, CONFIG, fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
+import { buildCtx } from "../../src/cli/context.ts";
+import { main } from "../../src/cli/main.ts";
+import type { PortProbe } from "../../src/ports/probe.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 const envs = new WeakMap<Project, Record<string, string>>();
+
+const freePorts: PortProbe = { isFree: async () => true };
+
+async function maestroWithPorts(p: Project, args: string[], cwd = p.root): Promise<Out> {
+  let stdout = "";
+  let stderr = "";
+  const stream = (write: (s: string) => void) => new Writable({ write(chunk, _encoding, done) { write(chunk.toString()); done(); } });
+  const code = await main(args, {
+    cwd, env: p.ctx().env, ports: freePorts,
+    stdout: stream((s) => { stdout += s; }),
+    stderr: stream((s) => { stderr += s; }),
+  });
+  let json: any;
+  try { json = JSON.parse(stdout); } catch { json = undefined; }
+  return { code, stdout, stderr, json };
+}
+
+test("CLI context carries an injected port probe", () => {
+  const p = makeProject();
+  const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts);
+  try { assert.equal(ctx.ports, freePorts); }
+  finally { ctx.store.close(); }
+});
+
+test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices:\n  web: 3000\n"));
+  commitInit(p.root);
+  const started = await maestroWithPorts(p, ["start", "feat/cli-ports", "--service", "web", "--service", "api", "--prompt", "hi"]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.equal(typeof started.json.ports.web, "number");
+  assert.equal(typeof started.json.ports.api, "number");
+  const json = await maestroWithPorts(p, ["ports", "web", "--branch", "feat/cli-ports"]);
+  assert.equal(json.code, 0, json.stderr);
+  assert.equal(json.json.ports.web, started.json.ports.web);
+  const env = await maestroWithPorts(p, ["ports", "--branch", "feat/cli-ports", "--env"]);
+  assert.equal(env.code, 0, env.stderr);
+  assert.match(env.stdout, new RegExp(`export WEB_PORT=${started.json.ports.web}\\n`));
+});
+
+test("ports from a linked worktree use that branch and write its env file", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices:\n  web: 3000\n"));
+  commitInit(p.root);
+  const started = await maestroWithPorts(p, ["start", "feat/linked-ports", "--prompt", "hi"]);
+  assert.equal(started.code, 0, started.stderr);
+  const out = await maestroWithPorts(p, ["ports"], started.json.path);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.branch, "feat/linked-ports");
+  assert.equal(out.json.path, started.json.path);
+  assert.deepEqual(out.json.ports, started.json.ports);
+  assert.equal(out.json.env_file, join(started.json.path, ".env.worktree"));
+  assert.match(readFileSync(out.json.env_file, "utf8"), new RegExp(`WEB_PORT=${out.json.ports.web}\\n`));
+});
 
 test("_agent-event forwards a herdr event and subagent notice", async () => {
   const p = makeProject();
