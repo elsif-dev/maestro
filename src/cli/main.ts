@@ -515,8 +515,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "costs": {
         const by = (typeof v.by === "string" ? v.by : "tier") as string;
-        if (by !== "tier" && by !== "model" && !(by.startsWith("tag:") && by.length > 4)) {
-          throw new UsageError(`bad --by ${by}; use tier, model or tag:K`);
+        if (by !== "tier" && by !== "model" && by !== "runtime" && !(by.startsWith("tag:") && by.length > 4)) {
+          throw new UsageError(`bad --by ${by}; use tier, model, runtime or tag:K`);
         }
         const tags = parseTags(v.tag);
         ctx = buildCtx(cwd, io.env);

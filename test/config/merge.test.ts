@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeConfig } from "../../src/config/merge.ts";
+import { loadConfig } from "../../src/config/load.ts";
+import { BASE, repoWith } from "./helpers.ts";
 
 const base = () => ({
   version: 1,
@@ -78,6 +80,11 @@ test("scalars and billing; inputs not mutated", () => {
 test("weights merge per key", () => {
   const merged = mergeConfig({ ...base(), weights: { light: "a" } }, { weights: { heavy: "b" } }).merged;
   assert.deepEqual(merged.weights, { light: "a", heavy: "b" });
+});
+
+test("local single-name weight overrides a committed pool", () => {
+  const cfg = loadConfig(repoWith(BASE + "weights: {heavy: [free, sonnet]}\n", "weights: {heavy: opus}\n"));
+  assert.deepEqual(cfg.weights.heavy, ["opus"]);
 });
 
 test("agents replace", () => {

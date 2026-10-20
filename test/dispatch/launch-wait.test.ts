@@ -419,7 +419,7 @@ test("S44: no pid and the pane is gone is never_started at once", async () => {
 test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.deepEqual(REPORT_KEYS, [
     "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
+    "tier_reason", "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
   ]);
   const p = makeProject();
   const ctx = p.ctx();
@@ -430,11 +430,59 @@ test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.equal(r.requested_tier, "sonnet");
   assert.equal(r.fell_back, false);
   assert.equal(r.fell_back_reason, null);
+  assert.equal(r.tier_reason, "role default");
   assert.equal(typeof r.session_id, "string");
   assert.equal(typeof r.cost_usd, "number");
   assert.ok(r.cost_usd! > 0);
   assert.equal(typeof r.duration_s, "number");
   assert.equal(r.worktree, null);
+});
+
+test("pooled dispatch reports tier_reason and respects review runtime tags", async () => {
+  const config = CONFIG.replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n  reviewer:\n    description: Reviews code.\n    access: read\n    weight: heavy\n    prompt: Review.\n");
+  const p = makeProject(config);
+  const ctx = p.ctx();
+  const original = (await dispatch(ctx, { role: "explorer", tier: "luna", brief: "work", cwd: p.root, detach: false })) as Report;
+  const review = (await dispatch(ctx, { role: "reviewer", tags: { reviews: original.run_id }, brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.equal(original.runtime, "codex");
+  assert.equal(review.runtime, "claude");
+  assert.match(review.tier_reason!, /^pool heavy:/);
+  assert.match(review.tier_reason!, /other runtime than codex/);
+});
+
+test("unknown review target is reported while dispatch still succeeds", async () => {
+  const config = CONFIG.replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n  reviewer:\n    description: Reviews code.\n    access: read\n    weight: heavy\n    prompt: Review.\n");
+  const p = makeProject(config);
+  const report = (await dispatch(p.ctx(), { role: "reviewer", tags: { reviews: "missing-run" }, brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.match(report.tier_reason!, /review target missing-run not found/);
+});
+
+test("explicit tier reports requested as its tier reason", async () => {
+  const p = makeProject();
+  const report = (await dispatch(p.ctx(), { role: "explorer", tier: "luna", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(report.tier_reason, "requested");
+});
+
+test("pooled fallback preserves the starting tier as requested_tier", async () => {
+  const config = CONFIG.replace("roles:\n", "weights:\n  heavy: [free-cloud]\nroles:\n  reviewer:\n    description: Reviews code.\n    access: read\n    weight: heavy\n    prompt: Review.\n");
+  const p = makeProject(config);
+  const probe = { ...upProbe, onPath: (bin: string) => bin !== "opencode" };
+  const report = (await dispatch(p.ctx({ probe }), { role: "reviewer", brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.equal(report.requested_tier, "free-cloud");
+  assert.equal(report.tier, "luna");
+  assert.equal(report.fell_back, true);
+});
+
+test("review target with no attempts dispatches without a review preference note", async () => {
+  const config = CONFIG.replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n  reviewer:\n    description: Reviews code.\n    access: read\n    weight: heavy\n    prompt: Review.\n");
+  const p = makeProject(config);
+  p.store.insertRun({
+    id: "empty-review-target", role: "explorer", requested_tier: "luna", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running",
+  });
+  const report = (await dispatch(p.ctx(), { role: "reviewer", tags: { reviews: "empty-review-target" }, brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.equal(report.runtime, "codex");
+  assert.doesNotMatch(report.tier_reason!, /other runtime than/);
 });
 
 test("buildReport shows pending and finished kept worktree states", () => {
@@ -446,6 +494,7 @@ test("buildReport shows pending and finished kept worktree states", () => {
   const parse = () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
   const worktree = { path: "/c/.maestro/worktrees/r", branch: "maestro/r", base: "abc", links: [], mux: "none" as const, ref: null };
   assert.equal(buildReport(run, [a], parse, "/c", 0).worktree, null);
+  assert.equal(buildReport(run, [a], parse, "/c", 0).tier_reason, null);
   assert.deepEqual(buildReport({ ...run, worktree }, [a], parse, "/c", 0).worktree, {
     branch: "maestro/r", base: "abc", commit: null, removed: false, pending: true,
   });
