@@ -172,11 +172,14 @@ export function createDocsServer(o: ServerOpts): Server {
           const notes = (payload.notes ?? {}) as Record<string, unknown>;
           if (Object.values(notes).some((note) => typeof note !== 'string')) { res.writeHead(400).end(); return; }
           try {
+            const knownIds = new Set(rows.map((row) => row.id));
+            if ([...Object.keys(verdicts), ...Object.keys(notes)].some((id) => !knownIds.has(id))) { res.writeHead(400).end(); return; }
             let updated = rows;
             for (const [id, verdict] of Object.entries(verdicts)) {
               if (typeof verdict !== 'string') { res.writeHead(400).end(); return; }
-              updated = setVerdict(updated, id, 'user', verdict, notes[id] as string | undefined);
+              updated = setVerdict(updated, id, 'user', verdict);
             }
+            updated = updated.map((row) => Object.hasOwn(notes, row.id) ? { ...row, note: notes[row.id] as string } : row);
             const qaPath = resolveDocsPath(o.root, `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/qa-plan.md`);
             if (!qaPath) { res.writeHead(404).end(); return; }
             const relSignoff = `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/signoff.md`;

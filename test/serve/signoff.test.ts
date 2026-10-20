@@ -71,8 +71,13 @@ test('index and sign-off page render workflow state and accept user verdicts', a
     const before = saved;
     assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S9: 'Works' } }))).status, 400);
     assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
-    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }), 'http://evil.test')).status, 403);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: {}, notes: { S9: 'unknown scenario' } }))).status, 400);
     assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: {}, notes: { S1: 'Note only' } }))).status, 204);
+    const noteOnly = readFileSync(join(folder, 'signoff.md'), 'utf8');
+    assert.match(noteOnly, /\| S1 \| Add item \| manual \| y \| Pass \| Works \| Note only \|/);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }), 'http://evil.test')).status, 403);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), noteOnly);
   } finally {
     await close(server);
     rmSync(root, { recursive: true, force: true });
