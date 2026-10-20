@@ -11,6 +11,7 @@ import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
+import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
 import { runAttempt } from "../runner/run.ts";
@@ -121,7 +122,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       if (pos.length) throw new UsageError("usage: miestro mcp [--worker]");
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        await runWorkerStdio({ store: ctx.store, token: io.env.MIESTRO_RUN_TOKEN, now: ctx.now });
+        await runWorkerStdio({ store: ctx.store, token: io.env.MIESTRO_RUN_TOKEN, now: ctx.now, env: io.env });
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
@@ -261,6 +262,27 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const code = await runAttempt({ store: ctx.store, runId, n, now: ctx.now, ...(view ? { view } : {}) });
         return code === 0 ? OK : ERROR;
       }
+      case "_agent-event": {
+        const spec = pos[0] ?? "";
+        const slash = spec.lastIndexOf("/");
+        const n = Number(spec.slice(slash + 1));
+        if (pos.length !== 2 || slash < 1 || !Number.isInteger(n) || n < 1 || !pos[1]) return OK;
+        ctx = buildCtx(cwd, io.env, "none");
+        const runId = spec.slice(0, slash);
+        const found = attemptMux({ cfg: ctx.cfg, store: ctx.store, env: io.env, runId, n });
+        if (!found) return OK;
+        const { mux, ref, attempt } = found;
+        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode")) {
+          try { await mux.agentEvent(ref, { source: attempt.runtime, event: pos[1] }); } catch { /* hook is best effort */ }
+        }
+        if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
+          const role = ctx.store.getRun(runId)?.role;
+          if (role) {
+            try { await mux.notify(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(typeof v.detail === "string" ? v.detail : ""), level: "info" }); } catch { /* best effort */ }
+          }
+        }
+        return OK;
+      }
       default:
         throw new UsageError(`unknown command ${cmd}`);
     }
@@ -272,6 +294,9 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
 /** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 wait pending). */
 export async function main(argv: string[], io: IO): Promise<number> {
   const [cmd, ...rest] = argv;
+  if (cmd === "_agent-event") {
+    try { return await runCommand(cmd, rest, io); } catch { return OK; }
+  }
   try {
     if (cmd === undefined || cmd === "--help" || cmd === "-h" || cmd === "help") {
       (cmd === undefined ? io.stderr : io.stdout).write(USAGE + "\n");

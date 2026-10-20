@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,8 @@ import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } fr
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
 import { makeProject, until, type Project } from "../helpers/project.ts";
+import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -67,12 +69,38 @@ function workerClient(p: Project, token: string | undefined, opts: { cwd?: strin
 }
 
 /** A JSON-RPC client over the test-only worker entry, which sets a short askWaitMs so `ask` can time out to pending quickly. */
-function workerEntryClient(p: Project, token: string | undefined) {
+function workerEntryClient(p: Project, token: string | undefined, env?: Record<string, string>) {
   const c = spawn(process.execPath, [WORKER_ENTRY, p.root, ...(token !== undefined ? [token] : [])], {
-    cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"],
+    cwd: p.root, env: env ?? p.ctx().env, stdio: ["pipe", "pipe", "pipe"],
   });
   return jsonRpcClient(c);
 }
+
+test("opening a long multiline question sends one bounded warning notice", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"));
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  p.store.insertRun(run("r1", { role: "explorer" }));
+  p.store.insertAttempt({ run_id: "r1", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const ref = await mux.host({ runId: "r1", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r1", 1, { pane_ref: undefined }, { pane_ref: ref });
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token, env);
+  await c.init();
+  try {
+    const body = "q".repeat(5000) + "\nsecret";
+    const result = await c.call("ask", { body });
+    assert.equal(result.result.isError, undefined);
+    const notices = fake.state().notifications;
+    assert.equal(notices.length, 1);
+    assert.deepEqual({ title: notices[0]!.title, body: notices[0]!.body, level: notices[0]!.level },
+      { title: "miestro: explorer asks", body: "q".repeat(120), level: "warning" });
+  } finally { await c.close(); await mux.close(ref); }
+});
 
 test("tools/list returns exactly ask, inbox and send, each with the framing preamble", async () => {
   const p = makeProject();

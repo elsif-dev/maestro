@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
@@ -13,11 +13,37 @@ import { answer, askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
 import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
+import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
+
+test("start and finish notices use exact copy; a rolled-back conclusion sends no finish notice", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const ctx = p.ctx({ mux, env });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", label: "review", cwd: p.root, detach: true }));
+  const notice = () => fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
+  assert.deepEqual(notice(), [{ title: "miestro", body: "explorer@free-cloud started: review", level: "info" }]);
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
+  await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
+  assert.equal(notice().length, 1);
+  await wait(ctx, [id]);
+  assert.deepEqual(notice().at(-1), { title: "miestro: explorer done", body: "ok", level: "info" });
+  assert.equal(notice().length, 2);
+  await wait(ctx, [id]);
+  assert.equal(notice().length, 2);
+});
 
 test("newRunId: YYYYMMDDTHHMMSS-<role>-<hex6> in UTC", () => {
   const id = newRunId("ts-writer", Date.UTC(2026, 9, 16, 7, 8, 9));

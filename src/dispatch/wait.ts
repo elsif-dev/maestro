@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
 import { frame } from "../inbox/framing.ts";
+import { attemptMux, notifyFinished } from "../mux/agent-notify.ts";
 import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
@@ -134,17 +135,27 @@ function waiter(ctx: Ctx) {
    * Concludes the run on attempt `judged`, unless another waiter recorded an
    * attempt after it meanwhile: then it returns undefined and polling goes on.
    */
-  const conclude = (run: Run, judged: number): Report | undefined => {
+  const finishNotice = async (run: Run, report: Report): Promise<void> => {
+    try {
+      const found = attemptMux({ cfg, store, env: ctx.env, runId: run.id });
+      if (found) await notifyFinished({ mux: found.mux, ref: found.ref, role: run.role, status: report.status, result: report.result });
+    } catch { /* notification is best effort */ }
+  };
+
+  const conclude = async (run: Run, judged: number): Promise<Report | undefined> => {
     const ok = store.tx(() => {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
-      store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
+      if (!store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report })) return false;
       store.revokeTokens(run.id, ctx.now());
       expireOverdue(store, ctx.now());
       return true;
     });
-    return ok ? (store.getRun(run.id)!.report as Report) : undefined;
+    if (!ok) return undefined;
+    const report = store.getRun(run.id)!.report as Report;
+    await finishNotice(run, report);
+    return report;
   };
 
   /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
@@ -205,13 +216,17 @@ function waiter(ctx: Ctx) {
       if (run.concluded_at !== undefined) return run.report as Report;
       if (run.report !== undefined) {
         // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
-        store.tx(() => {
+        const committed = store.tx(() => {
           if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
             store.revokeTokens(id, ctx.now());
             expireOverdue(store, ctx.now());
+            return true;
           }
+          return false;
         });
-        return store.getRun(id)!.report as Report;
+        const report = store.getRun(id)!.report as Report;
+        if (committed) await finishNotice(run, report);
+        return report;
       }
       const all = store.attempts(id);
       const a = all[all.length - 1];

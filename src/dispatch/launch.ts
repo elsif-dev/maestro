@@ -5,6 +5,7 @@ import type { Config, Role, Tier } from "../config/schema.ts";
 import { expireOverdue } from "../inbox/inbox.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import type { Multiplexer } from "../mux/mux.ts";
+import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
 import { resolve, RoutingError } from "../routing/resolve.ts";
@@ -153,7 +154,8 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
     // The runner spawns the worker itself with `a.env` from the store; host() only needs
     // to start the runner, so the worker's token stays out of its argv, logs and reports.
     const { MIESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
-    const ref = await resolveMux(ctx, a.mux).host({
+    const mux = resolveMux(ctx, a.mux);
+    const ref = await mux.host({
       runId: run.id,
       n: a.n,
       argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
@@ -161,7 +163,10 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       env: hostEnv,
       label: `${run.role}@${a.tier}: ${run.label}`,
     });
-    if (ref !== undefined && ref !== null) store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+    if (ref !== undefined && ref !== null) {
+      store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+      await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
+    }
   } catch (e) {
     const at = ctx.now();
     store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {

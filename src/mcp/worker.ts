@@ -2,11 +2,13 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
+import type { Config } from "../config/schema.ts";
 import { runsDir as runsDirOf } from "../dispatch/launch.ts";
 import {
   InboxError, askQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
 } from "../inbox/inbox.ts";
 import { frame } from "../inbox/framing.ts";
+import { attemptMux, notifyQuestion } from "../mux/agent-notify.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
 import type { Store } from "../store/store.ts";
 import { VERSION } from "../version.ts";
@@ -37,7 +39,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   }
 }
 
-type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal };
+type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal; cfg?: Config; env?: Record<string, string> };
 
 /** Resolves the token fresh on every call, so a revocation in the store takes effect immediately; refuses a token lacking `scope`. */
 function whoFor(d: Deps, scope: string): { kind: "worker"; runId: string } {
@@ -71,6 +73,13 @@ export function createWorkerServer(d: Deps): McpServer {
   }, (a) => guarded(async () => {
     const who = whoFor(d, "ask");
     const id = a.body !== undefined ? askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir).id : a.id!;
+    if (a.body !== undefined && d.cfg) {
+      try {
+        const found = attemptMux({ cfg: d.cfg, store: d.store, env: d.env ?? {}, runId: who.runId });
+        const role = d.store.getRun(who.runId)?.role;
+        if (found && role) await notifyQuestion({ mux: found.mux, ref: found.ref, role, body: a.body });
+      } catch { /* notification is best effort */ }
+    }
     return framedAnswer(d, who.runId, await waitAnswer(d.store, who, id, d.now, d.askWaitMs, undefined, d.signal));
   }));
 
@@ -102,12 +111,12 @@ const DEFAULT_ASK_WAIT_MS = 50_000;
 
 /** Serves the worker's tools over stdio until the client closes the connection. */
 export async function runWorkerStdio(
-  o: { store: Store; token: string | undefined; now: () => number; askWaitMs?: number },
+  o: { store: Store; token: string | undefined; now: () => number; askWaitMs?: number; env?: Record<string, string> },
 ): Promise<void> {
   const cfg = loadConfig(process.cwd());
   const aborter = new AbortController();
   const server = createWorkerServer({
-    store: o.store, token: o.token, now: o.now, runsDir: runsDirOf(cfg), askWaitMs: o.askWaitMs ?? DEFAULT_ASK_WAIT_MS,
+    store: o.store, token: o.token, now: o.now, runsDir: runsDirOf(cfg), askWaitMs: o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg, env: o.env,
     signal: aborter.signal,
   });
   const closed = new Promise<void>((resolve) => {
