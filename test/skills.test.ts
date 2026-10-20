@@ -18,6 +18,23 @@ function markdownFiles(dir: string): string[] {
   });
 }
 
+function commandErrors(usage: string, body: string, file: string): string[] {
+  const errors: string[] = [];
+  const commands = new Set([...usage.matchAll(/^  ([a-z][\w-]*)\b/gm)].map((match) => match[1]));
+  const featureEntry = usage.match(/^  feature (.+)$/m)?.[1] ?? "";
+  const feature = new Set(featureEntry.split(/ \| /).map((part) => part.match(/^[a-z][\w-]*/)?.[0]).filter(Boolean));
+  const issue = new Set([...usage.matchAll(/^  issue ([a-z][\w-]*(?:\|[a-z][\w-]*)?)/gm)]
+    .flatMap((match) => match[1]!.split("|")));
+  for (const match of body.matchAll(/`maestro (\w+)(?: (\w+))?[^`]*`/g)) {
+    const [, command, sub] = match;
+    if (!commands.has(command)) errors.push(`${file}: unknown maestro ${command}`);
+    if (command === "feature" && (!sub || !feature.has(sub))) errors.push(`${file}: unknown maestro feature ${sub}`);
+    if (command === "issue" && sub && !issue.has(sub)) errors.push(`${file}: unknown maestro issue ${sub}`);
+    if (command === "config" && sub !== "check") errors.push(`${file}: unknown maestro config ${sub}`);
+  }
+  return errors;
+}
+
 test("workflow skills name every stage file and each stage has the required sections", () => {
   for (const [skill, names] of Object.entries(stages)) {
     const body = read(`${skill}/SKILL.md`);
@@ -36,20 +53,16 @@ test("workflow skills name every stage file and each stage has the required sect
 test("skill CLI commands and MCP tool names exist in the checked-in interfaces", () => {
   const files = markdownFiles("");
   const tools = readFileSync(new URL("../src/mcp/tools.ts", import.meta.url), "utf8");
-  const commands = new Set([...USAGE.matchAll(/^  ([a-z][\w-]*)\b/gm)].map((match) => match[1]));
-  const feature = new Set([...USAGE.matchAll(/\b(start|resolve|stage|check|new|approve|signoff|finish)\b/g)].map((match) => match[1]));
-  const issue = new Set([...USAGE.matchAll(/^  issue ([a-z][\w-]*)/gm), ...USAGE.matchAll(/^  issue [^\n]*\|([a-z][\w-]*)/gm)].map((match) => match[1]));
   for (const file of files) {
     const body = read(file);
-    for (const match of body.matchAll(/`maestro (\w+)(?: (\w+))?[^`]*`/g)) {
-      const [, command, sub] = match;
-      assert.ok(commands.has(command), `${file}: unknown maestro ${command}`);
-      if (command === "feature") assert.ok(sub && feature.has(sub), `${file}: unknown maestro feature ${sub}`);
-      if (command === "issue" && sub) assert.ok(issue.has(sub), `${file}: unknown maestro issue ${sub}`);
-      if (command === "config") assert.equal(sub, "check", `${file}: unknown maestro config ${sub}`);
-    }
+    assert.deepEqual(commandErrors(USAGE, body, file), []);
     for (const match of body.matchAll(/\b(?:feature|issue)_(?!tracker\b)[a-z_]+\b/g)) {
       assert.ok(tools.includes(`registerTool("${match[0]}"`), `${file}: unknown MCP tool ${match[0]}`);
     }
   }
+});
+
+test("feature subcommands must occur in the feature usage entry", () => {
+  const withoutFeatureStart = USAGE.replace("feature start REF |", "feature resolve REF |");
+  assert.deepEqual(commandErrors(withoutFeatureStart, "`maestro feature start F1`", "fixture.md"), ["fixture.md: unknown maestro feature start"]);
 });

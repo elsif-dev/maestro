@@ -4,15 +4,15 @@
 
 ## Dispatch
 
-Dispatch `explorer` for relevant code, then discuss 2–3 approaches with the user using the architect's checklist. Dispatch `architect` in `mode: draft` with the feature folder, PRD path and commit, chosen approach, and explorer findings; use configured floors or the cheapest capable tier. It writes architecture.md as Draft, including `User-visible: yes — <reason>` or `no — <reason>` and required design sections.
+First dispatch `explorer` for relevant code at its configured floor or cheapest capable tier. Then discuss 2–3 approaches with the user using the architect's checklist. Wait for the Gate answer before dispatching `architect`.
 
 ## Check
 
-Run `maestro feature check <folder>/architecture.md` and re-run `maestro feature stage`.
+After the Gate choice and architect's draft, run `maestro feature check <folder>/architecture.md` and re-run `maestro feature stage`.
 
 ## Gate
 
-AskUserQuestion: “Which design approach should the architect draft?” Options: “Recommended approach”; “Second approach”; “Revise options”. Put the actual recommended approach first.
+AskUserQuestion: “Which design approach should the architect draft?” Options: “Recommended approach”; “Second approach”; “Revise options”. Put the actual recommended approach first. Once the user chooses, dispatch `architect` at its configured floor or cheapest capable tier in `mode: draft` with the feature folder, PRD path and commit, chosen approach, and explorer findings. It writes architecture.md as Draft, including `User-visible: yes — <reason>` or `no — <reason>` and required design sections. Then run the Check.
 
 ## On changes
 
