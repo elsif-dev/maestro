@@ -9,7 +9,7 @@ import { ConfigError } from "../../src/config/schema.ts";
 import { BASE, repoWith } from "./helpers.ts";
 
 const noRoles = BASE.slice(0, BASE.indexOf("roles:\n"));
-const names = ["explorer", "analyst", "pm", "ux-designer", "architect", "po", "dev", "reviewer", "tech-writer"];
+const names = ["explorer", "analyst", "pm", "ux-designer", "architect", "po", "qa", "dev", "reviewer", "tech-writer"];
 
 function errors(config: string, local?: string): string[] {
   try { loadConfig(repoWith(config, local)); }
@@ -20,8 +20,22 @@ function errors(config: string, local?: string): string[] {
   assert.fail("expected ConfigError");
 }
 
-test("no roles and no agents loads all nine", () => {
+test("no roles and no agents loads all ten", () => {
   assert.deepEqual(Object.keys(loadConfig(repoWith(noRoles)).roles), names);
+});
+
+test("qa built-in has its doc access and workflow prompt", () => {
+  const qa = loadBuiltins().qa!;
+  assert.equal(qa.access, "docs");
+  assert.equal(qa.weight, "standard");
+  assert.equal(qa.worktree, false);
+  assert.match(qa.prompt, /qa-plan\.md/);
+  assert.match(qa.prompt, /maestro feature signoff/);
+  assert.match(qa.prompt, /--by qa/);
+});
+
+test("po built-in describes PRD slicing and supporting tasks", () => {
+  assert.equal(loadBuiltins().po?.description, "Reviews PRD slicing and proposes supporting tasks.");
 });
 
 test("agents subset", () => {

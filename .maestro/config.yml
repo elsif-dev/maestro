@@ -50,5 +50,7 @@ roles:
     floor: luna
     grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
     prompt_append_file: roles/dev.md
+  qa:
+    grants: {network: true}   # QA tests bind localhost
   tech-writer:
     prompt_append_file: roles/tech-writer.md

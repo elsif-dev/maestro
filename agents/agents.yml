@@ -29,11 +29,17 @@ architect:
   worktree: false
   prompt_file: architect.md
 po:
-  description: Slices product requirements into ordered epics and testable stories.
+  description: Reviews PRD slicing and proposes supporting tasks.
   access: docs
   weight: standard
   worktree: false
   prompt_file: po.md
+qa:
+  description: Plans and verifies scenarios against feature requirements.
+  access: docs
+  weight: standard
+  worktree: false
+  prompt_file: qa.md
 dev:
   description: Implements an approved story with test-first discipline and verifies the result.
   access: write
