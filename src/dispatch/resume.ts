@@ -3,12 +3,13 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, concludeHostFailure, hostAttempt, runsDir, UsageError, type Ctx } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx } from "./launch.ts";
 import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 import { frame } from "../inbox/framing.ts";
 import type { MuxName } from "../mux/mux.ts";
+import { readdWorktree } from "../worktree/worktree.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -46,6 +47,13 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
 
   const now = ctx.now();
   const id = newRunId(role.name, now);
+  let worktree: Run["worktree"];
+  if (parent.worktree) {
+    const { finished: _finished, finishing_at: _finishingAt, ...previous } = parent.worktree;
+    worktree = parent.worktree.finished?.removed
+      ? await openWorktree(ctx, readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env), o.mux ?? last.mux, role.name, parent.label)
+      : previous;
+  }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
   const run: Run = {
     id,
@@ -56,6 +64,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: parent.checkout,
     cwd: parent.cwd,
+    ...(worktree ? { worktree } : {}),
     timeout_s,
     deadline_at: now + timeout_s * 1000,
     created_at: now,

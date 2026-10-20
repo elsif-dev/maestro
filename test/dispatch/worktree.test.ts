@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildAttempt, dispatch, hostAttempt } from "../../src/dispatch/launch.ts";
+import { resume } from "../../src/dispatch/resume.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
@@ -161,6 +162,72 @@ test("a dirty run is committed and removed", async () => {
   assert.equal(git(p.root, "show", `${branch}:out.txt`), "written");
   assert.match(git(p.root, "log", "-1", "--format=%B", branch), new RegExp(`Maestro-Run: ${id}`));
   assert.deepEqual(p.store.getRun(id)!.worktree!.finished, { commit: r.worktree!.commit, removed: true });
+});
+
+test("resuming a finished worktree run re-adds it from the branch", async () => {
+  const p = finishing();
+  worker(p, 'fs.writeFileSync("out.txt", "parent");');
+  const parent = await finishedRun(p);
+  const parentCommit = git(p.root, "rev-parse", parent.branch);
+  assert.equal(existsSync(parent.path), false);
+  worker(p, 'if (fs.readFileSync("out.txt", "utf8") !== "parent") process.exit(1); fs.writeFileSync("child.txt", "child");');
+  const mux = workspaceMux();
+  const originalMux = p.ctx().mux;
+  const realHost = originalMux.host.bind(originalMux);
+  mux.host = async (o) => { mux.hosts.push(o); return realHost(o); };
+  const ctx = p.ctx({ mux });
+  const child = (await resume(ctx, { runId: parent.id, brief: "continue", detach: true, mux: "herdr" })) as { run_id: string };
+  const run = p.store.getRun(child.run_id)!;
+  assert.equal(run.parent_run_id, parent.id);
+  assert.equal(run.checkout, parent.path);
+  assert.equal(run.cwd, parent.path);
+  assert.equal(run.worktree?.path, parent.path);
+  assert.equal(run.worktree?.branch, parent.branch);
+  assert.equal(run.worktree?.finished, undefined);
+  assert.equal(run.worktree?.finishing_at, undefined);
+  assert.deepEqual(run.worktree?.ref, { session: "s", workspace: "w" });
+  assert.deepEqual(mux.opened, ["ts-writer: "]);
+  assert.deepEqual(mux.hosts[0]?.workspace, run.worktree?.ref);
+  assert.equal(readFileSync(join(parent.path, "out.txt"), "utf8"), "parent");
+  const report = (await wait(ctx, [child.run_id])).reports[0] as Report;
+  assert.equal(report.status, "done");
+  assert.notEqual(report.worktree?.commit, parentCommit);
+  assert.equal(report.worktree?.removed, true);
+  assert.equal(git(p.root, "show", `${parent.branch}:child.txt`), "child");
+  assert.match(git(p.root, "log", "-1", "--format=%B", parent.branch), new RegExp(`Maestro-Run: ${child.run_id}`));
+});
+
+test("resuming a kept worktree reuses it as is", async () => {
+  const p = finishing();
+  const hook = join(p.root, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(hook, 0o755);
+  worker(p, 'fs.writeFileSync("out.txt", "kept");');
+  const parent = await finishedRun(p);
+  assert.equal(parent.r.worktree?.removed, false);
+  assert.equal(existsSync(parent.path), true);
+  const child = (await resume(p.ctx(), { runId: parent.id, brief: "continue", detach: true })) as { run_id: string };
+  const run = p.store.getRun(child.run_id)!;
+  assert.equal(run.checkout, parent.path);
+  assert.equal(run.cwd, parent.path);
+  assert.equal(run.worktree?.path, parent.path);
+  assert.equal(run.worktree?.branch, parent.branch);
+  assert.equal(run.worktree?.finished, undefined);
+  assert.equal(run.worktree?.finishing_at, undefined);
+  assert.equal(readFileSync(join(parent.path, "out.txt"), "utf8"), "kept");
+  assert.equal(git(p.root, "worktree", "list", "--porcelain").split(`worktree ${parent.path}`).length - 1, 1);
+  await wait(p.ctx(), [child.run_id]);
+});
+
+test("resuming a run without a worktree stays in its cwd", async () => {
+  const p = finishing();
+  const first = (await dispatch(p.ctx(), { role: "ts-writer", brief: "write", cwd: p.root, detach: false, worktree: false })) as Report;
+  const child = (await resume(p.ctx(), { runId: first.run_id, brief: "continue", detach: true })) as { run_id: string };
+  const run = p.store.getRun(child.run_id)!;
+  assert.equal(run.checkout, p.root);
+  assert.equal(run.cwd, p.root);
+  assert.equal(run.worktree, undefined);
+  await wait(p.ctx(), [child.run_id]);
 });
 
 test("a clean run makes no commit and is removed", async () => {
