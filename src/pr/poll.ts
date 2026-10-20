@@ -54,14 +54,56 @@ export async function poll(o: {
   }
 
   for (;;) {
-    let checks: Check[];
-    let pull: { url: string; state: "open" | "closed"; merged: boolean; head: string; base: string };
     try {
-      pull = await o.client.get(o.pr);
-      if (pull.merged) return terminal("merged", pull, [], []);
-      if (pull.state === "closed") return terminal("closed", pull, [], []);
-      if (pull.head !== o.head) return terminal("head_moved", pull, [], []);
-      checks = await o.client.checks(o.head);
+      const pull = await o.client.get(o.pr);
+      if (pull.merged) return await terminal("merged", pull, [], []);
+      if (pull.state === "closed") return await terminal("closed", pull, [], []);
+      if (pull.head !== o.head) return await terminal("head_moved", pull, [], []);
+      const checks = await o.client.checks(o.head);
+      backoff = o.intervalMs;
+
+      const elapsedMs = o.now() - start;
+      const verdict = judge(checks, { elapsedMs, appearMs: o.appearMs });
+      const pendingNames = checks.filter((c) => c.state === "pending").map((c) => c.name);
+      o.emit({
+        type: "tick",
+        at: o.now(),
+        pass: checks.filter((c) => c.state === "pass").length,
+        fail: checks.filter((c) => c.state === "fail").length,
+        pending: pendingNames.length,
+      });
+
+      if (verdict === "pending") {
+        await o.sleep(o.intervalMs);
+        continue;
+      }
+
+      if (verdict === "red") {
+        const failing = checks.filter((c) => c.state === "fail");
+        const baseSha = await o.client.commitSha(pull.base);
+        const baseChecks = await o.client.checks(baseSha);
+        const reportChecks: VerdictReport["checks"] = [];
+        for (const c of failing) {
+          const entry: VerdictReport["checks"][number] = {
+            name: c.name,
+            conclusion: c.conclusion,
+            url: c.url,
+            ...(c.workflow_run !== undefined ? { workflow_run: c.workflow_run } : {}),
+            base: baseState(c.name, baseChecks),
+          };
+          if (c.job_id !== undefined) {
+            const log = await o.client.jobLog(c.job_id);
+            const path = join(o.logDir, `${o.logPrefix}.${c.job_id}.log`);
+            mkdirSync(o.logDir, { recursive: true });
+            writeFileSync(path, trimLog(log));
+            entry.log = path;
+          }
+          reportChecks.push(entry);
+        }
+        return await terminal("red", pull, reportChecks, pendingNames);
+      }
+
+      return await terminal(verdict, pull, [], []);
     } catch (e) {
       if (!isTransient(e)) {
         const message = e instanceof Error ? e.message : String(e);
@@ -69,51 +111,6 @@ export async function poll(o: {
       }
       await o.sleep(backoff);
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
-      continue;
     }
-    backoff = o.intervalMs;
-
-    const elapsedMs = o.now() - start;
-    const verdict = judge(checks, { elapsedMs, appearMs: o.appearMs });
-    const pendingNames = checks.filter((c) => c.state === "pending").map((c) => c.name);
-    o.emit({
-      type: "tick",
-      at: o.now(),
-      pass: checks.filter((c) => c.state === "pass").length,
-      fail: checks.filter((c) => c.state === "fail").length,
-      pending: pendingNames.length,
-    });
-
-    if (verdict === "pending") {
-      await o.sleep(o.intervalMs);
-      continue;
-    }
-
-    if (verdict === "red") {
-      const failing = checks.filter((c) => c.state === "fail");
-      const baseSha = await o.client.commitSha(pull.base);
-      const baseChecks = await o.client.checks(baseSha);
-      const reportChecks: VerdictReport["checks"] = [];
-      for (const c of failing) {
-        const entry: VerdictReport["checks"][number] = {
-          name: c.name,
-          conclusion: c.conclusion,
-          url: c.url,
-          ...(c.workflow_run !== undefined ? { workflow_run: c.workflow_run } : {}),
-          base: baseState(c.name, baseChecks),
-        };
-        if (c.job_id !== undefined) {
-          const log = await o.client.jobLog(c.job_id);
-          const path = join(o.logDir, `${o.logPrefix}.${c.job_id}.log`);
-          mkdirSync(o.logDir, { recursive: true });
-          writeFileSync(path, trimLog(log));
-          entry.log = path;
-        }
-        reportChecks.push(entry);
-      }
-      return terminal("red", pull, reportChecks, pendingNames);
-    }
-
-    return terminal(verdict, pull, [], []);
   }
 }

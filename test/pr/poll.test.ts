@@ -170,6 +170,49 @@ test("transient error backs off and retries", async t => {
   assert.equal(report.verdict, "green");
 });
 
+test("transient error in the red branch backs off and still reports red", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 11, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head11" }],
+    checks: {
+      head11: [[{
+        name: "build", status: "completed", conclusion: "failure",
+        details_url: null, html_url: "https://github.com/o/r/actions/runs/1/job/999", started_at: "t1",
+      }]],
+      basesha11: [[]],
+    },
+    jobLogs: { "999": "line1\nError: boom\n" },
+    refs: { main: "basesha11" },
+    failOnce: { path: "repos/o/r/actions/jobs/", stderr: "gh: API rate limit exceeded (HTTP 403)", exit: 1 },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 11, head: "head11", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run11",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(clock.sleeps[0], 10);
+  assert.equal(report.verdict, "red");
+  const path = report.checks[0]?.log;
+  assert.ok(path && existsSync(path));
+});
+
+test("fatal error in the red branch is an error verdict", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 12, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head12" }],
+    checks: {
+      head12: [[{ name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: "u", started_at: "t1" }]],
+    },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 12, head: "head12", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run12",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "error");
+  assert.ok(report.message);
+});
+
 test("auth failure is an error verdict", async t => {
   const { client } = fixture(t, { loggedOut: true });
   const clock = fakeClock();
