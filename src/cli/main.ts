@@ -279,15 +279,17 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const found = attemptMux({ cfg: ctx.cfg, store: ctx.store, env: io.env, runId, n });
         if (!found) return OK;
         const { mux, ref, attempt } = found;
+        const tasks: Promise<void>[] = [];
         if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode")) {
-          try { await mux.agentEvent(ref, { source: attempt.runtime, event: pos[1] }); } catch { /* hook is best effort */ }
+          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode", event: pos[1]! })));
         }
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;
           if (role) {
-            try { await mux.notify(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(detail), level: "info" }); } catch { /* best effort */ }
+            tasks.push(Promise.resolve().then(() => mux.notify!(ref, { title: `miestro: ${role} spawned a subagent`, body: noticeBody(detail), level: "info" })));
           }
         }
+        await Promise.allSettled(tasks);
         return OK;
       }
       default:

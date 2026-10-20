@@ -207,7 +207,7 @@ test("a timed-out pane run's error message redacts env -i K=V argv values", asyn
 test("every call has a 12 s timeout", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
   const path = join(x.dir, "bin", "cmux"), original = readFileSync(path, "utf8");
-  writeFileSync(path, original.replace("try{const result=locked", "setTimeout(()=>{},1<<30);try{const result=locked"));
+  writeFileSync(path, original.replace("const result=locked(s=>{prune(s);", "setTimeout(()=>{},1<<30);const result=locked(s=>{prune(s);"));
   const start = Date.now(); await assert.rejects(x.mux.alive(ref), MuxUnavailable);
   assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
 });
@@ -225,6 +225,26 @@ test("agentEvent emits the exact native event command and swallows errors", asyn
   await assert.doesNotReject(x.mux.agentEvent!(null, { source: "claude", event: "Stop" }));
   await x.mux.close(ref);
   await assert.doesNotReject(x.mux.agentEvent!(ref, { source: "claude", event: "Stop" }));
+});
+
+test("agentEvent closes stdin so hook emit can read to EOF", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  try {
+    await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
+    assert.equal(x.fake.state().agents[ref.surface]?.state, "idle");
+  } finally { await x.mux.close(ref); }
+});
+
+test("a timed out cmux call kills a child that ignores SIGTERM", async () => {
+  const x = setup();
+  const path = join(x.dir, "bin", "cmux");
+  const pidFile = join(x.dir, "stubborn.pid");
+  writeFileSync(path, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000);\n`);
+  const start = Date.now();
+  await assert.rejects(x.mux.alive({ workspace: "w", screen: "s", pane: "p", surface: "t" }), MuxUnavailable);
+  assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 test("notify creates a notification with explicit level and swallows errors", async () => {

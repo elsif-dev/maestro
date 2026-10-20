@@ -36,6 +36,25 @@ test("_agent-event emits the native event and a subagent notice; ten concurrent 
   } finally { await mux.close(ref); }
 });
 
+test("_agent-event sends the subagent notice while the native event is delayed", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 1500 });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
+  try {
+    const pending = miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+    await until(() => fake.state().notifications.length === 1, 1000);
+    assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
+  } finally { await mux.close(ref); }
+});
+
 test("_agent-event with the none mux has no output or notification", async () => {
   const p = makeProject();
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
