@@ -369,7 +369,7 @@ test("S44: no pid and the pane is gone is never_started at once", async () => {
 test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.deepEqual(REPORT_KEYS, [
     "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox",
+    "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
   ]);
   const p = makeProject();
   const ctx = p.ctx();
@@ -384,6 +384,32 @@ test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.equal(typeof r.cost_usd, "number");
   assert.ok(r.cost_usd! > 0);
   assert.equal(typeof r.duration_s, "number");
+  assert.equal(r.worktree, null);
+});
+
+test("buildReport shows pending and finished kept worktree states", () => {
+  const run = {
+    id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: "/c", cwd: "/c",
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
+  };
+  const a = { run_id: "r", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: "/c/x.jsonl" };
+  const parse = () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  const worktree = { path: "/c/.maestro/worktrees/r", branch: "maestro/r", base: "abc", links: [], mux: "none" as const, ref: null };
+  assert.equal(buildReport(run, [a], parse, "/c", 0).worktree, null);
+  assert.deepEqual(buildReport({ ...run, worktree }, [a], parse, "/c", 0).worktree, {
+    branch: "maestro/r", base: "abc", commit: null, removed: false, pending: true,
+  });
+  assert.deepEqual(buildReport({ ...run, worktree: { ...worktree, finished: {
+    commit: "def", removed: false, kept_reason: "cleanup failed",
+  } } }, [a], parse, "/c", 0).worktree, {
+    branch: "maestro/r", base: "abc", commit: "def", removed: false,
+    kept_reason: "cleanup failed", path: "/c/.maestro/worktrees/r",
+  });
+  assert.deepEqual(buildReport({ ...run, worktree: { ...worktree, finished: {
+    commit: null, removed: true,
+  } } }, [a], parse, "/c", 0).worktree, {
+    branch: "maestro/r", base: "abc", commit: null, removed: true,
+  });
 });
 
 test("S15: a pre-launch fallback is reported with the requested tier and reason", async () => {

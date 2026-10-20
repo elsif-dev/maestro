@@ -46,6 +46,33 @@ test("run and attempt round-trip JSON columns", () => {
   assert.equal(s.getAttempt("r1", 9), undefined);
 });
 
+test("worktree round-trips as JSON and casRun compares its serialized value", () => {
+  const s = openStore(tmpDb());
+  const initial = { path: "/c/.maestro/worktrees/r1", branch: "maestro/r1", base: "abc", links: ["node_modules"], mux: "none" as const, ref: null };
+  const finishing = { ...initial, finishing_at: 123 };
+  s.insertRun(run("r1", { worktree: initial }));
+  assert.deepEqual(s.getRun("r1")!.worktree, initial);
+  assert.equal(s.casRun("r1", { worktree: { ...initial } }, { worktree: finishing }), true);
+  assert.equal(s.casRun("r1", { worktree: initial }, { worktree: initial }), false);
+  assert.deepEqual(s.getRun("r1")!.worktree, finishing);
+});
+
+test("previous schema migrates a run with no worktree", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  for (let i = 0; i < migrations.length - 1; i++) db.exec(migrations[i]!);
+  db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
+  db.exec(`INSERT INTO runs (id,role,requested_tier,label,tags,brief_path,checkout,cwd,timeout_s,deadline_at,created_at,status)
+           VALUES ('old','impl','t','l','{}','b','c','w',1,2,3,'pending')`);
+  db.close();
+  const s = openStore(p);
+  assert.equal(s.getRun("old")!.worktree, undefined);
+  assert.equal(s.casRun("old", { worktree: undefined }, { worktree: {
+    path: "/w", branch: "maestro/old", base: "abc", links: [], mux: "none", ref: null,
+  } }), true);
+  assert.equal(s.getRun("old")!.worktree?.branch, "maestro/old");
+});
+
 test("env_keys is derived from env", () => {
   const p = tmpDb();
   const s = openStore(p);

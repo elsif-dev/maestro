@@ -8,7 +8,7 @@ import type { PaneRegistry } from "./panes.ts";
 type Row = Record<string, unknown>;
 type Cell = SQLInputValue;
 
-const RUN_JSON = new Set(["tags", "report"]);
+const RUN_JSON = new Set(["tags", "report", "worktree"]);
 const ATTEMPT_JSON = new Set(["argv", "env", "pane_ref"]);
 const TOKEN_COLS: Record<keyof Tokens, string> = {
   input: "tok_input",
@@ -18,7 +18,7 @@ const TOKEN_COLS: Record<keyof Tokens, string> = {
 };
 const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
-  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report",
+  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree",
 ];
 const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",

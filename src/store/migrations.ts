@@ -156,4 +156,5 @@ export const migrations: string[] = [
     revoked_at INTEGER
   );
   `,
+  `ALTER TABLE runs ADD COLUMN worktree TEXT;`,
 ];
