@@ -14,6 +14,11 @@ const contentTypes: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
+function isMissingPath(error: unknown): boolean {
+  return error instanceof Error && 'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR');
+}
+
 export function resolveDocsPath(root: string, urlPath: string): string | null {
   let decoded: string;
   try { decoded = decodeURIComponent(urlPath); } catch { return null; }
@@ -32,7 +37,10 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
     const realCandidate = realpathSync(candidate);
     const rel = relative(realDocs, realCandidate);
     return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : realCandidate;
-  } catch { return null; }
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
 }
 
 function mockupTitles(ux: string): Map<string, string> {
@@ -51,47 +59,57 @@ function mockupTitles(ux: string): Map<string, string> {
 
 export function createDocsServer(o: ServerOpts): Server {
   return createServer((req, res) => {
-    const urlPath = (req.url ?? '').split('?')[0] ?? '';
-    if (req.method !== 'GET') { res.writeHead(404).end(); return; }
-    if (urlPath === '/__maestro') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, root: o.root }));
-      return;
-    }
-    const index = urlPath.match(/^\/mockups\/([^/]+)\/$/);
-    if (index) {
-      const featureDir = resolveDocsPath(o.root, `/docs/features/${index[1]}/mockups`);
-      if (!featureDir || !statSync(featureDir).isDirectory()) { res.writeHead(404).end(); return; }
-      const files = readdirSync(featureDir).filter((file) => file.endsWith('.html') && resolveDocsPath(o.root, `/mockups/${index[1]}/${encodeURIComponent(file)}`));
-      let ux = '';
-      const uxPath = resolveDocsPath(o.root, `/docs/features/${index[1]}/ux.md`);
-      if (uxPath) ux = readFileSync(uxPath, 'utf8');
-      const labels = mockupTitles(ux);
-      const links = files.map((file) => `<li><a href="/mockups/${encodeURIComponent(index[1] ?? '')}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
-      res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
-      return;
-    }
-    if (/^\/mockups\/[^/]+\/.+/.test(urlPath)) {
-      const path = resolveDocsPath(o.root, urlPath);
-      if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
-      const extension = extname(path).toLowerCase();
-      if (extension === '.html') {
+    try {
+      const urlPath = (req.url ?? '').split('?')[0] ?? '';
+      if (req.method !== 'GET') { res.writeHead(404).end(); return; }
+      if (urlPath === '/__maestro') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, root: o.root }));
+        return;
+      }
+      const index = urlPath.match(/^\/mockups\/([^/]+)\/$/);
+      if (index) {
+        const featureDir = resolveDocsPath(o.root, `/docs/features/${index[1]}/mockups`);
+        if (!featureDir || !statSync(featureDir).isDirectory()) { res.writeHead(404).end(); return; }
+        const files = readdirSync(featureDir, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.html') && resolveDocsPath(o.root, `/mockups/${index[1]}/${encodeURIComponent(entry.name)}`))
+          .map((entry) => entry.name);
+        let ux = '';
+        const uxPath = resolveDocsPath(o.root, `/docs/features/${index[1]}/ux.md`);
+        if (uxPath) ux = readFileSync(uxPath, 'utf8');
+        const labels = mockupTitles(ux);
+        const links = files.map((file) => `<li><a href="/mockups/${encodeURIComponent(index[1] ?? '')}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
-        res.end(overlay(readFileSync(path, 'utf8')));
-      } else if (contentTypes[extension]) {
-        res.writeHead(200, { 'Content-Type': contentTypes[extension] });
-        res.end(readFileSync(path));
-      } else res.writeHead(404).end();
-      return;
+        res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
+        return;
+      }
+      if (/^\/mockups\/[^/]+\/.+/.test(urlPath)) {
+        const path = resolveDocsPath(o.root, urlPath);
+        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
+        const extension = extname(path).toLowerCase();
+        if (extension === '.html') {
+          const body = overlay(readFileSync(path, 'utf8'));
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+          res.end(body);
+        } else if (contentTypes[extension]) {
+          const body = readFileSync(path);
+          res.writeHead(200, { 'Content-Type': contentTypes[extension] });
+          res.end(body);
+        } else res.writeHead(404).end();
+        return;
+      }
+      if (/^\/docs\/.+\.md$/.test(urlPath)) {
+        const path = resolveDocsPath(o.root, urlPath);
+        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
+        const body = overlay(page(basename(path), renderMarkdown(readFileSync(path, 'utf8'))));
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(body);
+        return;
+      }
+      res.writeHead(404).end();
+    } catch (error) {
+      if (!res.headersSent) res.writeHead(isMissingPath(error) ? 404 : 500);
+      res.end();
     }
-    if (/^\/docs\/.+\.md$/.test(urlPath)) {
-      const path = resolveDocsPath(o.root, urlPath);
-      if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(overlay(page(basename(path), renderMarkdown(readFileSync(path, 'utf8')))));
-      return;
-    }
-    res.writeHead(404).end();
   });
 }

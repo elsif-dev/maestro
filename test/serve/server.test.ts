@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
@@ -18,6 +20,7 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
   writeFileSync(join(docs, 'features/cart/ux.md'), '# Screens\n## Checkout Screen\nMockup: checkout.html');
   writeFileSync(join(mockups, 'checkout.html'), '<html><body><h1>Checkout</h1></body></html>');
   writeFileSync(join(mockups, 'plain.html'), '<h1>Plain</h1>');
+  mkdirSync(join(mockups, 'folder.html'));
   writeFileSync(join(mockups, 'style.css'), 'body { color: red }');
   for (const [file, body] of [['app.js', 'void 0'], ['icon.svg', '<svg/>'], ['pixel.png', 'png'], ['photo.jpg', 'jpg'], ['data.json', '{}']] as const) {
     writeFileSync(join(mockups, file), body);
@@ -28,7 +31,7 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
   const get = (path: string) => new Promise<{ status: number; type: string; csp?: string; body: string }>((resolve, reject) => {
-    request({ hostname: '127.0.0.1', port, path }, (res) => {
+    request({ hostname: '127.0.0.1', port, path, signal: AbortSignal.timeout(5000) }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? ''), csp: res.headers['content-security-policy'], body: Buffer.concat(chunks).toString() }));
@@ -43,9 +46,9 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
     const index = await get('/mockups/cart/');
     assert.equal(index.status, 200);
     assert.match(index.type, /text\/html/);
-    assert.match(index.body, /Checkout Screen/);
-    assert.match(index.body, /href="\/mockups\/cart\/checkout\.html"/);
+    assert.match(index.body, /<a href="\/mockups\/cart\/checkout\.html">Checkout Screen<\/a>/);
     assert.match(index.body, /plain\.html/);
+    assert.doesNotMatch(index.body, /folder\.html/);
 
     const mockup = await get('/mockups/cart/checkout.html');
     assert.equal(mockup.status, 200);
@@ -80,6 +83,27 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
     assert.match(page.body, /&lt;\/textarea&gt;&lt;script&gt;/);
     assert.doesNotMatch(page.body, /<\/textarea><script>/);
     assert.equal(page.body.match(/new EventSource/g)?.length, 1);
+
+    const originalRead = fs.readFileSync;
+    try {
+      fs.readFileSync = ((path: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+        if (path === join(docs, 'guide.md')) throw Object.assign(new Error('file disappeared'), { code: 'ENOENT' });
+        return Reflect.apply(originalRead, fs, [path, ...args]);
+      }) as typeof fs.readFileSync;
+      syncBuiltinESMExports();
+      assert.equal((await get('/docs/guide.md')).status, 404);
+      assert.equal((await get('/__maestro')).status, 200);
+      fs.readFileSync = ((path: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+        if (path === join(docs, 'guide.md')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return Reflect.apply(originalRead, fs, [path, ...args]);
+      }) as typeof fs.readFileSync;
+      syncBuiltinESMExports();
+      assert.equal((await get('/docs/guide.md')).status, 500);
+      assert.equal((await get('/__maestro')).status, 200);
+    } finally {
+      fs.readFileSync = originalRead;
+      syncBuiltinESMExports();
+    }
 
     for (const path of ['/mockups/cart/../secret.html', '/mockups/cart/%2e%2e/secret.html', '/mockups/cart/%252e%252e/secret.html', '/mockups/cart//etc/passwd', '/mockups/cart/escape.html', '/docs/../secret.md', '/missing']) {
       assert.equal((await get(path)).status, 404, path);
