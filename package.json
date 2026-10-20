@@ -11,7 +11,8 @@
   },
   "files": [
     "dist",
-    "agents"
+    "agents",
+    "workflow"
   ],
   "scripts": {
     "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
