@@ -37,7 +37,7 @@ const framed = (qs: OpenQuestion[]): OpenQuestion[] =>
  * `forSec`, runs still going when it elapses (on `ctx.now`) are `pending`.
  * Returns as soon as any waited run has an open question.
  */
-export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<WaitResult> {
+export async function wait(ctx: Ctx, ids: string[], forSec?: number, opts: { tasks?: boolean } = {}): Promise<WaitResult> {
   const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
   const w = waiter(ctx);
   const done = new Map<number, Report | UnknownRunReport>();
@@ -50,7 +50,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
         if (r) done.set(i, r);
       }
       if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length ||
-          taskEvents(ctx.store, trees, "controller", false).some(WAKING)) break;
+          (opts.tasks !== false && taskEvents(ctx.store, trees, "controller", false).some(WAKING))) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -60,7 +60,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
     questions: framed(openQuestions(ctx.store, ids, ctx.now())),
-    tasks: taskEvents(ctx.store, trees, "controller", true),
+    tasks: opts.tasks === false ? [] : taskEvents(ctx.store, trees, "controller", true),
   };
 }
 

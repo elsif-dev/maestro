@@ -40,6 +40,24 @@ test("claimed events ride along on timeout but do not wake wait", async () => {
   assert.deepEqual((await wait(ctx, [run_id], 0)).tasks, []);
 });
 
+test("internal wait ignores waking task events and leaves the controller cursor untouched", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const { id: tree, keys } = createTree(p.store, { title: "Goal", tasks: [
+    { key: "work", title: "Work" }, { key: "other", title: "Other" },
+  ] }, ctx.now(), p.runsDir);
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root,
+    detach: true, task: keys.work }) as { run_id: string };
+  const event = p.store.tasks.appendEvent({ tree_id: tree, task_id: keys.other, actor: "other-run",
+    kind: "state", from_state: "in_progress", to_state: "done", at: ctx.now() });
+  const start = Date.now();
+  const result = await wait(ctx, [run_id], 0.25, { tasks: false });
+  assert.ok(Date.now() - start >= 200);
+  assert.deepEqual(result.tasks, []);
+  assert.equal(p.store.tasks.cursor(`controller:${tree}`), 0);
+  assert.deepEqual((await wait(ctx, [run_id], 0)).tasks.map(item => item.seq), [event]);
+});
+
 test("wait without a task tree keeps reports, pending, and questions while adding empty tasks", async () => {
   const p = makeProject();
   const ctx = p.ctx({ mux: inertMux() });

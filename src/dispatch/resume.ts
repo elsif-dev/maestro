@@ -52,14 +52,14 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   let worktree: Run["worktree"];
   if (parent.worktree && !parent.worktree.finished) {
     // Its finish would commit, close and remove the worktree under the child: run it first.
-    await wait(ctx, [parent.id], 0);
+    await wait(ctx, [parent.id], 0, { tasks: false });
     parent = store.getRun(parent.id)!;
     if (!parent.worktree?.finished) {
       throw new UsageError(`the worktree of run ${parent.id} is still being finished; retry shortly`);
     }
   }
   if (parent.task_tree && parent.concluded_at === undefined) {
-    await wait(ctx, [parent.id], 0);
+    await wait(ctx, [parent.id], 0, { tasks: false });
     parent = store.getRun(parent.id)!;
   }
   if (parent.worktree) {
@@ -114,6 +114,6 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     throw e;
   }
   if (o.detach) return { run_id: id };
-  const result = await wait(ctx, [id]);
+  const result = await wait(ctx, [id], undefined, { tasks: false });
   return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
 }

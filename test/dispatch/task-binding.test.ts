@@ -83,6 +83,34 @@ test("resume an exited but unconcluded parent releases and rebinds its task", as
   assert.equal(p.store.tasks.get(keys.one!)?.assignee, child.run_id);
 });
 
+test("resume leaves another worker's unread completion for the controller's next wait", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux(false) });
+  const { keys } = createTree(p.store, { title: "Goal", tasks: [
+    { key: "parent", title: "Parent" }, { key: "other", title: "Other" },
+  ] }, ctx.now(), p.runsDir);
+  const parent = await dispatch(ctx, { role: "explorer", brief: "First", cwd: p.root, detach: true, task: keys.parent }) as { run_id: string };
+  const other = await dispatch(ctx, { role: "explorer", brief: "Other", cwd: p.root, detach: true, task: keys.other }) as { run_id: string };
+  updateTask(p.store, { kind: "worker", runId: other.run_id }, keys.other!, { state: "done" }, ctx.now(), p.runsDir);
+  p.store.casAttempt(parent.run_id, 1, {}, { exit_code: 1, ended_at: ctx.now(), session_id: "session-1" });
+  await resume(ctx, { runId: parent.run_id, brief: "Continue", detach: true });
+  const events = (await wait(ctx, [other.run_id], 0)).tasks;
+  assert.ok(events.some(event => event.task_id === keys.other && event.to_state === "done"));
+});
+
+test("a failed released task can be reopened and dispatched again", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux(false) });
+  const { keys } = createTree(p.store, { title: "Goal", tasks: [{ key: "work", title: "Work" }] }, ctx.now(), p.runsDir);
+  const first = await dispatch(ctx, { role: "explorer", brief: "First", cwd: p.root, detach: true, task: keys.work }) as { run_id: string };
+  p.store.casAttempt(first.run_id, 1, {}, { exit_code: 1, ended_at: ctx.now() });
+  await wait(ctx, [first.run_id], 0);
+  assert.equal(p.store.tasks.get(keys.work!)?.state, "failed");
+  updateTask(p.store, { kind: "controller" }, keys.work!, { state: "open" }, ctx.now(), p.runsDir);
+  const second = await dispatch(ctx, { role: "explorer", brief: "Retry", cwd: p.root, detach: true, task: keys.work }) as { run_id: string };
+  assert.equal(p.store.tasks.get(keys.work!)?.assignee, second.run_id);
+});
+
 test("same-millisecond releases rebind only the resumed parent's task", async () => {
   const p = makeProject();
   const now = 1_000_000;

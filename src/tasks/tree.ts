@@ -108,7 +108,7 @@ export function addTask(
     const parent = input.parent_id === undefined ? undefined : store.tasks.get(input.parent_id);
     if (input.parent_id !== undefined && !parent) throw new TaskError(`tasks: unknown task ${input.parent_id}`);
     if (parent && parent.tree_id !== treeId) {
-      throw new TaskError(who.kind === "worker" ? "tasks: no task tree for this run" : "tasks: dependencies must be in the same tree");
+      throw new TaskError(who.kind === "worker" ? "tasks: no task tree for this run" : "tasks: parent must be in the same tree");
     }
     if (who.kind === "worker" && !parent) throw new TaskError("tasks: worker must provide a parent task");
     if (who.kind === "worker" && parent!.assignee !== who.runId && parent!.created_by !== who.runId) {
@@ -171,13 +171,14 @@ export function updateTask(store: Store, who: Who, id: string, patch: TaskPatch,
     }
     if (patch.state !== undefined) set.state = patch.state;
     if (patch.assignee !== undefined) set.assignee = patch.assignee;
+    else if (who.kind === "controller" && patch.state === "open") set.assignee = null;
     if (patch.unassign) set.assignee = null;
     if (patch.note !== undefined) { set.note = patch.note; set.note_by = who.kind === "controller" ? "controller" : who.runId; }
     if (patch.parent_id !== undefined) {
       if (patch.parent_id !== null) {
         const parent = store.tasks.get(patch.parent_id);
         if (!parent) throw new TaskError(`tasks: unknown task ${patch.parent_id}`);
-        if (parent.tree_id !== task.tree_id) throw new TaskError("tasks: dependencies must be in the same tree");
+        if (parent.tree_id !== task.tree_id) throw new TaskError("tasks: parent must be in the same tree");
         let ancestor: Task | undefined = parent;
         while (ancestor) {
           if (ancestor.id === id) throw new TaskError("tasks: dependency would create a cycle");
@@ -185,6 +186,10 @@ export function updateTask(store: Store, who: Who, id: string, patch: TaskPatch,
         }
       }
       set.parent_id = patch.parent_id;
+      if (patch.parent_id !== task.parent_id) {
+        const siblings = store.tasks.list(task.tree_id).filter(sibling => sibling.parent_id === (patch.parent_id ?? undefined) && sibling.id !== id);
+        set.position = Math.max(-1, ...siblings.map(sibling => sibling.position)) + 1;
+      }
     }
     if (patch.depends_on !== undefined) {
       for (const depId of patch.depends_on) {

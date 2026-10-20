@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run, Store, TaskState } from "../../src/store/store.ts";
-import { claimTask, closeTree, createTree, taskEvents, updateTask, WAKING, type TaskPatch } from "../../src/tasks/tree.ts";
+import { addTask, claimTask, closeTree, createTree, taskEvents, updateTask, WAKING, type TaskPatch } from "../../src/tasks/tree.ts";
 
 const controller = { kind: "controller" as const };
 const worker = { kind: "worker" as const, runId: "r1" };
@@ -72,8 +72,39 @@ test("last top-level task closes tree, and controller reopen clears closed_at", 
   assert.equal(store.tasks.getTree(treeId)?.closed_at, 3);
   assert.equal(store.tasks.events({ treeIds: [treeId], afterSeq: 0 }).at(-1)?.kind, "tree_closed");
   assert.throws(() => updateTask(store, controller, keys.a!, { note: "no" }, 4, dir), /is closed/);
+  store.tasks.cas(keys.a!, { assignee: undefined }, { assignee: "r1" });
   updateTask(store, controller, keys.a!, { state: "open" }, 5, dir);
   assert.equal(store.tasks.getTree(treeId)?.closed_at, undefined);
+  assert.equal(store.tasks.get(keys.a!)?.assignee, undefined);
+  store.close();
+});
+
+test("controller reopening a failed assigned task clears its assignee", () => {
+  const { store, dir, keys } = setup();
+  store.tasks.cas(keys.a!, { state: "open" }, { state: "failed", assignee: "r1" });
+  const reopened = updateTask(store, controller, keys.a!, { state: "open" }, 2, dir);
+  assert.equal(reopened.assignee, undefined);
+  store.close();
+});
+
+test("adding or moving a task under a parent in another tree reports a parent error", () => {
+  const { store, dir, treeId, keys } = setup();
+  const other = createTree(store, { title: "Other", tasks: [{ key: "parent", title: "Parent" }] }, 2, dir);
+  assert.throws(() => addTask(store, controller, { tree_id: treeId, parent_id: other.keys.parent, title: "Child" }, 3, dir),
+    /tasks: parent must be in the same tree/);
+  assert.throws(() => updateTask(store, controller, keys.a!, { parent_id: other.keys.parent }, 3, dir),
+    /tasks: parent must be in the same tree/);
+  store.close();
+});
+
+test("moving a task appends it after the destination parent's last sibling position", () => {
+  const { store, dir, keys } = setup([
+    { key: "moving", title: "Moving" },
+    { key: "parent", title: "Parent", children: [{ key: "first", title: "First" }, { key: "second", title: "Second" }] },
+  ]);
+  const moved = updateTask(store, controller, keys.moving!, { parent_id: keys.parent }, 2, dir);
+  assert.equal(moved.position, store.tasks.get(keys.second!)!.position + 1);
+  assert.equal(moved.parent_id, keys.parent);
   store.close();
 });
 

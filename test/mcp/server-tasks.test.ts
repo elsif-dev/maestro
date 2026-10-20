@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { updateTask } from "../../src/tasks/tree.ts";
 import { makeProject, type Project } from "../helpers/project.ts";
 
 const ENTRY = fileURLToPath(new URL("../helpers/mcp-entry.ts", import.meta.url));
@@ -80,6 +81,33 @@ test("controller dispatch binds its optional task and status shows it", async ()
     await c.call("stop", { ids: [run] });
     await c.call("wait", { ids: [run], for: 30 });
   } finally {
+    await c.close();
+  }
+});
+
+test("MCP wait preserves nonwaking task events across polling slices and wakes on completion", async () => {
+  const p = makeProject();
+  p.bin("opencode", { sleep: "forever" });
+  const c = await client(p);
+  let note: ReturnType<typeof setTimeout> | undefined;
+  let done: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const tree = (await c.call("task_tree_create", { title: "Goal", tasks: [{ key: "work", title: "Work" }] })).structuredContent;
+    const task = tree.keys.work as string;
+    const run = (await c.call("dispatch", { role: "explorer", brief: "Work", task })).structuredContent.run_id as string;
+    note = setTimeout(() => updateTask(p.store, { kind: "worker", runId: run }, task,
+      { note: "working" }, Date.now(), p.runsDir), 150);
+    done = setTimeout(() => updateTask(p.store, { kind: "worker", runId: run }, task,
+      { state: "done" }, Date.now(), p.runsDir), 10_200);
+    const started = Date.now();
+    const result = (await c.call("wait", { ids: [run], for: 14 })).structuredContent;
+    assert.ok(Date.now() - started < 14_000, "completion should wake before the deadline");
+    assert.deepEqual(result.tasks.map((event: { kind: string }) => event.kind), ["note", "state", "tree_closed"]);
+    assert.deepEqual(result.pending, [run]);
+    await c.call("stop", { ids: [run] });
+  } finally {
+    if (note) clearTimeout(note);
+    if (done) clearTimeout(done);
     await c.close();
   }
 });

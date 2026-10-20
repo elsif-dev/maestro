@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { main } from "../../src/cli/main.ts";
 import { askQuestion } from "../../src/inbox/inbox.ts";
 import { updateTask } from "../../src/tasks/tree.ts";
-import { makeProject, type Project } from "../helpers/project.ts";
+import { fixture, makeProject, type Project } from "../helpers/project.ts";
 
 const MCP_ENTRY = fileURLToPath(new URL("../helpers/mcp-entry.ts", import.meta.url));
 
@@ -152,4 +152,22 @@ test("dispatch --task binds the run; wait exits 5 for task completion and 4 for 
   assert.equal(withQuestion.code, 4, withQuestion.stderr);
   assert.equal(withQuestion.json.questions.length, 1);
   assert.equal(withQuestion.json.tasks[0].to_state, "done");
+});
+
+test("foreground dispatch --task waits through a sibling completion without reporting a question", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: 900 });
+  const created = await cli(p, ["task", "tree", "new", "Goal", "--json"]);
+  const sibling = await cli(p, ["task", "add", created.json.id, "Sibling", "--json"]);
+  const work = await cli(p, ["task", "add", created.json.id, "Work", "--json"]);
+  const other = await cli(p, ["dispatch", "explorer", "--brief-text", "Sibling", "--task", sibling.json.id, "--detach"]);
+  assert.equal(other.code, 0, other.stderr);
+  const timer = setTimeout(() => updateTask(p.store, { kind: "worker", runId: other.json.run_id }, sibling.json.id,
+    { state: "done" }, Date.now(), p.runsDir), 150);
+  try {
+    const result = await cli(p, ["dispatch", "explorer", "--brief-text", "Work", "--task", work.json.id]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.json.status, "done");
+    assert.equal(result.json.questions, undefined);
+  } finally { clearTimeout(timer); }
 });

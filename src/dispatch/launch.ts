@@ -307,6 +307,6 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     throw e;
   }
   if (o.detach) return { run_id: id };
-  const result = await wait(ctx, [id]);
+  const result = await wait(ctx, [id], undefined, { tasks: false });
   return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
 }
