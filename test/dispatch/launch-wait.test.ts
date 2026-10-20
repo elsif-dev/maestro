@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
@@ -15,11 +15,28 @@ import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
+
+test("wait sends a finish notification for a herdr attempt", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  const log = join(p.runsDir, "r.1.jsonl");
+  writeFileSync(log, fixture("opencode", "success"));
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, launched_at: Date.now(), exit_code: 0, log_path: log });
+  const result = await wait(p.ctx({ env }), ["r"]);
+  assert.equal(result.reports[0]?.status, "done");
+  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer done", body: "ok", sound: "done" }]);
+});
 
 test("start and finish notices use exact copy; a rolled-back conclusion sends no finish notice", async () => {
   const p = makeProject();

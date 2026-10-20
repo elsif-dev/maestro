@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
 import { makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
@@ -100,6 +101,25 @@ test("opening a long multiline question sends one bounded warning notice", async
     assert.deepEqual({ title: notices[0]!.title, body: notices[0]!.body, level: notices[0]!.level },
       { title: "miestro: explorer asks", body: "q".repeat(120), level: "warning" });
   } finally { await c.close(); await mux.close(ref); }
+});
+
+test("opening a question on a herdr attempt sends a request notification", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  p.store.insertRun(run("r1", { role: "explorer" }));
+  p.store.insertAttempt({ run_id: "r1", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, log_path: "l" });
+  const token = mintToken(p.store, "r1", Date.now());
+  const client = workerEntryClient(p, token, env);
+  await client.init();
+  try {
+    const result = await client.call("ask", { body: "need help\nsecret" });
+    assert.equal(result.result.isError, undefined);
+    assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer asks", body: "need help", sound: "request" }]);
+  } finally { await client.close(); }
 });
 
 test("tools/list returns exactly ask, inbox and send, each with the framing preamble", async () => {

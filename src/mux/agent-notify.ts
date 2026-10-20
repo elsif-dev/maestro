@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { Config } from "../config/schema.ts";
 import type { Attempt, Store } from "../store/store.ts";
-import type { Multiplexer, Notice } from "./mux.ts";
+import type { Multiplexer, MuxName, Notice } from "./mux.ts";
 import { muxFor } from "./select.ts";
 
 export function attemptMux(o: { cfg: Config; store: Store; env: Record<string, string>; runId: string; n?: number }):
@@ -10,8 +10,9 @@ export function attemptMux(o: { cfg: Config; store: Store; env: Record<string, s
     ? o.store.attempts(o.runId).findLast((item) => item.pane_ref !== undefined && item.pane_ref !== null)
     : o.store.getAttempt(o.runId, o.n);
   if (!a || a.pane_ref === undefined || a.pane_ref === null) return undefined;
-  if (a.mux !== "cmux" && a.mux !== "none") return undefined;
-  return { mux: muxFor(a.mux, { runsDir: join(o.cfg.dir, "runs"), store: o.store, env: o.env }), ref: a.pane_ref, attempt: a };
+  const name = a.mux as MuxName;
+  if (name !== "cmux" && name !== "none" && name !== "herdr") return undefined;
+  return { mux: muxFor(name, { runsDir: join(o.cfg.dir, "runs"), store: o.store, env: o.env }), ref: a.pane_ref, attempt: a };
 }
 
 export function noticeBody(value: string): string {

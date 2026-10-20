@@ -37,3 +37,10 @@ test("attemptMux reads the attempt's mux and ignores unknown or unhosted attempt
   p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "none", log_path: "l" });
   assert.equal(attemptMux({ cfg: p.ctx().cfg, store: p.store, env: p.ctx().env, runId: "r", n: 1 }), undefined);
 });
+
+test("attemptMux resolves a hosted herdr attempt", () => {
+  const p = makeProject();
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "herdr", pane_ref: { session: null, workspace: "w1", tab: "t1", pane: "p1", terminal: "term_1" }, log_path: "l" });
+  assert.equal(attemptMux({ cfg: p.ctx().cfg, store: p.store, env: p.ctx().env, runId: "r" })?.mux.name, "herdr");
+});

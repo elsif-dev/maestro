@@ -1,17 +1,34 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 const envs = new WeakMap<Project, Record<string, string>>();
+
+test("_agent-event forwards a herdr event and subagent notice", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, log_path: "l" });
+  const event = await miestro(p, ["_agent-event", "r/1", "UserPromptSubmit"], { env });
+  const subagent = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+  assert.deepEqual([event.code, subagent.code], [0, 0]);
+  assert.equal(fake.state().agents[pane.terminal_id]?.state, "working");
+  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer spawned a subagent", body: "Explore", sound: "done" }]);
+});
 
 test("parseMux accepts herdr and lists it in errors and usage", () => {
   assert.equal(parseMux("herdr"), "herdr");
