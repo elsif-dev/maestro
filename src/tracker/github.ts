@@ -1,29 +1,33 @@
 import { execFile } from "node:child_process";
 import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery } from "./tracker.ts";
+import { STAGE_LABELS } from "./stages.ts";
+import { IN_PROGRESS_LABEL } from "./claim.ts";
+import { checkParent, cycleError, findCycle, normalize } from "./links.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary } from "./tracker.ts";
 
 const TIMEOUT_MS = 15_000;
 const QUERY = "query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ owner{__typename} issueTypes(first:50){ nodes{ name isEnabled } } } }";
 
 type GhLabel = { name: string; color: string; description: string };
 type GhIssueType = { name: string; isEnabled: boolean };
-type GhIssue = { number: number; html_url: string; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; type: { name: string } | null; pull_request?: unknown };
+type GhIssue = { id: number; number: number; html_url: string; title: string; body: string | null; state: "open" | "closed"; labels: { name: string }[]; assignees?: { login: string }[]; type: { name: string } | null; pull_request?: unknown };
 
 function parseRef(ref: string, repo: string): number {
   const escaped = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${escaped}/issues/([1-9]\\d*)$`).exec(ref);
+  const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${escaped}/issues/([1-9]\\d*)$`, "i").exec(ref);
   if (!match || !Number.isSafeInteger(Number(match[1]))) throw new TrackerError("bad_ref", `invalid issue ref: ${ref}`);
   return Number(match[1]);
 }
 
-export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string }): IssueTracker {
+export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string; createMissingSeverity?: boolean }): IssueTracker {
   const bin = o.bin ?? "gh";
   const [owner, name] = o.repo.split("/");
   const base = `repos/${o.repo}`;
-  const capabilities = new Set<TrackerCapability>();
+  const capabilities = new Set<TrackerCapability>(["parent", "blocking"]);
   let cache: KindSupport[] | undefined;
   let knownLabels: GhLabel[] = [];
+  let login: Promise<string> | undefined;
 
   async function call(args: string[], input?: unknown): Promise<any> {
     let stdout: string;
@@ -89,13 +93,60 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const labelKind = support.find(s => s.via === "label" && labels.some(l => l.toLowerCase() === s.name?.toLowerCase()))?.kind;
     const fallbackKind = KINDS.find(k => labels.some(l => l.toLowerCase() === `type:${k}` || l.toLowerCase() === k));
     return { ref: `#${json.number}`, url: json.html_url, title: json.title, body: json.body ?? "", kind: typeKind ?? labelKind ?? fallbackKind ?? null,
-      severity: parseSeverity(labels), state: json.state, labels };
+      severity: parseSeverity(labels), state: json.state, labels, assignees: (json.assignees ?? []).map(a => a.login) };
   }
 
   async function rawIssue(number: number): Promise<GhIssue> {
     const json = await call([`${base}/issues/${number}`]) as GhIssue;
     if (json.pull_request) throw new TrackerError("not_found", `issue #${number} not found`);
     return json;
+  }
+
+  async function parentOf(child: number): Promise<GhIssue | null> {
+    try { return await call([`${base}/issues/${child}/parent`]) as GhIssue; }
+    catch (error) { if (error instanceof TrackerError && error.code === "not_found") return null; throw error; }
+  }
+
+  async function listAt(number: number, suffix: string): Promise<GhIssue[]> {
+    const pages = await call(["--paginate", "--slurp", `${base}/issues/${number}/${suffix}?per_page=100`]) as GhIssue[][];
+    return pages.flat();
+  }
+
+  async function ends(ref: string, l: Link) {
+    const relation = normalize(ref, l);
+    const first = parseRef(relation.kind === "parent" ? relation.child : relation.blocked, o.repo);
+    const second = parseRef(relation.kind === "parent" ? relation.parent : relation.blocker, o.repo);
+    if (first === second) throw new TrackerError("invalid", "an issue cannot be linked to itself");
+    const [a, b] = await Promise.all([rawIssue(first), rawIssue(second)]);
+    return { relation, first, second, a, b };
+  }
+
+  async function link(ref: string, l: Link): Promise<void> {
+    const { relation, first, second, a, b } = await ends(ref, l);
+    if (relation.kind === "parent") {
+      const support = await (cache ?? detectFresh());
+      checkParent(toTicket(a, support).kind, toTicket(b, support).kind);
+      const current = await parentOf(first);
+      if (current?.number === second) return;
+      if (current) throw new TrackerError("invalid", `#${first} already has parent #${current.number}; unlink it first`);
+      await call(["--method", "POST", `${base}/issues/${second}/sub_issues`, "--input", "-"], { sub_issue_id: a.id });
+    } else {
+      if ((await listAt(first, "dependencies/blocked_by")).some(i => i.number === second)) return;
+      const path = await findCycle(first, second, async n => (await listAt(n, "dependencies/blocked_by")).map(i => i.number));
+      if (path) throw cycleError(path);
+      await call(["--method", "POST", `${base}/issues/${first}/dependencies/blocked_by`, "--input", "-"], { issue_id: b.id });
+    }
+  }
+
+  async function unlink(ref: string, l: Link): Promise<void> {
+    const { relation, first, second, a, b } = await ends(ref, l);
+    if (relation.kind === "parent") {
+      if ((await parentOf(first))?.number !== second) throw new TrackerError("not_found", `#${first} is not a child of #${second}`);
+      await call(["--method", "DELETE", `${base}/issues/${second}/sub_issue`, "--input", "-"], { sub_issue_id: a.id });
+    } else {
+      if (!(await listAt(first, "dependencies/blocked_by")).some(i => i.number === second)) throw new TrackerError("not_found", `#${first} is not blocked by #${second}`);
+      await call(["--method", "DELETE", `${base}/issues/${first}/dependencies/blocked_by/${b.id}`]);
+    }
   }
 
   async function addLabels(number: number, labels: string[]): Promise<void> {
@@ -120,6 +171,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const name = severityLabel(level);
     const existing = knownLabels.find(l => l.name.toLowerCase() === name);
     if (existing) return existing.name;
+    if (o.createMissingSeverity === false) throw new TrackerError("kind_missing", `no label for ${name}`);
     const row = SEVERITIES.find(s => s.level === level)!;
     await createLabel(name, `${row.name}: ${row.definition}`);
     knownLabels.push({ name, color: "ededed", description: "" });
@@ -133,12 +185,18 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const support = await (cache ?? detectFresh());
       for (const item of support) if (item.via === "missing") await createLabel(`type:${item.kind}`, "Maestro issue kind");
       for (const severity of SEVERITIES) await createLabel(severityLabel(severity.level), `${severity.name}: ${severity.definition}`);
+      for (const stage of STAGE_LABELS) if (!knownLabels.some(l => l.name.toLowerCase() === stage.toLowerCase())) await createLabel(stage, "Maestro feature stage");
+      if (!knownLabels.some(l => l.name.toLowerCase() === IN_PROGRESS_LABEL)) await createLabel(IN_PROGRESS_LABEL, "Maestro: work in progress");
       return detectFresh();
     },
     async create(d: TicketDraft) {
       const support = await (cache ?? detectFresh());
       const item = supportFor(d.kind, support);
       if (d.severity !== undefined && d.kind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
+      const parent = d.parent === undefined ? undefined : await rawIssue(parseRef(d.parent, o.repo));
+      if (parent) checkParent(d.kind, toTicket(parent, support).kind);
+      const blockers = [...new Set((d.blockedBy ?? []).map(ref => parseRef(ref, o.repo)))];
+      for (const number of blockers) await rawIssue(number);
       const labels = [...(d.labels ?? [])];
       if (item.via === "label") labels.push(item.name!);
       if (d.severity !== undefined) labels.push(await ensureSeverity(d.severity));
@@ -150,6 +208,13 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
         if (!fallback) throw new TrackerError("type_dropped", `GitHub dropped the type for #${created.number}`);
         await addLabels(created.number, [fallback]);
       }
+      try {
+        if (parent) await link(`#${created.number}`, { parent: `#${parent.number}` });
+        for (const blocker of blockers) await link(`#${created.number}`, { blockedBy: `#${blocker}` });
+      } catch (error) {
+        if (error instanceof TrackerError) throw new TrackerError(error.code, `created #${created.number}, but linking failed: ${error.message}; run maestro issue link`);
+        throw error;
+      }
       return toTicket(await rawIssue(created.number), support);
     },
     async get(ref: string) {
@@ -157,6 +222,26 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const support = await (cache ?? detectFresh());
       return toTicket(await rawIssue(number), support);
     },
+    async comment(ref: string, body: string) {
+      const number = parseRef(ref, o.repo);
+      await rawIssue(number);
+      await call(["--method", "POST", `${base}/issues/${number}/comments`, "--input", "-"], { body });
+    },
+    async relations(ref: string) {
+      const number = parseRef(ref, o.repo);
+      await rawIssue(number);
+      const support = await (cache ?? detectFresh());
+      const summary = (issue: GhIssue): TicketSummary => {
+        const { ref, title, state, kind } = toTicket(issue, support);
+        return { ref, title, state, kind };
+      };
+      const [parent, children, blockedBy, blocking] = await Promise.all([
+        parentOf(number), listAt(number, "sub_issues"), listAt(number, "dependencies/blocked_by"), listAt(number, "dependencies/blocking"),
+      ]);
+      return { parent: parent ? summary(parent) : null, children: children.map(summary), blockedBy: blockedBy.map(summary), blocking: blocking.map(summary) };
+    },
+    link,
+    unlink,
     async search(q: SearchQuery) {
       const support = await (cache ?? detectFresh());
       const text = q.text.replace(/(?:^|\s)(?:repo|org|user):(?:"[^"]*"|\S+)/gi, " ").trim().replace(/\s+/g, " ");
@@ -179,6 +264,25 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       if (p.severity !== undefined && p.severity !== null && effectiveKind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
       const patch: Record<string, unknown> = {};
       for (const field of ["title", "body", "state"] as const) if (p[field] !== undefined) patch[field] = p[field];
+      let resolvedLogin: string | undefined;
+      if (p.assignees !== undefined || p.addAssignees !== undefined || p.removeAssignees !== undefined) {
+        if (p.assignees?.includes("@me") || p.addAssignees?.includes("@me") || p.removeAssignees?.includes("@me")) {
+          login ??= call(["user"]).then((user: { login: string }) => user.login).catch(error => {
+            login = undefined;
+            throw error;
+          });
+          resolvedLogin = await login;
+        }
+        if (p.assignees !== undefined) {
+          const seen = new Set<string>();
+          patch.assignees = p.assignees.map(name => name === "@me" ? resolvedLogin! : name).filter(name => {
+            const key = name.toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        }
+      }
       let kindLabel: string | undefined;
       if (p.kind) {
         const item = supportFor(p.kind, support);
@@ -186,6 +290,12 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
         else { patch.type = null; kindLabel = item.name; }
       }
       const patched = Object.keys(patch).length ? await call(["--method", "PATCH", `${base}/issues/${number}`, "--input", "-"], patch) as GhIssue : current;
+      const assignees = (names: string[]) => [...new Map(names.map(name => {
+        const resolved = name === "@me" ? resolvedLogin! : name;
+        return [resolved.toLowerCase(), resolved] as const;
+      })).values()];
+      if (p.addAssignees?.length) await call(["--method", "POST", `${base}/issues/${number}/assignees`, "--input", "-"], { assignees: assignees(p.addAssignees) });
+      if (p.removeAssignees?.length) await call(["--method", "DELETE", `${base}/issues/${number}/assignees`, "--input", "-"], { assignees: assignees(p.removeAssignees) });
       const remove = [...(p.removeLabels ?? [])];
       const add = [...(p.addLabels ?? [])];
       let addedKindLabel = kindLabel;

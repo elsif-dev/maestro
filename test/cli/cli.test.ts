@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -41,6 +42,32 @@ test("CLI context carries an injected port probe", () => {
   const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts);
   try { assert.equal(ctx.ports, freePorts); }
   finally { ctx.store.close(); }
+});
+
+test("start accepts an issue without branch or prompt and keeps old requirements without one", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1007, number: 7, title: "Build form", body: "Spec", state: "open", labels: [], type: "Feature", html_url: "https://github.com/o/r/issues/7" }] });
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  const started = await maestroWithPorts(p, ["start", "--issue", "#7"]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.equal(started.json.branch, "feat/7-build-form");
+  assert.equal(started.json.issue.claimed, true);
+  assert.deepEqual(gh.state().issues[0]?.assignees, ["me"]);
+  const missing = await maestroWithPorts(p, ["start"]);
+  assert.equal(missing.code, 2);
+  const noPrompt = await maestroWithPorts(p, ["start", "feat/manual"]);
+  assert.equal(noPrompt.code, 2);
+});
+
+test("start --issue with --prompt - reads stdin", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1042, number: 42, title: "Repair login", body: "Spec", state: "open", labels: [], type: "Bug", html_url: "https://github.com/o/r/issues/42" }] });
+  const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.branch, "fix/42-repair-login");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), withCoordination("stdin issue prompt"));
 });
 
 test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
@@ -173,6 +200,55 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
+test("issue CLI comments and replaces or clears assignees", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1001, number: 1, title: "T", body: "B", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/1" }],
+    nextNumber: 2,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.deepEqual((await run(["comment", "1", "--body-text", "hi"])).json, { ok: true });
+  assert.deepEqual(gh.state().issues[0]?.comments, ["hi"]);
+  assert.equal((await run(["comment", "1"])).code, 2);
+  const assigned = await run(["update", "1", "--assignee", "@me"]);
+  assert.equal(assigned.code, 0, assigned.stderr);
+  assert.deepEqual(assigned.json.assignees, ["me"]);
+  const cleared = await run(["update", "1", "--no-assignees"]);
+  assert.equal(cleared.code, 0, cleared.stderr);
+  assert.deepEqual(cleared.json.assignees, []);
+  assert.equal((await run(["update", "1", "--assignee", "x", "--no-assignees"])).code, 2);
+});
+
+test("issue CLI relationships and linked create", async () => {
+  const p = makeProject();
+  const issue = (number: number, kind: string) => ({ id: number + 1000, number, title: `issue ${number}`, body: "body", state: "open", labels: [`type:${kind}`], type: null, html_url: `https://github.com/o/r/issues/${number}` });
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    labels: ["epic", "feature", "task"].map(name => ({ name: `type:${name}`, color: "123456", description: "" })),
+    issues: [issue(1, "epic"), issue(2, "feature"), issue(3, "task"), issue(5, "task")], nextNumber: 6,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.equal((await run(["link", "2", "--parent", "1"])).code, 0);
+  assert.equal((await run(["relations", "2"])).json.parent.ref, "#1");
+  assert.deepEqual((await run(["link", "5", "--blocks", "3"])).json, { ok: true });
+  assert.deepEqual((await run(["unlink", "3", "--blocked-by", "5"])).json, { ok: true });
+  assert.deepEqual((await run(["relations", "3"])).json.blockedBy, []);
+  for (const args of [["link", "2"], ["link", "2", "--parent", "1", "--blocks", "3"], ["link", "2", "--blocked-by", "3", "--blocked-by", "5"], ["relations"]]) {
+    assert.equal((await run(args)).code, 2, args.join(" "));
+  }
+  const bad = await run(["link", "1", "--parent", "2"]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /cannot sit under/);
+  const created = await run(["create", "--kind", "task", "--title", "T", "--body-text", "B", "--parent", "2", "--blocked-by", "5"]);
+  assert.equal(created.code, 0, created.stderr);
+  const links = await run(["relations", created.json.ref]);
+  assert.equal(links.json.parent.ref, "#2");
+  assert.equal(links.json.blockedBy[0].ref, "#5");
+});
+
 test("issue CLI round-trip and usage/errors", async () => {
   const p = makeProject();
   const gh = fakeGh(join(p.root, "ghbin"));
@@ -241,6 +317,56 @@ function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; 
     c.stdin.end(o.stdin ?? "");
   });
 }
+
+test("bug-report CLI parses input JSON and dry-runs without GitHub", async () => {
+  const p = makeProject();
+  const input = { title: "Crash", summary: "summary", happened: "command failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited" };
+  const out = await maestro(p, ["bug-report", "file", "--input", "-", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.repo, "elsif-dev/maestro");
+  assert.match(out.json.digest, /^[0-9a-f]{64}$/);
+  assert.match(out.json.body, /command failed/);
+  const bad = await maestro(p, ["bug-report", "file", "--input", "-", "--title", "other", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(bad.code, 2);
+});
+
+test("bug-report CLI requires the current preview digest and works without config", async () => {
+  const p = makeProject();
+  const env = p.ctx().env;
+  envs.set(p, env);
+  rmSync(join(p.root, ".maestro", "config.yml"));
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  const o = { env: { PATH: `${dirname(gh.bin)}:${env.PATH}` } };
+  const fields = ["file", "--title", "Crash", "--summary", "summary", "--happened", "failed", "--repro", "step", "--expected", "works", "--actual", "fails", "--severity", "2", "--severity-reason", "limited"];
+  const context = await maestro(p, ["bug-report", "context"], o);
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.multiplexer, "unknown");
+  const preview = await maestro(p, ["bug-report", ...fields, "--dry-run"], o);
+  assert.equal(preview.code, 0, preview.stderr);
+  const missing = await maestro(p, ["bug-report", ...fields], o);
+  assert.equal(missing.json.previewChanged, true);
+  assert.equal(gh.calls().length, 0);
+  const filed = await maestro(p, ["bug-report", ...fields, "--confirm-digest", preview.json.digest], o);
+  assert.equal(filed.code, 0, filed.stderr);
+  assert.match(filed.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+  const jsonInput = { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited", confirm_digest: preview.json.digest };
+  const fromInput = await maestro(p, ["bug-report", "file", "--input", "-"], { ...o, stdin: JSON.stringify(jsonInput) });
+  assert.equal(fromInput.code, 0, fromInput.stderr);
+  assert.match(fromInput.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+});
+
+test("bug-report CLI context and search work with issue tracking off", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: none}\n");
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const context = await maestro(p, ["bug-report", "context", "--run", "missing"], { env });
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.runLogs[0].tail, "(no log found)");
+  const search = await maestro(p, ["bug-report", "search", "Crash"], { env });
+  assert.equal(search.code, 0, search.stderr);
+  assert.match(gh.state().lastSearch ?? "", /repo:elsif-dev\/maestro/);
+});
 
 test("dispatch prints the report and exits 0", async () => {
   const p = makeProject();
@@ -374,7 +500,7 @@ test("start accepts exactly one prompt source and one branch", async () => {
     const out = await maestro(p, ["start", branch, ...args, "--mux", "none"], { stdin });
     assert.equal(out.code, 0, out.stderr);
     assert.equal(out.json.branch, branch);
-    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), expected);
+    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), withCoordination(expected));
   }
   for (const args of [
     ["start", "feat/both", "--prompt", "x", "--prompt-file", "start-prompt.md"],
@@ -382,6 +508,15 @@ test("start accepts exactly one prompt source and one branch", async () => {
     ["start", "--prompt", "x"],
     ["start", "feat/a", "feat/b", "--prompt", "x"],
   ]) assert.equal((await maestro(p, args)).code, 2);
+});
+
+test("start passes --report-to into the controller prompt", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const out = await maestro(p, ["start", "feat/report-to", "--prompt", "Task", "--report-to", "main-session", "--mux", "none"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-report-to.prompt.md"), "utf8"), withCoordination("Task", { reportTo: "main-session" }));
+  assert.match(USAGE, /start .*\[--report-to NAME\]/);
 });
 
 test("resume continues a run's session", async () => {

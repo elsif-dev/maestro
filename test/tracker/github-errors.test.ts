@@ -14,6 +14,7 @@ test("classify maps gh failures", () => {
     [1, "gh: You have exceeded a secondary rate limit (HTTP 429)", "rate_limited"],
     [1, "gh: Resource not accessible by integration (HTTP 403)", "forbidden"],
     [1, "gh: Validation Failed (HTTP 422)", "invalid"],
+    [1, "gh: Validation Failed: maximum number of sub-issues reached (HTTP 422)", "limit"],
     [1, "something odd", "invalid"],
   ];
   for (const [exit, stderr, expected] of cases) assert.equal(classify(exit, stderr), expected, stderr);

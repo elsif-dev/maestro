@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
+import { loadConfig } from "../config/load.ts";
+import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -20,7 +22,8 @@ import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type Severity, type TicketKind } from "../tracker/tracker.ts";
+import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Link, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -173,8 +176,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
-      ctx = buildCtx(io.cwd, io.env);
-      await runStdio(() => ctx!, io.cwd);
+      let configError: ConfigError | undefined;
+      try { ctx = buildCtx(io.cwd, io.env); }
+      catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env);
       return OK;
     }
     switch (cmd) {
@@ -250,22 +255,83 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         json(io, out);
         return OK;
       }
+      case "bug-report": {
+        const { collectDiagnostics, projectRootFor } = await import("../bugreport/diagnostics.ts");
+        const { fileReport, searchDuplicates } = await import("../bugreport/file.ts");
+        const [sub, ...args] = pos;
+        if ((sub !== "context" && sub !== "search" && sub !== "file") || args.length !== (sub === "search" ? 1 : 0)) throw new UsageError("usage: maestro bug-report context|search|file ...");
+        const allowed = sub === "context" ? ["run"] : sub === "search" ? [] : ["run", "input", "title", "summary", "happened", "repro", "expected", "actual", "severity", "severity-reason", "comment-on", "dry-run", "confirm-digest"];
+        for (const flag of Object.keys(v)) if (!allowed.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro bug-report ${sub}`);
+        const runs = v.run as string[] | undefined;
+        let cfg: ReturnType<typeof loadConfig> | undefined;
+        try { cfg = loadConfig(io.cwd); }
+        catch (error) { if (!(error instanceof ConfigError)) throw error; }
+        const projectRoot = cfg ? dirname(cfg.dir) : projectRootFor(io.cwd);
+        if (sub === "context") {
+          json(io, collectDiagnostics({ env: io.env, cwd: io.cwd, projectRoot, cfg, runs }));
+          return OK;
+        }
+        if (sub === "search") {
+          json(io, await searchDuplicates(args[0]!, { env: io.env, projectRoot }));
+          return OK;
+        }
+        const keys = ["title", "summary", "happened", "repro", "expected", "actual", "severity", "severity-reason"] as const;
+        let raw: Record<string, unknown>;
+        if (v.input !== undefined) {
+          if (keys.some(key => v[key] !== undefined)) throw new UsageError("use --input or field flags, not both");
+          const path = v.input as string;
+          try { raw = JSON.parse(path === "-" ? await readAll(io.stdin ?? process.stdin) : readFileSync(resolve(io.cwd, path), "utf8")); }
+          catch (error) { throw new UsageError(`cannot read bug-report input: ${error instanceof Error ? error.message : String(error)}`); }
+          if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new UsageError("bug-report input must be a JSON object");
+          if (Object.keys(raw).some(key => ![...keys, "severity_reason", "runs", "comment_on", "dry_run", "confirm_digest"].includes(key))) throw new UsageError("unknown bug-report input field");
+        } else raw = v;
+        const field = (name: string) => raw[name] ?? (name === "severity_reason" ? raw["severity-reason"] : undefined);
+        for (const key of ["title", "summary", "happened", "repro", "expected", "actual", "severity_reason"]) {
+          if (typeof field(key) !== "string") throw new UsageError(`bug-report file needs ${key}`);
+        }
+        const severityValue = field("severity");
+        if ((typeof severityValue !== "string" && typeof severityValue !== "number") || !/^[0-3]$/.test(String(severityValue))) throw new UsageError("bad --severity; use 0, 1, 2, 3");
+        const input: BugReportInput = { title: field("title") as string, summary: field("summary") as string, happened: field("happened") as string,
+          repro: field("repro") as string, expected: field("expected") as string, actual: field("actual") as string,
+          severity: Number(severityValue) as Severity, severityReason: field("severity_reason") as string };
+        const inputRuns = raw.runs;
+        if (inputRuns !== undefined && (!Array.isArray(inputRuns) || !inputRuns.every(x => typeof x === "string"))) throw new UsageError("runs must be an array of run ids");
+        input.runs = runs ?? inputRuns as string[] | undefined;
+        const commentOn = v["comment-on"] ?? raw.comment_on;
+        if (commentOn !== undefined && typeof commentOn !== "string") throw new UsageError("comment_on must be a string");
+        const dryRun = v["dry-run"] ?? raw.dry_run;
+        if (dryRun !== undefined && typeof dryRun !== "boolean") throw new UsageError("dry_run must be a boolean");
+        const confirmDigest = v["confirm-digest"] ?? raw.confirm_digest;
+        if (confirmDigest !== undefined && typeof confirmDigest !== "string") throw new UsageError("confirm_digest must be a string");
+        const diagnostics = collectDiagnostics({ env: io.env, cwd: io.cwd, projectRoot, cfg, runs: input.runs });
+        json(io, await fileReport({ input, diagnostics, commentOn: commentOn as string | undefined, dryRun: dryRun as boolean | undefined, confirmDigest: confirmDigest as string | undefined }, { env: io.env, projectRoot }));
+        return OK;
+      }
       case "issue": {
         const [sub, ...args] = pos;
-        const arity = { detect: 0, setup: 0, create: 0, get: 1, search: 1, update: 1 } as const;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, comment: 1, search: 1, update: 1 } as const;
         if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
-          throw new UsageError("usage: maestro issue detect|setup|create|get|search|update ...");
+          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|comment|search|update ...");
         }
         const allowed: Record<keyof typeof arity, readonly string[]> = {
-          detect: [], setup: [], get: [],
-          create: ["kind", "title", "body", "body-text", "severity", "label"],
+          detect: [], setup: [], get: [], relations: [],
+          link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
+          comment: ["body", "body-text"],
+          create: ["kind", "title", "body", "body-text", "severity", "label", "parent", "blocked-by"],
           search: ["kind", "state", "limit"],
-          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label"],
+          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label", "assignee", "no-assignees"],
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
         }
+        if (sub === "link" || sub === "unlink") {
+          const blockedBy = v["blocked-by"] as string[] | undefined;
+          if (Number(v.parent !== undefined) + Number(blockedBy !== undefined) + Number(v.blocks !== undefined) !== 1 || (blockedBy !== undefined && blockedBy.length !== 1)) {
+            throw new UsageError("give exactly one of --parent, --blocked-by, --blocks");
+          }
+        }
         if (sub === "create" && typeof v.title !== "string") throw new UsageError("issue create needs --title T");
+        if (sub === "update" && v.assignee !== undefined && v["no-assignees"] === true) throw new UsageError("use --assignee or --no-assignees, not both");
         const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
         const severity = issueSeverity(v.severity, sub === "update");
         const state = issueState(v.state, sub === "search");
@@ -273,17 +339,31 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (v.limit !== undefined && (typeof v.limit !== "string" || !/^\d+$/.test(v.limit) || !Number.isSafeInteger(limit) || limit! < 1)) {
           throw new UsageError(`bad --limit ${String(v.limit)}; use a positive integer`);
         }
-        const body = sub === "create" || v.body !== undefined || v["body-text"] !== undefined ? await textOf(io, io.cwd, v, "body") : undefined;
+        const body = sub === "create" || sub === "comment" || v.body !== undefined || v["body-text"] !== undefined ? await textOf(io, io.cwd, v, "body") : undefined;
         ctx = buildCtx(cwd, io.env);
         const tracker = requireTracker(ctx.cfg, { env: ctx.env });
         let result: unknown;
         switch (sub) {
           case "detect": result = await tracker.detect(); break;
           case "setup": result = await tracker.setup(); break;
-          case "create": result = await tracker.create({ kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}) }); break;
+          case "create": {
+            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
+            requireDraftSupport(tracker, draft);
+            result = await tracker.create(draft);
+            break;
+          }
           case "get": result = await tracker.get(args[0]!); break;
+          case "comment": await tracker.comment(args[0]!, body!); result = { ok: true }; break;
+          case "relations": result = await requireMethod(tracker, "relations")(args[0]!); break;
+          case "link":
+          case "unlink": {
+            const link = { ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: (v["blocked-by"] as string[])[0]! } : {}), ...(typeof v.blocks === "string" ? { blocks: v.blocks } : {}) } as Link;
+            await requireMethod(tracker, sub)(args[0]!, link);
+            result = { ok: true };
+            break;
+          }
           case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
-          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}) }); break;
+          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
         }
         json(io, result);
         return OK;
@@ -299,15 +379,17 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "start": {
-        if (pos.length !== 1) throw new UsageError("usage: maestro start <branch> (--prompt TEXT | --prompt-file F | --prompt -)");
+        if (pos.length > 1 || (pos.length === 0 && typeof v.issue !== "string")) throw new UsageError("usage: maestro start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -]");
         const mux = parseMux(v.mux);
-        const prompt = await promptOf(io, io.cwd, v);
+        const prompt = v.prompt !== undefined || v["prompt-file"] !== undefined || v.issue === undefined ? await promptOf(io, io.cwd, v) : undefined;
         ctx = buildCtx(cwd, io.env, mux, io.ports);
         json(io, await startWork(ctx, {
-          branch: pos[0]!, prompt,
+          ...(pos[0] ? { branch: pos[0] } : {}), ...(prompt !== undefined ? { prompt } : {}),
+          ...(typeof v.issue === "string" ? { issue: v.issue } : {}),
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(mux !== undefined ? { mux } : {}),
           ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
+          ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}),
         }));
         return OK;
       }

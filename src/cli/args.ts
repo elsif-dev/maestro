@@ -3,7 +3,7 @@ import { UsageError } from "../dispatch/launch.ts";
 import type { MuxName } from "../mux/mux.ts";
 
 export const USAGE = `usage: maestro <command> [options]
-  start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]...
+  start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
@@ -16,11 +16,19 @@ export const USAGE = `usage: maestro <command> [options]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
   issue detect|setup
-  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]...
+  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]... [--parent R] [--blocked-by R]...
   issue get REF
+  issue relations REF
+  issue link REF (--parent R | --blocked-by R | --blocks R)
+  issue unlink REF (--parent R | --blocked-by R | --blocks R)
+  issue comment REF (--body FILE|- | --body-text T)
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
-               [--severity N|none] [--add-label L]... [--remove-label L]...
+               [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+  bug-report context [--run ID]...
+  bug-report search TEXT
+  bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
+                  [--run ID]... [--comment-on REF] [--dry-run | --confirm-digest D]
   task tree new <title> [--issue R] [--file plan.json] [--json]
   task tree list [--all] [--json]
   task tree show|close <tree> [--json]
@@ -33,7 +41,7 @@ export const USAGE = `usage: maestro <command> [options]
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 
 const SPECS: Record<string, Spec> = {
-  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true } },
+  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   dispatch: {
     tier: { type: "string" },
@@ -73,7 +81,15 @@ const SPECS: Record<string, Spec> = {
   issue: {
     kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, "body-text": { type: "string" },
     severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
+    parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
+    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+  },
+  "bug-report": {
+    run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
+    summary: { type: "string" }, happened: { type: "string" }, repro: { type: "string" },
+    expected: { type: "string" }, actual: { type: "string" }, severity: { type: "string" },
+    "severity-reason": { type: "string" }, "comment-on": { type: "string" }, "dry-run": { type: "boolean" }, "confirm-digest": { type: "string" },
   },
   task: {
     issue: { type: "string" }, file: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" },
