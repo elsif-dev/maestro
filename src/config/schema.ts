@@ -33,6 +33,7 @@ export type Config = {
   version: 1;
   reference_tier?: string;
   multiplexer: MuxName;
+  issue_tracker?: { kind: "github"; repo: string };
   docs_paths: string[];
   worktree_links: string[];
   env_passthrough: string[];
@@ -149,6 +150,14 @@ export const BillingSchema = z.record(
 const Multiplexer = z.enum(["cmux", "herdr", "none"], {
   error: (i) => `unknown multiplexer ${String(i.input)}; known: cmux, herdr, none`,
 });
+const IssueTracker = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("github"),
+    repo: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "must be owner/name"),
+  }),
+], {
+  error: (i) => `unknown issue tracker ${String((i.input as { kind?: unknown })?.kind)}; known: github`,
+});
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
 const TIMEOUT_MSG = "must be a positive integer (minutes)";
 
@@ -157,6 +166,7 @@ export const ConfigSchema = z
     version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
+    issue_tracker: IssueTracker.optional(),
     docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
     worktree_links: z.array(RelPath).default([]),
     env_passthrough: z.array(z.string()).default([]),
@@ -198,6 +208,7 @@ export const LocalConfigSchema = z.strictObject({
   version: z.any().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
+  issue_tracker: IssueTracker.optional(),
   tiers: z.array(LocalTierSchema).optional(),
   roles: z.record(RoleKey, RoleObject.partial()).optional(),
   billing: BillingSchema.optional(),
