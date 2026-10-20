@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
+import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { findMainCheckout } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import {
@@ -92,7 +93,10 @@ export function loadConfig(cwd: string): Config {
 
   const base = readYaml(committedPath, COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);
-  const first = validate(base.data, COMMITTED, undefined, dir, mainCheckout);
+  const builtins = loadBuiltins();
+  const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
+  if (committed.errors.length) throw new ConfigError(committed.errors);
+  const first = validate(committed.data, COMMITTED, undefined, dir, mainCheckout);
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
@@ -109,7 +113,9 @@ export function loadConfig(cwd: string): Config {
       const { merged, errors: mergeErrors } = mergeConfig(base.data, loc.data);
       errors.push(...mergeErrors);
       if (errors.length === 0) {
-        const second = validate(merged, LOCAL_FILE, loc.data, dir, mainCheckout);
+        const layered = applyBuiltins(merged, builtins, (path) => attribute(path, merged, loc.data));
+        errors.push(...layered.errors);
+        const second = validate(layered.data, LOCAL_FILE, loc.data, dir, mainCheckout);
         errors.push(...second.errors);
         if (second.parsed) final = second.parsed;
       }

@@ -156,7 +156,7 @@ test("S8: validation messages", () => {
     ["unknown default", BASE.replace("default_tier: sonnet", "default_tier: nope"), "config.yml: roles.explorer.default_tier: unknown tier nope"],
     ["default below floor", BASE.replace("floor: free", "floor: opus"), "config.yml: roles.explorer.default_tier: sonnet is below its floor opus"],
     ["both prompts", BASE.replace("prompt: You explore.", "prompt: x\n    prompt_file: a.md"), "config.yml: roles.explorer: give prompt or prompt_file, not both"],
-    ["no prompt", BASE.replace("    prompt: You explore.\n", ""), "config.yml: roles.explorer: missing prompt or prompt_file"],
+    ["no prompt on a custom role", BASE.replace("  explorer:", "  custom:").replace("    prompt: You explore.\n", ""), "config.yml: roles.custom: missing prompt or prompt_file"],
     ["bad access", BASE.replace("access: read", "access: root"), "config.yml: roles.explorer.access: unknown access root; known: read, docs, write"],
     ["worktree with read access", BASE.replace("access: read", "access: read\n    worktree: true"), "config.yml: roles.explorer.worktree: only applies to docs or write access"],
     ["absolute worktree link", BASE + "worktree_links: [/abs]\n", "config.yml: worktree_links[0]: must be a relative path inside the repository"],

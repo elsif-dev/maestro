@@ -20,7 +20,7 @@ function copyOfRepoConfig(): string {
 test("this repo's .maestro/config.yml loads with its four roles", () => {
   const cfg = loadConfig(copyOfRepoConfig());
   const access = Object.fromEntries(Object.entries(cfg.roles).map(([n, r]) => [n, r.access]));
-  assert.deepEqual(access, { explorer: "read", reviewer: "read", "ts-writer": "write", "docs-writer": "docs" });
+  assert.deepEqual(access, { explorer: "read", analyst: "docs", pm: "docs", "ux-designer": "docs", architect: "docs", po: "docs", dev: "write", reviewer: "read", "tech-writer": "docs", "ts-writer": "write", "docs-writer": "docs" });
   assert.equal(cfg.multiplexer, "herdr");
   assert.equal(cfg.reference_tier, "sonnet");
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);
