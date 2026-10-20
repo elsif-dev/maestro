@@ -15,6 +15,7 @@ export function recordPath(main: string, branch: string): string {
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const url = (port: number) => 'http://127.0.0.1:' + port;
+const currentBranch = (root: string, env: Record<string, string>) => git(root, env, 'branch', '--show-current') || git(root, env, 'rev-parse', '--short', 'HEAD');
 
 function readRecord(path: string): ServeRecord | undefined {
   try {
@@ -44,7 +45,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
   const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
   const main = realpathSync(findMainCheckout(root));
   if (root === main) throw new UsageError('maestro serve runs in a worktree, not the main checkout');
-  const branch = git(root, ctx.env, 'branch', '--show-current');
+  const branch = currentBranch(root, ctx.env);
   const path = recordPath(main, branch);
   const log = path.replace(/\.json$/, '.log');
   const lock = path + '.lock';
@@ -108,7 +109,7 @@ export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string 
   else {
     try {
       expectedRoot = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
-      branch = git(o.cwd, ctx.env, 'branch', '--show-current');
+      branch = currentBranch(o.cwd, ctx.env);
     }
     catch {
       const dir = join(main, '.maestro', 'runs', 'serve');

@@ -24,6 +24,7 @@ test('renders one nested list level', () => {
 
 test('renders tables and preserves escaped pipes', () => {
   assert.equal(renderMarkdown('| A | B |\n| --- | --- |\n| x\\|y | z |'), '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>x|y</td><td>z</td></tr></tbody></table>');
+  assert.equal(renderMarkdown('| A | B |\n| --- | --- |\n| `x|y` | z |'), '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td><code>x|y</code></td><td>z</td></tr></tbody></table>');
 });
 
 test('renders fenced code and keeps heading syntax inside it', () => {

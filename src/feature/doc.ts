@@ -129,7 +129,7 @@ export function setStatus(text: string, status: Status): string {
   return lines.join(newline);
 }
 
-function splitCells(line: string): string[] {
+export function splitCells(line: string): string[] {
   const cells: string[] = [];
   let value = '';
   let ticks = 0;

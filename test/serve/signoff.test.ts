@@ -69,6 +69,12 @@ test('index and sign-off page render workflow state and accept user verdicts', a
     assert.match(saved, /\| S2 \| Internal case \| manual \| n \| Unverified \|/);
 
     const before = saved;
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', 'x'.repeat(65537))).status, 413);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', 'not json')).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S2: 'Works' } }))).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
     assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S9: 'Works' } }))).status, 400);
     assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
     assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: {}, notes: { S9: 'unknown scenario' } }))).status, 400);

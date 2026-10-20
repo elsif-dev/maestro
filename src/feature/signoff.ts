@@ -1,10 +1,16 @@
 import { UsageError } from "../dispatch/launch.ts";
 import { parseDoc, section, tableIn, type Doc } from "./doc.ts";
+import type { FeatureRef } from "./ref.ts";
 
 export type Scenario = { id: string; scenario: string; source: string; mode: "automated" | "manual"; userFacing: boolean; test: string; line: number };
 export type QaVerdict = "Pass" | "Fail" | "Unverified";
 export type UserVerdict = "Works" | "Broken" | "";
 export type SignoffRow = { id: string; scenario: string; mode: Scenario["mode"]; userFacing: boolean; qa: QaVerdict; user: UserVerdict; note: string };
+
+export function signoffHeading(ref: FeatureRef): { title: string; headerLine: string } {
+  return { title: `# Sign-off: ${ref.id} ${ref.title}`,
+    headerLine: `**Feature:** ${ref.id} ${ref.title}${ref.issue ? ` (#${ref.issue})` : ''}` };
+}
 
 export function scenarios(qaPlan: Doc): Scenario[] {
   const found = section(qaPlan, "Scenarios");

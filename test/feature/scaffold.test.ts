@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import { checkDoc } from '../../src/feature/check.ts';
 import { parseDoc, section, type DocType } from '../../src/feature/doc.ts';
 import { FeatureError, type FeatureRef } from '../../src/feature/ref.ts';
 import { scaffold } from '../../src/feature/scaffold.ts';
+import { featureNew, featureStage } from '../../src/feature/surface.ts';
 
 const headings: Record<DocType, string[]> = {
   prd: ['Problem', 'Who it serves', 'Outcomes', 'Sub-features', 'Out of scope', 'Risks and open questions'],
@@ -68,4 +69,22 @@ test('scaffold rejects an existing destination with FeatureError exists', (t) =>
   writeFileSync(path, 'already here');
   assert.throws(() => scaffold(repo.root, 'architecture', ref, '2026-10-20'), (error) =>
     error instanceof FeatureError && error.code === 'exists' && error.message === `${join(ref.folder!, 'architecture.md')} exists`);
+});
+
+test('fresh PRD branch starts at discover and scaffolds notes then PRD', (t) => {
+  const repo = repository();
+  t.after(repo.cleanup);
+  execFileSync('git', ['-C', repo.root, 'checkout', '-qb', 'prd/new-idea']);
+  const env = { ...process.env } as Record<string, string>;
+  assert.equal(featureStage(repo.root, env, undefined, '2026-10-20').stage, 'discover');
+  assert.equal(featureNew(repo.root, env, 'notes', undefined, '2026-10-20').path, '.maestro/docs/prd/2026-10-20-new-idea.notes.md');
+  assert.equal(featureNew(repo.root, env, 'prd', 'new-idea', '2026-10-20').path, '.maestro/docs/prd/2026-10-20-new-idea.md');
+});
+
+test('scaffold passes its supplied environment to git', (t) => {
+  const repo = repository();
+  t.after(repo.cleanup);
+  const trace = join(repo.root, 'git.trace');
+  scaffold(repo.root, 'notes', ref, '2026-10-20', undefined, { ...process.env, GIT_TRACE: trace } as Record<string, string>);
+  assert.equal(existsSync(trace), true);
 });

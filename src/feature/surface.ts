@@ -9,7 +9,7 @@ import { docType, parseDoc } from "./doc.ts";
 import { FeatureError, currentRef, resolveRef, type FeatureRef } from "./ref.ts";
 import { scaffold } from "./scaffold.ts";
 import { deriveStage } from "./stage.ts";
-import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict } from "./signoff.ts";
+import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading } from "./signoff.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -24,17 +24,20 @@ export function featureRoot(cwd: string, env: Record<string, string>): { root: s
   return { root, branch, base };
 }
 
-export function refFor(cwd: string, env: Record<string, string>, ref?: string): FeatureRef {
+export function refFor(cwd: string, env: Record<string, string>, ref?: string, today?: string): FeatureRef {
   const info = featureRoot(cwd, env);
-  if (ref) return resolveRef(info.root, ref);
-  const found = currentRef(info.root, info.branch);
+  if (ref) {
+    if (info.branch === `prd/${ref}` && today) return currentRef(info.root, info.branch, today)!;
+    return resolveRef(info.root, ref);
+  }
+  const found = currentRef(info.root, info.branch, today);
   if (!found) throw new FeatureError("not_found", "not in a PRD or feature worktree; pass REF");
   return found;
 }
 
 export function featureResolve(cwd: string, env: Record<string, string>, ref: string) { return refFor(cwd, env, ref); }
-export function featureStage(cwd: string, env: Record<string, string>, ref?: string) {
-  const info = featureRoot(cwd, env); return deriveStage(info.root, refFor(cwd, env, ref), info.base, env);
+export function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
+  const info = featureRoot(cwd, env); return deriveStage(info.root, refFor(cwd, env, ref, today), info.base, env);
 }
 export function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): { findings: Finding[] } {
   const info = featureRoot(cwd, env);
@@ -49,7 +52,7 @@ export function featureCheck(cwd: string, env: Record<string, string>, target: s
 export function featureNew(cwd: string, env: Record<string, string>, type: string, ref: string | undefined, today: string) {
   const allowed = ["prd", "notes", "architecture", "ux", "qa-plan", "plan", "signoff"] as const;
   if (!allowed.includes(type as typeof allowed[number])) throw new UsageError(`unknown feature doc type ${type}`);
-  return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], refFor(cwd, env, ref), today) };
+  return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], refFor(cwd, env, ref, today), today, undefined, env) };
 }
 export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[]) {
   const info = featureRoot(cwd, env); const target = resolve(info.root, path); const rel = relative(info.root, target);
@@ -59,7 +62,8 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   return approve({ root: info.root, path: rel, ref, roles, env });
 }
 function findRefForPath(root: string, path: string): string {
-  for (const component of path.split(/[\\/]/)) if (/^F\d+-/.test(component)) return component.replace(/-.*/, "");
+  const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);
+  if (feature) return `${feature[1]} ${feature[2]}`;
   if (path.includes("/prd/")) {
     const match = path.match(/\d{4}-\d{2}-\d{2}-(.+?)(?:\.notes)?\.md$/);
     if (match) return match[1]!;
@@ -78,7 +82,8 @@ export function featureSignoff(cwd: string, env: Record<string, string>, ref?: s
     if (!match) throw new UsageError(`bad --set ${item}; use S<n>=<verdict>`);
     rows = setVerdict(rows, match[1]!, by, match[2]!, note);
   }
-  const text = renderSignoff(`# Sign-off: ${feature.id} ${feature.title}`, `**Feature:** ${feature.id} ${feature.title}${feature.issue ? ` (#${feature.issue})` : ""}`, rows);
+  const { title, headerLine } = signoffHeading(feature);
+  const text = renderSignoff(title, headerLine, rows);
   writeFileSync(path, text);
   return { path: relative(info.root, path), rows };
 }

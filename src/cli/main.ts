@@ -162,7 +162,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const roles = Object.keys(loadConfig(cwd).roles);
         let out: unknown;
         if (sub === "resolve" && pos.length === 2) out = featureResolve(cwd, io.env, pos[1]!);
-        else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1]);
+        else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
         else if (sub === "check" && pos.length === 2) {
           out = featureCheck(cwd, io.env, pos[1]!, roles);
           json(io, out);

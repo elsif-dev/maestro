@@ -91,3 +91,12 @@ test('currentRef resolves PRD and computed feature branches only', () => {
     assert.equal(currentRef(f.root, 'main'), null);
   } finally { f.cleanup(); }
 });
+
+test('a new PRD branch has a dated ref before its document exists', () => {
+  const f = fixture();
+  try {
+    const ref = currentRef(f.root, 'prd/new-idea', '2026-10-20');
+    assert.equal(ref?.prdPath, join(f.root, '.maestro/docs/prd/2026-10-20-new-idea.md'));
+    assert.equal(ref?.kind, 'prd');
+  } finally { f.cleanup(); }
+});

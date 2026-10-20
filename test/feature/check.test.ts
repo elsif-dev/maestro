@@ -21,7 +21,7 @@ function finding(name: string, source: string, message: string, line: number, ct
 
 test('PRD reports missing required sections and status at the relevant line', () => {
   const original = load('prd.md');
-  finding('prd.md', original.replace('## Problem\nProblem statement.\n', ''), 'missing section Problem', 20);
+  finding('prd.md', original.replace('## Problem\nProblem statement.\n', ''), 'missing section Problem', 1);
   finding('prd.md', original.replace('**Status:** Draft\n', ''), 'missing Status', 2);
 });
 
@@ -45,7 +45,7 @@ test('architecture requires rejected alternatives and a user-visible field', () 
 test('architecture reports a missing Decisions section without throwing', () => {
   const source = load('architecture.md').replace('## Decisions\n### Storage\nUse files.\nRejected: database.\n', '').replace('## Risks\nNone.', '## Risks\n### Note\nNone.');
   const doc = parse('architecture.md', source);
-  assert.deepEqual(checkDoc(doc), [{ path: 'architecture.md', line: doc.lines.length + 1, message: 'missing section Decisions' }]);
+  assert.deepEqual(checkDoc(doc), [{ path: 'architecture.md', line: 1, message: 'missing section Decisions' }]);
 });
 
 test('PRD requires feature headings to use the F<n>. <name> form', () => {
@@ -76,8 +76,19 @@ test('QA plan reports each invalid scenario value at its row and missing risk se
   finding('qa-plan.md', original.replace('S1 | Create item | F1 | automated', 'S1 | Create item | F1 | scripted'), 'scenario S1: Mode must be automated or manual', 8);
   finding('qa-plan.md', original.replace('automated | y |', 'automated | yes |'), 'scenario S1: User-facing must be y or n', 8);
   finding('qa-plan.md', original.replace('test/item.test.ts: creates item', ''), 'scenario S1: automated scenario names no Test', 8);
+  finding('qa-plan.md', original.replace('S1 | Create item', 'X1 | Create item'), 'scenario X1: Id must be S<n>', 8);
+  finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item | other |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
+  finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item |  |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
+  finding('qa-plan.md', original.replace(/\| Id \| Scenario[\s\S]+?(?=## Risk areas)/, ''), 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test', 4);
   const withoutRisks = original.replace('## Risk areas\n', '');
-  finding('qa-plan.md', withoutRisks, 'missing section Risk areas', parse('qa-plan.md', withoutRisks).lines.length + 1);
+  finding('qa-plan.md', withoutRisks, 'missing section Risk areas', 1);
+});
+
+test('QA plan accepts AC and feature plus AC sources', () => {
+  const original = load('qa-plan.md');
+  for (const source of ['AC1', 'AC-1', 'F1 AC2']) {
+    assert.deepEqual(checkDoc(parse('qa-plan.md', original.replace('Create item | F1 |', `Create item | ${source} |`))), []);
+  }
 });
 
 test('plan reports missing fields, scenario coverage, wave conflicts and unknown roles', () => {

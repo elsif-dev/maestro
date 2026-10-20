@@ -52,6 +52,20 @@ export function listPrds(root: string): Prd[] {
 
 export function resolveRef(root: string, ref: string): FeatureRef {
   if (/^(#\d+|T\d+)$/i.test(ref)) throw new UsageError("issue refs need the tracker (slice A2)");
+  const task = ref.match(/^([^\s]+)\s+(T\d+)$/i);
+  if (task) {
+    const dir = join(root, '.maestro', 'docs', 'features', task[1]!);
+    let folderName: string | undefined;
+    try { folderName = readdirSync(dir).find((name) => name.toLowerCase().startsWith(`${task[2]!.toLowerCase()}-`)); }
+    catch { /* No task folder exists for this ref. */ }
+    if (!folderName) throw new FeatureError('not_found', `no ${task[2]} in ${task[1]}`);
+    const prd = task[1]!;
+    const prdPath = listPrds(root).find((candidate) => candidate.prd === prd)?.path ?? '';
+    const slug = folderName.slice(task[2]!.length + 1);
+    return { kind: 'feature', prd, prdPath, id: task[2]!.toUpperCase(), title: slug.replaceAll('-', ' '),
+      slug, key: `${prd}/${folderName}`, folder: `.maestro/docs/features/${prd}/${folderName}`,
+      branch: `feat/${prd}-${task[2]!.toLowerCase()}-${slug}`, issue: task[2]!.slice(1) };
+  }
   const qualified = ref.match(/^(.+)\s+(F\d+)$/i);
   if (qualified) {
     const prd = listPrds(root).find((candidate) => candidate.prd === qualified[1]);
@@ -78,10 +92,19 @@ export function resolveRef(root: string, ref: string): FeatureRef {
   };
 }
 
-export function currentRef(root: string, branch: string): FeatureRef | null {
+export function listFeatures(root: string): FeatureRef[] {
+  return listPrds(root).flatMap(featuresIn);
+}
+
+export function currentRef(root: string, branch: string, today?: string): FeatureRef | null {
   const prdBranch = branch.match(/^prd\/(.+)$/);
   if (prdBranch) {
-    try { return resolveRef(root, prdBranch[1]!); } catch { return null; }
+    try { return resolveRef(root, prdBranch[1]!); } catch {
+      if (!today) return null;
+      const prd = prdBranch[1]!;
+      return { kind: 'prd', prd, prdPath: join(root, '.maestro', 'docs', 'prd', `${today}-${prd}.md`),
+        id: null, title: prd, slug: slugify(prd, prd), key: prd, folder: null, branch, issue: null };
+    }
   }
   if (!branch.startsWith("feat/")) return null;
   for (const prd of listPrds(root)) {

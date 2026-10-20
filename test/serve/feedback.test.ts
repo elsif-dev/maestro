@@ -32,7 +32,7 @@ function close(server: ReturnType<typeof createDocsServer>): Promise<void> {
 test('feedback writes validated lines to the target folder and events stream doc changes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'maestro-feedback-'));
   const docs = join(root, '.maestro/docs');
-  const feature = join(docs, 'features/cart');
+  const feature = join(docs, 'features/demo/F1-cart');
   mkdirSync(feature, { recursive: true });
   writeFileSync(join(docs, 'guide.md'), '# Guide');
   const server = createDocsServer({ root, env: {}, now: () => Date.parse('2026-01-02T03:04:05.000Z') });
@@ -42,14 +42,14 @@ test('feedback writes validated lines to the target folder and events stream doc
     assert.equal(await readFileSync(join(docs, 'feedback.jsonl'), 'utf8'), '{"at":"2026-01-02T03:04:05.000Z","page":"/docs/guide.md","text":"first"}\n');
     await post(port, JSON.stringify({ page: '/docs/guide.md', text: 'second' }));
     assert.equal(readFileSync(join(docs, 'feedback.jsonl'), 'utf8').trimEnd().split('\n').length, 2);
-    assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/mock.html', text: 'mockup' }))).status, 400);
+    assert.equal((await post(port, JSON.stringify({ page: '/mockups/demo/F1-cart/mock.html', text: 'mockup' }))).status, 400);
     mkdirSync(join(feature, 'mockups'), { recursive: true });
     writeFileSync(join(feature, 'mockups/mock.html'), '<h1>Mock</h1>');
     writeFileSync(join(feature, 'mockups/readme.txt'), 'not served');
-    assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/mock.html', text: 'mockup' }))).status, 204);
-    assert.equal(readFileSync(join(feature, 'feedback.jsonl'), 'utf8').includes('"page":"/mockups/cart/mock.html"'), true);
+    assert.equal((await post(port, JSON.stringify({ page: '/mockups/demo/F1-cart/mock.html', text: 'mockup' }))).status, 204);
+    assert.equal(readFileSync(join(feature, 'feedback.jsonl'), 'utf8').includes('"page":"/mockups/demo/F1-cart/mock.html"'), true);
     const featureFeedback = readFileSync(join(feature, 'feedback.jsonl'), 'utf8');
-    assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/readme.txt', text: 'invalid page' }))).status, 400);
+    assert.equal((await post(port, JSON.stringify({ page: '/mockups/demo/F1-cart/readme.txt', text: 'invalid page' }))).status, 400);
     assert.equal(readFileSync(join(feature, 'feedback.jsonl'), 'utf8'), featureFeedback);
 
     const unchanged = readFileSync(join(docs, 'feedback.jsonl'), 'utf8');

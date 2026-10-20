@@ -65,7 +65,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   const architecture = read(join(folder, 'architecture.md'), 'architecture');
   if (!architecture) return stop('design', reason('architecture'));
   report.userVisible = /^yes\b/i.test(architecture.fields['user-visible']?.value ?? '');
-  if (architecture.status === 'Draft' && report.userVisible) {
+  if (report.userVisible) {
     read(join(folder, 'ux.md'), 'ux');
     if (!ready('ux')) return stop('ux', reason('ux'));
   }

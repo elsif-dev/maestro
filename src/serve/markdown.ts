@@ -1,3 +1,5 @@
+import { splitCells } from '../feature/doc.ts';
+
 function escapeHtml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
@@ -20,11 +22,6 @@ function inline(src: string): string {
 
 function isTableSeparator(line: string): boolean {
   return /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
-}
-
-function cells(line: string): string[] {
-  const marker = '\u0001';
-  return line.replace(/\\\|/g, marker).trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.replaceAll(marker, '|').trim());
 }
 
 export function renderMarkdown(src: string): string {
@@ -52,10 +49,10 @@ export function renderMarkdown(src: string): string {
     }
     if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) { output.push('<hr>'); i++; continue; }
     if (i + 1 < lines.length && line.includes('|') && isTableSeparator(lines[i + 1] ?? '')) {
-      const heads = cells(line);
+      const heads = splitCells(line);
       const rows: string[][] = [];
       i += 2;
-      while (i < lines.length && (lines[i] ?? '').includes('|') && (lines[i] ?? '').trim()) rows.push(cells(lines[i++] ?? ''));
+      while (i < lines.length && (lines[i] ?? '').includes('|') && (lines[i] ?? '').trim()) rows.push(splitCells(lines[i++] ?? ''));
       output.push(`<table><thead><tr>${heads.map((cell) => `<th>${inline(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${inline(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
       continue;
     }

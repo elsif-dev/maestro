@@ -29,6 +29,7 @@ export async function approve(o: { root: string; path: string; ref: FeatureRef; 
   }
 
   writeFileSync(`${o.root}/${o.path}`, setStatus(text, "Approved"));
+  git(o.root, o.env, "add", "--", o.path);
   git(o.root, o.env, "commit", "--only", "-m", message, "--", o.path);
   const commit = git(o.root, o.env, "rev-parse", "HEAD");
   if (!o.mirror) return { commit, type, key: o.ref.key, mirror: "skipped" };

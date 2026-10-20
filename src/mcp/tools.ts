@@ -56,7 +56,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
-  server.registerTool("feature_stage", { description: "Derive the current feature workflow stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => featureStage(cwd, getCtx().env, a.ref)));
+  server.registerTool("feature_stage", { description: "Derive the current feature workflow stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureStage(cwd, c.env, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_check", { description: "Check a workflow document or all existing docs for a feature.", inputSchema: z.object({ target: z.string() }) }, (a) => guarded(() => featureCheck(cwd, getCtx().env, a.target, Object.keys(getCtx().cfg.roles))));
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));

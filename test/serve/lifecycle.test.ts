@@ -66,6 +66,16 @@ test('serve refuses the main checkout', async (t) => {
   await assert.rejects(serve(f.ctx, { cwd: f.project.root }), (error: unknown) => error instanceof UsageError && error.message === 'maestro serve runs in a worktree, not the main checkout');
 });
 
+test('detached HEAD uses its short sha for the serve record', async (t) => {
+  const f = fixture('feat/serve-detached');
+  execFileSync('git', ['-C', f.root, 'checkout', '--detach', '-q']);
+  const short = execFileSync('git', ['-C', f.root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const result = await serve(f.ctx, { cwd: f.root });
+  assert.equal(result.started, true);
+  assert.equal(existsSync(recordPath(f.project.root, short)), true);
+});
+
 test('a child that exits before health responds reports its log', async (t) => {
   const f = fixture('feat/serve-exits');
   t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });

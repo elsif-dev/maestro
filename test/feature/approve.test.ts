@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
+import { featureApprove } from "../../src/feature/surface.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
 
 const env = { ...process.env } as Record<string, string>;
@@ -34,6 +35,42 @@ test("approval commits only the doc and preserves unrelated staged and unstaged 
   assert.equal(git(root, "diff", "--cached", "--name-only"), "staged.txt");
   assert.equal(git(root, "status", "--porcelain", "modified.txt"), "?? modified.txt");
   assert.match(readFileSync(path, "utf8"), /\*\*Status:\*\* Approved/);
+});
+
+test('approval commits a newly scaffolded untracked doc without disturbing other work', async () => {
+  const { root } = repo();
+  git(root, 'rm', '--cached', rel);
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'remove tracked PRD');
+  writeFileSync(join(root, 'staged.txt'), 'staged\n');
+  git(root, 'add', 'staged.txt');
+  writeFileSync(join(root, 'modified.txt'), 'modified\n');
+  await approve({ root, path: rel, ref, roles: ['dev'], env });
+  assert.deepEqual(git(root, 'show', '--pretty=format:', '--name-only').split('\n').filter(Boolean), [rel]);
+  assert.equal(git(root, 'diff', '--cached', '--name-only'), 'staged.txt');
+  assert.equal(git(root, 'status', '--porcelain', 'modified.txt'), '?? modified.txt');
+});
+
+test('approval resolves a feature document against its PRD when two PRDs share F1', async () => {
+  const { root } = repo();
+  const prd = (name: string) => `# ${name}\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Item | |\n`;
+  writeFileSync(join(root, rel), prd('Demo'));
+  writeFileSync(join(root, '.maestro/docs/prd/2026-10-20-other.md'), prd('Other'));
+  const path = '.maestro/docs/features/demo/F1-item/qa-plan.md';
+  mkdirSync(join(root, '.maestro/docs/features/demo/F1-item'), { recursive: true });
+  writeFileSync(join(root, path), readFileSync(new URL('../fixtures/feature/qa-plan.md', import.meta.url), 'utf8'));
+  git(root, 'add', '-A');
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'two PRDs');
+  await featureApprove(root, env, path, ['dev']);
+  assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'qa-plan: approve demo/F1-item');
+});
+
+test('approval resolves a task document from its PRD and T folder', async () => {
+  const { root } = repo();
+  const path = '.maestro/docs/features/demo/T57-cleanup/qa-plan.md';
+  mkdirSync(join(root, '.maestro/docs/features/demo/T57-cleanup'), { recursive: true });
+  writeFileSync(join(root, path), readFileSync(new URL('../fixtures/feature/qa-plan.md', import.meta.url), 'utf8'));
+  await featureApprove(root, env, path, ['dev']);
+  assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'qa-plan: approve demo/T57-cleanup');
 });
 
 test("findings refuse approval without changing the doc", async () => {

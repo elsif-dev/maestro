@@ -145,3 +145,27 @@ test('a longer approval key does not approve this feature document', () => {
     assert.equal(approvalCommit(f.root, path, 'architecture', ref.key, env), exact);
   } finally { f.cleanup(); }
 });
+
+test('editing UX after architecture approval returns to UX', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Approved\nEdited.\n');
+    const report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'ux');
+    assert.match(report.reason, /changed since approval/);
+  } finally { f.cleanup(); }
+});
+
+test('approved visible architecture still requires an approved UX document', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'ux');
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Draft\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'ux');
+  } finally { f.cleanup(); }
+});

@@ -20,7 +20,7 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
   const required = d.type === 'prd' ? prdSections : d.type === 'architecture' ? architectureSections
     : d.type === 'ux' ? uxSections : d.type === 'qa-plan' ? ['Scenarios', 'Risk areas'] : ['Global constraints', 'Waves'];
   for (const title of required) {
-    if (!section(d, title)) add(d.lines.length + 1, `missing section ${title}`);
+    if (!section(d, title)) add(1, `missing section ${title}`);
   }
   if (!d.status) add(2, 'missing Status');
 
@@ -111,14 +111,16 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
     const scenariosSection = section(d, 'Scenarios');
     if (!scenariosSection) return;
     const table = tableIn(d, scenariosSection);
-    if (!table) return;
+    if (!table) { add(scenariosSection.line, 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test'); return; }
     const columns = ['Id', 'Scenario', 'Source', 'Mode', 'User-facing', 'Test'];
     if (table.header.length !== columns.length || table.header.some((cell, index) => cell !== columns[index])) {
       add(table.line, 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test');
       return;
     }
     for (const row of table.rows) {
-      const [id, , , mode, userFacing, namedTest] = row.cells;
+      const [id, , source, mode, userFacing, namedTest] = row.cells;
+      if (!/^S\d+$/.test(id ?? '')) add(row.line, `scenario ${id}: Id must be S<n>`);
+      if (!/^(?:F\d+(?:\s+AC[\w.-]+)?|AC[\w.-]+)$/i.test(source ?? '')) add(row.line, `scenario ${id}: Source must be an acceptance criterion or F<n>`);
       if (mode !== 'automated' && mode !== 'manual') add(row.line, `scenario ${id}: Mode must be automated or manual`);
       if (userFacing !== 'y' && userFacing !== 'n') add(row.line, `scenario ${id}: User-facing must be y or n`);
       if (mode === 'automated' && !namedTest) add(row.line, `scenario ${id}: automated scenario names no Test`);

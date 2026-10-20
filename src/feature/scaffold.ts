@@ -7,7 +7,7 @@ import { FeatureError, type FeatureRef } from './ref.ts';
 
 export const TEMPLATE_DIR = fileURLToPath(new URL('../../workflow/templates/', import.meta.url));
 
-export function scaffold(root: string, type: DocType, ref: FeatureRef, today: string, dir = TEMPLATE_DIR): string {
+export function scaffold(root: string, type: DocType, ref: FeatureRef, today: string, dir = TEMPLATE_DIR, env?: Record<string, string>): string {
   const filename = type === 'prd' || type === 'notes'
     ? `${today}-${ref.prd}${type === 'notes' ? '.notes' : ''}.md`
     : `${type}.md`;
@@ -17,7 +17,7 @@ export function scaffold(root: string, type: DocType, ref: FeatureRef, today: st
   const absolute = join(root, destination);
   if (existsSync(absolute)) throw new FeatureError('exists', `${destination} exists`);
 
-  const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
   const feature = ref.id
     ? `${ref.id} ${ref.title}${ref.issue ? ` (#${ref.issue})` : ''}`
     : ref.title;

@@ -4,11 +4,11 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
-import { parseDoc, section, tableIn } from '../feature/doc.ts';
-import { listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
+import { parseDoc } from '../feature/doc.ts';
+import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
 import { featureRoot } from '../feature/surface.ts';
-import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, type SignoffRow } from '../feature/signoff.ts';
+import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number };
 
@@ -32,10 +32,8 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
   if (parts[0] !== '' || parts.slice(1).some((part) => part === '..' || part === '.' || part === '')) return null;
   let within: string;
   if (parts[1] === 'docs' && parts.length > 2) within = parts.slice(2).join('/');
-  else if (parts[1] === 'mockups' && parts.length > 3) {
-    const feature = parts.slice(2, parts.at(-1) === '' ? undefined : -1);
-    within = join('features', ...feature, 'mockups', ...(parts.at(-1) === '' ? [] : [parts.at(-1)!]));
-  }
+  else if (parts[1] === 'mockups' && parts.length > 4 && /^[FT]\d+-/.test(parts[3] ?? ''))
+    within = join('features', parts[2]!, parts[3]!, 'mockups', ...parts.slice(4));
   else return null;
   if (isAbsolute(within)) return null;
   const docs = join(root, '.maestro', 'docs');
@@ -65,26 +63,9 @@ function mockupTitles(ux: string): Map<string, string> {
   return titles;
 }
 
-function featureRefs(root: string): FeatureRef[] {
-  return listPrds(root).flatMap(({ prd }) => {
-    try {
-      const ref = resolveRef(root, prd);
-      const doc = parseDoc(ref.prdPath, readFileSync(ref.prdPath, 'utf8'));
-      const subfeatures = section(doc, 'Sub-features');
-      const table = subfeatures && tableIn(doc, subfeatures);
-      const idColumn = table?.header.findIndex((cell) => cell.trim().toLowerCase() === 'id') ?? -1;
-      return idColumn < 0 ? [] : (table?.rows ?? []).flatMap(({ cells }) => {
-        const id = cells[idColumn]?.trim();
-        if (!id || !/^F\d+$/i.test(id)) return [];
-        try { return [resolveRef(root, `${prd} ${id}`)]; } catch { return []; }
-      });
-    } catch { return []; }
-  });
-}
-
 function featureRouteRef(root: string, featurePath: string): FeatureRef | undefined {
   const normalized = featurePath.replace(/^\/+|\/+$/g, '');
-  return featureRefs(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+  return listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
 }
 
 function signoffRows(root: string, ref: FeatureRef): SignoffRow[] | null {
@@ -127,12 +108,12 @@ type ServedPage =
   | { kind: 'doc'; path: string };
 
 function resolveServedPage(root: string, urlPath: string): ServedPage | null {
-  const index = urlPath.match(/^\/mockups\/(.+)\/$/);
+  const index = urlPath.match(/^\/mockups\/([^/]+\/[^/]+)\/$/);
   if (index) {
     const path = resolveDocsPath(root, `/docs/features/${index[1]}/mockups`);
     return path && statSync(path).isDirectory() ? { kind: 'mockup-index', path, feature: index[1]! } : null;
   }
-  if (/^\/mockups\/[^/]+\/.+/.test(urlPath)) {
+  if (/^\/mockups\/[^/]+\/[^/]+\/.+/.test(urlPath)) {
     const path = resolveDocsPath(root, urlPath);
     if (!path || !statSync(path).isFile()) return null;
     const extension = extname(path).toLowerCase();
@@ -153,6 +134,11 @@ export function createDocsServer(o: ServerOpts): Server {
   const changedPaths = new Set<string>();
   const server = createServer((req, res) => {
     try {
+      const address = server.address();
+      const port = address && typeof address !== 'string' ? address.port : 0;
+      if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) {
+        res.writeHead(403).end(); req.resume(); return;
+      }
       const urlPath = (req.url ?? '').split('?')[0] ?? '';
       const signoffMatch = urlPath.match(/^\/signoff\/(.+)$/);
       if (req.method === 'POST' && signoffMatch) {
@@ -173,7 +159,8 @@ export function createDocsServer(o: ServerOpts): Server {
           if (Object.values(notes).some((note) => typeof note !== 'string')) { res.writeHead(400).end(); return; }
           try {
             const knownIds = new Set(rows.map((row) => row.id));
-            if ([...Object.keys(verdicts), ...Object.keys(notes)].some((id) => !knownIds.has(id))) { res.writeHead(400).end(); return; }
+            const visibleIds = new Set(rows.filter((row) => row.userFacing).map((row) => row.id));
+            if ([...Object.keys(verdicts), ...Object.keys(notes)].some((id) => !knownIds.has(id)) || Object.keys(verdicts).some((id) => !visibleIds.has(id))) { res.writeHead(400).end(); return; }
             let updated = rows;
             for (const [id, verdict] of Object.entries(verdicts)) {
               if (typeof verdict !== 'string') { res.writeHead(400).end(); return; }
@@ -187,7 +174,8 @@ export function createDocsServer(o: ServerOpts): Server {
             const path = resolvedSignoff ?? join(dirname(qaPath), 'signoff.md');
             try { lstatSync(path); if (!resolvedSignoff) { res.writeHead(400).end(); return; } }
             catch (error) { if (!isMissingPath(error)) throw error; }
-            writeFileSync(path, renderSignoff(`# Sign-off: ${ref.id} ${ref.title}`, `**Feature:** ${ref.id} ${ref.title}${ref.issue ? ` (#${ref.issue})` : ''}`, updated));
+            const { title, headerLine } = signoffHeading(ref);
+            writeFileSync(path, renderSignoff(title, headerLine, updated));
             res.writeHead(204).end();
           } catch { res.writeHead(400).end(); }
         });
@@ -197,29 +185,12 @@ export function createDocsServer(o: ServerOpts): Server {
         const address = server.address();
         const expectedOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
         if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
-        if (req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') { res.writeHead(400).end(); req.resume(); return; }
-        const declaredLength = Number(req.headers['content-length'] ?? 0);
-        if (declaredLength > 64 * 1024) { res.writeHead(413).end(); req.resume(); return; }
-        const chunks: Buffer[] = [];
-        let size = 0;
-        let rejected = false;
-        req.on('data', (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > 64 * 1024) {
-            rejected = true;
-            res.writeHead(413).end();
-            req.destroy();
-          } else chunks.push(chunk);
-        });
-        req.on('end', () => {
-          if (rejected || res.writableEnded) return;
-          let value: unknown;
-          try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
+        readRequestJson(req, res, (value) => {
           if (!value || typeof value !== 'object' || !('page' in value) || !('text' in value) || typeof value.page !== 'string' || typeof value.text !== 'string' || value.text.length === 0 || Buffer.byteLength(value.text) > 8 * 1024) { res.writeHead(400).end(); return; }
           const target = resolveServedPage(o.root, value.page);
           if (!target) { res.writeHead(400).end(); return; }
           const record = JSON.stringify({ at: new Date((o.now ?? Date.now)()).toISOString(), page: value.page, text: value.text });
-          const folder = target.kind === 'mockup' ? dirname(dirname(target.path)) : dirname(target.path);
+          const folder = target.kind === 'mockup' ? join(docs, 'features', ...decodeURIComponent(value.page).split('/').slice(2, 4)) : dirname(target.path);
           try { appendFileSync(join(folder, 'feedback.jsonl'), record + '\n'); }
           catch { res.writeHead(500).end(); return; }
           res.writeHead(204).end();
@@ -255,7 +226,7 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       if (urlPath === '/') {
         const info = featureRoot(o.root, o.env);
-        const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...featureRefs(o.root)];
+        const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...listFeatures(o.root)];
         const entries = refs.map((ref) => {
           let stage = 'unknown';
           try { stage = deriveStage(o.root, ref, info.base, o.env).stage; } catch { /* unresolved workflow state is shown as unknown */ }
@@ -290,7 +261,7 @@ export function createDocsServer(o: ServerOpts): Server {
         const uxPath = resolveDocsPath(o.root, `/docs/features/${target.feature}/ux.md`);
         if (uxPath) ux = readFileSync(uxPath, 'utf8');
         const labels = mockupTitles(ux);
-        const links = files.map((file) => `<li><a href="/mockups/${encodeURIComponent(target.feature)}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
+        const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
         res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
         return;
