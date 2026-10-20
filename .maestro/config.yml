@@ -1,6 +1,6 @@
 version: 1
 reference_tier: sonnet
-multiplexer: cmux
+multiplexer: herdr
 docs_paths: ["docs/**"]
 default_timeout_min: 60
 
