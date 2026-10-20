@@ -196,6 +196,8 @@ test("agent events map runner and hook sequences, resolve moved panes, and ignor
   let count = x.fake.calls().length;
   await x.mux.agentEvent!(ref, { source: "claude", event: "SubagentStart" });
   await x.mux.agentEvent!(ref, { source: "claude", event: "unknown" });
+  await x.mux.agentEvent!(ref, { source: "claude", event: "toString" });
+  await x.mux.agentEvent!(ref, { source: "claude", event: "__proto__" });
   assert.equal(x.fake.calls().length, count);
   await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
   assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "report-agent", moved, "--source", "miestro", "--agent", "claude", "--state", "idle"]);

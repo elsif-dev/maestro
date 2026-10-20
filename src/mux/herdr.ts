@@ -165,8 +165,8 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     },
     async agentEvent(value, event) {
       if (!isRef(value)) return;
-      const state = HERDR_EVENT_STATE[event.event];
-      if (!state) return;
+      if (!Object.hasOwn(HERDR_EVENT_STATE, event.event)) return;
+      const state = HERDR_EVENT_STATE[event.event]!;
       try {
         const pane = await resolvePane(value);
         if (!pane) return;
