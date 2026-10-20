@@ -30,12 +30,14 @@ export type Role = {
   worktree: boolean;
   prompt: string;
 };
+export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number };
 export type Access = Role["access"];
 export type Config = {
   version: 1;
   reference_tier?: string;
   multiplexer: MuxName;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
+  pr: PrConfig;
   services: Record<string, number>;
   ports: { range: [number, number]; block: number };
   docs_paths: string[];
@@ -97,7 +99,8 @@ const PriceSchema = z.strictObject({
   cache_write_1h: Rate.optional(),
 });
 
-const TierName = Name.refine((n) => n !== "controller", 'name "controller" is reserved');
+const TierName = Name.refine((n) => n !== "controller", 'name "controller" is reserved')
+  .refine((n) => n !== "watch", "tier name watch is reserved");
 
 const MODELS_MSG = "must list at least one model";
 const TierBody = {
@@ -189,6 +192,15 @@ const WeightsSchema = z.strictObject({
   heavy: Name.optional(),
 });
 const TIMEOUT_MSG = "must be a positive integer (minutes)";
+const PR_COUNT_MSG = "must be a positive integer";
+const PrNumber = z.number(PR_COUNT_MSG).int(PR_COUNT_MSG).positive(PR_COUNT_MSG);
+const PrConfigSchema = z.strictObject({
+  max_rounds: PrNumber.default(3),
+  rerun_cap: PrNumber.default(1),
+  max_passes: PrNumber.default(3),
+  interval_s: PrNumber.default(30),
+  appear_s: PrNumber.default(600),
+}).default({ max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600 });
 const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
 
 export const ConfigSchema = z
@@ -197,6 +209,7 @@ export const ConfigSchema = z
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     issue_tracker: IssueTracker.optional(),
+    pr: PrConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
     ports: z.strictObject({
       range: z.tuple([z.number().int(), z.number().int()]).default([20000, 29999]),
