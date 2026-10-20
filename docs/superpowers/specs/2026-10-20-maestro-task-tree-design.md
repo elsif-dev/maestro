@@ -74,6 +74,7 @@ CREATE TABLE tasks (
   assignee   TEXT,                   -- a run id, or NULL
   created_by TEXT NOT NULL,          -- 'controller' or a run id, always from the token
   note       TEXT,                   -- the latest note
+  note_by    TEXT,                   -- 'controller' or a run id: who wrote the note (decides framing)
   position   INTEGER NOT NULL,       -- order among siblings
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
