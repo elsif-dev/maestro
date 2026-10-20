@@ -26,6 +26,7 @@ export const USAGE = `usage: maestro <command> [options]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
   pr create --title T (--body B | --body-file F) [--base B] [--draft]
+  pr watch [--interval S] [--appear S] [--timeout MIN]
   config check
   mcp [--worker]`;
 
@@ -78,6 +79,7 @@ const SPECS: Record<string, Spec> = {
   pr: {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
     base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

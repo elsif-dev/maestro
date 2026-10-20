@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { MuxName } from "../mux/mux.ts";
 
-export type Runtime = "claude" | "codex" | "opencode";
+/** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
+export type Runtime = "claude" | "codex" | "opencode" | "watch";
 export type Price = {
   input: number;
   output: number;

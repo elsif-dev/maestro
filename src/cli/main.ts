@@ -22,6 +22,7 @@ import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
+import { startWatch } from "../pr/watch.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -241,7 +242,22 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "pr": {
-        if (pos.length !== 1 || pos[0] !== "create") throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]");
+        if (pos.length !== 1 || (pos[0] !== "create" && pos[0] !== "watch")) {
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]");
+        }
+        if (pos[0] === "watch") {
+          const intervalS = parseNumber("interval", v.interval);
+          const appearS = parseNumber("appear", v.appear);
+          const timeoutMin = parseNumber("timeout", v.timeout);
+          ctx = buildCtx(cwd, io.env);
+          json(io, await startWatch(ctx, {
+            cwd,
+            ...(intervalS !== undefined ? { intervalS } : {}),
+            ...(appearS !== undefined ? { appearS } : {}),
+            ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+          }));
+          return OK;
+        }
         if (typeof v.title !== "string") throw new UsageError("maestro pr create needs --title T");
         if ((v.body === undefined) === (v["body-file"] === undefined)) throw new UsageError("give exactly one of --body B, --body-file F");
         const body = typeof v.body === "string" ? v.body : readFileSync(resolve(cwd, v["body-file"] as string), "utf8");

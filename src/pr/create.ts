@@ -1,8 +1,8 @@
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
-import { repoFromRemote } from "../tracker/repo.ts";
 import { trackerFor } from "../tracker/select.ts";
 import { git, headOf } from "../worktree/worktree.ts";
 import { prClient } from "./github-pr.ts";
+import { resolveRepo } from "./repo.ts";
 import { readPr, worktreeOf, writePr } from "./state.ts";
 
 type SavedWorktree = { issue?: string };
@@ -31,9 +31,7 @@ export async function prCreate(
     throw new UsageError("detached HEAD");
   }
 
-  const repo = (cfg.issue_tracker?.kind === "github" ? cfg.issue_tracker.repo : undefined) ??
-    repoFromRemote(git(worktree, env, "remote", "get-url", "origin")) ?? undefined;
-  if (!repo) throw new UsageError("no GitHub origin remote");
+  const repo = resolveRepo(cfg, worktree, env);
 
   const client = prClient({ repo, env, bin: o.bin });
   const base = o.base ?? (await client.defaultBranch());

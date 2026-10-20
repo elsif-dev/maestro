@@ -9,6 +9,7 @@ import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
+import { startWatch } from "../pr/watch.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { SEVERITIES } from "../tracker/severity.ts";
@@ -146,6 +147,22 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     description: "Push the current branch and open (or reuse) its pull request. Appends `Closes #N` to the body and comments on the worktree's linked issue when one exists.",
     inputSchema: z.object({ title: z.string(), body: z.string(), base: z.string().optional(), draft: z.boolean().optional(), cwd: z.string().optional() }),
   }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
+
+  server.registerTool("pr_watch", {
+    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch; refuses past the configured max_rounds.",
+    inputSchema: z.object({
+      interval_s: z.number().positive().optional(),
+      appear_s: z.number().positive().optional(),
+      timeout_min: z.number().positive().optional(),
+      cwd: z.string().optional(),
+    }),
+  }, (a) => guarded(() => {
+    const o: Parameters<typeof startWatch>[1] = { cwd: a.cwd ?? cwd };
+    if (a.interval_s !== undefined) o.intervalS = a.interval_s;
+    if (a.appear_s !== undefined) o.appearS = a.appear_s;
+    if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
+    return startWatch(getCtx(), o);
+  }));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
