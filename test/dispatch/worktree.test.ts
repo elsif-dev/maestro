@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildAttempt, dispatch, hostAttempt } from "../../src/dispatch/launch.ts";
+import type { Report } from "../../src/dispatch/report.ts";
+import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import type { HostOpts, Multiplexer } from "../../src/mux/mux.ts";
+import { finishWorktree } from "../../src/worktree/finish.ts";
 import { WorktreeError, worktreePath } from "../../src/worktree/worktree.ts";
-import { commitInit, CONFIG, makeProject } from "../helpers/project.ts";
+import type { FakeConfig } from "../helpers/fake-bin.ts";
+import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 
 const config = CONFIG.replace("    prompt: You write TypeScript.", "    prompt: You write TypeScript.\n    worktree: true");
 const start = async (p: ReturnType<typeof makeProject>, cwd = p.root, worktree?: boolean) => {
@@ -109,4 +113,172 @@ test("none mux stores a null workspace ref", async () => {
   const id = await start(p);
   assert.equal(p.store.getRun(id)?.worktree?.mux, "none");
   assert.equal(p.store.getRun(id)?.worktree?.ref, null);
+});
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/** A committed worktree project whose repo has an identity, so Maestro's commit can run. */
+function finishing(gitignore?: string): Project {
+  const p = makeProject(config);
+  if (gitignore !== undefined) writeFileSync(join(p.root, ".gitignore"), gitignore);
+  commitInit(p.root);
+  git(p.root, "config", "user.name", "t");
+  git(p.root, "config", "user.email", "t@t");
+  return p;
+}
+
+/** Makes the fake claude run `js` (with `fs` and `cp` in scope) in its cwd before replying. */
+function worker(p: Project, js: string, cfg: FakeConfig = { stdout: fixture("claude", "success") }): void {
+  p.bin("claude", cfg);
+  const script = join(p.binDir, "claude");
+  writeFileSync(script, readFileSync(script, "utf8").replace("if (o.trapTerm)", `${js}\nif (o.trapTerm)`));
+}
+
+const until = async (f: () => unknown): Promise<void> => {
+  for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 25));
+};
+
+const reportOf = (p: Project, id: string) => (p.store.getRun(id)!.report as Report).worktree;
+const finishedRun = async (p: Project) => {
+  const id = await start(p);
+  const r = (await wait(p.ctx(), [id])).reports[0] as Report;
+  return { id, r, path: worktreePath(p.root, id), branch: `maestro/${id}`, base: p.store.getRun(id)!.worktree!.base };
+};
+
+/** Marks the run's worktree as claimed `ago` ms before now. */
+const claim = (p: Project, id: string, ago: number) => {
+  const cur = p.store.getRun(id)!.worktree!;
+  assert.equal(p.store.casRun(id, { worktree: cur }, { worktree: { ...cur, finishing_at: Date.now() - ago } }), true);
+};
+
+test("a dirty run is committed and removed", async () => {
+  const p = finishing();
+  worker(p, 'fs.writeFileSync("out.txt", "written");');
+  const { id, r, path, branch, base } = await finishedRun(p);
+  assert.deepEqual(r.worktree, { branch, base, commit: git(p.root, "rev-parse", branch), removed: true });
+  assert.deepEqual(reportOf(p, id), r.worktree);
+  assert.equal(existsSync(path), false);
+  assert.equal(git(p.root, "show", `${branch}:out.txt`), "written");
+  assert.match(git(p.root, "log", "-1", "--format=%B", branch), new RegExp(`Maestro-Run: ${id}`));
+  assert.deepEqual(p.store.getRun(id)!.worktree!.finished, { commit: r.worktree!.commit, removed: true });
+});
+
+test("a clean run makes no commit and is removed", async () => {
+  const p = finishing();
+  const { r, path, branch, base } = await finishedRun(p);
+  assert.deepEqual(r.worktree, { branch, base, commit: null, removed: true });
+  assert.equal(existsSync(path), false);
+  assert.equal(git(p.root, "rev-parse", branch), base);
+});
+
+test("a run whose worker committed itself", async () => {
+  const p = finishing();
+  const id = ["-c", "user.name=w", "-c", "user.email=w@w"];
+  worker(p, `fs.writeFileSync("out.txt", "mine"); cp.execFileSync("git", ["add", "-A"]); cp.execFileSync("git", ${JSON.stringify([...id, "commit", "-qm", "worker"])});`);
+  const { r, branch, base } = await finishedRun(p);
+  assert.deepEqual(r.worktree, { branch, base, commit: null, removed: true });
+  assert.equal(git(p.root, "log", "-1", "--format=%s", branch), "worker");
+  assert.equal(git(p.root, "show", `${branch}:out.txt`), "mine");
+});
+
+test("a rejecting pre-commit hook keeps the worktree", async () => {
+  const p = finishing();
+  const hook = join(p.root, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\necho 'lint failed: out.txt' >&2\necho 'second line' >&2\nexit 1\n");
+  chmodSync(hook, 0o755);
+  worker(p, 'fs.writeFileSync("out.txt", "written");');
+  const { r, path, branch, base } = await finishedRun(p);
+  assert.deepEqual(r.worktree, { branch, base, commit: null, removed: false, kept_reason: "lint failed: out.txt", path });
+  assert.equal(readFileSync(join(path, "out.txt"), "utf8"), "written");
+});
+
+test("failed, stopped and timed-out runs are finished", async () => {
+  const p = finishing();
+  worker(p, "", { status: 1 });
+  const failed = await finishedRun(p);
+  assert.equal(failed.r.status, "error");
+  assert.equal(failed.r.worktree?.removed, true);
+
+  worker(p, "", { stdout: fixture("claude", "success"), sleep: "forever" });
+  const ctx = p.ctx();
+  const stopped = await start(p);
+  await until(() => p.store.getAttempt(stopped, 1)?.pid);
+  await stop(ctx, [stopped]);
+  const sr = (await wait(ctx, [stopped])).reports[0] as Report;
+  assert.equal(sr.status, "stopped");
+  assert.equal(sr.worktree?.removed, true);
+
+  const timed = (await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false, timeoutMin: 1 / 60 })) as Report;
+  assert.equal(timed.status, "timeout");
+  assert.equal(timed.worktree?.removed, true);
+  assert.equal(existsSync(worktreePath(p.root, timed.run_id)), false);
+});
+
+test("two concurrent waits finish once", async () => {
+  const p = finishing();
+  worker(p, 'fs.writeFileSync("out.txt", "written");');
+  const id = await start(p);
+  const [a, b] = await Promise.all([wait(p.ctx(), [id]), wait(p.ctx(), [id])]);
+  const branch = `maestro/${id}`;
+  assert.equal(git(p.root, "rev-list", "--count", `${p.store.getRun(id)!.worktree!.base}..${branch}`), "1");
+  assert.deepEqual((a.reports[0] as Report).worktree, (b.reports[0] as Report).worktree);
+  assert.equal((a.reports[0] as Report).worktree?.removed, true);
+});
+
+test("a stale finishing_at is retried", async () => {
+  const p = finishing();
+  const id = await start(p);
+  claim(p, id, 11 * 60_000);
+  const r = (await wait(p.ctx(), [id])).reports[0] as Report;
+  assert.equal(r.worktree?.removed, true);
+  assert.equal(existsSync(worktreePath(p.root, id)), false);
+});
+
+test("a fresh finishing_at is not", async () => {
+  const p = finishing();
+  const id = await start(p);
+  claim(p, id, 60_000);
+  const r = (await wait(p.ctx(), [id])).reports[0] as Report;
+  assert.equal(r.worktree?.pending, true);
+  assert.equal(p.store.getRun(id)!.worktree!.finished, undefined);
+  assert.equal(existsSync(worktreePath(p.root, id)), true);
+});
+
+test("the sweep finishes a concluded run with no finished", async () => {
+  const p = finishing();
+  const id = await start(p);
+  claim(p, id, 60_000);
+  await wait(p.ctx(), [id]);
+  assert.equal(p.store.getRun(id)!.worktree!.finished, undefined);
+  claim(p, id, 11 * 60_000);
+  await start(p);
+  assert.equal(p.store.getRun(id)!.worktree!.finished?.removed, true);
+  assert.equal(reportOf(p, id)?.removed, true);
+  assert.equal(reportOf(p, id)?.pending, undefined);
+  assert.equal(existsSync(worktreePath(p.root, id)), false);
+});
+
+test("closeWorktree is called with the stored ref and its failure does not stop the removal", async () => {
+  const p = finishing();
+  const closed: unknown[] = [];
+  const mux = { ...workspaceMux(), async closeWorktree(ref: unknown): Promise<"closed"> { closed.push(ref); throw new Error("herdr down"); } };
+  const ctx = p.ctx({ mux });
+  const id = ((await dispatch(ctx, { role: "ts-writer", brief: "x", cwd: p.root, detach: true })) as { run_id: string }).run_id;
+  assert.equal(p.store.casRun(id, { concluded_at: undefined }, { concluded_at: Date.now() }), true);
+  await finishWorktree(ctx, id);
+  assert.deepEqual(closed, [{ session: "s", workspace: "w" }]);
+  assert.equal(p.store.getRun(id)!.worktree!.finished?.removed, true);
+  assert.equal(existsSync(worktreePath(p.root, id)), false);
+  await finishWorktree(ctx, id);
+  assert.equal(closed.length, 1, "finishing again is a no-op");
+});
+
+test("ignored build output does not block removal", async () => {
+  // Task 1's probe: ignored files alone do not block `git worktree remove`.
+  const p = finishing("dist/\n");
+  worker(p, 'fs.mkdirSync("dist"); fs.writeFileSync("dist/out.js", "built");');
+  const { r, path, branch, base } = await finishedRun(p);
+  assert.deepEqual(r.worktree, { branch, base, commit: null, removed: true });
+  assert.equal(existsSync(path), false);
+  assert.throws(() => git(p.root, "show", `${branch}:dist/out.js`));
 });

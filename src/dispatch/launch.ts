@@ -16,6 +16,7 @@ import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait } from "./wait.ts";
+import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
 import { addWorktree, headOf } from "../worktree/worktree.ts";
 
 export { RoutingError };
@@ -194,7 +195,7 @@ function parseAttempt(a: Attempt): Parsed {
  * attempt fails outright), so it never sits in `status --active` forever
  * with no way for the caller to `wait` on it.
  */
-export function concludeHostFailure(ctx: Ctx, run: Run): void {
+export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
   const { store, cfg } = ctx;
   store.tx(() => {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
@@ -204,11 +205,13 @@ export function concludeHostFailure(ctx: Ctx, run: Run): void {
     store.revokeTokens(run.id, ctx.now());
     expireOverdue(store, ctx.now());
   });
+  await finishWorktree(ctx, run.id);
 }
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
 export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report> {
   const { cfg, store } = ctx;
+  await sweepWorktrees(ctx);
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
@@ -265,7 +268,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   try {
     await hostAttempt(ctx, run, first);
   } catch (e) {
-    concludeHostFailure(ctx, run);
+    await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }

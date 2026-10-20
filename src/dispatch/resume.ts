@@ -83,7 +83,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   try {
     await hostAttempt(ctx, run, first);
   } catch (e) {
-    concludeHostFailure(ctx, run);
+    await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
