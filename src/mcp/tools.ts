@@ -11,6 +11,7 @@ import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
+import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -205,6 +206,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
     return startWatch(getCtx(), o);
   }));
+
+  server.registerTool("pr_rerun", {
+    description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap.",
+    inputSchema: z.object({ check: z.string(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prRerun(getCtx(), { cwd: a.cwd ?? cwd, check: a.check })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

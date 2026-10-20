@@ -22,6 +22,7 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
+import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
@@ -374,8 +375,15 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "pr": {
-        if (pos.length !== 1 || (pos[0] !== "create" && pos[0] !== "watch")) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]");
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+          (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+        }
+        if (pos[0] === "rerun") {
+          if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");
+          ctx = buildCtx(cwd, io.env);
+          json(io, await prRerun(ctx, { cwd, check: pos[1]! }));
+          return OK;
         }
         if (pos[0] === "watch") {
           const intervalS = parseNumber("interval", v.interval);
