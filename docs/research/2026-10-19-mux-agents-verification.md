@@ -122,3 +122,38 @@ Consequences for the spec table: for OpenCode "working" can only be reached with
 2. OpenCode: plugin entry must be a directory with `index.js`; default export `{id, setup(ctx)}`; events come from `ctx.event.subscribe` (async iterable); the subagent tool is named `subagent`; child `session.created` carries `parentID` and `agent`.
 3. OpenCode -> cmux: event names must be translated (`session.execution.*` is unknown to cmux); the spec's "working: none found" can be solved with `UserPromptSubmit`, and the end with `session.deleted`.
 4. Codex: per-run hooks work as `-c 'hooks.<Event>=[{hooks=[{type="command",command="..."}]}]'` with `--enable hooks --dangerously-bypass-hook-trust`; type comes from stdin `agent_type`.
+
+## Live check (Task 6)
+
+Run 2026-10-19 on the real cmux 0.1.0 (session `miestro`), from a fresh `npm run build` of this worktree, one `explorer` worker per runtime, brief: spawn one subagent, then ask `continue?`, then reply `done`. Runs: Claude `sonnet` `20261020T012139-explorer-149c9d`, Codex `luna` `20261020T012140-explorer-4c40ec`, OpenCode `free-cloud` `20261020T012142-explorer-beadeb`, plus a Claude run `20261020T012350-explorer-621e2b` behind a logging `cmux` shim on PATH. All four concluded `done` after the questions were answered with `miestro answer`.
+
+| Item | Result |
+|---|---|
+| Started notification | Appeared for all runs: `miestro` / `explorer@<tier> started: <label>` (info). |
+| Asks notification | Appeared for all runs: `miestro: explorer asks` (warning), body = first line of the question. |
+| Finish notification | Appeared for all runs: `miestro: explorer done` (info), body = result (`done` or `hi`). |
+| Subagent notification | **Did not appear for any runtime.** |
+| Agent identity and states | **Not produced by the product.** `cmux agent list` showed no `claude`/`codex`/`opencode` agent for any worker terminal (only `source: socket`, `extra.agent: null`, `done` rows from earlier runs). |
+
+### Defect: `cmux agent hook emit` blocks when run from the product
+
+Observed with the logging shim: for the shim run the only hook call logged was `agent hook emit --source claude --event SessionStart --terminal <term>`; the following `UserPromptSubmit` never followed. The same call stayed alive in `ps` for minutes for every worker (`SessionStart` for claude, codex and opencode `session.created`, and codex's `SubagentStart` forwarded by `_agent-event`), and each had `wchan=unix_stream_read_generic` with fd 0 a socket.
+
+Cause (reproduced): `cmux agent hook emit` reads its stdin until EOF. The mux calls it through `execFile`, which leaves the child's stdin as an open pipe that is never closed.
+
+```
+$ ( sleep 6 | timeout 10 cmux --socket …/miestro.sock --json agent hook emit --source claude --event UserPromptSubmit --terminal <term> ); echo took 6s
+$ cmux --socket …/miestro.sock --json agent hook emit --source claude --event UserPromptSubmit --terminal <term>   # stdin not a pipe: returns in 0.02 s
+```
+
+Consequences:
+- The runner's chained lifecycle events stop at the first `SessionStart`, so no identity or `working`/`blocked` state is ever registered, and the `SessionEnd` never runs.
+- `_agent-event` awaits `mux.agentEvent` before it calls `mux.notify`, so the subagent notification is never raised either (Codex's `SubagentStart` hook did fire; its `emit` hung).
+- The 12 s `CALL_TIMEOUT_MS` did not clear them: the hung `cmux` processes outlived it.
+- Fix direction (not applied, per the task): give the `agent hook emit` call a closed stdin (`stdio: ["ignore", …]` or write `''` and end it), and in `_agent-event` raise the notification regardless of the emit result (or before it).
+- Registering a terminal by hand (`cmux … agent hook emit … </dev/null`) works: `claude`, `source: hook`, `working`.
+
+### Other observations
+- Claude's `explorer` role has no subagent tool (the worker said so and asked, as its first question, whether to skip the step), so no Claude subagent was spawned. The Codex `SubagentStart` hook fired; the OpenCode worker used the `subagent` tool. Neither produced a notification because of the defect above.
+- The first live attempt used a first sample of `agent list` taken a few seconds after dispatch; the lack of any hook-registered agent persisted for the whole run.
+- A manual `agent hook emit` on a worker terminal I touched during diagnosis left stray `claude` hook agents on `term_0f16ee57…` and `term_0de01ffa…`.
