@@ -7,8 +7,7 @@ import { git, isDirty } from '../worktree/worktree.ts';
 import { FeatureError, isIssueRef, type FeatureRef } from './ref.ts';
 import { deriveStage } from './stage.ts';
 import { featureRoot, refFor } from './surface.ts';
-import { trackerFor, requireTracker } from '../tracker/select.ts';
-import { finishHooksFor, resolveIssueRef } from './tracker.ts';
+import { finishHooksFor, requireTracker, resolveIssueRef, trackerFor } from './tracker.ts';
 
 export type FinishHooks = { onMerged?: (ref: FeatureRef, mergeCommit: string, into: string) => Promise<string | null> };
 export type FinishResult = { ref: FeatureRef; into: string; merge: string; removed: boolean; cleanup?: string; warning?: string };

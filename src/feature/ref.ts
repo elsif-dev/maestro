@@ -68,7 +68,7 @@ export function resolveRef(root: string, ref: string): FeatureRef {
     const slug = folderName.slice(task[2]!.length + 1);
     return { kind: 'feature', prd, prdPath, id: task[2]!.toUpperCase(), title: slug.replaceAll('-', ' '),
       slug, key: `${prd}/${folderName}`, folder: `.maestro/docs/features/${prd}/${folderName}`,
-      branch: `feat/${prd}-${task[2]!.toLowerCase()}-${slug}`, issue: task[2]!.slice(1) };
+      branch: `feat/${prd}-${task[2]!.toLowerCase()}-${slug}`, issue: `#${task[2]!.slice(1)}` };
   }
   const qualified = ref.match(/^(.+)\s+(F\d+)$/i);
   if (qualified) {
@@ -114,6 +114,13 @@ export function currentRef(root: string, branch: string, today?: string): Featur
   for (const prd of listPrds(root)) {
     const feature = featuresIn(prd).find((candidate) => candidate.branch === branch);
     if (feature) return feature;
+  }
+  const taskBranch = branch.match(/^feat\/(.+)-(t[1-9]\d*)-(.+)$/i);
+  if (taskBranch) {
+    try {
+      const task = resolveRef(root, `${taskBranch[1]} ${taskBranch[2]}`);
+      if (task.branch === branch) return task;
+    } catch { /* No matching task folder exists on this branch. */ }
   }
   return null;
 }

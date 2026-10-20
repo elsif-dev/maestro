@@ -4,7 +4,6 @@ import { join, resolve, relative } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig } from "../config/load.ts";
 import { UsageError } from "../dispatch/launch.ts";
-import { requireTracker, trackerFor } from "../tracker/select.ts";
 import { approve } from "./approve.ts";
 import { checkPath, type Finding } from "./check.ts";
 import { docType, parseDoc } from "./doc.ts";
@@ -12,7 +11,7 @@ import { FeatureError, currentRef, isIssueRef, resolveRef, type FeatureRef } fro
 import { scaffold } from "./scaffold.ts";
 import { deriveStage } from "./stage.ts";
 import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading } from "./signoff.ts";
-import { mirrorFor, resolveIssueRef } from "./tracker.ts";
+import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

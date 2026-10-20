@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fakeGh, type FakeGhIssue } from '../helpers/fake-gh.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { githubTracker } from '../../src/tracker/github.ts';
+import { TrackerError } from '../../src/tracker/tracker.ts';
 import { resolveIssueRef, mirrorFor, finishHooksFor } from '../../src/feature/tracker.ts';
 import { startDeps, startFeature } from '../../src/feature/start.ts';
 import { featureApprove, featureResolve } from '../../src/feature/surface.ts';
 import { finishFeature } from '../../src/feature/finish.ts';
 import type { FeatureRef } from '../../src/feature/ref.ts';
+import { FeatureError, currentRef } from '../../src/feature/ref.ts';
+import { namedWorktreePath } from '../../src/worktree/manage.ts';
 
 const prdPath = '.maestro/docs/prd/2026-10-20-demo.md';
 const prd = '# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | #42 |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n';
@@ -27,6 +30,27 @@ function fixture(trackerKind: 'github' | 'none' = 'github') {
   const tracker = githubTracker({ repo: 'o/r', env });
   const ref: FeatureRef = { kind: 'feature', prd: 'demo', prdPath: join(p.root, prdPath), id: 'F3', title: 'Workflow', slug: 'workflow', key: 'demo/F3-workflow', folder: '.maestro/docs/features/demo/F3-workflow', branch: 'feat/demo-f3-workflow', issue: '#42' };
   return { p, gh, tracker, ref, sha };
+}
+
+function completeWorktree(path: string, ref: FeatureRef) {
+  for (const [name, body] of [
+    ['architecture', architecture.replace('Draft', 'Approved')],
+    ['qa-plan', '# QA plan\n**Status:** Approved\n'],
+    ['plan', '# Plan\n**Status:** Approved\n'],
+  ]) {
+    const doc = join(path, ref.folder!, `${name}.md`);
+    mkdirSync(join(path, ref.folder!), { recursive: true });
+    writeFileSync(doc, body);
+    execFileSync('git', ['-C', path, 'add', '-A']);
+    execFileSync('git', ['-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `${name}: approve ${ref.key}`]);
+  }
+  writeFileSync(join(path, ref.folder!, 'signoff.md'), '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
+  execFileSync('git', ['-C', path, 'add', '-A']);
+  execFileSync('git', ['-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'signoff']);
+}
+
+function mergeCtx(f: ReturnType<typeof fixture>) {
+  return f.p.ctx({ env: { ...f.p.ctx().env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
 }
 
 test('issue refs resolve PRD markers and task folders', async () => {
@@ -67,7 +91,7 @@ test('start passes issue to startWork and surfaces claim failure after creating 
   try {
     const out = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' });
     assert.deepEqual(options, { branch: f.ref.branch, prompt: '/feature-start F3, continuing a hand-off.', issue: '#42', issueLabels: ['stage:design'] });
-    assert.equal(out.warning, 'gh unavailable');
+    assert.equal(out.warning, 'issue #42 was not claimed: gh unavailable');
   } finally { startDeps.startWork = start; startDeps.serve = serve; f.p.store.close(); }
 });
 
@@ -86,17 +110,52 @@ test('start claims a feature issue through the fake tracker', async () => {
   } finally { startDeps.serve = serve; f.p.store.close(); }
 });
 
-test('start with tracker none creates the worktree and reports the unclaimed issue', async () => {
+test('start retries without the issue when tracking is off', async () => {
   const f = fixture('none');
   const start = startDeps.startWork, serve = startDeps.serve;
-  let options: unknown;
-  startDeps.startWork = async (_ctx, o) => { options = o; return { branch: o.branch!, path: f.p.root, base: '', workspace: null, ports: {}, controller: 'started' }; };
+  const options: unknown[] = [];
+  startDeps.startWork = async (_ctx, o) => {
+    options.push(o);
+    if (options.length === 1) throw new TrackerError('off', 'issue tracking is off (issue_tracker.kind: none)');
+    return { branch: o.branch!, path: f.p.root, base: '', workspace: null, ports: {}, controller: 'started' };
+  };
   startDeps.serve = async () => ({ url: 'http://127.0.0.1:3000', port: 3000, pid: 1, started: true });
   try {
     const out = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' });
-    assert.deepEqual(options, { branch: f.ref.branch, prompt: '/feature-start F3, continuing a hand-off.' });
-    assert.equal(out.warning, 'issue tracking is off (issue_tracker.kind: none); #42 was not claimed');
+    assert.deepEqual(options, [
+      { branch: f.ref.branch, prompt: '/feature-start F3, continuing a hand-off.', issue: '#42', issueLabels: ['stage:design'] },
+      { branch: f.ref.branch, prompt: '/feature-start F3, continuing a hand-off.' },
+    ]);
+    assert.equal(out.warning, 'issue #42 was not claimed: issue tracking is off (issue_tracker.kind: none)');
   } finally { startDeps.startWork = start; startDeps.serve = serve; f.p.store.close(); }
+});
+
+test('issue refs fail fast when tracking is off', async () => {
+  const f = fixture('none');
+  try {
+    for (const ref of ['#42', 'T57']) {
+      await assert.rejects(startFeature(f.p.ctx(), { cwd: f.p.root, ref }), (error: unknown) => {
+        assert.ok(error instanceof FeatureError);
+        assert.equal(error.code, 'not_found');
+        assert.equal(error.message, 'issue refs need issue tracking; use F<n> or "<prd> F<n>"');
+        return true;
+      });
+    }
+    assert.equal(existsSync(namedWorktreePath(f.p.root, f.ref.branch)), false);
+  } finally { f.p.store.close(); }
+});
+
+test('tracker outage during issue validation leaves the feature worktree and a warning', async () => {
+  const f = fixture();
+  const serve = startDeps.serve;
+  f.gh.set({ loggedOut: true });
+  startDeps.serve = async () => ({ url: 'http://127.0.0.1:3000', port: 3000, pid: 1, started: true });
+  try {
+    const out = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' });
+    assert.equal(out.existing, false);
+    assert.equal(existsSync(out.path), true);
+    assert.match(out.warning ?? '', /^issue #42 was not claimed: .*gh auth login/);
+  } finally { startDeps.serve = serve; f.p.store.close(); }
 });
 
 test('finish mirror closes issue and marks done with merge comment', async () => {
@@ -118,27 +177,29 @@ test('finish merges and closes the claimed issue through the fake tracker', asyn
   startDeps.serve = async () => ({ url: 'http://127.0.0.1:3000', port: 3000, pid: 1, started: true });
   try {
     const started = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' });
-    for (const [name, body] of [
-      ['architecture', architecture.replace('Draft', 'Approved')],
-      ['qa-plan', '# QA plan\n**Status:** Approved\n'],
-      ['plan', '# Plan\n**Status:** Approved\n'],
-    ]) {
-      const path = join(started.path, f.ref.folder!, `${name}.md`);
-      mkdirSync(join(started.path, f.ref.folder!), { recursive: true });
-      writeFileSync(path, body);
-      execFileSync('git', ['-C', started.path, 'add', '-A']);
-      execFileSync('git', ['-C', started.path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', `${name}: approve ${f.ref.key}`]);
-    }
-    writeFileSync(join(started.path, f.ref.folder!, 'signoff.md'), '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
-    execFileSync('git', ['-C', started.path, 'add', '-A']);
-    execFileSync('git', ['-C', started.path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'signoff']);
-    const out = await finishFeature(f.p.ctx({ env: { ...f.p.ctx().env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }), { cwd: started.path });
+    completeWorktree(started.path, f.ref);
+    const out = await finishFeature(mergeCtx(f), { cwd: started.path });
     assert.equal(out.removed, true);
     assert.equal(out.warning, undefined);
     const ticket = f.gh.state().issues[0]!;
     assert.equal(ticket.state, 'closed');
     assert.deepEqual(ticket.labels, ['stage:done']);
     assert.deepEqual(ticket.comments?.at(-1), `Merged in ${out.merge} into ${out.into}`);
+  } finally { startDeps.serve = serve; f.p.store.close(); }
+});
+
+test('finish without REF resolves and merges a task branch from its folder', async () => {
+  const f = fixture();
+  const serve = startDeps.serve;
+  startDeps.serve = async () => ({ url: 'http://127.0.0.1:3000', port: 3000, pid: 1, started: true });
+  try {
+    const started = await startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'T57' });
+    completeWorktree(started.path, started.ref);
+    assert.equal(currentRef(started.path, started.ref.branch)?.key, started.ref.key);
+    const out = await finishFeature(mergeCtx(f), { cwd: started.path });
+    assert.equal(out.ref.key, started.ref.key);
+    assert.equal(out.removed, true);
+    assert.equal(f.gh.state().issues[1]?.state, 'closed');
   } finally { startDeps.serve = serve; f.p.store.close(); }
 });
 

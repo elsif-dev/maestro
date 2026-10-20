@@ -8,6 +8,9 @@ import { deriveStage } from './stage.ts';
 import { STAGE_LABELS, stageLabel } from './stages.ts';
 import type { FinishHooks } from './finish.ts';
 
+export { requireTracker, trackerFor } from '../tracker/select.ts';
+export { TrackerError, TrackerUnavailable } from '../tracker/tracker.ts';
+
 const errorLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!;
 const stages = new Set<string>(STAGE_LABELS);
 const oldStages = (labels: string[], next: string) => labels.filter(label => stages.has(label.toLowerCase()) && label.toLowerCase() !== next);
