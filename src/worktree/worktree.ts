@@ -11,6 +11,10 @@ export type Worktree = { path: string; branch: string; base: string; links: stri
 
 export const worktreePath = (main: string, runId: string): string => join(main, ".maestro", "worktrees", runId);
 
+export function namedWorktreePath(main: string, branch: string): string {
+  return join(main, ".maestro", "worktrees", branch.replaceAll("/", "-"));
+}
+
 export function git(checkout: string, env: Record<string, string>, ...args: string[]): string {
   try {
     return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

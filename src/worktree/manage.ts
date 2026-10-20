@@ -3,11 +3,9 @@ import { dirname, join } from "node:path";
 import { openWorktree, resolveMux, runsDir, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
-import { git, headOf, linkExisting, removeWorktree, WorktreeError } from "./worktree.ts";
+import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeError } from "./worktree.ts";
 
-export function namedWorktreePath(main: string, branch: string): string {
-  return join(main, ".maestro", "worktrees", branch.replaceAll("/", "-"));
-}
+export { namedWorktreePath } from "./worktree.ts";
 
 type Saved = { mux: MuxName; ref: unknown | null; links: string[] };
 
