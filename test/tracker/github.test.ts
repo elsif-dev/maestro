@@ -7,6 +7,7 @@ import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
 import { githubTracker } from "../../src/tracker/github.ts";
 import { SEVERITIES } from "../../src/tracker/severity.ts";
 import { STAGE_LABELS } from "../../src/tracker/stages.ts";
+import { IN_PROGRESS_LABEL } from "../../src/tracker/claim.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
@@ -70,14 +71,15 @@ for (const response of ["malformed", "empty"] as const) {
 test("setup creates missing kind and severity labels and is idempotent", async t => {
   const { tracker, fake } = fixture(t, { labels: [label("bug")] });
   assert.deepEqual((await tracker.setup()).map(s => s.via), ["label", "label", "label", "label"]);
-  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3", ...STAGE_LABELS]);
+  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3", ...STAGE_LABELS, IN_PROGRESS_LABEL]);
+  assert.equal(fake.state().labels.find(l => l.name === IN_PROGRESS_LABEL)?.description, "Maestro: work in progress");
   for (const stage of STAGE_LABELS) assert.equal(fake.state().labels.find(l => l.name === stage)?.description, "Maestro feature stage");
   for (const severity of SEVERITIES) {
     assert.equal(fake.state().labels.find(l => l.name === `severity:${severity.level}`)?.description,
       `${severity.name}: ${severity.definition}`.slice(0, 100));
   }
   await tracker.setup();
-  assert.equal(fake.state().labels.length, 8 + STAGE_LABELS.length);
+  assert.equal(fake.state().labels.length, 9 + STAGE_LABELS.length);
   for (const stage of STAGE_LABELS) {
     assert.equal(posts(fake.calls(), "labels").filter(call => bodyOf(call).name === stage).length, 1);
   }
@@ -102,6 +104,33 @@ test("update replaces and clears assignees, resolves @me once, and deduplicates"
   assert.deepEqual((await tracker.update("#1", { assignees: ["@me"] })).assignees, ["me"]);
   assert.deepEqual((await tracker.update("#1", { assignees: ["me", "@me"] })).assignees, ["me"]);
   assert.equal(fake.calls().filter(c => c.argv.includes("user")).length, 1);
+});
+
+test("update removes @me case insensitively from current or replacement assignees", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1, [], null, { assignees: ["ME", "bob"] })] });
+  assert.deepEqual((await tracker.update("#1", { removeAssignees: ["@me"] })).assignees, ["bob"]);
+  assert.deepEqual((await tracker.update("#1", { assignees: ["@me", "alice"], removeAssignees: ["@me"] })).assignees, ["alice"]);
+  assert.equal(fake.calls().filter(c => c.argv.includes("user")).length, 1);
+});
+
+test("add and remove assignees use atomic endpoints without replacing other users", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1, [], null, { assignees: ["bob", "charlie"] })] });
+  assert.deepEqual((await tracker.update("#1", { addAssignees: ["@me"] })).assignees, ["bob", "charlie", "me"]);
+  assert.deepEqual((await tracker.update("#1", { removeAssignees: ["@me"] })).assignees, ["bob", "charlie"]);
+  const calls = fake.calls().filter(c => c.argv.includes("repos/o/r/issues/1/assignees"));
+  assert.deepEqual(calls.map(c => [c.argv[c.argv.indexOf("--method") + 1], bodyOf(c)]), [["POST", { assignees: ["me"] }], ["DELETE", { assignees: ["me"] }]]);
+  assert.equal(fake.calls().filter(c => c.argv.includes("PATCH")).length, 0);
+});
+
+test("issue URL accepts configured owner/repo in different case", async t => {
+  const { tracker } = fixture(t, { issues: [issue(1)] });
+  assert.equal((await tracker.get("https://github.com/O/R/issues/1")).ref, "#1");
+});
+
+test("removing an absent label succeeds and leaves other labels", async t => {
+  const { tracker, fake } = fixture(t, { issues: [issue(1, ["stage:design"])] });
+  assert.deepEqual((await tracker.update("#1", { removeLabels: [IN_PROGRESS_LABEL] })).labels, ["stage:design"]);
+  assert.equal(fake.calls().some(c => c.argv.includes("DELETE") && c.argv.some(arg => arg.includes("/labels/"))), false);
 });
 
 test("concurrent @me updates share one user lookup", async t => {

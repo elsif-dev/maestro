@@ -43,6 +43,32 @@ test("CLI context carries an injected port probe", () => {
   finally { ctx.store.close(); }
 });
 
+test("start accepts an issue without branch or prompt and keeps old requirements without one", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1007, number: 7, title: "Build form", body: "Spec", state: "open", labels: [], type: "Feature", html_url: "https://github.com/o/r/issues/7" }] });
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  const started = await maestroWithPorts(p, ["start", "--issue", "#7"]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.equal(started.json.branch, "feat/7-build-form");
+  assert.equal(started.json.issue.claimed, true);
+  assert.deepEqual(gh.state().issues[0]?.assignees, ["me"]);
+  const missing = await maestroWithPorts(p, ["start"]);
+  assert.equal(missing.code, 2);
+  const noPrompt = await maestroWithPorts(p, ["start", "feat/manual"]);
+  assert.equal(noPrompt.code, 2);
+});
+
+test("start --issue with --prompt - reads stdin", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1042, number: 42, title: "Repair login", body: "Spec", state: "open", labels: [], type: "Bug", html_url: "https://github.com/o/r/issues/42" }] });
+  const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.branch, "fix/42-repair-login");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), "stdin issue prompt");
+});
+
 test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
   const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices:\n  web: 3000\n"));
   commitInit(p.root);
