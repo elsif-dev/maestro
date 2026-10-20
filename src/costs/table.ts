@@ -1,7 +1,8 @@
 import type { Config } from "../config/schema.ts";
 import type { Store } from "../store/store.ts";
 import { UsageError } from "../dispatch/launch.ts";
-import { cost, type Tokens } from "./price.ts";
+import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
+import { cost, type Price, type Tokens } from "./price.ts";
 
 export type CostRow = {
   group: string;
@@ -29,6 +30,11 @@ type Acc = {
   price: (number | null)[];
   ref: (number | null)[];
 };
+
+/** The configured tier's price, or the built-in watch tier's (zero) when `tier` is it. */
+function priceOf(cfg: Config, tier: string): Price | undefined {
+  return tier === WATCH_TIER ? WATCH_PRICE : cfg.tiers.find((t) => t.name === tier)?.price;
+}
 
 /**
  * Cost rows over every attempt of the matching runs (failed ones count). By
@@ -63,7 +69,7 @@ export function costRows(
       g.runs.add(run.id);
       if (a.tokens === undefined) continue; // produced nothing: costs nothing
       for (const k of KINDS) g.tokens[k] += a.tokens[k] ?? 0;
-      g.price.push(cost(a.tokens, cfg.tiers.find((t) => t.name === a.tier)?.price));
+      g.price.push(cost(a.tokens, priceOf(cfg, a.tier)));
       g.ref.push(ref ? cost(a.tokens, ref) : null);
     }
   }

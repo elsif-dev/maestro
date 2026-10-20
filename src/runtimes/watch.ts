@@ -1,3 +1,4 @@
+import type { Price } from "../costs/price.ts";
 import type { Command, CommandSpec, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
 
 type Json = Record<string, unknown>;
@@ -5,9 +6,14 @@ const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "objec
 
 const ZERO: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 
+/** The tier name recorded on a `pr-watch` run's attempt; never a config tier (reserved, see `TierName`). */
+export const WATCH_TIER = "watch";
+/** The watch tier's built-in price: zero, so a `pr-watch` run's cost is 0, not unknown. */
+export const WATCH_PRICE: Price = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+
 /** The `_pr-poll` CLI command, run as a worker: its brief is `JSON.stringify({ argv })`. */
 export const watch: RuntimeAdapter = {
-  name: "watch",
+  name: WATCH_TIER,
   promptCountsTowardContext: false,
 
   command(spec: CommandSpec): Command {

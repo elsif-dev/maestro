@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
 import { startWatch } from "../../src/pr/watch.ts";
+import { costRows } from "../../src/costs/table.ts";
 import { CONFIG, commitInit, makeProject, until } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 
@@ -56,14 +57,21 @@ test("wait returns a green verdict report", async () => {
     checks: { [head]: [[{ name: "ci", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "t" }]] },
   });
   const { run_id } = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 1 });
+  const briefPath = ctx.store.getRun(run_id)!.brief_path;
+  assert.ok(existsSync(briefPath), "brief_path is written, like other runs");
+  assert.deepEqual(JSON.parse(readFileSync(briefPath, "utf8")).argv.slice(0, 2), ["--repo", "o/r"]);
   const report = (await wait(ctx, [run_id])).reports[0] as Report;
   assert.equal(report.status, "done");
   assert.equal(report.role, "pr-watch");
   const parsed = JSON.parse(report.result);
   assert.equal(parsed.verdict, "green");
-  // No tier is named "watch" (the name is reserved), so its price is unknown: the report's
-  // cost is null, same as any other run whose price can't be looked up (see buildReport).
-  assert.equal(report.cost_usd, null);
+  // The built-in watch tier is priced at zero (spec: "the watch tier is built in, priced at
+  // zero"), even though no config tier is named "watch" (the name is reserved).
+  assert.equal(report.cost_usd, 0);
+  const rows = costRows(ctx.cfg, ctx.store, { by: "tier" });
+  const row = rows.find((r) => r.tier === "watch")!;
+  assert.ok(row, "the watch tier appears in the costs table");
+  assert.equal(row.cost, 0);
 });
 
 test("wait returns red with a saved log", async () => {

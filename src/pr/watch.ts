@@ -1,7 +1,9 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { concludeHostFailure, hostAttempt, runsDir, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { newRunId } from "../dispatch/ids.ts";
 import { workerEnv } from "../runtimes/index.ts";
+import { WATCH_TIER } from "../runtimes/watch.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import { headOf } from "../worktree/worktree.ts";
 import { resolveRepo } from "./repo.ts";
@@ -30,10 +32,14 @@ export async function startWatch(
   const id = newRunId("pr-watch", now);
   const dir = runsDir(cfg);
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const pollArgs = [
+    "--repo", repo, "--pr", String(pr.number), "--head", head,
+    "--interval", String(intervalS), "--appear", String(appearS), "--log-prefix", id,
+  ];
   const run: Run = {
     id,
     role: "pr-watch",
-    requested_tier: "watch",
+    requested_tier: WATCH_TIER,
     label: `PR #${pr.number}`,
     tags: {},
     brief_path: join(dir, `${id}.brief.md`),
@@ -47,19 +53,16 @@ export async function startWatch(
   const attempt: Attempt = {
     run_id: id,
     n: 1,
-    tier: "watch",
-    runtime: "watch",
+    tier: WATCH_TIER,
+    runtime: WATCH_TIER,
     model: "gh",
-    argv: [
-      ...ctx.self, "_pr-poll",
-      "--repo", repo, "--pr", String(pr.number), "--head", head,
-      "--interval", String(intervalS), "--appear", String(appearS), "--log-prefix", id,
-    ],
+    argv: [...ctx.self, "_pr-poll", ...pollArgs],
     env: workerEnv(ctx.env, [...cfg.env_passthrough, "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"], id),
     mux: ctx.mux.name,
     log_path: join(dir, `${id}.1.jsonl`),
   };
   store.tx(() => {
+    writeFileSync(run.brief_path, JSON.stringify({ argv: pollArgs }));
     store.insertRun(run);
     store.insertAttempt(attempt);
   });
