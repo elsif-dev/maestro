@@ -15,7 +15,7 @@ import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { buildReport, type Report } from "./report.ts";
-import { wait } from "./wait.ts";
+import { wait, type WaitResult } from "./wait.ts";
 import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
 import { addWorktree, headOf } from "../worktree/worktree.ts";
 import type { Worktree } from "../worktree/worktree.ts";
@@ -224,8 +224,10 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
   await finishWorktree(ctx, run.id);
 }
 
-/** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for its report. */
-export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report> {
+export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; questions: WaitResult["questions"] };
+
+/** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for a report or question. */
+export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report | QuestionPending> {
   const { cfg, store } = ctx;
   await sweepWorktrees(ctx);
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
@@ -280,5 +282,6 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     throw e;
   }
   if (o.detach) return { run_id: id };
-  return (await wait(ctx, [id])).reports[0] as Report;
+  const result = await wait(ctx, [id]);
+  return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
 }
