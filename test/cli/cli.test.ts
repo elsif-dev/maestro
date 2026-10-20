@@ -121,6 +121,10 @@ test("parseMux accepts herdr and lists it in errors and usage", () => {
   assert.match(USAGE, /--mux none\|cmux\|herdr/);
 });
 
+test("USAGE lists pr rerun", () => {
+  assert.match(USAGE, /pr rerun <check>/);
+});
+
 test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
   const p = makeProject();
   const fake = fakeCmux(join(p.root, "cmuxbin"));

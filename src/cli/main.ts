@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
@@ -423,18 +423,23 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env, "none");
         const pollCtx = ctx;
         const client = prClient({ repo: v.repo, env: io.env });
+        const rerunAfter: Record<string, number> = {};
+        for (const entry of (v["rerun-after"] as string[] | undefined) ?? []) {
+          const i = entry.indexOf("=");
+          if (i > 0) rerunAfter[entry.slice(0, i)] = Number(entry.slice(i + 1));
+        }
         const report = await poll({
           client, pr, head: v.head,
           intervalMs: intervalSec * 1000,
           appearMs: appearSec * 1000,
           logDir: runsDir(pollCtx.cfg),
           logPrefix: v["log-prefix"],
+          rerunAfter,
           now: pollCtx.now,
           sleep: (ms) => sleep(ms),
           emit: (line) => json(io, line),
         });
-        const checks = report.checks.map((c) => (c.log ? { ...c, log: relative(pollCtx.cfg.mainCheckout, c.log) } : c));
-        json(io, { type: "verdict", ...report, checks });
+        json(io, { type: "verdict", ...report });
         return report.verdict === "error" ? ERROR : OK;
       }
       case "ports": {

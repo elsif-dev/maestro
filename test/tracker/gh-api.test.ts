@@ -38,3 +38,24 @@ test("404 is TrackerError not_found", async t => {
     return true;
   });
 });
+
+test("a missing gh binary is a TrackerError, not a TrackerUnavailable", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-api-missing-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await assert.rejects(
+    ghApi({ bin: join(dir, "no-such-gh"), env: { PATH: process.env.PATH ?? "" } }, ["user"]),
+    error => {
+      assert.ok(error instanceof TrackerError, "a missing binary is fatal, not worth retrying forever");
+      assert.ok(!(error instanceof TrackerUnavailable));
+      assert.match((error as Error).message, /not found/);
+      return true;
+    },
+  );
+});
+
+test("maxBuffer lets ghApi read output over the 1 MiB default", async t => {
+  const { options } = fixture(t, { jobLogs: { "1": "x".repeat(2 * 1024 * 1024) } });
+  await assert.rejects(ghApi(options, ["repos/o/r/actions/jobs/1/logs"]));
+  const text = await ghApi({ ...options, maxBuffer: 64 * 1024 * 1024 }, ["repos/o/r/actions/jobs/1/logs"]);
+  assert.equal(text.length, 2 * 1024 * 1024);
+});

@@ -17,9 +17,9 @@ then call `pr_create {title, body, base?, draft?}`. It returns
 ## Watch
 
 Call `pr_watch {interval_s?, appear_s?, timeout_min?}` to start a watch run,
-returning `{run_id, round}`, then `wait` on `run_id` until it concludes. The
-report's `result` is the verdict: `{verdict, pr, url, head, checks, pending,
-review_decision}`.
+returning `{run_id, round, max_rounds, rerun_cap}`, then `wait` on `run_id`
+until it concludes. The report's `result` is the verdict: `{verdict, pr, url,
+head, checks, pending, review_decision}`.
 
 ## Verdicts
 
@@ -51,9 +51,9 @@ For each failed check:
 ## Fix round
 
 Before dispatching, check the cap: if the last `pr_watch` round already
-equals `pr.max_rounds`, do not dispatch `dev` — end needs input (fix rounds
-exhausted). If `pr_watch` itself refuses with `cap reached: N fix rounds`,
-end needs input the same way.
+equals its returned `max_rounds`, do not dispatch `dev` — end needs input
+(fix rounds exhausted). If `pr_watch` itself refuses with `cap reached: N
+fix rounds`, end needs input the same way.
 
 Otherwise dispatch the `dev` role in this worktree with a brief naming the
 check, its saved log path, and the failing lines, and telling it to:

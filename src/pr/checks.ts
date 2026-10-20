@@ -46,13 +46,30 @@ export function fromStatus(s: { context: string; state: string; target_url: stri
   };
 }
 
+/** A missing `started_at` sorts as newest: it's a freshly queued run, not an old one. */
+const sortKey = (c: Check): string => c.started_at ?? "￿";
+
 export function latest(checks: Check[]): Check[] {
   const byName = new Map<string, Check>();
   for (const check of checks) {
     const existing = byName.get(check.name);
-    if (!existing || (check.started_at ?? "") >= (existing.started_at ?? "")) byName.set(check.name, check);
+    if (!existing || sortKey(check) >= sortKey(existing)) byName.set(check.name, check);
   }
   return [...byName.values()];
+}
+
+/**
+ * Downgrades a failed check back to pending if it completed before its named rerun was
+ * triggered — avoids reporting red on the first poll tick right after `pr_rerun`, before
+ * GitHub has replaced the old check run.
+ */
+export function withRerunWindow(checks: Check[], rerunAfter: Record<string, number> | undefined): Check[] {
+  if (!rerunAfter) return checks;
+  return checks.map((c) => {
+    const at = rerunAfter[c.name];
+    if (at === undefined || c.state !== "fail" || !c.started_at) return c;
+    return Date.parse(c.started_at) < at ? { ...c, state: "pending" as const } : c;
+  });
 }
 
 export function judge(checks: Check[], o: { elapsedMs: number; appearMs: number }): "green" | "red" | "no_checks" | "pending" {

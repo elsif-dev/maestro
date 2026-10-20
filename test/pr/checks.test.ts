@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fromCheckRun, fromStatus, judge, latest } from "../../src/pr/checks.ts";
+import { fromCheckRun, fromStatus, judge, latest, withRerunWindow } from "../../src/pr/checks.ts";
 
 test("fromCheckRun buckets conclusions", () => {
   for (const conclusion of ["success", "neutral", "skipped"]) {
@@ -32,6 +32,22 @@ test("latest run per name wins", () => {
   const older = { name: "test", state: "fail", conclusion: "failure", url: "old", started_at: "2026-01-01" } as const;
   const newer = { name: "test", state: "pass", conclusion: "success", url: "new", started_at: "2026-01-02" } as const;
   assert.deepEqual(latest([older, newer]), [newer]);
+});
+
+test("latest treats a missing started_at as the newest, a queued rerun", () => {
+  const old = { name: "test", state: "fail", conclusion: "failure", url: "old", started_at: "2026-01-01" } as const;
+  const queued = { name: "test", state: "pending", conclusion: "", url: "new" } as const;
+  assert.deepEqual(latest([old, queued]), [queued]);
+  assert.deepEqual(latest([queued, old]), [queued]);
+});
+
+test("withRerunWindow downgrades a stale failed check to pending", () => {
+  const checks = [{ name: "build", state: "fail", conclusion: "failure", url: "u", started_at: "2026-01-01T00:00:00Z" }] as const;
+  const downgraded = withRerunWindow([...checks], { build: Date.parse("2026-01-01T00:05:00Z") });
+  assert.equal(downgraded[0]?.state, "pending");
+  const stillFailed = withRerunWindow([...checks], { build: Date.parse("2025-12-31T00:00:00Z") });
+  assert.equal(stillFailed[0]?.state, "fail");
+  assert.deepEqual(withRerunWindow([...checks], undefined), checks);
 });
 
 test("judge fails early", () => {

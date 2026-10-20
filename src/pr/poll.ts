@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
-import { judge, type Check, type Verdict } from "./checks.ts";
+import { judge, withRerunWindow, type Check, type Verdict } from "./checks.ts";
 import type { prClient } from "./github-pr.ts";
 import { trimLog } from "./logs.ts";
 
@@ -18,10 +18,14 @@ export type VerdictReport = {
 
 const MAX_BACKOFF_MS = 300_000;
 
-/** Transient: worth retrying. A `gh auth login` message means the auth itself is broken, not a blip. */
+/**
+ * Transient: worth retrying. A `gh auth login` message, or a 401/bad-credentials
+ * response, means the auth itself is broken, not a blip.
+ */
 function isTransient(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);
   if (/auth login/i.test(message)) return false;
+  if (/bad credentials/i.test(message) || /http\s+401\b/i.test(message)) return false;
   if (e instanceof TrackerUnavailable) return true;
   if (e instanceof TrackerError && e.code === "rate_limited") return true;
   return /HTTP 5\d\d/.test(message);
@@ -41,6 +45,7 @@ export async function poll(o: {
   appearMs: number;
   logDir: string;
   logPrefix: string;
+  rerunAfter?: Record<string, number>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   emit: (line: object) => void;
@@ -59,7 +64,7 @@ export async function poll(o: {
       if (pull.merged) return await terminal("merged", pull, [], []);
       if (pull.state === "closed") return await terminal("closed", pull, [], []);
       if (pull.head !== o.head) return await terminal("head_moved", pull, [], []);
-      const checks = await o.client.checks(o.head);
+      const checks = withRerunWindow(await o.client.checks(o.head), o.rerunAfter);
       backoff = o.intervalMs;
 
       const elapsedMs = o.now() - start;
@@ -92,11 +97,16 @@ export async function poll(o: {
             base: baseState(c.name, baseChecks),
           };
           if (c.job_id !== undefined) {
-            const log = await o.client.jobLog(c.job_id);
-            const path = join(o.logDir, `${o.logPrefix}.${c.job_id}.log`);
-            mkdirSync(o.logDir, { recursive: true });
-            writeFileSync(path, trimLog(log));
-            entry.log = path;
+            try {
+              const log = await o.client.jobLog(c.job_id);
+              const path = join(o.logDir, `${o.logPrefix}.${c.job_id}.log`);
+              mkdirSync(o.logDir, { recursive: true });
+              writeFileSync(path, trimLog(log));
+              entry.log = path;
+            } catch {
+              // A log download failure is non-fatal: report the check without its log rather
+              // than retrying the whole tick.
+            }
           }
           reportChecks.push(entry);
         }

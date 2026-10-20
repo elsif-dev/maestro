@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
@@ -92,7 +93,8 @@ test("wait returns red with a saved log", async () => {
   const parsed = JSON.parse(report.result);
   assert.equal(parsed.verdict, "red");
   assert.ok(parsed.checks[0].log);
-  assert.ok(existsSync(join(p.root, parsed.checks[0].log)));
+  assert.ok(isAbsolute(parsed.checks[0].log), "the log path resolves from any worktree, not just the main checkout");
+  assert.ok(existsSync(parsed.checks[0].log));
 });
 
 test("stop ends a running watch", async () => {
@@ -134,6 +136,25 @@ test("same head does not count a round", async () => {
   const second = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
   assert.equal(second.round, 0);
   await wait(ctx, [second.run_id]);
+});
+
+test("pr_watch returns max_rounds and rerun_cap for the skill to apply its cap check", async () => {
+  const { p, ctx } = fixture(5);
+  const out = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(out.max_rounds, 5);
+  assert.equal(out.rerun_cap, 1);
+  await wait(ctx, [out.run_id]);
+});
+
+test("a host failure rolls back the round and watched_head instead of leaving them advanced", async () => {
+  const { p, ctx } = fixture();
+  const prior = readPr(ctx.store, p.root)!;
+  const failing: Multiplexer = {
+    name: "none", host: async () => { throw new Error("boom: pane unavailable"); }, alive: async () => true, close: async () => "gone", label: async () => {},
+  };
+  const failingCtx = { ...ctx, mux: failing };
+  await assert.rejects(startWatch(failingCtx, { cwd: p.root, intervalS: 0.02, appearS: 1 }), /boom: pane unavailable/);
+  assert.deepEqual(readPr(ctx.store, p.root), prior);
 });
 
 test("no PR state is refused", async () => {

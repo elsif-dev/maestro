@@ -102,7 +102,7 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
       return latest([...runs, ...statuses]);
     },
     async jobLog(jobId: number): Promise<string> {
-      return ghApi({ bin, env: o.env }, [`${base}/actions/jobs/${jobId}/logs`]);
+      return ghApi({ bin, env: o.env, maxBuffer: 64 * 1024 * 1024, timeoutMs: 120_000 }, [`${base}/actions/jobs/${jobId}/logs`]);
     },
     async rerunFailed(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun-failed-jobs`]);

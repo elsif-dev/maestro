@@ -13,7 +13,7 @@ import { readPr, worktreeOf, writePr } from "./state.ts";
 export async function startWatch(
   ctx: Ctx,
   o: { cwd: string; intervalS?: number; appearS?: number; timeoutMin?: number },
-): Promise<{ run_id: string; round: number }> {
+): Promise<{ run_id: string; round: number; max_rounds: number; rerun_cap: number }> {
   const { cfg, store, env } = ctx;
   const worktree = worktreeOf(o.cwd, env);
   const pr = readPr(store, worktree);
@@ -32,9 +32,11 @@ export async function startWatch(
   const id = newRunId("pr-watch", now);
   const dir = runsDir(cfg);
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const rerunAfterArgs = Object.entries(pr.rerun_at ?? {}).flatMap(([name, ms]) => ["--rerun-after", `${name}=${ms}`]);
   const pollArgs = [
     "--repo", repo, "--pr", String(pr.number), "--head", head,
     "--interval", String(intervalS), "--appear", String(appearS), "--log-prefix", id,
+    ...rerunAfterArgs,
   ];
   const run: Run = {
     id,
@@ -69,9 +71,10 @@ export async function startWatch(
   try {
     await hostAttempt(ctx, run, attempt);
   } catch (e) {
+    writePr(store, worktree, pr);
     await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
-  return { run_id: id, round };
+  return { run_id: id, round, max_rounds: cfg.pr.max_rounds, rerun_cap: cfg.pr.rerun_cap };
 }

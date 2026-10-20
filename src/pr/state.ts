@@ -9,6 +9,7 @@ export type PrState = {
   base: string;
   rounds: number;
   reruns: Record<string, number>;
+  rerun_at?: Record<string, number>;
   watched_head?: string;
 };
 

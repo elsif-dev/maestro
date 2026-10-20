@@ -27,6 +27,7 @@ export const USAGE = `usage: maestro <command> [options]
                [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
   pr create --title T (--body B | --body-file F) [--base B] [--draft]
   pr watch [--interval S] [--appear S] [--timeout MIN]
+  pr rerun <check>
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -109,6 +110,7 @@ const SPECS: Record<string, Spec> = {
   "_pr-poll": {
     repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, "log-prefix": { type: "string" },
+    "rerun-after": { type: "string", multiple: true },
   },
 };
 

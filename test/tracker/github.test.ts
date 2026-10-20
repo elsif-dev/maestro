@@ -159,8 +159,11 @@ test("empty stdout is parsed as an empty object", async t => {
 test("unavailable gh is TrackerUnavailable", async t => {
   const { tracker } = fixture(t, { loggedOut: true });
   await assert.rejects(tracker.detect(), TrackerUnavailable);
+});
+
+test("a missing gh binary is a fatal TrackerError, not retried as unavailable", async t => {
   const missing = githubTracker({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: "/nonexistent/gh" });
-  await assert.rejects(missing.detect(), TrackerUnavailable);
+  await assert.rejects(missing.detect(), e => e instanceof TrackerError && !(e instanceof TrackerUnavailable));
 });
 
 const issue = (number: number, labels: string[] = [], type: string | null = null, extra = {}) => ({

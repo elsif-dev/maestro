@@ -170,7 +170,7 @@ test("transient error backs off and retries", async t => {
   assert.equal(report.verdict, "green");
 });
 
-test("transient error in the red branch backs off and still reports red", async t => {
+test("a transient error downloading the log in the red branch is non-fatal and does not retry the tick", async t => {
   const { client } = fixture(t, {
     pulls: [{ number: 11, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head11" }],
     checks: {
@@ -190,10 +190,9 @@ test("transient error in the red branch backs off and still reports red", async 
     logDir: logDirFixture(t), logPrefix: "run11",
     now: clock.now, sleep: clock.sleep, emit: () => {},
   });
-  assert.equal(clock.sleeps[0], 10);
+  assert.equal(clock.sleeps.length, 0, "the whole tick is not retried just because the log download failed once");
   assert.equal(report.verdict, "red");
-  const path = report.checks[0]?.log;
-  assert.ok(path && existsSync(path));
+  assert.equal(report.checks[0]?.log, undefined);
 });
 
 test("fatal error in the red branch is an error verdict", async t => {
@@ -224,6 +223,111 @@ test("auth failure is an error verdict", async t => {
   assert.equal(report.verdict, "error");
   assert.match(report.message ?? "", /auth login/);
   assert.equal(clock.sleeps.length, 0);
+});
+
+test("a job log over 1 MiB is saved in full", async t => {
+  const bigLines = Array.from({ length: 150_000 }, (_, i) => `line ${i}`);
+  bigLines.push("Error: boom");
+  const bigLog = bigLines.join("\n");
+  assert.ok(Buffer.byteLength(bigLog) > 1024 * 1024, "the fixture log must exceed the default 1 MiB maxBuffer");
+  const { client } = fixture(t, {
+    pulls: [{ number: 20, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head20" }],
+    checks: {
+      head20: [[{
+        name: "build", status: "completed", conclusion: "failure",
+        details_url: null, html_url: "https://github.com/o/r/actions/runs/1/job/9001", started_at: "t1",
+      }]],
+      basesha20: [[]],
+    },
+    jobLogs: { "9001": bigLog },
+    refs: { main: "basesha20" },
+  });
+  const clock = fakeClock();
+  const logDir = logDirFixture(t);
+  const report = await poll({
+    client, pr: 20, head: "head20", intervalMs: 10, appearMs: 1000,
+    logDir, logPrefix: "run20",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "red");
+  const path = report.checks[0]?.log;
+  assert.ok(path && existsSync(path));
+  assert.match(readFileSync(path!, "utf8"), /Error: boom/);
+});
+
+test("a failing log download still yields red, without a log, and does not retry the tick", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 21, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head21" }],
+    checks: {
+      head21: [[{
+        name: "build", status: "completed", conclusion: "failure",
+        details_url: null, html_url: "https://github.com/o/r/actions/runs/1/job/9002", started_at: "t1",
+      }]],
+      basesha21: [[]],
+    },
+    refs: { main: "basesha21" },
+    failOnce: { path: "repos/o/r/actions/jobs/", stderr: "gh: log not found (HTTP 404)", exit: 1 },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 21, head: "head21", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run21",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "red");
+  assert.equal(report.checks[0]?.log, undefined);
+  assert.equal(clock.sleeps.length, 0, "the log failure does not retry the whole tick");
+});
+
+test("missing gh binary is a fatal error, not retried", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-poll-missing-gh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const client = prClient({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: join(dir, "no-such-gh") });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 1, head: "head1", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "runX",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "error");
+  assert.match(report.message ?? "", /not found/);
+  assert.equal(clock.sleeps.length, 0);
+});
+
+test("bad credentials is a fatal error, not retried", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 22, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head22" }],
+    failOnce: { path: "repos/o/r/pulls/", stderr: "gh: Bad credentials (HTTP 401)", exit: 1 },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 22, head: "head22", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run22",
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "error");
+  assert.match(report.message ?? "", /Bad credentials/);
+  assert.equal(clock.sleeps.length, 0);
+});
+
+test("a failed check within its rerun window is treated as pending, not red", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 23, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head23" }],
+    checks: {
+      head23: [
+        [{ name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: "u", started_at: "2026-01-01T00:00:00Z" }],
+        [{ name: "build", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "2026-01-01T00:05:00Z" }],
+      ],
+    },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 23, head: "head23", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run23",
+    rerunAfter: { build: Date.parse("2026-01-01T00:02:00Z") },
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "green");
 });
 
 test("review decision is reported", async t => {

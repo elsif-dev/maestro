@@ -3,13 +3,17 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
+import { wait } from "../../src/dispatch/wait.ts";
 import { prCreate } from "../../src/pr/create.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
+import { startWatch } from "../../src/pr/watch.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 
+const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
 
 /** A project with a pushed `main`, a fake `gh`, and the feature branch checked out with one commit ahead. */
@@ -85,6 +89,26 @@ test("reuse keeps rounds", async () => {
   const second = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
   assert.equal(second.created, false);
   assert.equal(readPr(ctx.store, p.root)?.rounds, 2);
+});
+
+test("reuse keeps watched_head so a later pushed round still counts", async () => {
+  const { p } = fixture();
+  const ctx = p.ctx({ self: [process.execPath, MAIN] });
+  const first = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
+
+  // Simulate a watch having already run at this head.
+  const afterCreate = readPr(ctx.store, p.root)!;
+  writePr(ctx.store, p.root, { ...afterCreate, watched_head: first.head });
+
+  execFileSync("node", ["-e", `require('fs').appendFileSync(${JSON.stringify(join(p.root, "feature.txt"))}, 'y')`]);
+  commitInit(p.root);
+  const second = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
+  assert.equal(second.created, false);
+  assert.equal(readPr(ctx.store, p.root)?.watched_head, first.head, "watched_head survives reuse instead of being dropped");
+
+  const watch = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(watch.round, 1, "the pushed head differs from the preserved watched_head, so the round counts");
+  await wait(ctx, [watch.run_id]);
 });
 
 test("refuses uncommitted changes", async () => {
