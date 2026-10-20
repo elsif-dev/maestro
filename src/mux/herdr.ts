@@ -1,0 +1,158 @@
+import { execFile } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { LivePane } from "../store/panes.ts";
+import type { Store } from "../store/store.ts";
+import { classify, TIMEOUT_EXIT } from "./herdr-errors.ts";
+import { MuxUnavailable, type Multiplexer } from "./mux.ts";
+
+export type HerdrRef = { session: string | null; workspace: string; tab: string; pane: string; terminal: string };
+
+const TIMEOUT_MS = 12_000;
+const WORKER_TAB = /^workers(-\d+)?$/;
+
+class HerdrCallError extends Error {
+  kind: "gone" | "error";
+  constructor(message: string, kind: "gone" | "error") { super(message); this.kind = kind; }
+}
+
+function isRef(value: unknown): value is HerdrRef {
+  if (typeof value !== "object" || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (r.session === null || typeof r.session === "string") &&
+    ["workspace", "tab", "pane", "terminal"].every(k => typeof r[k] === "string" && Boolean(r[k]));
+}
+
+export function shQuote(s: string): string { return `'${s.replaceAll("'", "'\\''")}'`; }
+
+export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir: string; bin?: string; now?: () => number }): Multiplexer {
+  const bin = o.bin ?? "herdr";
+  const now = o.now ?? Date.now;
+  const env = Object.fromEntries(Object.entries(o.env).filter(([key]) => !key.startsWith("HERDR_")));
+
+  async function call(session: string | null, args: string[]): Promise<any> {
+    const argv = session === null ? args : ["--session", session, ...args];
+    try {
+      const stdout = await new Promise<string>((resolve, reject) => {
+        const child = execFile(bin, argv, { env, encoding: "utf8", timeout: TIMEOUT_MS, killSignal: "SIGKILL" },
+          (error, output, stderr) => {
+            if (error) { Object.assign(error, { stdout: output, stderr }); reject(error); }
+            else resolve(output);
+          });
+        child.stdin?.end();
+      });
+      return stdout.trim() ? JSON.parse(stdout) : {};
+    } catch (error) {
+      if (error instanceof HerdrCallError || error instanceof MuxUnavailable) throw error;
+      const e = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string; killed?: boolean; signal?: string };
+      const exit = e.killed || e.signal || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
+      const kind = classify(exit, e.stderr ?? "", e.stdout ?? "");
+      const message = e.killed || e.signal ? `herdr ${args.slice(0, 2).join(" ")} timed out` : e.stderr?.trim() || e.message || "herdr call failed";
+      if (kind === "unavailable") throw new MuxUnavailable(message);
+      throw new HerdrCallError(message, kind === "gone" ? "gone" : "error");
+    }
+  }
+
+  async function workspace(session: string | null, preferred: string | undefined, cwd: string): Promise<string> {
+    const listed = (await call(session, ["workspace", "list"])).result.workspaces as Array<{ workspace_id: string; label: string }>;
+    if (preferred && listed.some(w => w.workspace_id === preferred)) return preferred;
+    const fallback = listed.find(w => w.label === "miestro");
+    if (fallback) return fallback.workspace_id;
+    const created = await call(session, ["workspace", "create", "--label", "miestro", "--cwd", cwd, "--no-focus"]);
+    return created.result.workspace.workspace_id as string;
+  }
+
+  async function panes(session: string | null, workspaceId?: string): Promise<any[]> {
+    const result = await call(session, workspaceId ? ["pane", "list", "--workspace", workspaceId] : ["pane", "list"]);
+    return result.result.panes;
+  }
+
+  async function resolvePane(ref: HerdrRef): Promise<string | null> {
+    try {
+      const found = (await panes(ref.session, ref.workspace)).find(p => p.terminal_id === ref.terminal);
+      if (found) return found.pane_id;
+    } catch (error) { if (!(error instanceof HerdrCallError && error.kind === "gone")) throw error; }
+    return (await panes(ref.session)).find(p => p.terminal_id === ref.terminal)?.pane_id ?? null;
+  }
+
+  async function listLive(session: string | null, workspaceId: string): Promise<LivePane[]> {
+    const [tabsResult, allPanes] = await Promise.all([
+      call(session, ["tab", "list", "--workspace", workspaceId]), panes(session, workspaceId),
+    ]);
+    const tabs = new Map<string, string>();
+    for (const tab of tabsResult.result.tabs as Array<{ tab_id: string; label: string }>) {
+      if (WORKER_TAB.test(tab.label)) tabs.set(tab.tab_id, tab.label);
+    }
+    return allPanes.flatMap(p => {
+      const screen = tabs.get(p.tab_id);
+      return screen ? [{ ref: { session, workspace: p.workspace_id, tab: p.tab_id, pane: p.pane_id, terminal: p.terminal_id } satisfies HerdrRef, screen, createdAt: 0 }] : [];
+    });
+  }
+
+  async function create(session: string | null, workspaceId: string, screen: string, h: Parameters<Multiplexer["host"]>[0], reuseTab?: string): Promise<LivePane> {
+    const tabs = (await call(session, ["tab", "list", "--workspace", workspaceId])).result.tabs as Array<{ tab_id: string; label: string; number: number }>;
+    const found = reuseTab
+      ? tabs.find(t => t.tab_id === reuseTab)
+      : tabs.filter(t => t.label === screen).sort((a, b) => a.number - b.number)[0];
+    if (reuseTab && !found) throw new MuxUnavailable(`herdr tab ${reuseTab} is gone`);
+    let pane: any;
+    if (found) {
+      const inTab = (await panes(session, workspaceId)).filter(p => p.tab_id === found.tab_id);
+      const newest = inTab.at(-1);
+      if (!newest) throw new MuxUnavailable(`herdr tab ${screen} has no pane to split`);
+      pane = (await call(session, ["pane", "split", newest.pane_id, "--direction", "right", "--cwd", h.cwd, "--no-focus"])).result.pane;
+    } else {
+      pane = (await call(session, ["tab", "create", "--workspace", workspaceId, "--label", screen, "--cwd", h.cwd, "--no-focus"])).result.root_pane;
+    }
+    const ref: HerdrRef = { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
+    const path = join(o.runsDir, `${h.runId}.${h.n}.launch.sh`);
+    const words = [...Object.entries(h.env).map(([k, v]) => `${k}=${v}`), ...h.argv].map(shQuote);
+    writeFileSync(path, `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
+    try { await call(session, ["pane", "run", pane.pane_id, `exec sh ${shQuote(path)}`]); }
+    catch (error) { rmSync(path, { force: true }); throw error; }
+    return { ref, screen, createdAt: now() };
+  }
+
+  return {
+    name: "herdr",
+    capabilities: new Set(["agent", "notify"]),
+    async host(h) {
+      const session = o.env.HERDR_SESSION ?? null;
+      try {
+        const ws = await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
+        const namespace = `herdr:${session ?? "default"}:${ws}`;
+        const pane = await o.store.panes.claim(namespace, h.runId, h.n,
+          () => listLive(session, ws), screen => create(session, ws, screen, h),
+          live => create(session, ws, live.screen, h, (live.ref as HerdrRef).tab));
+        return pane.ref;
+      } catch (error) {
+        if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);
+        throw error;
+      }
+    },
+    async alive(value) {
+      if (!isRef(value)) throw new MuxUnavailable("malformed herdr pane ref");
+      try { return (await resolvePane(value)) !== null; }
+      catch (error) { throw error instanceof MuxUnavailable ? error : new MuxUnavailable(String(error)); }
+    },
+    async close(value) {
+      if (!isRef(value)) return "gone";
+      try {
+        const pane = await resolvePane(value);
+        if (!pane) return "gone";
+        await call(value.session, ["pane", "close", pane]);
+        return "closed";
+      } catch (error) {
+        if (error instanceof HerdrCallError && error.kind === "gone") return "gone";
+        throw error instanceof MuxUnavailable ? error : new MuxUnavailable(String(error));
+      }
+    },
+    async label(value, text) {
+      if (!isRef(value)) return;
+      try {
+        const pane = await resolvePane(value);
+        if (pane) await call(value.session, ["pane", "rename", pane, text === "--clear" ? " --clear" : text]);
+      } catch { /* Best effort. */ }
+    },
+  };
+}

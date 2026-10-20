@@ -1,0 +1,157 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
+import { MuxUnavailable } from "../../src/mux/mux.ts";
+import { openStore } from "../../src/store/sqlite.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
+
+function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-herdr-"));
+  const fake = fakeHerdr(join(dir, "bin"));
+  const store = openStore(join(dir, "miestro.db"));
+  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, ...extraEnv };
+  const mux = herdrMux({ env, store, runsDir: runsDir ?? dir, bin: fake.bin });
+  const call = (...args: string[]) => spawnSync(fake.bin, args, { encoding: "utf8", env });
+  const addRun = (id: string, n = 1) => {
+    store.insertRun({ id, role: "x", requested_tier: "t", label: id, tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" });
+    store.insertAttempt({ run_id: id, n, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "herdr", log_path: join(dir, `${id}.${n}.jsonl`) });
+  };
+  return { dir, fake, store, env, mux, call, addRun };
+}
+const SLEEP = [process.execPath, "-e", "setTimeout(()=>{},30000)"];
+async function host(x: ReturnType<typeof setup>, id: string, argv = SLEEP, env: Record<string, string> = {}): Promise<HerdrRef> {
+  x.addRun(id);
+  return x.mux.host({ runId: id, n: 1, argv, env, cwd: x.dir, label: id }) as Promise<HerdrRef>;
+}
+async function until(fn: () => boolean): Promise<void> {
+  for (let i = 0; i < 100; i++) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+  assert.fail("timed out waiting for runner");
+}
+
+test("uses caller workspace and session, splits four panes per workers tab, and cleans CLI env", async () => {
+  const x = setup({ HERDR_SESSION: "s1", HERDR_WORKSPACE_ID: "w1", HERDR_SOCKET_PATH: "hidden" });
+  assert.equal(x.call("--session", "s1", "workspace", "create", "--label", "own", "--cwd", x.dir, "--no-focus").status, 0);
+  const refs = [];
+  for (let i = 1; i <= 5; i++) refs.push(await host(x, `r${i}`));
+  assert.deepEqual(refs.map(r => r.session), Array(5).fill("s1"));
+  assert.deepEqual(refs.map(r => r.workspace), Array(5).fill("w1"));
+  assert.equal(new Set(refs.slice(0, 4).map(r => r.tab)).size, 1);
+  assert.notEqual(refs[4]!.tab, refs[0]!.tab);
+  assert.deepEqual(x.fake.state().tabs.filter(t => t.label.startsWith("workers")).map(t => t.label), ["workers", "workers-2"]);
+  const calls = x.fake.calls();
+  assert.ok(calls.every(c => c.argv[0] === "--session" && c.argv[1] === "s1"));
+  for (const c of calls.slice(1)) assert.ok(Object.keys(c.env).every(k => !k.startsWith("HERDR_")));
+  assert.equal(calls.filter(c => c.argv.includes("split")).length, 3);
+});
+
+test("duplicate workers tabs split the lowest numbered one", async () => {
+  const x = setup();
+  x.call("workspace", "create", "--label", "miestro", "--cwd", x.dir, "--no-focus");
+  x.call("tab", "create", "--workspace", "w1", "--label", "workers", "--cwd", x.dir, "--no-focus");
+  x.call("tab", "create", "--workspace", "w1", "--label", "workers", "--cwd", x.dir, "--no-focus");
+  const ref = await host(x, "r1");
+  assert.equal(ref.tab, "w1:t2");
+  assert.equal(x.fake.state().panes.filter(p => p.tab === "w1:t2").length, 2);
+});
+
+test("creates and reuses fallback workspace, including when caller workspace was closed", async () => {
+  for (const extra of [{}, { HERDR_WORKSPACE_ID: "w1" }]) {
+    const x = setup(extra);
+    if (extra.HERDR_WORKSPACE_ID) {
+      x.call("workspace", "create", "--label", "old", "--cwd", x.dir, "--no-focus");
+      x.fake.closeWorkspace("w1");
+    }
+    const a = await host(x, "r1"); const b = await host(x, "r2");
+    assert.equal(a.workspace, b.workspace); assert.equal(a.session, null);
+    assert.deepEqual(x.fake.state().workspaces.map(w => w.label), ["miestro"]);
+    assert.equal(x.fake.calls().filter(c => c.argv.includes("create") && c.argv.includes("workspace")).length, extra.HERDR_WORKSPACE_ID ? 2 : 1);
+    assert.ok(x.fake.calls().some(c => c.argv.includes("workspace") && c.argv.includes("create") && c.argv.includes("--no-focus")));
+    assert.ok(x.fake.calls().every(c => !c.argv.includes("--session")));
+  }
+});
+
+test("alive becomes false after the runner exits naturally", async () => {
+  const x = setup();
+  const ref = await host(x, "r1", [process.execPath, "-e", "setTimeout(()=>{},150)"]);
+  assert.equal(await x.mux.alive(ref), true);
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    alive = await x.mux.alive(ref);
+  }
+  assert.equal(alive, false);
+});
+
+test("a concluded run with a live pane starts the next runner in a new pane", async () => {
+  const x = setup();
+  const old = await host(x, "r1");
+  assert.equal(await x.mux.alive(old), true);
+  assert.equal(x.store.casRun("r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" }), true);
+  const marker = join(x.dir, "second-ran");
+  const next = await host(x, "r2", [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1],'ran');setTimeout(()=>{},30000)", marker]);
+  await until(() => existsSync(marker));
+  assert.equal(readFileSync(marker, "utf8"), "ran");
+  assert.equal(next.tab, old.tab);
+  assert.notEqual(next.terminal, old.terminal);
+  assert.notEqual(next.pane, old.pane);
+  const rows = x.store.paneRows(`herdr:default:${old.workspace}`);
+  assert.deepEqual(rows.find(r => r.run_id === "r2")?.ref, next);
+  assert.equal(await x.mux.alive(old), true);
+  assert.equal(await x.mux.alive(next), true);
+  await x.mux.close(old); await x.mux.close(next);
+});
+
+test("launch script quotes every word, has mode 0600, deletes itself and hides env values", async () => {
+  const root = mkdtempSync(join(tmpdir(), "miestro-herdr-runs-"));
+  const runsDir = join(root, "it's runs");
+  mkdirSync(runsDir);
+  const x = setup({}, runsDir);
+  const output = join(x.dir, "runner.json");
+  const tricky = "a'$` space\nline";
+  const runner = [process.execPath, "-e", "require('fs').writeFileSync(process.argv[1],JSON.stringify({env:process.env,argv:process.argv.slice(2)}));setTimeout(()=>{},30000)", output, tricky];
+  const runEnv = { SPECIAL: tricky, SECOND: "' $ ` \n" };
+  const ref = await host(x, "r1", runner, runEnv);
+  const script = join(runsDir, "r1.1.launch.sh");
+  assert.equal(x.fake.state().panes.find(p => p.id === ref.pane)?.typed[0], `exec sh ${shQuote(script)}`);
+  assert.equal(x.fake.state().launchModes?.[script], 0o600);
+  await until(() => existsSync(output));
+  assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), { env: runEnv, argv: [tricky] });
+  assert.equal(existsSync(script), false);
+  for (const c of x.fake.calls()) for (const v of Object.values(runEnv)) assert.ok(!c.argv.some(a => a.includes(v)));
+  await x.mux.close(ref);
+});
+
+test("failed pane run removes launch script and claim reservation", async () => {
+  const x = setup(); x.fake.failRunOnce();
+  await assert.rejects(host(x, "r1"));
+  assert.equal(existsSync(join(x.dir, "r1.1.launch.sh")), false);
+  assert.deepEqual(x.store.paneRows("herdr:default:w1"), []);
+});
+
+test("alive tracks runner and moved terminal, and rejects unavailable or malformed refs", async () => {
+  const x = setup(); const ref = await host(x, "r1");
+  assert.equal(await x.mux.alive(ref), true);
+  x.fake.move(ref.pane);
+  assert.equal(await x.mux.alive(ref), true);
+  await x.mux.close(ref);
+  assert.equal(await x.mux.alive(ref), false);
+  await assert.rejects(x.mux.alive({ pane: ref.pane }), MuxUnavailable);
+  x.fake.freeze(); await assert.rejects(x.mux.alive(ref), MuxUnavailable);
+});
+
+test("close and label resolve moved pane IDs; --clear is treated as text", async () => {
+  const x = setup(); const ref = await host(x, "r1");
+  await x.mux.label(ref, "original");
+  assert.equal(x.fake.state().panes.find(p => p.id === ref.pane)?.label, "original");
+  const moved = x.fake.move(ref.pane);
+  await x.mux.label(ref, "--clear");
+  assert.equal(x.fake.state().panes.find(p => p.id === moved)?.label, " --clear");
+  assert.deepEqual(x.fake.calls().at(-1)?.argv, ["pane", "rename", moved, " --clear"]);
+  assert.equal(await x.mux.close(ref), "closed");
+  assert.equal(await x.mux.close(ref), "gone");
+  x.fake.freeze(); await assert.doesNotReject(x.mux.label(ref, "ignored"));
+});

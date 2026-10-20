@@ -25,7 +25,7 @@ export type HostOpts = {
 
 /** Hosts runners. It never decides run state: the store does. */
 export interface Multiplexer {
-  name: "none" | "cmux";
+  name: "none" | "cmux" | "herdr";
   /** What this multiplexer instance supports beyond the required methods, e.g. `"agent"` when `agentEvent` is implemented. */
   capabilities: Set<Capability>;
   /** Starts the runner; resolves to a JSON-serialisable pane ref stored on the attempt. */

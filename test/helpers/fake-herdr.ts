@@ -8,6 +8,8 @@ export type FakeHerdrState = {
   panes: Array<{ id: string; tab: string; workspace: string; terminal: string; cwd: string; label?: string; pid?: number; typed: string[] }>;
   agents: Record<string, { agent: string; state: string; source: string }>;
   notifications: Array<{ title: string; body: string; sound: string }>;
+  launchModes?: Record<string, number>;
+  failNextRun?: boolean;
 };
 
 function locked<T>(path: string, fn: () => T): T {
@@ -21,7 +23,7 @@ function locked<T>(path: string, fn: () => T): T {
 
 export function fakeHerdr(dir: string): {
   bin: string; state(): FakeHerdrState; calls(): Array<{ argv: string[]; env: Record<string, string> }>;
-  move(paneId: string): string; freeze(): void;
+  move(paneId: string): string; freeze(): void; failRunOnce(): void; closeWorkspace(id: string): void;
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
@@ -61,7 +63,7 @@ function value(s) {
  if (scope === 'pane' && action === 'list') { const ws = option('--workspace'); if (ws && !workspace(s, ws)) return gone('workspace', ws, 'pane:list'); return ok({ panes: s.panes.filter(p => !ws || p.workspace === ws).map(paneJSON) }); }
  if (scope === 'pane' && action === 'get') { const p = pane(s, target); return p ? ok({ pane: paneJSON(p) }) : gone('pane', target, 'pane:get'); }
  if (scope === 'pane' && action === 'split') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:split'); if (option('--direction') !== 'right' || option('--cwd') === undefined) return usage(); return ok({ pane: paneJSON(addPane(s, tab(s, p.tab), cwd)) }); }
- if (scope === 'pane' && action === 'run') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:run'); const command = args[3], path = parseScript(command || ''); if (!path) return usage('invalid pane run command'); p.typed.push(command); try { const child = cp.spawn('sh', [path], { cwd: p.cwd, stdio: 'ignore', detached: true }); p.pid = child.pid; child.unref(); } catch (e) { return error('pane_run_failed', String(e), 'cli:pane:run'); } return ok({ pane: paneJSON(p) }); }
+ if (scope === 'pane' && action === 'run') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:run'); const command = args[3], path = parseScript(command || ''); if (!path) return usage('invalid pane run command'); p.typed.push(command); s.launchModes ||= {}; s.launchModes[path] = fs.statSync(path).mode & 0o777; if (s.failNextRun) { s.failNextRun = false; return error('pane_run_failed', 'injected pane run failure', 'cli:pane:run'); } try { const child = cp.spawn('sh', [path], { cwd: p.cwd, stdio: 'ignore', detached: true }); p.pid = child.pid; child.unref(); } catch (e) { return error('pane_run_failed', String(e), 'cli:pane:run'); } return ok({ pane: paneJSON(p) }); }
  if (scope === 'pane' && action === 'rename') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:rename'); const label = args.slice(3).join(' '); if (label === '--clear') delete p.label; else p.label = label; return ok({ pane: paneJSON(p) }); }
  if (scope === 'pane' && action === 'close') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:close'); if (p.pid) try { process.kill(p.pid, 'SIGHUP'); } catch {} s.panes = s.panes.filter(x => x !== p); delete s.agents[p.terminal]; return ok({}); }
  if (scope === 'pane' && action === 'report-agent') { const p = pane(s, target); if (!p) return gone('pane', target, 'pane:report-agent'); const state = option('--state'); if (!['idle', 'working', 'blocked', 'unknown'].includes(state)) return { plain: 'Error: invalid pane agent state: ' + state + ' (expected idle, working, blocked, or unknown)', exit: 1 }; if (!option('--source') || !option('--agent')) return usage(); s.agents[p.terminal] = { source: option('--source'), agent: option('--agent'), state }; return { silent: true }; }
@@ -83,5 +85,11 @@ try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.s
     calls: () => locked(lockPath, () => readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; env: Record<string, string> })),
     move: (paneId) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }),
     freeze: () => mutate(s => { s.frozen = true; }),
+    failRunOnce: () => mutate(s => { s.failNextRun = true; }),
+    closeWorkspace: (id) => mutate(s => {
+      s.workspaces = s.workspaces.filter(w => w.id !== id);
+      s.tabs = s.tabs.filter(t => t.workspace !== id);
+      s.panes = s.panes.filter(p => p.workspace !== id);
+    }),
   };
 }
