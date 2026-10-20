@@ -219,11 +219,11 @@ test("S70: a pane created but then failing to label still releases the reservati
 test("v4 migration keeps the newest pane row when v3 has duplicate run attempts", () => {
   const path = dbPath();
   const db = new DatabaseSync(path);
-  db.exec(migrations[0]!);
+  db.exec(migrations[0]!.sql);
   db.exec("PRAGMA user_version = 1");
-  db.exec(migrations[1]!);
+  db.exec(migrations[1]!.sql);
   db.exec("PRAGMA user_version = 2");
-  db.exec(migrations[2]!);
+  db.exec(migrations[2]!.sql);
   db.exec("PRAGMA user_version = 3");
   db.prepare("INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s, deadline_at, created_at, status) VALUES (?, 'w', 't', 'l', '{}', 'b', 'c', 'w', 1, 2, 1, 'running')").run("r");
   const insert = db.prepare("INSERT INTO panes (mux, ref, screen, run_id, n, claimed_at) VALUES ('cmux', ?, 'workers', 'r', 1, ?)");

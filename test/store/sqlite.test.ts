@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { openStore } from "../../src/store/sqlite.ts";
+import { openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
 
@@ -84,7 +84,7 @@ test("worktree round-trips as JSON and casRun compares its serialized value", ()
 test("previous schema migrates a run with no worktree", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (let i = 0; i < migrations.length - 1; i++) db.exec(migrations[i]!);
+  for (let i = 0; i < migrations.length - 1; i++) db.exec(migrations[i]!.sql);
   db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
   db.exec(`INSERT INTO runs (id,role,requested_tier,label,tags,brief_path,checkout,cwd,timeout_s,deadline_at,created_at,status)
            VALUES ('old','impl','t','l','{}','b','c','w',1,2,3,'pending')`);
@@ -191,7 +191,7 @@ test("migrations set user_version and reopen is idempotent", () => {
   assert.ok(s.getRun("r1"));
   s.close();
   const db = new DatabaseSync(p);
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, migrations.length);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
   assert.equal((db.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode, "wal");
   db.close();
 });
@@ -297,7 +297,7 @@ test("v2: an attempt may be recorded without launched_at, and claiming it is a o
 test("v2 migration keeps v1 attempt rows", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  db.exec(migrations[0]!);
+  db.exec(migrations[0]!.sql);
   db.exec("PRAGMA user_version = 1");
   db.exec(`INSERT INTO runs VALUES ('r1','impl','t','l','{}','b','c','w',1,2,3,'pending',NULL,NULL,NULL)`);
   db.exec(`INSERT INTO attempts (run_id,n,tier,runtime,model,argv,env,env_keys,mux,launched_at,log_path)
