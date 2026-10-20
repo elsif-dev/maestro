@@ -1,6 +1,7 @@
 export type TicketKind = "epic" | "feature" | "task" | "bug";
 export const KINDS: readonly TicketKind[] = ["epic", "feature", "task", "bug"];
 export type Severity = 0 | 1 | 2 | 3;
+export type Priority = 0 | 1 | 2 | 3;
 export type TrackerName = "github";
 /** "types": the tracker has native ticket types. Slice 2 adds "parent" and "blocking". */
 export type TrackerCapability = "types" | "parent" | "blocking";
@@ -12,6 +13,7 @@ export type Ticket = {
   body: string;
   kind: TicketKind | null;
   severity: Severity | null;
+  priority: Priority | null;
   state: "open" | "closed";
   labels: string[];
   assignees: string[];
@@ -19,10 +21,10 @@ export type Ticket = {
 export type TicketSummary = { ref: string; title: string; state: "open" | "closed"; kind: TicketKind | null };
 export type Relations = { parent: TicketSummary | null; children: TicketSummary[]; blockedBy: TicketSummary[]; blocking: TicketSummary[] };
 export type Link = { parent: string } | { blockedBy: string } | { blocks: string };
-export type TicketDraft = { kind: TicketKind; title: string; body: string; labels?: string[]; severity?: Severity; parent?: string; blockedBy?: string[] };
+export type TicketDraft = { kind: TicketKind; title: string; body: string; labels?: string[]; severity?: Severity; priority?: Priority; parent?: string; blockedBy?: string[] };
 export type TicketPatch = {
   title?: string; body?: string; state?: "open" | "closed"; kind?: TicketKind;
-  severity?: Severity | null; addLabels?: string[]; removeLabels?: string[];
+  severity?: Severity | null; priority?: Priority | null; addLabels?: string[]; removeLabels?: string[];
   assignees?: string[];
 };
 export type SearchQuery = { text: string; kind?: TicketKind; state?: "open" | "closed" | "all"; limit?: number };
@@ -53,7 +55,7 @@ export class TrackerUnavailable extends Error {
   }
 }
 
-export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "bad_ref" | "unsupported" | "limit" | "cycle" | "hierarchy";
+export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "priority_kind" | "p0_not_security" | "bad_ref" | "unsupported" | "limit" | "cycle" | "hierarchy";
 
 export class TrackerError extends Error {
   code: TrackerErrorCode;

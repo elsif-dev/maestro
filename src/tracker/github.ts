@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
+import { PRIORITIES, PRIORITY_KINDS, SECURITY_LABEL, parsePriority, priorityLabel } from "./priority.ts";
 import { STAGE_LABELS } from "./stages.ts";
 import { checkParent, cycleError, findCycle, normalize } from "./links.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary } from "./tracker.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type IssueTracker, type KindSupport, type TrackerCapability, type Ticket, type TicketDraft, type TicketKind, type TicketPatch, type SearchQuery, type Link, type TicketSummary, type Priority } from "./tracker.ts";
 
 const TIMEOUT_MS = 15_000;
 const QUERY = "query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ owner{__typename} issueTypes(first:50){ nodes{ name isEnabled } } } }";
@@ -92,7 +93,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const labelKind = support.find(s => s.via === "label" && labels.some(l => l.toLowerCase() === s.name?.toLowerCase()))?.kind;
     const fallbackKind = KINDS.find(k => labels.some(l => l.toLowerCase() === `type:${k}` || l.toLowerCase() === k));
     return { ref: `#${json.number}`, url: json.html_url, title: json.title, body: json.body ?? "", kind: typeKind ?? labelKind ?? fallbackKind ?? null,
-      severity: parseSeverity(labels), state: json.state, labels, assignees: (json.assignees ?? []).map(a => a.login) };
+      severity: parseSeverity(labels), priority: parsePriority(labels), state: json.state, labels, assignees: (json.assignees ?? []).map(a => a.login) };
   }
 
   async function rawIssue(number: number): Promise<GhIssue> {
@@ -176,6 +177,28 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     return name;
   }
 
+  async function ensurePriority(level: Priority): Promise<string> {
+    const name = priorityLabel(level);
+    const existing = knownLabels.find(l => l.name.toLowerCase() === name);
+    if (existing) return existing.name;
+    const row = PRIORITIES.find(p => p.level === level)!;
+    await createLabel(name, `${row.name}: ${row.definition}`);
+    knownLabels.push({ name, color: "ededed", description: "" });
+    return name;
+  }
+
+  function checkPriority(kind: TicketKind | null, priority: Priority | null, labels: string[]): void {
+    if (priority !== null && (kind === null || !PRIORITY_KINDS.includes(kind)))
+      throw new TrackerError("priority_kind", "priority is for epics and bugs only");
+    if (priority === 0 && (kind !== "bug" || !labels.some(l => l.toLowerCase() === SECURITY_LABEL)))
+      throw new TrackerError("p0_not_security", "P0 is reserved for security bugs; label it security");
+  }
+
+  function rejectRawPriorityLabels(labels: string[]): void {
+    if (labels.some(l => /^priority:/i.test(l)))
+      throw new TrackerError("invalid", "set priority with the priority field, not a priority:* label");
+  }
+
   return {
     name: "github", capabilities,
     detect: async () => cache ?? detectFresh(),
@@ -183,13 +206,18 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const support = await (cache ?? detectFresh());
       for (const item of support) if (item.via === "missing") await createLabel(`type:${item.kind}`, "Maestro issue kind");
       for (const severity of SEVERITIES) await createLabel(severityLabel(severity.level), `${severity.name}: ${severity.definition}`);
+      for (const priority of PRIORITIES) if (!knownLabels.some(l => l.name.toLowerCase() === priorityLabel(priority.level)))
+        await createLabel(priorityLabel(priority.level), `${priority.name}: ${priority.definition}`);
+      if (!knownLabels.some(l => l.name.toLowerCase() === SECURITY_LABEL)) await createLabel(SECURITY_LABEL, "Security bug; always P0");
       for (const stage of STAGE_LABELS) if (!knownLabels.some(l => l.name.toLowerCase() === stage.toLowerCase())) await createLabel(stage, "Maestro feature stage");
       return detectFresh();
     },
     async create(d: TicketDraft) {
+      rejectRawPriorityLabels(d.labels ?? []);
       const support = await (cache ?? detectFresh());
       const item = supportFor(d.kind, support);
       if (d.severity !== undefined && d.kind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
+      checkPriority(d.kind, d.priority ?? null, d.labels ?? []);
       const parent = d.parent === undefined ? undefined : await rawIssue(parseRef(d.parent, o.repo));
       if (parent) checkParent(d.kind, toTicket(parent, support).kind);
       const blockers = [...new Set((d.blockedBy ?? []).map(ref => parseRef(ref, o.repo)))];
@@ -197,6 +225,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const labels = [...(d.labels ?? [])];
       if (item.via === "label") labels.push(item.name!);
       if (d.severity !== undefined) labels.push(await ensureSeverity(d.severity));
+      if (d.priority !== undefined) labels.push(await ensurePriority(d.priority));
       const payload: Record<string, unknown> = { title: d.title, body: d.body, labels };
       if (item.via === "type") payload.type = item.name;
       const created = await call(["--method", "POST", `${base}/issues`, "--input", "-"], payload) as GhIssue;
@@ -253,12 +282,16 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       return result.items.map(item => toTicket(item, support));
     },
     async update(ref: string, p: TicketPatch) {
+      rejectRawPriorityLabels(p.addLabels ?? []);
       const number = parseRef(ref, o.repo);
       const support = await (cache ?? detectFresh());
       const current = await rawIssue(number);
       const ticket = toTicket(current, support);
       const effectiveKind = p.kind ?? ticket.kind;
       if (p.severity !== undefined && p.severity !== null && effectiveKind !== "bug") throw new TrackerError("severity_not_bug", "severity requires a bug issue");
+      const resultingLabels = ticket.labels.filter(l => !(p.removeLabels ?? []).some(r => r.toLowerCase() === l.toLowerCase()));
+      resultingLabels.push(...(p.addLabels ?? []));
+      checkPriority(effectiveKind, p.priority === undefined ? parsePriority(resultingLabels) : p.priority, resultingLabels);
       const patch: Record<string, unknown> = {};
       for (const field of ["title", "body", "state"] as const) if (p[field] !== undefined) patch[field] = p[field];
       if (p.assignees !== undefined) {
@@ -302,6 +335,10 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       if (p.severity !== undefined) {
         remove.push(...ticket.labels.filter(l => /^severity:/i.test(l)));
         if (p.severity !== null) add.push(await ensureSeverity(p.severity));
+      }
+      if (p.priority !== undefined) {
+        remove.push(...ticket.labels.filter(l => /^priority:/i.test(l)));
+        if (p.priority !== null) add.push(await ensurePriority(p.priority));
       }
       await removeLabels(number, remove, ticket.labels);
       await addLabels(number, [...new Set(add)]);

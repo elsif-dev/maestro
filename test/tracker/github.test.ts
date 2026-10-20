@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
 import { githubTracker } from "../../src/tracker/github.ts";
 import { SEVERITIES } from "../../src/tracker/severity.ts";
+import { PRIORITIES } from "../../src/tracker/priority.ts";
 import { STAGE_LABELS } from "../../src/tracker/stages.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
 
@@ -67,20 +68,33 @@ for (const response of ["malformed", "empty"] as const) {
   });
 }
 
-test("setup creates missing kind and severity labels and is idempotent", async t => {
+test("setup creates missing kind, severity, priority, and security labels and is idempotent", async t => {
   const { tracker, fake } = fixture(t, { labels: [label("bug")] });
   assert.deepEqual((await tracker.setup()).map(s => s.via), ["label", "label", "label", "label"]);
-  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3", ...STAGE_LABELS]);
+  assert.deepEqual(fake.state().labels.map(l => l.name), ["bug", "type:epic", "type:feature", "type:task", "severity:0", "severity:1", "severity:2", "severity:3", "priority:0", "priority:1", "priority:2", "priority:3", "security", ...STAGE_LABELS]);
   for (const stage of STAGE_LABELS) assert.equal(fake.state().labels.find(l => l.name === stage)?.description, "Maestro feature stage");
   for (const severity of SEVERITIES) {
     assert.equal(fake.state().labels.find(l => l.name === `severity:${severity.level}`)?.description,
       `${severity.name}: ${severity.definition}`.slice(0, 100));
   }
+  for (const priority of PRIORITIES) {
+    assert.equal(fake.state().labels.find(l => l.name === `priority:${priority.level}`)?.description,
+      `${priority.name}: ${priority.definition}`.slice(0, 100));
+  }
+  assert.equal(fake.state().labels.find(l => l.name === "security")?.description, "Security bug; always P0");
   await tracker.setup();
-  assert.equal(fake.state().labels.length, 8 + STAGE_LABELS.length);
+  assert.equal(fake.state().labels.length, 13 + STAGE_LABELS.length);
   for (const stage of STAGE_LABELS) {
     assert.equal(posts(fake.calls(), "labels").filter(call => bodyOf(call).name === stage).length, 1);
   }
+});
+
+test("setup skips existing priority and security labels", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("Priority:1"), label("Security")] });
+  await tracker.setup();
+  assert.equal(fake.state().labels.filter(l => l.name.toLowerCase() === "priority:1").length, 1);
+  assert.equal(fake.state().labels.filter(l => l.name.toLowerCase() === "security").length, 1);
+  assert.equal(posts(fake.calls(), "labels").filter(c => ["priority:1", "security"].includes(String(bodyOf(c).name).toLowerCase())).length, 0);
 });
 
 test("comment posts the exact body and rejects pull requests", async t => {
@@ -337,6 +351,29 @@ test("create severity on a non-bug", async t => {
   await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", severity: 1 }), e => e instanceof TrackerError && e.code === "severity_not_bug");
 });
 
+test("create a bug with priority", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")] });
+  const ticket = await tracker.create({ kind: "bug", title: "T", body: "B", priority: 2 });
+  assert.equal(ticket.priority, 2);
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues")[0] as { stdin: string }).labels, ["bug", "priority:2"]);
+});
+
+test("create validates priority kind and P0 security before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug"), label("type:task")] });
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", priority: 2 }), e => e instanceof TrackerError && e.code === "priority_kind");
+  await assert.rejects(tracker.create({ kind: "bug", title: "T", body: "B", priority: 0 }), e => e instanceof TrackerError && e.code === "p0_not_security");
+  assert.equal(posts(fake.calls(), "issues").length, 0);
+  assert.equal(posts(fake.calls(), "labels").length, 0);
+  assert.equal((await tracker.create({ kind: "bug", title: "T", body: "B", priority: 0, labels: ["security"] })).priority, 0);
+});
+
+test("create rejects priority labels supplied directly before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("type:task")] });
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", labels: ["Priority:2"] }),
+    e => e instanceof TrackerError && e.code === "invalid" && e.message === "set priority with the priority field, not a priority:* label");
+  assert.equal(fake.calls().filter(c => c.argv.includes("POST") || c.argv.includes("PATCH") || c.argv.includes("DELETE")).length, 0);
+});
+
 test("create with a dropped type and a fallback label", async t => {
   const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }], labels: [label("bug")], dropType: true });
   const ticket = await tracker.create({ kind: "bug", title: "T", body: "B" });
@@ -452,6 +489,44 @@ test("update severity replaces or removes labels through empty DELETE output", a
   assert.deepEqual(fake.state().issues[0]?.labels, ["bug", "severity:0"]);
   assert.equal((await tracker.update("#3", { severity: null })).severity, null);
   assert.deepEqual(fake.state().issues[0]?.labels, ["bug"]);
+});
+
+test("update swaps mixed-case priority labels and removes all priority labels", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")], issues: [issue(3, ["bug", "Priority:1", "priority:2"])] });
+  assert.equal((await tracker.update("#3", { priority: 3 })).priority, 3);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["bug", "priority:3"]);
+  assert.equal((await tracker.update("#3", { priority: null })).priority, null);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["bug"]);
+});
+
+test("update validates resulting priority, kind, and security before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug"), label("type:task")], issues: [issue(3, ["bug", "priority:0", "security"]), issue(4, ["bug", "priority:1"])] });
+  await assert.rejects(tracker.update("#3", { removeLabels: ["security"], title: "changed" }), e => e instanceof TrackerError && e.code === "p0_not_security");
+  await assert.rejects(tracker.update("#4", { kind: "task", title: "changed" }), e => e instanceof TrackerError && e.code === "priority_kind");
+  assert.equal(fake.calls().filter(c => c.argv.includes("PATCH") || c.argv.includes("DELETE") || c.argv.includes("POST") && c.argv.some(a => a.includes("/issues/3/labels"))).length, 0);
+  assert.equal((await tracker.update("#4", { kind: "task", priority: null })).priority, null);
+});
+
+test("update can add security and P0 together", async t => {
+  const { tracker } = fixture(t, { labels: [label("bug")], issues: [issue(3, ["bug", "priority:1"])] });
+  const ticket = await tracker.update("#3", { addLabels: ["security"], priority: 0 });
+  assert.equal(ticket.priority, 0);
+  assert.ok(ticket.labels.includes("security"));
+});
+
+test("update rejects priority labels supplied directly before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")], issues: [issue(3, ["bug"])] });
+  await assert.rejects(tracker.update("#3", { addLabels: ["Priority:0"], title: "changed" }),
+    e => e instanceof TrackerError && e.code === "invalid" && e.message === "set priority with the priority field, not a priority:* label");
+  assert.equal(fake.calls().filter(c => c.argv.includes("POST") || c.argv.includes("PATCH") || c.argv.includes("DELETE")).length, 0);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["bug"]);
+});
+
+test("update can remove a priority label while changing kind", async t => {
+  const { tracker } = fixture(t, { labels: [label("bug"), label("type:task")], issues: [issue(3, ["bug", "priority:1"])] });
+  const ticket = await tracker.update("#3", { kind: "task", removeLabels: ["Priority:1"] });
+  assert.equal(ticket.kind, "task");
+  assert.equal(ticket.priority, null);
 });
 
 test("update addLabels and removeLabels", async t => {
