@@ -16,6 +16,14 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 The `maestro:configure` skill can set the multiplexer and `issue_tracker: { kind: github, repo: owner/name }` (not used yet).
 
+### Start a feature in its own worktree
+
+Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The controller dispatches its workers from its worktree.
+
+```sh
+maestro start feat/my-change --prompt "Implement my change and review it."
+```
+
 ### Run a role in a worktree
 
 Set `worktree: true` on a `docs` or `write` role to isolate its run. Override the role for one CLI dispatch with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts the optional `worktree` boolean. This repo links `node_modules` into each worktree through the top-level `worktree_links` setting.

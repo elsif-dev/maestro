@@ -7,7 +7,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
-import { createWorktree, removeNamedWorktree } from "../worktree/manage.ts";
+import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
@@ -60,6 +60,16 @@ export function createServer(getCtx: () => Ctx): McpServer {
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
     }),
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
+
+  server.registerTool("start_work", {
+    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it.",
+    inputSchema: z.object({
+      branch: z.string(),
+      prompt: z.string(),
+      base: z.string().optional(),
+      mux: z.enum(["cmux", "herdr", "none"]).optional(),
+    }),
+  }, (a) => guarded(() => startWork(getCtx(), a)));
 
   server.registerTool("remove_worktree", {
     description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",

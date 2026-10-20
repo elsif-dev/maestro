@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
-import { fixture, makeProject, type Project } from "../helpers/project.ts";
+import { commitInit, fixture, makeProject, type Project } from "../helpers/project.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -77,11 +78,28 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "remove_worktree", "resume", "send", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
   }
+});
+
+test("start_work accepts task arguments and guards an empty prompt", async () => {
+  const p = makeProject();
+  const base = commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const bad = await c.call("start_work", { branch: "feat/empty", prompt: "" });
+    assert.equal(bad.isError, true);
+    const out = await c.call("start_work", { branch: "feat/mcp", prompt: "MCP prompt", base, mux: "none" });
+    assert.equal(out.isError, undefined);
+    assert.equal(out.structuredContent.branch, "feat/mcp");
+    assert.equal(out.structuredContent.base, base);
+    assert.equal(typeof out.structuredContent.controller.command, "string");
+    assert.equal(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), "MCP prompt");
+  } finally { await c.close(); }
 });
 
 test("Task 7: MCP inbox/answer/send tools, wait questions, and error exits", async () => {
