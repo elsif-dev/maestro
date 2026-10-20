@@ -334,17 +334,18 @@ type CmuxSetupOpts = {
   withoutPaneRef?: boolean;
   /** Per-run status the run starts in (before the runner's own polling takes over). */
   runStatus?: "running" | "input_required";
-  agentReportDelayMs?: number;
+  agentEventDelayMs?: number;
+  runtime?: "claude" | "codex" | "opencode";
 };
 
-async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): string[]; fake: ReturnType<typeof fakeCmux>; setPaneRef(): void }> {
+async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): Array<{ source: string; event: string }>; fake: ReturnType<typeof fakeCmux>; setPaneRef(): void }> {
   const dir = mkdtempSync(join(tmpdir(), "miestro-runner-cmux-"));
   const dbPath = join(dir, "miestro.db");
   const store = openStore(dbPath);
   fakeBin(dir, "fake", { sleep: o.sleepMs ?? 600 });
   const bin = join(dir, "fake");
   const log = join(dir, "r1.1.jsonl");
-  const fake = fakeCmux(join(dir, "bin"), { agentReportDelayMs: o.agentReportDelayMs });
+  const fake = fakeCmux(join(dir, "bin"), { agentEventDelayMs: o.agentEventDelayMs });
   const runtimeDir = join(dir, "runtime");
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const cmuxEnv = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, TERM: "xterm", XDG_RUNTIME_DIR: runtimeDir };
@@ -357,32 +358,45 @@ async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Reco
     checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
     status: o.runStatus ?? "running",
   });
-  const ref = await cmux.host({ runId: "r1", n: 1, argv: [bin], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
+  const ref = await cmux.host({ runId: "r1", n: 1, argv: [process.execPath, "-e", "setTimeout(()=>{},5000)"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
   store.insertAttempt({
-    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin], env: { PATH: process.env.PATH ?? "" },
+    run_id: "r1", n: 1, tier: "t", runtime: o.runtime ?? "claude", model: "m", argv: [bin], env: { PATH: process.env.PATH ?? "" },
     mux: "cmux", ...(o.withoutPaneRef ? {} : { pane_ref: ref }), launched_at: Date.now(), log_path: log,
   });
-  const agentCalls = (): string[] =>
+  const agentCalls = (): Array<{ source: string; event: string }> =>
     readFileSync(join(dir, "bin", "state.json.calls"), "utf8").trim().split("\n").filter(Boolean)
       .map((l) => JSON.parse(l) as { argv: string[] })
-      .filter((c) => c.argv.includes("agent") && c.argv.includes("report"))
-      .map((c) => c.argv[c.argv.indexOf("--state") + 1]!);
+      .filter((c) => c.argv.includes("agent") && c.argv.includes("hook") && c.argv.includes("emit"))
+      .map((c) => ({ source: c.argv[c.argv.indexOf("--source") + 1]!, event: c.argv[c.argv.indexOf("--event") + 1]! }));
   const setPaneRef = (): void => { store.casAttempt("r1", 1, { pane_ref: undefined }, { pane_ref: ref }); };
   return { dir, store, dbPath, bin, log, cmuxEnv, ref, agentCalls, fake, setPaneRef };
 }
 
-test("registers the worker as an agent: working, blocked, working, done on question and exit", async () => {
-  const s = await setupCmux();
-  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
-  await until(() => s.agentCalls().includes("working"));
-  const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
-  await until(() => s.agentCalls().includes("blocked"));
-  answer(s.store, id, "a", Date.now(), s.dir);
-  await until(() => s.agentCalls().filter((st) => st === "working").length >= 2);
-  await done;
-  await until(() => s.agentCalls().includes("done"));
-  assert.deepEqual(s.agentCalls(), ["working", "blocked", "working", "done"]);
-});
+for (const runtime of ["claude", "codex", "opencode"] as const) {
+  test(`${runtime} emits native lifecycle events in order and drives fake agent states`, async () => {
+    const s = await setupCmux({ runtime, sleepMs: 1100, agentEventDelayMs: 100 });
+    const terminal = (s.ref as { surface: string }).surface;
+    const events = runtime === "opencode"
+      ? ["session.created", "UserPromptSubmit", "permission.asked", "UserPromptSubmit", "session.deleted"]
+      : ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"];
+    const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+    await until(() => s.fake.state().agents[terminal]?.state === "idle");
+    await until(() => s.agentCalls().length >= 2);
+    assert.deepEqual(s.agentCalls().slice(0, 2).map((c) => c.event), events.slice(0, 2));
+    await until(() => s.fake.state().agents[terminal]?.state === "working");
+    assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
+    const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
+    await until(() => s.agentCalls().length >= 3);
+    await until(() => s.fake.state().agents[terminal]?.state === "blocked");
+    answer(s.store, id, "a", Date.now(), s.dir);
+    await until(() => s.agentCalls().length >= 4);
+    await until(() => s.fake.state().agents[terminal]?.state === "working");
+    await done;
+    await until(() => s.agentCalls().length >= 5);
+    assert.deepEqual(s.agentCalls(), events.map((event) => ({ source: runtime, event })));
+    await until(() => s.fake.state().agents[terminal] === undefined);
+  });
+}
 
 test("under none, no agent calls are made", async () => {
   const s = setup({ sleep: 50 });
@@ -391,35 +405,35 @@ test("under none, no agent calls are made", async () => {
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
 });
 
-test("a failing reportAgent never changes the exit code", async () => {
+test("a failing agentEvent never changes the exit code", async () => {
   const s = await setupCmux();
   s.fake.freeze();
   const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   assert.equal(code, 0);
 });
 
-test("Important: the first report after spawn is working even when the run is already input_required", async () => {
+test("Important: the first events after spawn establish identity and working even when the run is already input_required", async () => {
   const s = await setupCmux({ runStatus: "input_required" });
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
-  await until(() => s.agentCalls().length >= 2);
-  assert.deepEqual(s.agentCalls().slice(0, 2), ["working", "blocked"]);
+  await until(() => s.agentCalls().length >= 3);
+  assert.deepEqual(s.agentCalls().slice(0, 3).map((c) => c.event), ["SessionStart", "UserPromptSubmit", "PermissionRequest"]);
   s.store.casRun("r1", { status: "input_required" }, { status: "running" });
   await done;
 });
 
-test("Important: reports are serialized in transition order even when a call is slow", async () => {
-  const s = await setupCmux({ sleepMs: 1500, agentReportDelayMs: 150 });
+test("Important: events are serialized in transition order even when a call is slow", async () => {
+  const s = await setupCmux({ sleepMs: 1500, agentEventDelayMs: 150 });
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   await new Promise((r) => setTimeout(r, 60));
   const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
   await new Promise((r) => setTimeout(r, 360));
   answer(s.store, id, "a", Date.now(), s.dir);
   await done;
-  await until(() => s.agentCalls().includes("done"));
-  assert.deepEqual(s.agentCalls(), ["working", "blocked", "working", "done"]);
+  await until(() => s.agentCalls().length >= 5);
+  assert.deepEqual(s.agentCalls().map((c) => c.event), ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"]);
 });
 
-test("Important: the ref stored AFTER the worker has already exited still reports working then done", async () => {
+test("Important: the ref stored AFTER the worker has already exited still emits spawn then end", async () => {
   const s = await setupCmux({ withoutPaneRef: true, sleepMs: 30 });
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
   // The fake worker (sleepMs: 30) is long gone by the time this fires ~200 ms later,
@@ -428,8 +442,8 @@ test("Important: the ref stored AFTER the worker has already exited still report
   s.setPaneRef();
   const code = await done;
   assert.equal(code, 0);
-  await until(() => s.agentCalls().includes("done"));
-  assert.deepEqual(s.agentCalls(), ["working", "done"]);
+  await until(() => s.agentCalls().length >= 3);
+  assert.deepEqual(s.agentCalls().map((c) => c.event), ["SessionStart", "UserPromptSubmit", "SessionEnd"]);
 });
 
 test("a worker whose pane_ref never arrives within the wait window reports nothing", async () => {
@@ -450,38 +464,46 @@ test("Important: a frozen now() cannot hang the pane_ref wait; the exit is still
   assert.deepEqual(s.agentCalls(), []);
 });
 
-test("reportCrash reports unknown when the mux has the agent capability and a ref is known", async () => {
-  const calls: Array<[unknown, string]> = [];
+test("reportCrash emits the runtime end event when the mux has the agent capability and a ref is known", async () => {
+  const calls: Array<[unknown, { source: string; event: string }]> = [];
   const mux = {
     name: "cmux", capabilities: new Set(["agent"]),
     async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
-    async reportAgent(ref: unknown, state: string) { calls.push([ref, state]); },
+    async agentEvent(ref: unknown, event: { source: string; event: string }) { calls.push([ref, event]); },
   } as unknown as Multiplexer;
-  await reportCrash(mux, { surface: "x" });
-  assert.deepEqual(calls, [[{ surface: "x" }, "unknown"]]);
+  await reportCrash(mux, { surface: "x" }, "opencode");
+  assert.deepEqual(calls, [[{ surface: "x" }, { source: "opencode", event: "session.deleted" }]]);
 });
 
 test("reportCrash is a no-op without the agent capability or without a ref", async () => {
   let called = false;
   const base = {
     name: "none", async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
-    async reportAgent() { called = true; },
+    async agentEvent() { called = true; },
   };
-  await reportCrash({ ...base, capabilities: new Set() } as unknown as Multiplexer, { surface: "x" });
-  await reportCrash({ ...base, capabilities: new Set(["agent"]) } as unknown as Multiplexer, undefined);
+  await reportCrash({ ...base, capabilities: new Set() } as unknown as Multiplexer, { surface: "x" }, "claude");
+  await reportCrash({ ...base, capabilities: new Set(["agent"]) } as unknown as Multiplexer, undefined, "claude");
   assert.equal(called, false);
 });
 
-test("reportCrash swallows a rejecting reportAgent", async () => {
+test("reportCrash swallows a rejecting agentEvent", async () => {
   const mux = {
     name: "cmux", capabilities: new Set(["agent"]),
     async host() { return {}; }, async alive() { return true; }, async close() { return "closed" as const; }, async label() {},
-    async reportAgent() { throw new Error("boom"); },
+    async agentEvent() { throw new Error("boom"); },
   } as unknown as Multiplexer;
-  await assert.doesNotReject(reportCrash(mux, { surface: "x" }));
+  await assert.doesNotReject(reportCrash(mux, { surface: "x" }, "claude"));
 });
 
-test("Important: installCrashHandlers awaits the unknown report (capped) before exiting 1", async () => {
+test("reportCrash swallows a synchronous agentEvent failure", async () => {
+  const mux = {
+    name: "cmux", capabilities: new Set(["agent"]),
+    agentEvent() { throw new Error("boom"); },
+  } as unknown as Multiplexer;
+  await assert.doesNotReject(reportCrash(mux, { surface: "x" }, "codex"));
+});
+
+test("Important: installCrashHandlers awaits the end event (capped) before exiting 1", async () => {
   const dir = mkdtempSync(join(tmpdir(), "miestro-crash-"));
   const marker = join(dir, "reported.marker");
   const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker], { stdio: "ignore" });
