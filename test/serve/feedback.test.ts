@@ -45,8 +45,12 @@ test('feedback writes validated lines to the target folder and events stream doc
     assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/mock.html', text: 'mockup' }))).status, 400);
     mkdirSync(join(feature, 'mockups'), { recursive: true });
     writeFileSync(join(feature, 'mockups/mock.html'), '<h1>Mock</h1>');
+    writeFileSync(join(feature, 'mockups/readme.txt'), 'not served');
     assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/mock.html', text: 'mockup' }))).status, 204);
     assert.equal(readFileSync(join(feature, 'feedback.jsonl'), 'utf8').includes('"page":"/mockups/cart/mock.html"'), true);
+    const featureFeedback = readFileSync(join(feature, 'feedback.jsonl'), 'utf8');
+    assert.equal((await post(port, JSON.stringify({ page: '/mockups/cart/readme.txt', text: 'invalid page' }))).status, 400);
+    assert.equal(readFileSync(join(feature, 'feedback.jsonl'), 'utf8'), featureFeedback);
 
     const unchanged = readFileSync(join(docs, 'feedback.jsonl'), 'utf8');
     for (const [body, headers, status] of [
@@ -77,6 +81,25 @@ test('feedback writes validated lines to the target folder and events stream doc
     writeFileSync(join(docs, 'new.md'), '# New');
     const eventData = await event;
     assert.match(eventData, /data: new\.md\n\n/);
+    const rapidRequest = request({ hostname: '127.0.0.1', port, path: '/events', signal: AbortSignal.timeout(2000) });
+    const rapidEvents = new Promise<string>((resolve, reject) => {
+      let received = '';
+      rapidRequest.on('response', (res) => res.on('data', (chunk: Buffer) => {
+        received += chunk.toString();
+        if (received.includes('data: first.md\n\n') && received.includes('data: second.md\n\n')) {
+          rapidRequest.destroy();
+          resolve(received);
+        }
+      }));
+      rapidRequest.on('error', (error) => error.name === 'AbortError' ? reject(error) : undefined);
+    });
+    rapidRequest.end();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    writeFileSync(join(docs, 'first.md'), '# First');
+    writeFileSync(join(docs, 'second.md'), '# Second');
+    const rapidData = await rapidEvents;
+    assert.match(rapidData, /data: first\.md\n\n/);
+    assert.match(rapidData, /data: second\.md\n\n/);
     const stream = request({ hostname: '127.0.0.1', port, path: '/events' });
     const gotResponse = new Promise<void>((resolve) => stream.on('response', (res) => {
       res.on('end', resolve);

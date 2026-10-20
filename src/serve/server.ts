@@ -57,11 +57,36 @@ function mockupTitles(ux: string): Map<string, string> {
   return titles;
 }
 
+type ServedPage =
+  | { kind: 'mockup-index'; path: string; feature: string }
+  | { kind: 'mockup'; path: string; extension: string }
+  | { kind: 'doc'; path: string };
+
+function resolveServedPage(root: string, urlPath: string): ServedPage | null {
+  const index = urlPath.match(/^\/mockups\/([^/]+)\/$/);
+  if (index) {
+    const path = resolveDocsPath(root, `/docs/features/${index[1]}/mockups`);
+    return path && statSync(path).isDirectory() ? { kind: 'mockup-index', path, feature: index[1]! } : null;
+  }
+  if (/^\/mockups\/[^/]+\/.+/.test(urlPath)) {
+    const path = resolveDocsPath(root, urlPath);
+    if (!path || !statSync(path).isFile()) return null;
+    const extension = extname(path).toLowerCase();
+    return extension === '.html' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
+  }
+  if (/^\/docs\/.+\.md$/.test(urlPath)) {
+    const path = resolveDocsPath(root, urlPath);
+    return path && statSync(path).isFile() ? { kind: 'doc', path } : null;
+  }
+  return null;
+}
+
 export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
   const streams = new Set<import('node:http').ServerResponse>();
   let watcher: FSWatcher | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
+  const changedPaths = new Set<string>();
   const server = createServer((req, res) => {
     try {
       const urlPath = (req.url ?? '').split('?')[0] ?? '';
@@ -88,12 +113,10 @@ export function createDocsServer(o: ServerOpts): Server {
           let value: unknown;
           try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
           if (!value || typeof value !== 'object' || !('page' in value) || !('text' in value) || typeof value.page !== 'string' || typeof value.text !== 'string' || value.text.length === 0 || Buffer.byteLength(value.text) > 8 * 1024) { res.writeHead(400).end(); return; }
-          const isDoc = /^\/docs\/.+\.md$/.test(value.page);
-          const isMockup = /^\/mockups\/[^/]+\/.+/.test(value.page);
-          const target = (isDoc || isMockup) ? resolveDocsPath(o.root, value.page) : null;
-          if (!target || !statSync(target).isFile()) { res.writeHead(400).end(); return; }
+          const target = resolveServedPage(o.root, value.page);
+          if (!target) { res.writeHead(400).end(); return; }
           const record = JSON.stringify({ at: new Date((o.now ?? Date.now)()).toISOString(), page: value.page, text: value.text });
-          const folder = isMockup ? dirname(dirname(target)) : dirname(target);
+          const folder = target.kind === 'mockup' ? dirname(dirname(target.path)) : dirname(target.path);
           try { appendFileSync(join(folder, 'feedback.jsonl'), record + '\n'); }
           catch { res.writeHead(500).end(); return; }
           res.writeHead(204).end();
@@ -109,11 +132,13 @@ export function createDocsServer(o: ServerOpts): Server {
         if (!watcher) {
           watcher = watch(docs, { recursive: true }, (_event, filename) => {
             if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
+            const changed = String(filename);
+            changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
             if (debounce) clearTimeout(debounce);
             debounce = setTimeout(() => {
-              const changed = String(filename);
-              const path = (isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/');
-              for (const stream of streams) stream.write(`data: ${path}\n\n`);
+              for (const path of changedPaths) for (const stream of streams) stream.write(`data: ${path}\n\n`);
+              changedPaths.clear();
+              debounce = undefined;
             }, 100);
           });
           watcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
@@ -125,41 +150,34 @@ export function createDocsServer(o: ServerOpts): Server {
         res.end(JSON.stringify({ ok: true, root: o.root }));
         return;
       }
-      const index = urlPath.match(/^\/mockups\/([^/]+)\/$/);
-      if (index) {
-        const featureDir = resolveDocsPath(o.root, `/docs/features/${index[1]}/mockups`);
-        if (!featureDir || !statSync(featureDir).isDirectory()) { res.writeHead(404).end(); return; }
-        const files = readdirSync(featureDir, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && entry.name.endsWith('.html') && resolveDocsPath(o.root, `/mockups/${index[1]}/${encodeURIComponent(entry.name)}`))
+      const target = resolveServedPage(o.root, urlPath);
+      if (target?.kind === 'mockup-index') {
+        const files = readdirSync(target.path, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.html') && resolveServedPage(o.root, `/mockups/${target.feature}/${encodeURIComponent(entry.name)}`)?.kind === 'mockup')
           .map((entry) => entry.name);
         let ux = '';
-        const uxPath = resolveDocsPath(o.root, `/docs/features/${index[1]}/ux.md`);
+        const uxPath = resolveDocsPath(o.root, `/docs/features/${target.feature}/ux.md`);
         if (uxPath) ux = readFileSync(uxPath, 'utf8');
         const labels = mockupTitles(ux);
-        const links = files.map((file) => `<li><a href="/mockups/${encodeURIComponent(index[1] ?? '')}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
+        const links = files.map((file) => `<li><a href="/mockups/${encodeURIComponent(target.feature)}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
         res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
         return;
       }
-      if (/^\/mockups\/[^/]+\/.+/.test(urlPath)) {
-        const path = resolveDocsPath(o.root, urlPath);
-        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
-        const extension = extname(path).toLowerCase();
-        if (extension === '.html') {
-          const body = overlay(readFileSync(path, 'utf8'));
+      if (target?.kind === 'mockup') {
+        if (target.extension === '.html') {
+          const body = overlay(readFileSync(target.path, 'utf8'));
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
-        } else if (contentTypes[extension]) {
-          const body = readFileSync(path);
-          res.writeHead(200, { 'Content-Type': contentTypes[extension] });
+        } else {
+          const body = readFileSync(target.path);
+          res.writeHead(200, { 'Content-Type': contentTypes[target.extension]! });
           res.end(body);
-        } else res.writeHead(404).end();
+        }
         return;
       }
-      if (/^\/docs\/.+\.md$/.test(urlPath)) {
-        const path = resolveDocsPath(o.root, urlPath);
-        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
-        const body = overlay(page(basename(path), renderMarkdown(readFileSync(path, 'utf8'))));
+      if (target?.kind === 'doc') {
+        const body = overlay(page(basename(target.path), renderMarkdown(readFileSync(target.path, 'utf8'))));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(body);
         return;
