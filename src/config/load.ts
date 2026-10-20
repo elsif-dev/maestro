@@ -120,7 +120,7 @@ export function loadConfig(cwd: string): Config {
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
     const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
-    const role: Role = { name, description: r.description, access: r.access, grants: r.grants, prompt };
+    const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.default_tier !== undefined) role.default_tier = r.default_tier;
     roles[name] = role;
@@ -129,6 +129,7 @@ export function loadConfig(cwd: string): Config {
     version: 1,
     multiplexer: final.multiplexer,
     docs_paths: final.docs_paths,
+    worktree_links: final.worktree_links,
     env_passthrough: final.env_passthrough,
     default_timeout_min: final.default_timeout_min,
     tiers,
