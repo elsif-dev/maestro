@@ -3,7 +3,7 @@ import { UsageError } from "../dispatch/launch.ts";
 import type { MuxName } from "../mux/mux.ts";
 
 export const USAGE = `usage: maestro <command> [options]
-  start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]...
+  start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
@@ -31,7 +31,7 @@ export const USAGE = `usage: maestro <command> [options]
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 
 const SPECS: Record<string, Spec> = {
-  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true } },
+  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   dispatch: {
     tier: { type: "string" },

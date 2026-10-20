@@ -5,6 +5,7 @@ import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { assignPorts } from "../ports/assign.ts";
 import { ENV_FILE, envVar } from "../ports/envfile.ts";
+import { withCoordination } from "./coordination.ts";
 import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeError } from "./worktree.ts";
 
 export { namedWorktreePath } from "./worktree.ts";
@@ -63,15 +64,18 @@ export async function createWorktree(
 
 export async function startWork(
   ctx: Ctx,
-  o: { branch: string; prompt: string; base?: string; mux?: MuxName; services?: string[] },
+  o: { branch: string; prompt: string; base?: string; mux?: MuxName; services?: string[]; reportTo?: string },
 ): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string } }> {
   if (!o.prompt || o.prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
+  if (o.reportTo !== undefined && (!o.reportTo.trim() || /[\r\n\0]/.test(o.reportTo) || o.reportTo.length > 300)) {
+    throw new UsageError("reportTo must be nonempty, contain no newline or NUL byte, and be at most 300 characters");
+  }
   const created = await createWorktree(ctx, { branch: o.branch, base: o.base, mux: o.mux, services: o.services });
   const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
   const env = Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)]));
   if (created.workspace !== null && mux.startController) {
     try {
-      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", o.prompt], env });
+      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", withCoordination(o.prompt, { reportTo: o.reportTo })], env });
       return { ...created, controller: "started" };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -80,7 +84,7 @@ export async function startWork(
   }
   const promptFile = join(runsDir(ctx.cfg), `start-${o.branch.replaceAll("/", "-")}.prompt.md`);
   mkdirSync(runsDir(ctx.cfg), { recursive: true });
-  writeFileSync(promptFile, o.prompt, { mode: 0o600 });
+  writeFileSync(promptFile, withCoordination(o.prompt, { reportTo: o.reportTo }), { mode: 0o600 });
   const source = Object.keys(created.ports).length ? `set -a && . ./${ENV_FILE} && set +a && ` : "";
   return { ...created, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
