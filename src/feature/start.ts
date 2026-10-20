@@ -48,7 +48,9 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
   try {
     started = await startDeps.startWork(ctx, { ...options, ...(ref.issue ? { issue: ref.issue, issueLabels: ["stage:design"] } : {}) });
   } catch (error) {
-    if (!ref.issue || !(error instanceof TrackerUnavailable || error instanceof TrackerError) || existsSync(path)) throw error;
+    const retryable = error instanceof TrackerUnavailable ||
+      (error instanceof TrackerError && (error.code === 'off' || error.code === 'rate_limited'));
+    if (!ref.issue || !retryable || existsSync(path)) throw error;
     claimWarning = `issue ${ref.issue} was not claimed: ${error.message.split('\n')[0]}`;
     started = await startDeps.startWork(ctx, options);
   }

@@ -19,11 +19,11 @@ const prdPath = '.maestro/docs/prd/2026-10-20-demo.md';
 const prd = '# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | #42 |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n';
 const architecture = '# Architecture\n**Status:** Draft\n**User-visible:** no — internal workflow\n\n## Decisions\nNo new decisions.\n## Reuse\nExisting tracker.\n## Interfaces\nIssueTracker.\n## Data flow\nCommit then mirror.\n## Failure handling\nReport warning.\n## Risks\nTracker outage.\n';
 const issue = (number: number, body: string, labels: string[] = []): FakeGhIssue => ({ id: number + 1000, number, title: 'Workflow', body, state: 'open', labels, type: 'feature', html_url: `https://github.com/o/r/issues/${number}` });
-function fixture(trackerKind: 'github' | 'none' = 'github') {
+function fixture(trackerKind: 'github' | 'none' = 'github', issueRef = '#42') {
   const p = makeProject(CONFIG + (trackerKind === 'github' ? 'issue_tracker: {kind: github, repo: o/r}\n' : 'issue_tracker: {kind: none}\n'));
   mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
   writeFileSync(join(p.root, '.gitignore'), '.maestro/runs/\n.maestro/worktrees/\n.maestro/*.db*\nbin/\n');
-  writeFileSync(join(p.root, prdPath), prd);
+  writeFileSync(join(p.root, prdPath), prd.replace('| #42 |', `| ${issueRef} |`));
   const sha = commitInit(p.root);
   const gh = fakeGh(p.binDir, { issues: [issue(42, `PRD: ${prdPath}@${sha} F3`, ['stage:hld']), issue(57, 'A task') ] });
   const env = p.ctx().env;
@@ -156,6 +156,19 @@ test('tracker outage during issue validation leaves the feature worktree and a w
     assert.equal(existsSync(out.path), true);
     assert.match(out.warning ?? '', /^issue #42 was not claimed: .*gh auth login/);
   } finally { startDeps.serve = serve; f.p.store.close(); }
+});
+
+test('missing issue in an F<n> Issue cell fails without creating a worktree', async () => {
+  const f = fixture('github', '#99');
+  try {
+    await assert.rejects(startFeature(f.p.ctx(), { cwd: f.p.root, ref: 'F3' }), (error: unknown) => {
+      assert.ok(error instanceof TrackerError);
+      assert.equal(error.code, 'not_found');
+      return true;
+    });
+    assert.equal(existsSync(namedWorktreePath(f.p.root, f.ref.branch)), false);
+    assert.equal(execFileSync('git', ['-C', f.p.root, 'branch', '--list', f.ref.branch], { encoding: 'utf8' }).trim(), '');
+  } finally { f.p.store.close(); }
 });
 
 test('finish mirror closes issue and marks done with merge comment', async () => {

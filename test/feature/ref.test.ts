@@ -92,6 +92,18 @@ test('currentRef resolves PRD and computed feature branches only', () => {
   } finally { f.cleanup(); }
 });
 
+test('currentRef uses the existing task folder when its slug contains another task marker', () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.root, '.maestro/docs/features/demo/T57-update-t2-task'), { recursive: true });
+    const ref = currentRef(f.root, 'feat/demo-t57-update-t2-task');
+    assert.equal(ref?.key, 'demo/T57-update-t2-task');
+    assert.equal(ref?.id, 'T57');
+    mkdirSync(join(f.root, '.maestro/docs/features/demo/T57-t2-task'), { recursive: true });
+    assert.equal(currentRef(f.root, 'feat/demo-t57-t2-task')?.id, 'T57');
+  } finally { f.cleanup(); }
+});
+
 test('a new PRD branch has a dated ref before its document exists', () => {
   const f = fixture();
   try {

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { UsageError } from "../dispatch/launch.ts";
 import { parseDoc, section, tableIn } from "./doc.ts";
@@ -115,10 +115,13 @@ export function currentRef(root: string, branch: string, today?: string): Featur
     const feature = featuresIn(prd).find((candidate) => candidate.branch === branch);
     if (feature) return feature;
   }
-  const taskBranch = branch.match(/^feat\/(.+)-(t[1-9]\d*)-(.+)$/i);
-  if (taskBranch) {
+  const name = branch.slice('feat/'.length);
+  for (const marker of name.matchAll(/-t([1-9]\d*)(?=-)/gi)) {
+    const prd = name.slice(0, marker.index);
+    const slug = name.slice(marker.index + marker[0].length + 1);
+    if (!prd || !slug || !statSync(join(root, '.maestro', 'docs', 'features', prd, `T${marker[1]}-${slug}`), { throwIfNoEntry: false })?.isDirectory()) continue;
     try {
-      const task = resolveRef(root, `${taskBranch[1]} ${taskBranch[2]}`);
+      const task = resolveRef(root, `${prd} T${marker[1]}`);
       if (task.branch === branch) return task;
     } catch { /* No matching task folder exists on this branch. */ }
   }
