@@ -15,7 +15,7 @@ test("frontmatter names the skill", () => {
 
 test("hands off with the bmad kickoff", () => {
   const skill = readSkill();
-  for (const text of ["start_work", "prd/<slug>", "/prd <slug>, continuing a hand-off."]) {
+  for (const text of ["start_work", "prd/<slug>", "/prd <slug>, continuing a hand-off.", 'maestro start prd/<slug> --prompt "/prd <slug>, continuing a hand-off."']) {
     assert.ok(skill.includes(text), `missing ${text}`);
   }
 });
@@ -63,6 +63,19 @@ test("asks through AskUserQuestion", () => {
 
 test("checks the slug's branch", () => {
   assert.ok(readSkill().includes("refs/heads/prd/<slug>"));
+});
+
+test("resumes a parked concept in place", () => {
+  const skill = readSkill();
+  for (const text of ["**Status:** Draft", "**Status:** Approved", "update that same file", "do not create a second concept file"]) {
+    assert.ok(skill.includes(text), `missing ${text}`);
+  }
+});
+
+test("reports a manual start command with the concept path", () => {
+  const skill = readSkill();
+  assert.ok(skill.includes("If the result has a `command`"));
+  assert.ok(skill.includes("give the user that command to run and the concept path"));
 });
 
 test("credits superpowers brainstorming", () => {

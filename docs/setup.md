@@ -118,6 +118,8 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, and `idea`; `idea` shapes a raw idea into a concept before a PRD. An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+
 Or register only the server, with a project `.mcp.json`:
 
 ```json
