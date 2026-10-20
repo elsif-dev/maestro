@@ -9,7 +9,7 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
-import { finishWorktree } from "../worktree/finish.ts";
+import { finishing, finishWorktree } from "../worktree/finish.ts";
 import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -143,6 +143,16 @@ function waiter(ctx: Ctx) {
     } catch { /* notification is best effort */ }
   };
 
+  /**
+   * Finishes a concluded run's worktree and returns its report, or undefined
+   * while another finisher holds a fresh claim: polling goes on until it lands.
+   */
+  const finished = async (id: string): Promise<Report | undefined> => {
+    await finishWorktree(ctx, id);
+    const run = store.getRun(id)!;
+    return finishing(run.worktree, ctx.now()) ? undefined : run.report as Report;
+  };
+
   const conclude = async (run: Run, judged: number): Promise<Report | undefined> => {
     const ok = store.tx(() => {
       const atts = store.attempts(run.id);
@@ -155,8 +165,7 @@ function waiter(ctx: Ctx) {
     });
     if (!ok) return undefined;
     await finishNotice(run, store.getRun(run.id)!.report as Report);
-    await finishWorktree(ctx, run.id);
-    return store.getRun(run.id)!.report as Report;
+    return finished(run.id);
   };
 
   /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
@@ -216,8 +225,7 @@ function waiter(ctx: Ctx) {
       if (!run) return unknownRun(id);
       if (run.concluded_at !== undefined) {
         // Another waiter may have concluded it without finishing yet; finishing is idempotent.
-        await finishWorktree(ctx, id);
-        return store.getRun(id)!.report as Report;
+        return finished(id);
       }
       if (run.report !== undefined) {
         // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
@@ -230,8 +238,7 @@ function waiter(ctx: Ctx) {
           return false;
         });
         if (committed) await finishNotice(run, store.getRun(id)!.report as Report);
-        await finishWorktree(ctx, id);
-        return store.getRun(id)!.report as Report;
+        return finished(id);
       }
       const all = store.attempts(id);
       const a = all[all.length - 1];

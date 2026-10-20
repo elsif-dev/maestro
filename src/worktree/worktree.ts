@@ -53,6 +53,8 @@ export function addWorktree(main: string, runId: string, base: string, linkPaths
 
 export function readdWorktree(main: string, w: Worktree, linkPaths: string[], env: Record<string, string>): Worktree {
   mkdirSync(dirname(w.path), { recursive: true });
+  // A kept worktree whose directory was deleted is still registered until pruned.
+  git(main, env, "worktree", "prune");
   git(main, env, "worktree", "add", w.path, w.branch);
   return linkExisting(main, { ...w, links: [] }, linkPaths);
 }

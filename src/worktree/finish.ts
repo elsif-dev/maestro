@@ -9,6 +9,11 @@ const STALE_MS = 10 * 60_000;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const firstLine = (e: unknown): string => message(e).split("\n")[0]!.trim();
 
+/** True while a finisher holds a fresh claim on a worktree that has no `finished` yet. */
+export function finishing(w: WorktreeState | undefined, now: number): boolean {
+  return w !== undefined && w.finished === undefined && w.finishing_at !== undefined && now - w.finishing_at < STALE_MS;
+}
+
 /** Idempotent; never throws. Updates run.worktree.finished and the stored report's worktree. */
 export async function finishWorktree(ctx: Ctx, runId: string): Promise<void> {
   try {
@@ -23,7 +28,7 @@ async function finish(ctx: Ctx, runId: string): Promise<void> {
   const run = store.getRun(runId);
   const cur = run?.worktree;
   if (!run || !cur || cur.finished !== undefined) return;
-  if (cur.finishing_at !== undefined && ctx.now() - cur.finishing_at < STALE_MS) return;
+  if (finishing(cur, ctx.now())) return;
   const claimed: WorktreeState = { ...cur, finishing_at: ctx.now() };
   if (!store.casRun(runId, { worktree: cur }, { worktree: claimed })) return;
 

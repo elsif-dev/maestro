@@ -28,7 +28,7 @@ export type ResumeOpts = {
 export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
-  const parent = store.getRun(o.runId);
+  let parent = store.getRun(o.runId);
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   const last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
@@ -49,9 +49,17 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   const id = newRunId(role.name, now);
   const muxName = o.mux ?? last.mux;
   let worktree: Run["worktree"];
+  if (parent.worktree && !parent.worktree.finished) {
+    // Its finish would commit, close and remove the worktree under the child: run it first.
+    await wait(ctx, [parent.id], 0);
+    parent = store.getRun(parent.id)!;
+    if (!parent.worktree?.finished) {
+      throw new UsageError(`the worktree of run ${parent.id} is still being finished; retry shortly`);
+    }
+  }
   if (parent.worktree) {
     const { finished: _finished, finishing_at: _finishingAt, mux: _mux, ref: _ref, ...previous } = parent.worktree;
-    const checkout = parent.worktree.finished?.removed
+    const checkout = parent.worktree.finished?.removed || !existsSync(previous.path)
       ? readdWorktree(cfg.mainCheckout, previous, cfg.worktree_links, ctx.env)
       : previous;
     worktree = await openWorktree(ctx, checkout, muxName, role.name, parent.label);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildAttempt, dispatch, hostAttempt } from "../../src/dispatch/launch.ts";
@@ -354,21 +354,87 @@ test("a stale finishing_at is retried", async () => {
   assert.equal(existsSync(worktreePath(p.root, id)), false);
 });
 
-test("a fresh finishing_at is not", async () => {
+test("a fresh finishing_at is not, and the run stays pending", async () => {
   const p = finishing();
   const id = await start(p);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
   claim(p, id, 60_000);
-  const r = (await wait(p.ctx(), [id])).reports[0] as Report;
-  assert.equal(r.worktree?.pending, true);
+  const w = await wait(p.ctx(), [id], 0);
+  assert.deepEqual(w.pending, [id]);
+  assert.notEqual(p.store.getRun(id)!.concluded_at, undefined);
   assert.equal(p.store.getRun(id)!.worktree!.finished, undefined);
   assert.equal(existsSync(worktreePath(p.root, id)), true);
+});
+
+test("two concurrent waits both see the final worktree when the close yields", async () => {
+  const p = finishing();
+  worker(p, 'fs.writeFileSync("out.txt", "written");');
+  const mux = workspaceMux();
+  const originalMux = p.ctx().mux;
+  mux.host = async (o) => { mux.hosts.push(o); return originalMux.host(o); };
+  const closing = { ...mux, async closeWorktree(): Promise<"closed"> { await new Promise((r) => setTimeout(r, 300)); return "closed"; } };
+  const ctx = p.ctx({ mux: closing });
+  const id = ((await dispatch(ctx, { role: "ts-writer", brief: "x", cwd: p.root, detach: true })) as { run_id: string }).run_id;
+  const [a, b] = await Promise.all([wait(ctx, [id]), wait(ctx, [id])]);
+  const ra = a.reports[0] as Report;
+  const rb = b.reports[0] as Report;
+  assert.equal(ra.worktree?.pending, undefined);
+  assert.equal(ra.worktree?.removed, true);
+  assert.deepEqual(rb.worktree, ra.worktree);
+  assert.equal(git(p.root, "rev-list", "--count", `${p.store.getRun(id)!.worktree!.base}..maestro/${id}`), "1");
+});
+
+test("resuming a run whose worktree finish has not run finishes the parent first", async () => {
+  const p = finishing();
+  worker(p, 'if (fs.existsSync("parent.txt")) fs.writeFileSync("child.txt", "child"); else fs.writeFileSync("parent.txt", "parent");');
+  const parent = await start(p);
+  await until(() => p.store.getAttempt(parent, 1)?.exit_code !== undefined);
+  assert.equal(p.store.getRun(parent)!.concluded_at, undefined);
+  const child = ((await resume(p.ctx(), { runId: parent, brief: "continue", detach: true })) as { run_id: string }).run_id;
+  const pw = p.store.getRun(parent)!.worktree!.finished;
+  assert.equal(pw?.removed, true);
+  const [rp, rc] = (await wait(p.ctx(), [parent, child])).reports as Report[];
+  assert.equal(rp!.worktree?.commit, pw!.commit);
+  assert.equal(git(p.root, "show", `${pw!.commit}:parent.txt`), "parent");
+  assert.throws(() => git(p.root, "show", `${pw!.commit}:child.txt`));
+  assert.equal(rc!.status, "done");
+  assert.equal(rc!.worktree?.removed, true);
+  assert.equal(git(p.root, "show", `${rc!.worktree!.commit}:child.txt`), "child");
+  assert.match(git(p.root, "log", "-1", "--format=%B", rc!.worktree!.commit!), new RegExp(`Maestro-Run: ${child}`));
+});
+
+test("resuming a run whose worktree another process is finishing asks to retry", async () => {
+  const p = finishing();
+  const parent = await start(p);
+  await until(() => p.store.getAttempt(parent, 1)?.exit_code !== undefined);
+  claim(p, parent, 60_000);
+  await assert.rejects(resume(p.ctx(), { runId: parent, brief: "continue", detach: true }), /retry/);
+});
+
+test("resuming a kept worktree whose directory is gone re-adds it from the branch", async () => {
+  const p = finishing();
+  const hook = join(p.root, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(hook, 0o755);
+  worker(p, 'fs.writeFileSync("out.txt", "kept");');
+  const parent = await finishedRun(p);
+  assert.equal(parent.r.worktree?.removed, false);
+  rmSync(parent.path, { recursive: true, force: true });
+  rmSync(hook);
+  worker(p, 'fs.writeFileSync("child.txt", "child");');
+  const child = ((await resume(p.ctx(), { runId: parent.id, brief: "continue", detach: true })) as { run_id: string }).run_id;
+  assert.equal(existsSync(parent.path), true);
+  const r = (await wait(p.ctx(), [child])).reports[0] as Report;
+  assert.equal(r.status, "done");
+  assert.equal(git(p.root, "show", `${parent.branch}:child.txt`), "child");
 });
 
 test("the sweep finishes a concluded run with no finished", async () => {
   const p = finishing();
   const id = await start(p);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
   claim(p, id, 60_000);
-  await wait(p.ctx(), [id]);
+  await wait(p.ctx(), [id], 0);
   assert.equal(p.store.getRun(id)!.worktree!.finished, undefined);
   claim(p, id, 11 * 60_000);
   await start(p);
