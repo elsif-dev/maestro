@@ -31,6 +31,8 @@ import { startWork } from "../worktree/manage.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
 import { renderChecklist } from "../tasks/view.ts";
+import { UxError } from "../ux/paths.ts";
+import { runUx } from "./ux.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
@@ -571,6 +573,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         await Promise.allSettled(tasks);
         return OK;
       }
+      case "ux":
+        return runUx(io, pos, v);
       default:
         throw new UsageError(`unknown command ${cmd}`);
     }
@@ -610,7 +614,7 @@ export async function main(argv: string[], io: IO): Promise<number> {
       io.stderr.write(`maestro: multiplexer unavailable: ${e.message}\n`);
       return USAGE_ERR;
     }
-    if (e instanceof TrackerError || e instanceof TrackerUnavailable) {
+    if (e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof UxError) {
       io.stderr.write(`maestro: ${e.message}\n`);
       return ERROR;
     }

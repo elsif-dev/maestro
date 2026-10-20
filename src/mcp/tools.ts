@@ -13,8 +13,10 @@ import { portsFor } from "../ports/assign.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
+import { registerUxTools } from "./ux-tools.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING } from "../tasks/tree.ts";
+import { UxError } from "../ux/paths.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
@@ -46,7 +48,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError || e instanceof UxError) return fail(e.message);
     throw e;
   }
 }
@@ -136,6 +138,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     return fileReport({ input: { title: a.title, summary: a.summary, happened: a.happened, repro: a.repro, expected: a.expected, actual: a.actual, severity: a.severity as Severity, severityReason: a.severity_reason, runs: a.runs }, diagnostics, commentOn: a.comment_on, dryRun: a.dry_run, confirmDigest: a.confirm_digest }, o);
   }));
   registerIssueTools(server, issue, guarded, { admin: true });
+  registerUxTools(server, cwd, guarded, getCtx);
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

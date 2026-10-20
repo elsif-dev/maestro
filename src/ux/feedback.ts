@@ -10,6 +10,11 @@ function isEntry(value: unknown): value is FeedbackEntry {
   return typeof v.at === "string" && typeof v.page === "string" && typeof v.text === "string";
 }
 
+/** The greatest `at` among `entries` (ISO-8601 strings compare lexicographically), or null when empty. */
+export function newestAt(entries: FeedbackEntry[]): string | null {
+  return entries.length === 0 ? null : entries.reduce((max, e) => (e.at > max ? e.at : max), entries[0]!.at);
+}
+
 export function pending(root: string, slug: string): { entries: FeedbackEntry[]; malformed: number } {
   const paths = uxPaths(root, slug);
   if (!existsSync(paths.feedback)) return { entries: [], malformed: 0 };
