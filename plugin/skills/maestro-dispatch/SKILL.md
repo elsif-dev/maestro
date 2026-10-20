@@ -13,6 +13,8 @@ Dispatch when the work is self-contained and a brief can describe it: implementi
 
 Roles come from the project's `.maestro/config.yml`. Each role has an access level, a floor (the lowest tier it may run on) and sometimes a default tier.
 
+Workflow roles also include `qa` for planning and verification. The design calls for `triager` to decompose a PRD into issues, but that agent is not installed yet; do not dispatch it until its role exists in the project config.
+
 ## Choosing a tier
 
 1. Pass `tier` explicitly when the task's plan names one. A role with no default tier requires it.

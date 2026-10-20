@@ -5,7 +5,7 @@ description: Use when creating or updating a project's Maestro configuration for
 
 # Configure Maestro
 
-Configure `multiplexer`, `issue_tracker` and `services` in a project's Maestro files, and maintain its Maestro instructions block in AGENTS.md. Never commit, edit other existing keys, or store credentials.
+Configure `multiplexer`, `issue_tracker`, `services` and `workflow` in a project's Maestro files, and maintain its Maestro instructions block in AGENTS.md. Never commit, edit other existing keys, or store credentials.
 
 ## Find the config
 
@@ -38,6 +38,10 @@ Use the host's question tool when available (for example, `AskUserQuestion`), pu
 ## Services
 
 Ask which services the project runs and their default ports, prefilled from the existing `services` key. Write the `services` map to committed `config.yml` with a targeted edit, as with the other keys. Leave `ports` alone unless the user asks for a different range.
+
+## Feature workflow
+
+Ask for the project's test command and set `workflow.test_command` in committed `config.yml`. When the project has a worktree app, ask for its sign-off URL and set optional `workflow.signoff_url`; `${NAME}` placeholders resolve from `.env.worktree` (for example `${WEB_PORT}`). Preserve any existing workflow fields the user did not change. If QA tests write outside configured documentation paths, patch the `qa` role with `access: write` so verify mode can run them. Explain the broader access and use a targeted config edit.
 
 ## AGENTS.md instructions
 
