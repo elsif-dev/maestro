@@ -67,6 +67,7 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 
 | Command | Result |
 |---|---|
+| `maestro start <branch> (--prompt TEXT \| --prompt-file F \| --prompt -) [--base REF] [--mux none\|cmux\|herdr]` | Creates a feature worktree and starts a Claude controller, or returns a command to start it manually. |
 | `maestro dispatch <role> [--tier T] (--brief FILE \| --brief-text TEXT \| --brief -) [--label L] [--tag k=v]… [--timeout MIN] [--cwd DIR] [--mux none\|cmux\|herdr] [--worktree\|--no-worktree] [--detach]` | Report, or `{run_id}` when detached. |
 | `maestro wait <run>… [--for SEC]` | `{reports, pending, questions}`; reports follow requested run order. |
 | `maestro resume <run> (--brief FILE \| --brief-text TEXT \| --brief -) [--timeout MIN] [--mux none\|cmux\|herdr] [--detach]` | Resumed run report, or `{run_id}` when detached. |
@@ -78,6 +79,12 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 | `maestro send <run> --kind note\|fix-request\|stop (--text T \| --file F)` | Sends a message to a run; `--kind stop` also stops it with reason `stop: <text>`. |
 | `maestro config check` | Validates configuration and probes tier reachability. |
 | `maestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches (see [Inbox](#inbox)). |
+
+Start each task, feature or bug in its own named worktree with `maestro start` or the MCP `start_work` tool. It launches a Claude controller there with your prompt when the multiplexer can host the session; otherwise it returns a command to run manually. The controller dispatches its workers from that worktree.
+
+```sh
+maestro start feat/my-change --prompt "Implement my change and review it."
+```
 
 Exit codes: `0` success, `1` run ended in error, `2` usage/config/routing/mux-required error, `3` `wait --for` elapsed with runs pending, `4` `wait` returned an open question.
 

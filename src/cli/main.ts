@@ -19,6 +19,7 @@ import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
+import { startWork } from "../worktree/manage.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
@@ -59,6 +60,16 @@ async function briefOf(io: IO, cwd: string, v: Record<string, unknown>): Promise
   } catch (e) {
     throw new UsageError(`cannot read brief ${file}: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+async function promptOf(io: IO, cwd: string, v: Record<string, unknown>): Promise<string> {
+  const inline = v.prompt as string | undefined;
+  const file = v["prompt-file"] as string | undefined;
+  if ((inline === undefined) === (file === undefined)) throw new UsageError("give exactly one of --prompt TEXT, --prompt -, --prompt-file F");
+  if (inline === "-") return readAll(io.stdin ?? process.stdin);
+  if (inline !== undefined) return inline;
+  try { return readFileSync(resolve(cwd, file!), "utf8"); }
+  catch (e) { throw new UsageError(`cannot read prompt ${file}: ${e instanceof Error ? e.message : String(e)}`); }
 }
 
 /** `--text T` or `--file F`; exactly one. */
@@ -137,6 +148,18 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "start": {
+        if (pos.length !== 1) throw new UsageError("usage: maestro start <branch> (--prompt TEXT | --prompt-file F | --prompt -)");
+        const mux = parseMux(v.mux);
+        const prompt = await promptOf(io, io.cwd, v);
+        ctx = buildCtx(cwd, io.env, mux);
+        json(io, await startWork(ctx, {
+          branch: pos[0]!, prompt,
+          ...(typeof v.base === "string" ? { base: v.base } : {}),
+          ...(mux !== undefined ? { mux } : {}),
+        }));
+        return OK;
+      }
       case "dispatch": {
         if (pos.length !== 1) throw new UsageError("usage: maestro dispatch <role> ...");
         if (v.worktree === true && v["no-worktree"] === true) throw new UsageError("use --worktree or --no-worktree, not both");

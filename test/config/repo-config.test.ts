@@ -28,8 +28,8 @@ test("this repo's .maestro/config.yml loads with its four roles", () => {
   assert.equal(cfg.roles["ts-writer"]!.grants.network, true);
   assert.equal(cfg.roles.reviewer!.default_tier, "sol");
   assert.deepEqual(cfg.worktree_links, ["node_modules"]);
-  assert.equal(cfg.roles["ts-writer"]!.worktree, true);
-  assert.equal(cfg.roles["docs-writer"]!.worktree, true);
+  assert.equal(cfg.roles["ts-writer"]!.worktree, false);
+  assert.equal(cfg.roles["docs-writer"]!.worktree, false);
   assert.equal(cfg.roles.explorer!.worktree, false);
   assert.equal(cfg.roles.reviewer!.worktree, false);
 });
