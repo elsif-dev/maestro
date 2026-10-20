@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { storeBody, type Who } from "../inbox/inbox.ts";
 import { frame } from "../inbox/framing.ts";
-import type { Store, Task, TaskDep, TaskEvent, TaskState, TaskTree } from "../store/store.ts";
+import type { RunStatus, Store, Task, TaskDep, TaskEvent, TaskState, TaskTree } from "../store/store.ts";
 import { nest, present, walk, wouldCycle, type TaskNode } from "./view.ts";
 
 export class TaskError extends Error {}
@@ -244,6 +244,28 @@ export function closeTree(store: Store, treeId: string, now: number): void {
     if (store.tasks.casTree(treeId, { closed_at: undefined }, { closed_at: now })) {
       store.tasks.appendEvent({ tree_id: treeId, actor: "controller", kind: "tree_closed", at: now });
     }
+  });
+}
+
+export function releaseTasks(store: Store, runId: string, status: RunStatus, now: number): void {
+  store.tx(() => {
+    const treeId = store.getRun(runId)?.task_tree;
+    if (treeId === undefined) return;
+    let changedState = false;
+    for (const task of store.tasks.list(treeId)) {
+      if (task.assignee !== runId || (task.state !== "open" && task.state !== "in_progress")) continue;
+      const state = task.state === "in_progress" ? (status === "done" ? "open" : "failed") : "open";
+      const note = task.state === "in_progress"
+        ? status === "done" ? `run ${runId} finished without marking this task` : `run ${runId} ended: ${status}`
+        : undefined;
+      store.tasks.cas(task.id, { state: task.state, assignee: runId }, {
+        state, ...(state === "open" ? { assignee: null } : {}), updated_at: now,
+      });
+      store.tasks.appendEvent({ tree_id: treeId, task_id: task.id, actor: "maestro", kind: "released",
+        from_state: task.state, to_state: state, note, at: now });
+      if (state !== task.state) changedState = true;
+    }
+    if (changedState) autoClose(store, treeId, now);
   });
 }
 

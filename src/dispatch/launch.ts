@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
-import { expireOverdue } from "../inbox/inbox.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
@@ -15,6 +14,7 @@ import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
+import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
 import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
@@ -234,9 +234,7 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
     const atts = store.attempts(run.id);
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
-    store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
-    store.revokeTokens(run.id, ctx.now());
-    expireOverdue(store, ctx.now());
+    concludeRun(store, run.id, { status: report.status, report }, ctx.now());
   });
   await finishWorktree(ctx, run.id);
 }

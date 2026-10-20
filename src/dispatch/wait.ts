@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
 import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyFinished } from "../mux/agent-notify.ts";
-import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
+import { openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
@@ -11,6 +11,7 @@ import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
 import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
+import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
 } from "./report.ts";
@@ -158,10 +159,7 @@ function waiter(ctx: Ctx) {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
-      if (!store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report })) return false;
-      store.revokeTokens(run.id, ctx.now());
-      expireOverdue(store, ctx.now());
-      return true;
+      return concludeRun(store, run.id, { status: report.status, report }, ctx.now());
     });
     if (!ok) return undefined;
     await finishNotice(run, store.getRun(run.id)!.report as Report);
@@ -229,14 +227,7 @@ function waiter(ctx: Ctx) {
       }
       if (run.report !== undefined) {
         // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
-        const committed = store.tx(() => {
-          if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
-            store.revokeTokens(id, ctx.now());
-            expireOverdue(store, ctx.now());
-            return true;
-          }
-          return false;
-        });
+        const committed = concludeRun(store, id, {}, ctx.now());
         if (committed) await finishNotice(run, store.getRun(id)!.report as Report);
         return finished(id);
       }
