@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classify, TIMEOUT_EXIT } from "../../src/tracker/github-errors.ts";
+import { classify, isAuthFailure, TIMEOUT_EXIT } from "../../src/tracker/github-errors.ts";
+
+test("auth classification distinguishes login failures from timeouts", () => {
+  assert.equal(isAuthFailure(4, ""), true);
+  assert.equal(isAuthFailure(1, "gh: Bad credentials (HTTP 401)"), true);
+  assert.equal(isAuthFailure(TIMEOUT_EXIT, "gh auth login"), false);
+});
 
 test("classify maps gh failures", () => {
   const cases: [number, string, string][] = [

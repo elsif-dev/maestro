@@ -96,6 +96,7 @@ export const claude: RuntimeAdapter = {
         }),
         "--strict-mcp-config",
         "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
+        ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
         ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
       );
     }

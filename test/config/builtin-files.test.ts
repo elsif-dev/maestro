@@ -7,7 +7,7 @@ import YAML from "yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-test("agents/ ships nine agents per the roster", () => {
+test("agents/ ships ten agents per the roster", () => {
   const roster = {
     explorer: ["read", "light"],
     analyst: ["docs", "standard"],
@@ -15,6 +15,7 @@ test("agents/ ships nine agents per the roster", () => {
     "ux-designer": ["docs", "standard"],
     architect: ["docs", "heavy"],
     po: ["docs", "standard"],
+    triager: ["read", "light"],
     dev: ["write", "heavy"],
     reviewer: ["read", "heavy"],
     "tech-writer": ["docs", "light"],
@@ -34,6 +35,10 @@ test("agents/ ships nine agents per the roster", () => {
     assert.equal(agent.prompt_file, `${name}.md`, name);
     assert.ok(readFileSync(join(root, "agents", `${name}.md`), "utf8").trim(), name);
   }
+
+  const triager = readFileSync(join(root, "agents", "triager.md"), "utf8");
+  assert.match(triager, /priority:0/);
+  assert.match(triager, /security/);
 
   const notice = readFileSync(join(root, "agents", "NOTICE"), "utf8");
   assert.match(notice, /MIT/);

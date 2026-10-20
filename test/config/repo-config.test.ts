@@ -19,7 +19,7 @@ function copyOfRepoConfig(): string {
 
 test("this repo's .maestro/config.yml loads with the built-in agents", () => {
   const cfg = loadConfig(copyOfRepoConfig());
-  assert.deepEqual(Object.keys(cfg.roles).sort(), ["analyst", "architect", "dev", "explorer", "pm", "po", "reviewer", "tech-writer", "ux-designer"]);
+  assert.deepEqual(Object.keys(cfg.roles).sort(), ["analyst", "architect", "dev", "explorer", "pm", "po", "reviewer", "tech-writer", "triager", "ux-designer"]);
   assert.equal(cfg.multiplexer, "herdr");
   assert.equal(cfg.reference_tier, "sonnet");
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);

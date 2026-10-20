@@ -19,7 +19,7 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; host_commands?: string[] };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
 export type Role = {
   name: string;
   description: string;
@@ -123,13 +123,14 @@ const GrantsSchema = z.strictObject({
   network: z.boolean(BOOL_MSG).default(false),
   writable: z.array(RelPath).default([]),
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
+  issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
 });
 
 export const RoleObject = z.strictObject({
   description: z.string().min(1, "missing"),
   access: AccessEnum,
-  grants: GrantsSchema.default({ network: false, writable: [], hooks: false }),
+  grants: GrantsSchema.default({ network: false, writable: [], hooks: false, issues: false }),
   floor: Name.optional(),
   default_tier: Name.optional(),
   weight: z.enum(WEIGHTS).optional(),

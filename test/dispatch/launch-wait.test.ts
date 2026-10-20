@@ -25,6 +25,17 @@ import { CONFIG, countingMux, fakeClock, fixture, inertMux, makeProject, until, 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
+test("buildAttempt mints issues scope only for a granted role", () => {
+  const p = makeProject(CONFIG.replace("prompt: You explore.", "prompt: You explore.\n    grants: {issues: true}"));
+  const ctx = p.ctx();
+  const run = { id: "issue-grant", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const granted = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.ok(resolveToken(p.store, granted.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"));
+  const denied = buildAttempt(ctx, { ...run, id: "issue-denied" }, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, issues: false } }, "b");
+  assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
+});
+
 test("non-detached dispatch returns its open question and concludes after the answer", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");
