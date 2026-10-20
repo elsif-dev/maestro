@@ -15,7 +15,7 @@
     "workflow"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "test": "node ./test/helpers/run-tests.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p ."
   },
