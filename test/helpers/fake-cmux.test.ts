@@ -148,6 +148,8 @@ test("agent hooks preserve first identity, map native events, and ignore socket 
     assert.equal(emit("claude", "SessionStart").status, 0);
     assert.deepEqual({ ...x.fake.state().agents[terminal], updated_at_ms: 0 }, { id: `agent_${terminal}`, terminal_id: terminal, state: "idle", source: "hook", extra: { agent: "claude" }, updated_at_ms: 0 });
     assert.equal(emit("codex", "UserPromptSubmit").status, 0);
+    assert.equal(x.fake.state().agents[terminal]!.state, "idle");
+    assert.equal(emit("claude", "UserPromptSubmit").status, 0);
     assert.equal(x.fake.state().agents[terminal]!.state, "working");
     assert.deepEqual((x.fake.state().agents[terminal] as any).extra, { agent: "claude" });
     assert.deepEqual(json(x.call("agent", "list"))[0].extra, { agent: "claude" });
@@ -158,6 +160,44 @@ test("agent hooks preserve first identity, map native events, and ignore socket 
     assert.equal(emit("claude", "SessionEnd").status, 0);
     assert.equal(x.fake.state().agents[terminal], undefined);
   } finally { x.done(); }
+});
+
+test("a later runtime source changes neither agent identity nor state", () => {
+  const x = setup(); try {
+    x.start();
+    const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+    const emit = (source: string, event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
+    assert.equal(emit("claude", "UserPromptSubmit").status, 0);
+    const before = x.fake.state().agents[terminal]!;
+    for (const event of ["PermissionRequest", "Stop", "SessionEnd"]) {
+      assert.equal(emit("codex", event).status, 0, event);
+      assert.deepEqual(x.fake.state().agents[terminal], before, event);
+    }
+  } finally { x.done(); }
+});
+
+test("Stop and SessionStart return working and blocked Claude and Codex agents to idle", () => {
+  for (const source of ["claude", "codex"]) {
+    const x = setup(); try {
+      x.start();
+      const terminal = json(x.call("workspace", "create", "--name", "miestro", "--correlation-key", KEY)).value.terminal_id;
+      const emit = (event: string) => x.call("agent", "hook", "emit", "--source", source, "--event", event, "--terminal", terminal);
+      assert.equal(emit("UserPromptSubmit").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "working");
+      assert.equal(emit("Stop").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "idle", `${source}: working → Stop`);
+      assert.equal(emit("PermissionRequest").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "blocked");
+      assert.equal(emit("Stop").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "idle", `${source}: blocked → Stop`);
+      assert.equal(emit("UserPromptSubmit").status, 0);
+      assert.equal(emit("SessionStart").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "idle", `${source}: working → SessionStart`);
+      assert.equal(emit("PermissionRequest").status, 0);
+      assert.equal(emit("SessionStart").status, 0);
+      assert.equal(x.fake.state().agents[terminal]!.state, "idle", `${source}: blocked → SessionStart`);
+    } finally { x.done(); }
+  }
 });
 
 test("OpenCode hook events use verified cmux state mapping", () => {
