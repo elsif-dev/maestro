@@ -32,6 +32,7 @@ export type Run = {
   concluded_at?: number;
   /** JSON; later tasks narrow this to their Report type. */
   report?: unknown;
+  tier_reason?: string;
   worktree?: WorktreeState;
 };
 
@@ -91,6 +92,8 @@ export interface Store {
   insertAttempt(a: Attempt): void;
   getAttempt(run: string, n: number): Attempt | undefined;
   attempts(run: string): Attempt[];
+  /** Counts launched attempts per tier at or after the given timestamp. */
+  tierUsage(since: number): Map<string, number>;
   /** Compare-and-set. An `undefined` field in `where` means IS NULL. */
   casAttempt(run: string, n: number, where: Partial<Attempt>, set: Partial<Attempt>): boolean;
   casRun(id: string, where: Partial<Run>, set: Partial<Run>): boolean;

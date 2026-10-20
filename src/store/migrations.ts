@@ -166,4 +166,5 @@ export const migrations: string[] = [
     PRIMARY KEY (branch, service)
   );
   `,
+  `ALTER TABLE runs ADD COLUMN tier_reason TEXT;`,
 ];

@@ -19,7 +19,7 @@ const TOKEN_COLS: Record<keyof Tokens, string> = {
 };
 const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
-  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree",
+  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "tier_reason",
 ];
 const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
@@ -207,6 +207,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       return row ? attemptFromRow(row) : undefined;
     },
     attempts: (run) => db.prepare("SELECT * FROM attempts WHERE run_id = ? ORDER BY n").all(run).map(attemptFromRow),
+    tierUsage(since) {
+      const rows = db.prepare("SELECT tier, COUNT(*) AS count FROM attempts WHERE launched_at >= ? GROUP BY tier").all(since) as Array<{ tier: string; count: number }>;
+      return new Map(rows.map((row) => [row.tier, Number(row.count)]));
+    },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),
     casRun: (id, where, set) =>
