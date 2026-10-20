@@ -81,6 +81,10 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
+  "_pr-poll": {
+    repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, "log-prefix": { type: "string" },
+  },
 };
 
 export type Parsed = {

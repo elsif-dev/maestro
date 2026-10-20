@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
@@ -19,6 +20,8 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
+import { prClient } from "../pr/github-pr.ts";
+import { poll } from "../pr/poll.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -249,6 +252,34 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(v.draft === true ? { draft: true } : {}),
         }));
         return OK;
+      }
+      case "_pr-poll": {
+        if (typeof v.repo !== "string" || typeof v.pr !== "string" || typeof v.head !== "string" ||
+          typeof v.interval !== "string" || typeof v.appear !== "string" || typeof v["log-prefix"] !== "string") {
+          throw new UsageError("usage: maestro _pr-poll --repo o/r --pr N --head SHA --interval S --appear S --log-prefix P");
+        }
+        const pr = Number(v.pr);
+        const intervalSec = Number(v.interval);
+        const appearSec = Number(v.appear);
+        if (!Number.isInteger(pr) || pr < 1) throw new UsageError(`bad --pr ${v.pr}`);
+        if (!Number.isFinite(intervalSec) || intervalSec < 0) throw new UsageError(`bad --interval ${v.interval}`);
+        if (!Number.isFinite(appearSec) || appearSec < 0) throw new UsageError(`bad --appear ${v.appear}`);
+        ctx = buildCtx(cwd, io.env, "none");
+        const pollCtx = ctx;
+        const client = prClient({ repo: v.repo, env: io.env });
+        const report = await poll({
+          client, pr, head: v.head,
+          intervalMs: intervalSec * 1000,
+          appearMs: appearSec * 1000,
+          logDir: runsDir(pollCtx.cfg),
+          logPrefix: v["log-prefix"],
+          now: pollCtx.now,
+          sleep: (ms) => sleep(ms),
+          emit: (line) => json(io, line),
+        });
+        const checks = report.checks.map((c) => (c.log ? { ...c, log: relative(pollCtx.cfg.mainCheckout, c.log) } : c));
+        json(io, { type: "verdict", ...report, checks });
+        return report.verdict === "error" ? ERROR : OK;
       }
       case "ports": {
         ctx = buildCtx(io.cwd, io.env, undefined, io.ports);
