@@ -69,9 +69,47 @@ test("write: allowWrite is checkout plus writable", () => {
   assert.equal(s.sandbox.network, undefined);
 });
 
-test("network grant opens network access", () => {
-  const s = settingsOf(claude.command({ ...base, grants: { network: true, writable: [], hooks: false } }).argv);
-  assert.deepEqual(s.sandbox.network, { allowedDomains: ["*"] });
+// A relative sandbox path in --settings has no settings file to anchor to, so writable is made absolute.
+test("relative writable grants resolve against the checkout", () => {
+  const s = settingsOf(claude.command({ ...base, grants: { network: false, writable: ["_build", "./deps/"], hooks: false } }).argv);
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["/w/repo", "/w/repo/_build", "/w/repo/deps"]);
+});
+
+// Live on Claude Code 2.1.303 the checkout's denyWrite beat an allowWrite inside it, so routing skips claude.
+test("canProvide: writable grants under docs are impossible", () => {
+  const writable = { network: false, writable: ["_build"], hooks: false };
+  assert.equal(claude.canProvide("docs", writable), false);
+  assert.equal(claude.canProvide("write", writable), true);
+  assert.equal(claude.canProvide("docs", { ...base.grants, network: true }), true);
+});
+
+test("network grant opens network access and, on macOS, host localhost", () => {
+  const { argv } = claude.command({ ...base, grants: { network: true, writable: [], hooks: false } });
+  const s = settingsOf(argv);
+  assert.deepEqual(s.sandbox.network, { allowedDomains: ["*"], allowLocalBinding: true });
+  assert.equal(s.sandbox.excludedCommands, undefined);
+  assert.equal(s.permissions, undefined);
+  assert.equal(argv[argv.indexOf("--append-system-prompt") + 1], "You are a writer.");
+});
+
+test("host_commands run outside the sandbox, pre-approved, and the worker is told how to call them", () => {
+  const grants = { network: true, writable: [], hooks: false, host_commands: ["mix test *", "mix ecto.migrate"] };
+  const { argv } = claude.command({ ...base, grants });
+  const s = settingsOf(argv);
+  assert.deepEqual(s.sandbox.excludedCommands, ["mix test *", "mix ecto.migrate"]);
+  assert.deepEqual(s.permissions, { allow: ["Bash(mix test *)", "Bash(mix ecto.migrate)"] });
+  assert.equal(s.sandbox.allowUnsandboxedCommands, false);
+  const prompt = argv[argv.indexOf("--append-system-prompt") + 1]!;
+  assert.ok(prompt.startsWith("You are a writer.\n\n"), prompt);
+  assert.match(prompt, /`mix test \*`, `mix ecto\.migrate`/);
+  assert.match(prompt, /localhost/);
+  assert.match(prompt, /on its own/);
+});
+
+test("empty host_commands adds nothing", () => {
+  const s = settingsOf(claude.command({ ...base, grants: { ...base.grants, host_commands: [] } }).argv);
+  assert.equal(s.sandbox.excludedCommands, undefined);
+  assert.equal(s.permissions, undefined);
 });
 
 test("never bypasses permissions", () => {
@@ -139,6 +177,8 @@ test("adapter facts", () => {
   assert.equal(claude.promptCountsTowardContext, true);
   for (const a of ["read", "docs", "write"] as const) assert.equal(claude.canProvide(a, base.grants), true);
   assert.equal(claude.weakerConfinement("docs"), null);
+  assert.equal(claude.grantWarning(base.grants), null);
+  assert.match(claude.grantWarning({ ...base.grants, host_commands: ["mix test *"] })!, /`mix test \*` outside its sandbox/);
 });
 
 test("parse success", () => {

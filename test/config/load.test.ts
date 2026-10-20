@@ -37,6 +37,11 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.ok(cfg.dir.endsWith(".maestro"));
 });
 
+test("host_commands loads on a write role with network", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: x\n    grants: {network: true, host_commands: [mix test *]}").replace("access: read", "access: write")));
+  assert.deepEqual(cfg.roles.explorer?.grants.host_commands, ["mix test *"]);
+});
+
 test("S6: local file overrides one field of a tier", () => {
   const cfg = loadConfig(repoWith(BASE, `tiers:\n  - name: sonnet\n    context: 1000\n`));
   const t = cfg.tiers.find((x) => x.name === "sonnet")!;
@@ -110,6 +115,21 @@ test("S8: validation messages", () => {
       "dotdot writable",
       BASE.replace("prompt: You explore.", "prompt: x\n    grants: {writable: [../etc]}").replace("access: read", "access: write"),
       "config.yml: roles.explorer.grants.writable[0]: must be a relative path inside the repository",
+    ],
+    [
+      "host_commands under docs",
+      BASE.replace("prompt: You explore.", "prompt: x\n    grants: {network: true, host_commands: [mix test *]}").replace("access: read", "access: docs"),
+      "config.yml: roles.explorer.grants.host_commands: only applies to write access",
+    ],
+    [
+      "host_commands without network",
+      BASE.replace("prompt: You explore.", "prompt: x\n    grants: {host_commands: [mix test *]}").replace("access: read", "access: write"),
+      "config.yml: roles.explorer.grants.host_commands: needs network: true",
+    ],
+    [
+      "host_commands bad pattern",
+      BASE.replace("prompt: You explore.", "prompt: x\n    grants: {network: true, host_commands: [\"mix test)\"]}").replace("access: read", "access: write"),
+      'config.yml: roles.explorer.grants.host_commands[0]: must be a command pattern such as "mix test *"',
     ],
     ["bad runtime", BASE.replace("runtime: opencode", "runtime: gpt"), "config.yml: tiers.free.runtime: unknown runtime gpt; known: claude, codex, opencode"],
     [

@@ -120,6 +120,10 @@ test("Task 6: without inbox, no mcp key is added and the prompt is unchanged", (
   assert.equal(opencode.command(base).argv.at(-1), "You are a writer.\n\nFix the bug.");
 });
 
+test("grantWarning is null: there is no sandbox to step outside", () => {
+  assert.equal(opencode.grantWarning({ network: true, writable: [], hooks: false, host_commands: ["mix test *"] }), null);
+});
+
 test("weakerConfinement is non-null for every access level", () => {
   for (const a of ["read", "docs", "write"] as const) assert.ok(opencode.weakerConfinement(a));
 });

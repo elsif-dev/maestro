@@ -162,6 +162,8 @@ Rules:
   - `grants` (all off by default):
     - `network` (bool);
     - `writable` (relative paths without `..`);
+    - `host_commands` (Bash patterns that need host services such as a
+      localhost database; `write` access with `network: true` only);
     - `hooks` (bool: Codex runs with hooks enabled).
   - `floor` and `default_tier` are optional and must name tiers; the
     default may not be below the floor.
@@ -321,9 +323,10 @@ Shared rules:
 | Fresh | `claude -p --model M --output-format stream-json --verbose --append-system-prompt <role> --permission-prompts none --settings <json> <access flags>` with the brief on stdin | `codex exec --json -m M -s <sandbox> -c approval_policy="never" --ignore-user-config --skip-git-repo-check [grants] -` with role + brief on stdin | `opencode run --standalone --format json -m M --auto <role+brief or -f file>` with `OPENCODE_CONFIG_CONTENT=<permission json>` |
 | Resume | add `--resume <sid>` | `codex exec resume <sid> … -c sandbox_mode="…"` (no `-s`) | add `-s <sid>` |
 | read | `--tools Read,Grep,Glob,Bash`; Bash sandbox with no writes | `-s read-only` | `permission.edit: deny` |
-| docs | adds `Edit(<docs_paths>)`/`Write(<docs_paths>)`; Bash sandbox writes only `docs_paths` | `workspace-write` (**weaker**: the whole workspace) | `edit: {"*": deny, <docs_paths>: allow}`, `bash: deny` |
+| docs | adds `Edit(<docs_paths>)`/`Write(<docs_paths>)`; Bash sandbox writes nothing (the checkout's `denyWrite` beats `allowWrite`; verified); `writable` is refused, which yields the `grants` fallback | `workspace-write` (**weaker**: the whole workspace) | `edit: {"*": deny, <docs_paths>: allow}`, `bash: deny` |
 | write | `--permission-mode acceptEdits`; Bash sandbox writes the checkout + `writable` | `workspace-write` + `-c sandbox_workspace_write.writable_roots=[…]` | default |
-| `network` grant | `sandbox.network` allows all | `-c sandbox_workspace_write.network_access=true` (impossible under `read`, which yields the `grants` fallback) | n/a (no sandbox) |
+| `network` grant | `sandbox.network` allows all, plus `allowLocalBinding` (host localhost on macOS only) | `-c sandbox_workspace_write.network_access=true` (impossible under `read`, which yields the `grants` fallback) | n/a (no sandbox) |
+| `host_commands` grant | `sandbox.excludedCommands` + `permissions.allow` `Bash(<pattern>)` (unsandboxed; `config check` warns) | n/a (`network_access` reaches host localhost) | n/a (no sandbox) |
 | `hooks` grant | n/a | `--enable hooks --dangerously-bypass-hook-trust` | n/a |
 | Sandbox | `sandbox.enabled: true`, `failIfUnavailable: true` (needs bwrap + socat) | built in | **none**: tool rules only; `config check` warns |
 | Tokens | the `result` event's `usage`: `cache_read_input_tokens`→`cache_read`, `cache_creation_input_tokens`→`cache_write` | `turn.completed.usage`: `input − cached_input`, `cached_input`→`cache_read`; reasoning→output | sum of the `step_finish` tokens; if there are none (v2), `opencode session export <sid>` after exit |

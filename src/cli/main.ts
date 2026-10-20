@@ -98,6 +98,10 @@ async function configCheck(io: IO): Promise<number> {
         const message = runtimeFor(t.runtime).weakerConfinement(access, cfg.docs_paths);
         if (message) warnings.push({ tier: t.name, runtime: t.runtime, access, message });
       }
+      for (const r of Object.values(cfg.roles)) {
+        const message = runtimeFor(t.runtime).grantWarning(r.grants);
+        if (message) warnings.push({ tier: t.name, runtime: t.runtime, access: r.access, role: r.name, message });
+      }
     }
     const code = OK;
     const errors: string[] = [];

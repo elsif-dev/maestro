@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { ROLE_PREAMBLE } from "../inbox/framing.ts";
 import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
@@ -12,21 +12,37 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function sandboxSettings(spec: CommandSpec): string {
   // NOTE: Claude's sandbox makes the cwd writable by default, so `read` and
-  // `docs` must denyWrite the checkout. How allowWrite (docs_paths, inside
-  // the checkout) interacts with that denyWrite is UNVERIFIED; see
-  // docs/research/2026-10-16-runtime-verification.md ("Claude flags").
+  // `docs` must denyWrite the checkout. That denyWrite wins over an allowWrite
+  // inside it (verified live, Claude Code 2.1.303), so docs-level Bash cannot
+  // write docs_paths; docs are written with the Edit/Write tools instead.
   const runsDir = spec.briefFile ? dirname(spec.briefFile) : undefined;
   const denyWrite = (paths: string[]) => runsDir ? [...paths, runsDir] : paths;
+  // A relative path in --settings has no settings file to anchor to, so anchor it here.
+  const writable = spec.grants.writable.map((p) => resolve(spec.checkout, p));
   const filesystem: Record<string, string[]> =
     spec.access === "write"
-      ? { allowWrite: [spec.checkout, ...spec.grants.writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
+      ? { allowWrite: [spec.checkout, ...writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
       : spec.access === "docs"
         ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
         : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
   const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
-  if (spec.grants.network) sandbox.network = { allowedDomains: ["*"] };
+  // allowLocalBinding reaches host localhost on macOS only; on Linux a sandboxed
+  // command's localhost is private, so host_commands run outside the sandbox
+  // (code.claude.com/docs/en/sandboxing, "A command fails to reach a server on localhost").
+  if (spec.grants.network) sandbox.network = { allowedDomains: ["*"], allowLocalBinding: true };
+  const hostCommands = spec.grants.host_commands ?? [];
+  if (hostCommands.length) sandbox.excludedCommands = hostCommands;
+  // Excluded commands go through the permission flow, which --permission-prompts none denies.
+  const permissions = hostCommands.length ? { allow: hostCommands.map((c) => `Bash(${c})`) } : undefined;
   const hooks = spec.agentEvent ? { SubagentStart: [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }] } : undefined;
-  return JSON.stringify({ sandbox, ...(hooks ? { hooks } : {}) });
+  return JSON.stringify({ sandbox, ...(permissions ? { permissions } : {}), ...(hooks ? { hooks } : {}) });
+}
+
+const quoted = (cmds: string[]) => cmds.map((c) => `\`${c}\``).join(", ");
+
+function hostCommandsNote(cmds: string[]): string {
+  return `These commands run outside the sandbox and can reach host services such as a database on localhost: ${quoted(cmds)}. ` +
+    "Run each one on its own, as a single Bash call with no cd, &&, pipe, redirect or $(...); otherwise it stays sandboxed and cannot reach localhost.";
 }
 
 function accessFlags(spec: CommandSpec): string[] {
@@ -58,7 +74,9 @@ export const claude: RuntimeAdapter = {
   promptCountsTowardContext: true,
 
   command(spec: CommandSpec): Command {
-    const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}` : spec.prompt;
+    const hostCommands = spec.grants.host_commands ?? [];
+    const notes = [...(hostCommands.length ? [hostCommandsNote(hostCommands)] : []), ...(spec.inbox ? [ROLE_PREAMBLE] : [])];
+    const prompt = [spec.prompt, ...notes].join("\n\n");
     const argv = [
       "claude", "-p", "--model", spec.model, "--output-format", "stream-json", "--verbose",
       "--append-system-prompt", prompt, "--permission-prompts", "none",
@@ -144,11 +162,18 @@ export const claude: RuntimeAdapter = {
     return lines;
   },
 
-  canProvide(_access: Access, _grants: Grants): boolean {
-    return true; // sandbox covers every access level and the network grant
+  canProvide(access: Access, grants: Grants): boolean {
+    // Under docs the checkout's denyWrite beats allowWrite, so writable grants would be silently unwritable.
+    return !(access === "docs" && grants.writable.length > 0);
   },
 
   weakerConfinement(_access: Access): string | null {
     return null;
+  },
+
+  grantWarning(grants: Grants): string | null {
+    const cmds = grants.host_commands ?? [];
+    if (!cmds.length) return null;
+    return `claude runs ${quoted(cmds)} outside its sandbox, with no filesystem or network limits, so they can reach host localhost`;
   },
 };

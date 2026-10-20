@@ -353,6 +353,15 @@ test("config check reports reachability and weaker-confinement warnings", async 
   assert.equal(tiers["free-cloud"].reachable, true);
   assert.ok(r.json.warnings.some((w: any) => w.runtime === "opencode"), JSON.stringify(r.json.warnings));
   assert.equal(r.json.multiplexer, "none");
+  assert.ok(!r.json.warnings.some((w: any) => w.role), JSON.stringify(r.json.warnings));
+
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".maestro", "config.local.yml"),
+    "roles:\n  db-writer:\n    description: Runs DB tests.\n    access: write\n    grants: {network: true, host_commands: [mix test *]}\n    prompt: x\n");
+  const host = await maestro(p, ["config", "check"]);
+  assert.equal(host.code, 0, host.stderr);
+  const hw = host.json.warnings.filter((w: any) => w.role === "db-writer");
+  assert.ok(hw.length > 0 && hw.every((w: any) => w.runtime === "claude" && /mix test/.test(w.message)), JSON.stringify(host.json.warnings));
 
   const none = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
   assert.equal(none.code, 0);

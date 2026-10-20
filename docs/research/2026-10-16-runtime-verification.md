@@ -117,6 +117,16 @@ Sandbox JSON (docs: code.claude.com/docs/en/sandboxing), passed with
   level needs `denyWrite` on the rest of cwd, and the precedence of
   `allowWrite` vs `denyWrite` for an inner path is not documented where I
   looked [U]. Needs a live test in Task 7+ (this task may not call Claude).
+  **Verified live 2026-10-20 (Claude Code 2.1.303, Linux):** with
+  `allowWrite: [<checkout>/docs, <checkout>/_build]` and
+  `denyWrite: [<checkout>]`, sandboxed `touch docs/x`, `touch _build/x` and
+  `touch y` all failed with `Read-only file system`: the denyWrite wins. So
+  docs-level Bash cannot write `docs_paths` (the Edit/Write tools still can),
+  and the claude adapter refuses writable grants under `docs`.
+  The same run confirmed host localhost on Linux: a sandboxed `curl` to a
+  host `127.0.0.1` server failed to connect with `network` granted, and
+  succeeded once `curl *` was in `excludedCommands` with a `Bash(curl *)`
+  allow rule (`grants.host_commands`).
 - Sandbox covers shell commands only; Edit/Write/MCP run outside it, so the
   docs level also needs `Edit(docs/**)` rules and `--tools`.
 - `failIfUnavailable: true` makes Claude exit rather than run unsandboxed.
@@ -162,7 +172,7 @@ Results (cwd = scratch dir with `docs/` and `src/`):
 ## Notes for later tasks
 - OpenCode adapter: parse `tool_use` / `text`; get usage and `outcome` from
   `session export --standalone`; treat `step_finish` as informational.
-- Claude docs level needs a live check of allowWrite/denyWrite precedence.
+- Claude docs level: denyWrite beats allowWrite (checked live 2026-10-20, above).
 - `@modelcontextprotocol/server` resolves on npm (2.3.1); installed.
 - TypeScript installed as 7.0.2 (`npm i -D typescript`); `tsc --noEmit` passes.
 

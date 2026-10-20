@@ -12,6 +12,9 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 // A JSON string is also a valid TOML basic string, so quotes and backslashes cannot break out.
 const q = (s: string): string => JSON.stringify(s);
 
+/** A writable grant as a profile filesystem key; the schema keeps it relative and free of `..`. */
+const normalizeWritable = (p: string): string => p.replace(/^\.\//, "").replace(/\/+$/, "");
+
 /** A docs_paths entry as a profile filesystem key, or null when it is not expressible (a glob other than a trailing `/**`). */
 function normalizeDocsPath(p: string): string | null {
   let s = p.replace(/(\/\*\*(\/\*)?)+$/, "").replace(/\/+$/, "");
@@ -28,14 +31,14 @@ function sandboxFlags(spec: CommandSpec): { mode: string | null; overrides: stri
   if (spec.access === "docs" && unexpressible(spec.docsPaths).length === 0) {
     const rel: string[] = [];
     const abs: string[] = [];
-    for (const p of spec.docsPaths) {
-      const n = normalizeDocsPath(p)!;
+    for (const n of [...spec.docsPaths.map((p) => normalizeDocsPath(p)!), ...spec.grants.writable.map(normalizeWritable)]) {
       (n.startsWith("/") ? abs : rel).push(n);
     }
-    abs.push(...spec.grants.writable);
     const entries: string[] = [];
     if (rel.length) entries.push(`":workspace_roots"={${rel.map((p) => `${q(p)}="write"`).join(",")}}`);
     for (const p of abs) entries.push(`${q(p)}="write"`);
+    // The :read-only base leaves no temp dir, so mktemp fails; workspace-write allows both of these.
+    entries.push('":slash_tmp"="write"', '":tmpdir"="write"');
     const overrides = [
       "-c", `default_permissions=${q(PROFILE)}`,
       "-c", `permissions.${PROFILE}.extends=":read-only"`,
@@ -167,6 +170,10 @@ export const codex: RuntimeAdapter = {
 
   canProvide(access: Access, grants: Grants): boolean {
     return !(access === "read" && grants.network);
+  },
+
+  grantWarning(_grants: Grants): string | null {
+    return null; // network_access shares the host network, so localhost is reachable sandboxed
   },
 
   weakerConfinement(access: Access, docsPaths?: string[]): string | null {

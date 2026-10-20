@@ -95,7 +95,7 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
   const head = resumeSession ? ["codex", "exec", "resume", resumeSession, "--json", "-m", "gpt-6"] : ["codex", "exec", "--json", "-m", "gpt-6"];
   const sandbox =
     access === "docs"
-      ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"}}']
+      ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"},":slash_tmp"="write",":tmpdir"="write"}']
       : resumeSession
         ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
         : ["-s", access === "read" ? "read-only" : "workspace-write"];
@@ -122,7 +122,7 @@ test("docs: permission profile, no -s, no sandbox_mode", () => {
   const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["docs/**", "notes"] });
   assert.ok(argv.includes('default_permissions="docsonly"'));
   assert.ok(argv.includes('permissions.docsonly.extends=":read-only"'));
-  assert.ok(argv.includes('permissions.docsonly.filesystem={":workspace_roots"={"docs"="write","notes"="write"}}'));
+  assert.ok(argv.includes('permissions.docsonly.filesystem={":workspace_roots"={"docs"="write","notes"="write"},":slash_tmp"="write",":tmpdir"="write"}'));
   assert.ok(!argv.includes("-s"));
   assert.ok(!argv.some((a) => a.startsWith("sandbox_mode") || a.startsWith("sandbox_workspace_write")));
   assert.equal(codex.weakerConfinement("docs", ["docs/**", "notes"]), null);
@@ -134,9 +134,15 @@ test("docs on resume uses the same profile", () => {
   assert.ok(!argv.some((a) => a.startsWith("sandbox_mode")));
 });
 
-test("docs: absolute path and writable grants go in the table as absolute keys", () => {
-  const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["/w/repo/docs"], grants: { network: false, writable: ["/w/.agents"], hooks: false } });
-  assert.ok(argv.includes('permissions.docsonly.filesystem={"/w/repo/docs"="write","/w/.agents"="write"}'));
+test("docs: an absolute docs path goes in the table as an absolute key", () => {
+  const { argv } = codex.command({ ...base, access: "docs", docsPaths: ["/w/repo/docs"] });
+  assert.ok(argv.includes('permissions.docsonly.filesystem={"/w/repo/docs"="write",":slash_tmp"="write",":tmpdir"="write"}'));
+});
+
+// Codex refuses a bare relative key: "filesystem path `_build` must be absolute, use `~/...`, or start with `:`".
+test("docs: relative writable grants go under :workspace_roots", () => {
+  const { argv } = codex.command({ ...base, access: "docs", grants: { network: false, writable: ["_build", "./deps/"], hooks: false } });
+  assert.ok(argv.includes('permissions.docsonly.filesystem={":workspace_roots"={"docs"="write","_build"="write","deps"="write"},":slash_tmp"="write",":tmpdir"="write"}'));
 });
 
 test("docs: an unexpressible glob falls back to workspace-write and warns naming the path", () => {
@@ -149,6 +155,10 @@ test("docs: an unexpressible glob falls back to workspace-write and warns naming
 
 test("weakerConfinement for docs without docsPaths warns conservatively", () => {
   assert.ok(codex.weakerConfinement("docs"));
+});
+
+test("grantWarning is null: network_access already reaches host localhost", () => {
+  assert.equal(codex.grantWarning({ network: true, writable: [], hooks: false, host_commands: ["mix test *"] }), null);
 });
 
 test("weakerConfinement is null for read and write", () => {

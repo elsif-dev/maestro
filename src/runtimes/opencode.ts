@@ -163,6 +163,10 @@ export const opencode: RuntimeAdapter & {
     return true; // no sandbox to refuse a grant; the network grant is a no-op
   },
 
+  grantWarning(_grants: Grants): string | null {
+    return null; // no sandbox to step outside
+  },
+
   weakerConfinement(access: Access): string | null {
     return access === "write"
       ? "opencode has no OS sandbox: tool rules only"
