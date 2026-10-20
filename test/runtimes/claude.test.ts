@@ -75,12 +75,12 @@ test("relative writable grants resolve against the checkout", () => {
   assert.deepEqual(s.sandbox.filesystem.allowWrite, ["/w/repo", "/w/repo/_build", "/w/repo/deps"]);
 });
 
-test("docs: writable grants are writable alongside docs_paths", () => {
-  const { argv } = claude.command({ ...base, access: "docs", docsPaths: ["/w/repo/docs"], grants: { network: false, writable: ["_build"], hooks: false } });
-  const s = settingsOf(argv);
-  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["/w/repo/docs", "/w/repo/_build"]);
-  assert.deepEqual(s.sandbox.filesystem.denyWrite, ["/w/repo"]);
-  assert.equal(argv[argv.indexOf("--allowedTools") + 1], "Edit(/w/repo/docs),Write(/w/repo/docs)");
+// Live on Claude Code 2.1.303 the checkout's denyWrite beat an allowWrite inside it, so routing skips claude.
+test("canProvide: writable grants under docs are impossible", () => {
+  const writable = { network: false, writable: ["_build"], hooks: false };
+  assert.equal(claude.canProvide("docs", writable), false);
+  assert.equal(claude.canProvide("write", writable), true);
+  assert.equal(claude.canProvide("docs", { ...base.grants, network: true }), true);
 });
 
 test("network grant opens network access and, on macOS, host localhost", () => {
