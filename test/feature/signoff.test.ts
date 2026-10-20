@@ -9,6 +9,7 @@ const qaPlan = parseDoc("qa-plan.md", `# QA plan\n\n## Scenarios\n| Id | Scenari
 test("scenarios parses the qa-plan table", () => {
   const rows = scenarios(qaPlan);
   assert.equal(rows.length, 2);
+  assert.equal(rows[1]!.test, "");
   assert.deepEqual({ mode: rows[0]!.mode, userFacing: rows[0]!.userFacing, line: rows[0]!.line }, { mode: "automated", userFacing: true, line: 6 });
 });
 

@@ -22,7 +22,7 @@ export function scenarios(qaPlan: Doc): Scenario[] {
     const visible = cells[userFacing]?.toLocaleLowerCase();
     if (cells.length !== columns.length || !/^S\d+$/.test(cells[id] ?? "") || !cells[scenario]?.trim() || !cells[source]?.trim()
       || (rowMode !== "automated" && rowMode !== "manual") || (visible !== "y" && visible !== "n") || (rowMode === "automated" && !cells[test]?.trim())) return [];
-    return [{ id: cells[id]!, scenario: cells[scenario]!, source: cells[source]!, mode: rowMode, userFacing: visible === "y", test: cells[test]!, line: row.line }];
+    return [{ id: cells[id]!, scenario: cells[scenario]!, source: cells[source]!, mode: rowMode, userFacing: visible === "y", test: cells[test] ?? "", line: row.line }];
   });
 }
 
