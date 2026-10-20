@@ -2,34 +2,29 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-test("test processes use a temp root that is removed on exit", () => {
-  const parentRoot = tmpdir();
-  assert.match(basename(parentRoot), /^maestro-test-\d+-[\w-]+$/);
+const runner = fileURLToPath(new URL("./run-tests.ts", import.meta.url));
+const fixture = fileURLToPath(new URL("./temp-root-fixture.ts", import.meta.url));
 
-  const preload = fileURLToPath(new URL("./temp-root.ts", import.meta.url));
-  const child = spawnSync(process.execPath, [
-    "--import", preload,
-    "--input-type=module", "-e",
-    'import { tmpdir } from "node:os"; console.log(tmpdir());',
-  ], { encoding: "utf8" });
+for (const fails of [false, true]) {
+  test(`temp roots are removed after a ${fails ? "failing" : "passing"} test run`, () => {
+    const env = { ...process.env, MAESTRO_TEMP_FIXTURE_FAIL: fails ? "1" : "0" };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(process.execPath, [runner, "--test", fixture], {
+      encoding: "utf8",
+      env,
+    });
 
-  assert.equal(child.status, 0, child.stderr);
-  const childRoot = child.stdout.trim();
-  assert.equal(dirname(childRoot), parentRoot);
-  assert.equal(existsSync(childRoot), false);
-
-  const runner = fileURLToPath(new URL("./run-tests.ts", import.meta.url));
-  const failedRun = spawnSync(process.execPath, [
-    runner, "--input-type=module", "-e",
-    'import { tmpdir } from "node:os"; console.log(tmpdir()); process.exit(7);',
-  ], { encoding: "utf8" });
-
-  assert.equal(failedRun.status, 7, failedRun.stderr);
-  const failedRoot = failedRun.stdout.trim();
-  assert.match(basename(failedRoot), /^maestro-test-\d+-[\w-]+$/);
-  assert.equal(existsSync(dirname(failedRoot)), false);
-});
+    assert.equal(run.status, fails ? 1 : 0, run.stderr || run.stdout);
+    const match = run.stdout.match(/TMP_PATHS (\{[^\n]+\})/);
+    assert.ok(match, run.stdout);
+    const paths = JSON.parse(match[1]!) as { root: string; leaf: string };
+    assert.match(basename(paths.root), /^maestro-test-\d+-[\w-]+$/);
+    assert.equal(dirname(paths.leaf), paths.root);
+    assert.equal(existsSync(paths.leaf), false);
+    assert.equal(existsSync(paths.root), false);
+    assert.equal(existsSync(dirname(paths.root)), false);
+  });
+}
