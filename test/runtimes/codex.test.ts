@@ -1,7 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
+
+test("bound task appends its preamble; unbound prompt stays unchanged", () => {
+  const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
+  const plain = codex.command({ ...base, inbox });
+  const bound = codex.command({ ...base, inbox, task: { tree: "tt_12345678", id: "t_12345678" } });
+  assert.equal(plain.stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\nFix the bug.`);
+  assert.equal(bound.stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${taskPreamble("t_12345678")}\n\nFix the bug.`);
+  assert.deepEqual(bound.argv, plain.argv);
+});
+
+test("resumed tree session carries the task preamble", () => {
+  const c = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" },
+    task: { tree: "tt_12345678", id: "t_12345678" }, resumeSession: "sid-1" });
+  assert.equal(c.stdin, `${taskPreamble("t_12345678")}\n\nFix the bug.`);
+});
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 

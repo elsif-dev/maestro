@@ -23,7 +23,7 @@ const RUN_COLS = [
 ];
 const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
 const TASK_COLS = ["id", "tree_id", "parent_id", "title", "body", "body_path", "state", "assignee", "created_by", "note", "note_by", "position", "created_at", "updated_at"];
-const EVENT_COLS = ["tree_id", "task_id", "actor", "kind", "from_state", "to_state", "note", "at"];
+const EVENT_COLS = ["tree_id", "task_id", "run_id", "actor", "kind", "from_state", "to_state", "note", "at"];
 const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",

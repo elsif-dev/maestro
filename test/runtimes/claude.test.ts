@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
@@ -13,6 +13,25 @@ const base: CommandSpec = {
   grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs"], checkout: "/w/repo",
 };
 const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1]!);
+
+test("bound task adds the task preamble and task tools after inbox tools", () => {
+  const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
+  const plain = claude.command({ ...base, inbox });
+  const bound = claude.command({ ...base, inbox, task: { tree: "tt_12345678", id: "t_12345678" } });
+  const i = bound.argv.indexOf("--allowedTools");
+  assert.deepEqual(bound.argv.slice(i + 1), ["mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
+    "mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"]);
+  assert.equal(bound.argv[bound.argv.indexOf("--append-system-prompt") + 1],
+    `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${taskPreamble("t_12345678")}`);
+  assert.deepEqual(plain.argv.slice(plain.argv.indexOf("--allowedTools") + 1),
+    ["mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send"]);
+});
+
+test("resumed tree session keeps the task preamble", () => {
+  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" },
+    task: { tree: "tt_12345678", id: "t_12345678" }, resumeSession: "sid-1" });
+  assert.ok(c.argv[c.argv.indexOf("--append-system-prompt") + 1]?.endsWith(taskPreamble("t_12345678")));
+});
 
 test("SubagentStart hook shell-quotes its fixed argv and reads detail from stdin", () => {
   const prefix = ["/bin/echo", "/tmp/a b'c", "_agent-event", "r/1"];

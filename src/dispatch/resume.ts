@@ -8,6 +8,7 @@ import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 import { frame } from "../inbox/framing.ts";
+import { rebindTasks } from "../tasks/tree.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { readdWorktree } from "../worktree/worktree.ts";
 
@@ -57,6 +58,10 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
       throw new UsageError(`the worktree of run ${parent.id} is still being finished; retry shortly`);
     }
   }
+  if (parent.task_tree && parent.concluded_at === undefined) {
+    await wait(ctx, [parent.id], 0);
+    parent = store.getRun(parent.id)!;
+  }
   if (parent.worktree) {
     const { finished: _finished, finishing_at: _finishingAt, mux: _mux, ref: _ref, ...previous } = parent.worktree;
     const checkout = parent.worktree.finished?.removed || !existsSync(previous.path)
@@ -80,8 +85,10 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     created_at: now,
     status: "pending",
     parent_run_id: parent.id,
+    ...(parent.task_tree ? { task_tree: parent.task_tree } : {}),
   };
   const first = store.tx(() => {
+    rebindTasks(store, parent.id, run.id, now);
     const deliveries = store.deliveries({ recipient: parent.id, states: ["sent"] });
     // A stop is excluded from the digest: the runner already acted on it, so replaying it would
     // read as a fresh instruction to stand down right above the brief telling the worker to continue.

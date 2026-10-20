@@ -3,7 +3,23 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
+import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
+
+test("bound task appends its preamble; unbound prompt stays unchanged", () => {
+  const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
+  const plain = opencode.command({ ...base, inbox });
+  const bound = opencode.command({ ...base, inbox, task: { tree: "tt_12345678", id: "t_12345678" } });
+  const hint = 'In OpenCode, call these tools through the execute tool, e.g. `await tools.maestro.ask({ body: "..." })`.';
+  assert.equal(plain.argv.at(-1), `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${hint}\n\nFix the bug.`);
+  assert.equal(bound.argv.at(-1), `You are a writer.\n\n${ROLE_PREAMBLE}\n\n${hint}\n\n${taskPreamble("t_12345678")}\n\nFix the bug.`);
+  assert.deepEqual(bound.argv.slice(0, -1), plain.argv.slice(0, -1));
+});
+
+test("resumed tree session carries the task preamble", () => {
+  const c = opencode.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" },
+    task: { tree: "tt_12345678", id: "t_12345678" }, resumeSession: "sid-1" });
+  assert.equal(c.argv.at(-1), `${taskPreamble("t_12345678")}\n\nFix the bug.`);
+});
 import { runtimeFor, opencode } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 

@@ -229,12 +229,65 @@ export function claimTask(store: Store, who: Who & { kind: "worker" }, id: strin
       if (node.ready && store.tasks.cas(node.id, { state: "open", assignee: undefined },
         { state: "in_progress", assignee: who.runId, updated_at: now })) {
         store.tasks.appendEvent({ tree_id: treeId, task_id: node.id, actor: who.runId, kind: "claimed",
-          from_state: "open", to_state: "in_progress", at: now });
+          run_id: who.runId, from_state: "open", to_state: "in_progress", at: now });
         return store.tasks.get(node.id)!;
       }
     }
     if (id !== undefined) throw new TaskError(`tasks: task ${id} is not ready`);
     return { status: "none_ready" };
+  });
+}
+
+/** Bind an explicitly chosen open task while the new run is inserted. */
+export function validateTask(store: Store, taskId: string): Task {
+  const task = store.tasks.get(taskId);
+  if (!task) throw new TaskError(`tasks: unknown task ${taskId}`);
+  openTree(store, task.tree_id);
+  if (task.state !== "open" || task.assignee !== undefined) throw new TaskError(`tasks: task ${taskId} is not ready`);
+  return task;
+}
+
+export function bindTask(store: Store, taskId: string, runId: string, now: number): { tree_id: string; task: Task } {
+  return store.tx(() => {
+    const task = validateTask(store, taskId);
+    if (!store.tasks.cas(taskId, { state: "open", assignee: undefined },
+      { state: "in_progress", assignee: runId, updated_at: now })) {
+      throw new TaskError(`tasks: task ${taskId} is not ready`);
+    }
+    store.tasks.appendEvent({ tree_id: task.tree_id, task_id: taskId, actor: "controller", kind: "claimed",
+      run_id: runId, from_state: "open", to_state: "in_progress", at: now });
+    return { tree_id: task.tree_id, task: store.tasks.get(taskId)! };
+  });
+}
+
+/** Reclaim only tasks whose most recent event is the parent's release. */
+export function rebindTasks(store: Store, parentId: string, childId: string, now: number): string[] {
+  return store.tx(() => {
+    const treeId = store.getRun(parentId)?.task_tree;
+    if (treeId === undefined) return [];
+    const latest = new Map<string, TaskEvent>();
+    for (const event of store.tasks.events({ treeIds: [treeId], afterSeq: 0 })) {
+      if (event.task_id !== undefined) latest.set(event.task_id, event);
+    }
+    const rebound: string[] = [];
+    for (const task of store.tasks.list(treeId)) {
+      const event = latest.get(task.id);
+      if (event?.kind !== "released" || event.run_id !== parentId) continue;
+      const where = task.state === "open" && task.assignee === undefined
+        ? { state: "open" as const, assignee: undefined }
+        : task.state === "failed" && task.assignee === parentId
+          ? { state: "failed" as const, assignee: parentId } : undefined;
+      if (!where || !store.tasks.cas(task.id, where,
+        { state: "in_progress", assignee: childId, updated_at: now })) continue;
+      store.tasks.appendEvent({ tree_id: treeId, task_id: task.id, run_id: childId, actor: "maestro", kind: "rebound",
+        from_state: task.state, to_state: "in_progress", at: now });
+      rebound.push(task.id);
+    }
+    if (rebound.length > 0) {
+      const tree = store.tasks.getTree(treeId);
+      if (tree?.closed_at !== undefined) store.tasks.casTree(treeId, { closed_at: tree.closed_at }, { closed_at: null });
+    }
+    return rebound;
   });
 }
 
@@ -261,7 +314,7 @@ export function releaseTasks(store: Store, runId: string, status: RunStatus, now
       store.tasks.cas(task.id, { state: task.state, assignee: runId }, {
         state, ...(state === "open" ? { assignee: null } : {}), updated_at: now,
       });
-      store.tasks.appendEvent({ tree_id: treeId, task_id: task.id, actor: "maestro", kind: "released",
+      store.tasks.appendEvent({ tree_id: treeId, task_id: task.id, run_id: runId, actor: "maestro", kind: "released",
         from_state: task.state, to_state: state, note, at: now });
       if (state !== task.state) changedState = true;
     }

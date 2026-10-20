@@ -43,7 +43,7 @@ export type Task = { id: string; tree_id: string; parent_id?: string; title: str
   created_at: number; updated_at: number };
 export type TaskDep = { task_id: string; depends_on: string };
 export type TaskEventKind = "created" | "claimed" | "state" | "note" | "edited" | "released" | "rebound" | "tree_closed";
-export type TaskEvent = { seq: number; tree_id: string; task_id?: string; actor: string; kind: TaskEventKind;
+export type TaskEvent = { seq: number; tree_id: string; task_id?: string; run_id?: string; actor: string; kind: TaskEventKind;
   from_state?: TaskState; to_state?: TaskState; note?: string; at: number };
 type TaskSet<T> = { [K in keyof T]?: T[K] | (undefined extends T[K] ? null : never) };
 

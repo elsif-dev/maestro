@@ -116,6 +116,13 @@ test("events have increasing seq and filter by tree and cursor", () => {
   store.close();
 });
 
+test("task events persist an optional run_id", () => {
+  const store = openStore(dbPath());
+  const seq = store.tasks.appendEvent({ tree_id: "tt1", task_id: "t1", actor: "maestro", kind: "released", run_id: "r1", at: 1 });
+  assert.equal(store.tasks.events({ treeIds: ["tt1"], afterSeq: 0 }).find(event => event.seq === seq)?.run_id, "r1");
+  store.close();
+});
+
 test("cursor starts at zero and can be updated", () => {
   const store = openStore(dbPath());
   assert.equal(store.tasks.cursor("controller"), 0);

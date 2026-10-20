@@ -201,6 +201,7 @@ export const migrations: string[] = [
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
     tree_id    TEXT NOT NULL,
     task_id    TEXT,
+    run_id     TEXT,
     actor      TEXT NOT NULL,
     kind       TEXT NOT NULL CHECK (kind IN ('created','claimed','state','note','edited','released','rebound','tree_closed')),
     from_state TEXT,
