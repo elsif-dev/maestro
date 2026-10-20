@@ -1,0 +1,87 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export class WorktreeError extends Error {
+  override name = "WorktreeError";
+  status?: number;
+}
+
+export type Worktree = { path: string; branch: string; base: string; links: string[] };
+
+export const worktreePath = (main: string, runId: string): string => join(main, ".maestro", "worktrees", runId);
+
+function git(checkout: string, env: Record<string, string>, ...args: string[]): string {
+  try {
+    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (error) {
+    const failure = error as { stderr?: string | Buffer; status?: number };
+    const wrapped = new WorktreeError(String(failure.stderr ?? "").trim());
+    wrapped.status = failure.status;
+    throw wrapped;
+  }
+}
+
+export function headOf(checkout: string, env: Record<string, string>): string {
+  return git(checkout, env, "rev-parse", "HEAD");
+}
+
+export function isDirty(checkout: string, env: Record<string, string>): boolean {
+  return git(checkout, env, "status", "--porcelain").length > 0;
+}
+
+function linkExisting(main: string, w: Worktree, linkPaths: string[]): Worktree {
+  const links: string[] = [];
+  for (const p of linkPaths) {
+    const source = join(main, p);
+    const target = join(w.path, p);
+    if (!existsSync(source) || existsSync(target)) continue;
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(source, target);
+    links.push(p);
+  }
+  return { ...w, links };
+}
+
+export function addWorktree(main: string, runId: string, base: string, linkPaths: string[], env: Record<string, string>): Worktree {
+  const path = worktreePath(main, runId);
+  const branch = `maestro/${runId}`;
+  mkdirSync(dirname(path), { recursive: true });
+  git(main, env, "worktree", "add", "-b", branch, path, base);
+  return linkExisting(main, { path, branch, base, links: [] }, linkPaths);
+}
+
+export function readdWorktree(main: string, w: Worktree, linkPaths: string[], env: Record<string, string>): Worktree {
+  mkdirSync(dirname(w.path), { recursive: true });
+  git(main, env, "worktree", "add", w.path, w.branch);
+  return linkExisting(main, { ...w, links: [] }, linkPaths);
+}
+
+export function commitAll(w: Worktree, message: string, env: Record<string, string>): string | null {
+  git(w.path, env, "add", "-A", "--", ".", ...w.links.map((p) => `:(exclude,top)${p}`));
+  try {
+    git(w.path, env, "diff", "--cached", "--quiet");
+    return null;
+  } catch (error) {
+    // `git diff --quiet` exits 1 for differences and >1 for errors.
+    if (!(error instanceof WorktreeError) || error.status !== 1) throw error;
+  }
+  git(w.path, env, "commit", "-m", message);
+  return headOf(w.path, env);
+}
+
+export function removeWorktree(main: string, w: Worktree, env: Record<string, string>): void {
+  for (const p of w.links) {
+    const path = join(w.path, p);
+    try {
+      if (lstatSync(path).isSymbolicLink()) unlinkSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  git(main, env, "worktree", "remove", w.path);
+}
+
+export function commitMessage(role: string, runId: string, label: string): string {
+  return `maestro: ${role} run ${runId}: ${label}\n\nMaestro-Run: ${runId}`;
+}
