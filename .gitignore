@@ -6,3 +6,4 @@ node_modules
 .superpowers/
 dist/
 .claude/worktrees/
+.claude/worktrees/
