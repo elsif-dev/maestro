@@ -511,3 +511,21 @@ test("Important: installCrashHandlers awaits the end event (capped) before exiti
   assert.equal(code, 1);
   assert.equal(readFileSync(marker, "utf8"), "reported");
 });
+
+test("crash end event waits behind a delayed lifecycle event", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-crash-order-"));
+  const marker = join(dir, "events.marker");
+  const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker, "ordered"], { stdio: "ignore" });
+  const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
+  assert.equal(code, 1);
+  assert.equal(readFileSync(marker, "utf8"), "SessionStart\nSessionEnd\n");
+});
+
+test("crash exit remains capped when an earlier event never settles", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-crash-cap-"));
+  const started = Date.now();
+  const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), join(dir, "unused"), "stalled"], { stdio: "ignore" });
+  const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
+  assert.equal(code, 1);
+  assert.ok(Date.now() - started < 2500, `crash took ${Date.now() - started} ms`);
+});

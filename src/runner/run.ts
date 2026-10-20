@@ -84,11 +84,19 @@ export function reportCrash(mux: Multiplexer, ref: unknown, runtime: Runtime): P
 /**
  * Installs process-level handlers that, on an uncaught exception or unhandled
  * rejection, best-effort emit the end event (capped so a hung call can never
- * block the crash) before exiting 1. Returns a function that removes them.
+ * block the crash) before exiting 1. `enqueueEnd` lets a runner append the event
+ * behind its pending lifecycle events. Returns a function that removes the handlers.
  */
-export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown, runtime: Runtime): () => void {
+export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown, runtime: Runtime, enqueueEnd?: (ref: unknown) => Promise<void>): () => void {
   const onCrash = (err: unknown): void => {
-    const reported = reportCrash(mux, getRef(), runtime);
+    let reported: Promise<void>;
+    try {
+      const ref = getRef();
+      reported = Promise.resolve(enqueueEnd ? enqueueEnd(ref) : reportCrash(mux, ref, runtime))
+        .then(() => undefined, () => undefined);
+    } catch {
+      reported = Promise.resolve();
+    }
     const capped = new Promise<void>((resolve) => setTimeout(resolve, CRASH_REPORT_CAP_MS));
     Promise.race([reported, capped]).then(() => {
       process.stderr.write(`miestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
@@ -191,15 +199,17 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const runtime = attempt.runtime as Runtime;
   const events = lifecycleEvents(runtime);
   let agentState: "working" | "blocked" | "done" | undefined;
-  let agentChain: Promise<unknown> = Promise.resolve();
-  const queueAgentEvent = (ref: unknown, event: string): void => {
+  let crashing = false;
+  let agentChain: Promise<void> = Promise.resolve();
+  const queueAgentEvent = (ref: unknown, event: string): Promise<void> => {
     agentChain = agentChain.then(() => mux.agentEvent?.(ref, { source: runtime, event })).catch(() => { /* swallowed by the mux; this is just a guard */ });
+    return agentChain;
   };
   // The first events establish identity and working, even if `desired()` would already say otherwise
   // (e.g. the run was already `input_required` the instant the ref appeared): `desired()`
   // is still checked right after, so a true `blocked` start still follows immediately.
   const syncAgentState = (ref: unknown | undefined, desired: () => "working" | "blocked" | "done"): void => {
-    if (ref === undefined || !mux.capabilities.has("agent")) return;
+    if (crashing || ref === undefined || !mux.capabilities.has("agent")) return;
     if (agentState === undefined) {
       agentState = "working";
       for (const event of events.spawn) queueAgentEvent(ref, event);
@@ -281,7 +291,11 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     for (const [s, h] of handlers) process.on(s, h);
 
     // A crash this runner never recovers from: emit best-effort end before it brings the process down.
-    const uninstallCrashHandlers = installCrashHandlers(mux, () => store.getAttempt(runId, n)?.pane_ref, runtime);
+    const uninstallCrashHandlers = installCrashHandlers(mux, () => store.getAttempt(runId, n)?.pane_ref, runtime, (ref) => {
+      crashing = true;
+      if (ref === undefined || !mux.capabilities.has("agent") || !mux.agentEvent) return Promise.resolve();
+      return queueAgentEvent(ref, events.end);
+    });
 
     // Resolves once the pane_ref is known, polling briefly for one that arrives just
     // after the worker exits (the dispatcher's own write can lag a very fast exit).
