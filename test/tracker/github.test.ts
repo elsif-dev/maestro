@@ -99,11 +99,174 @@ test("unavailable gh is TrackerUnavailable", async t => {
 });
 
 const issue = (number: number, labels: string[] = [], type: string | null = null, extra = {}) => ({
-  id: number, number, title: "old", body: "body", state: "open" as const, labels, type,
+  id: number + 1000, number, title: "old", body: "body", state: "open" as const, labels, type,
   html_url: `https://github.com/o/r/issues/${number}`, ...extra,
 });
 const bodyOf = (call: { stdin: string }) => JSON.parse(call.stdin) as Record<string, unknown>;
 const posts = (calls: { argv: string[] }[], suffix: string) => calls.filter(c => c.argv.includes("POST") && c.argv.includes(`repos/o/r/${suffix}`));
+const related = (t: { after: (fn: () => void) => void }) => fixture(t, {
+  labels: ["epic", "feature", "task", "bug"].map(k => label(`type:${k}`)),
+  issues: [issue(1, ["type:epic"]), issue(2, ["type:feature"]), issue(3, ["type:task"]), issue(4, ["type:bug"]), issue(5, ["type:task"]), issue(7)],
+  nextNumber: 8,
+});
+
+test("relations on an unlinked issue", async t => {
+  const { tracker } = related(t);
+  assert.deepEqual(await tracker.relations!("#3"), { parent: null, children: [], blockedBy: [], blocking: [] });
+});
+
+test("relations returns parent, children, blockedBy and blocking together", async t => {
+  const { tracker } = fixture(t, {
+    labels: ["epic", "feature", "task", "bug"].map(k => label(`type:${k}`)),
+    issues: [
+      issue(1, ["type:epic"], null, { title: "Epic", state: "closed" }),
+      issue(2, ["type:feature"], null, { title: "Feature", parent: 1, blockedBy: [5] }),
+      issue(3, ["type:task"], null, { title: "Child", parent: 2 }),
+      issue(4, ["type:bug"], null, { title: "Blocked", blockedBy: [2] }),
+      issue(5, ["type:task"], null, { title: "Blocker" }),
+    ],
+  });
+  assert.deepEqual(await tracker.relations!("#2"), {
+    parent: { ref: "#1", title: "Epic", state: "closed", kind: "epic" },
+    children: [{ ref: "#3", title: "Child", state: "open", kind: "task" }],
+    blockedBy: [{ ref: "#5", title: "Blocker", state: "open", kind: "task" }],
+    blocking: [{ ref: "#4", title: "Blocked", state: "open", kind: "bug" }],
+  });
+});
+
+test("link parent then relations, sends ids, and repeats as a no-op", async t => {
+  const { tracker, fake } = related(t);
+  await tracker.link!("#2", { parent: "#1" });
+  assert.deepEqual((await tracker.relations!("#2")).parent, { ref: "#1", title: "old", state: "open", kind: "epic" });
+  assert.equal((await tracker.relations!("#1")).children[0]?.ref, "#2");
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues/1/sub_issues")[0]!), { sub_issue_id: 1002 });
+  await tracker.link!("#2", { parent: "#1" });
+  assert.equal(posts(fake.calls(), "issues/1/sub_issues").length, 1);
+});
+
+test("link sends ids", async t => {
+  const { tracker, fake } = related(t);
+  await tracker.link!("#2", { parent: "#1" });
+  await tracker.link!("#3", { blockedBy: "#5" });
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues/1/sub_issues")[0]!), { sub_issue_id: 1002 });
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues/3/dependencies/blocked_by")[0]!), { issue_id: 1005 });
+});
+
+test("link rejects re-parenting and bad hierarchy", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#3", { parent: "#2" });
+  await assert.rejects(tracker.link!("#3", { parent: "#1" }), e => e instanceof TrackerError && e.code === "invalid" && /already has parent #2; unlink it first/.test(e.message));
+  await assert.rejects(tracker.link!("#1", { parent: "#2" }), e => e instanceof TrackerError && e.code === "hierarchy");
+  await assert.rejects(tracker.link!("#3", { parent: "#4" }), e => e instanceof TrackerError && e.code === "hierarchy");
+  await tracker.link!("#7", { parent: "#1" });
+});
+
+test("link rejects self across ref forms", async t => {
+  const { tracker, fake } = related(t);
+  await assert.rejects(tracker.link!("7", { parent: "#7" }), e => e instanceof TrackerError && e.code === "invalid");
+  await assert.rejects(tracker.link!("#7", { blockedBy: "https://github.com/o/r/issues/7" }), e => e instanceof TrackerError && e.code === "invalid");
+  assert.deepEqual(fake.calls(), []);
+});
+
+test("blocking, blocks sugar, ids, and no-op", async t => {
+  const { tracker, fake } = related(t);
+  await tracker.link!("#3", { blockedBy: "#5" });
+  assert.equal((await tracker.relations!("#5")).blocking[0]?.ref, "#3");
+  assert.deepEqual(bodyOf(posts(fake.calls(), "issues/3/dependencies/blocked_by")[0]!), { issue_id: 1005 });
+  await tracker.link!("#3", { blockedBy: "#5" });
+  await tracker.link!("#5", { blocks: "#3" });
+  assert.equal(posts(fake.calls(), "issues/3/dependencies/blocked_by").length, 1);
+});
+
+test("link blocks sugar on a fresh fixture", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#5", { blocks: "#3" });
+  assert.deepEqual((await tracker.relations!("#3")).blockedBy.map(i => i.ref), ["#5"]);
+});
+
+test("blocking cycles direct and transitive", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#3", { blockedBy: "#5" });
+  await assert.rejects(tracker.link!("#5", { blockedBy: "#3" }), e => e instanceof TrackerError && e.code === "cycle");
+  await tracker.link!("#5", { blockedBy: "#2" });
+  await assert.rejects(tracker.link!("#2", { blockedBy: "#3" }), e => e instanceof TrackerError && e.code === "cycle");
+});
+
+test("unlink parent and blocks, including missing links", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#3", { parent: "#2" });
+  await tracker.unlink!("#3", { parent: "#2" });
+  assert.equal((await tracker.relations!("#3")).parent, null);
+  await assert.rejects(tracker.unlink!("#3", { parent: "#2" }), e => e instanceof TrackerError && e.code === "not_found" && /is not a child of/.test(e.message));
+  await tracker.link!("#5", { blocks: "#3" });
+  await tracker.unlink!("#5", { blocks: "#3" });
+  assert.deepEqual((await tracker.relations!("#3")).blockedBy, []);
+  await assert.rejects(tracker.unlink!("#3", { blockedBy: "#5" }), e => e instanceof TrackerError && e.code === "not_found" && /is not blocked by/.test(e.message));
+});
+
+test("unlink {blocks}", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#5", { blocks: "#3" });
+  await tracker.unlink!("#5", { blocks: "#3" });
+  assert.deepEqual((await tracker.relations!("#3")).blockedBy, []);
+});
+
+test("unlink blockedBy", async t => {
+  const { tracker } = related(t);
+  await tracker.link!("#3", { blockedBy: "#5" });
+  await tracker.unlink!("#3", { blockedBy: "#5" });
+  assert.deepEqual((await tracker.relations!("#3")).blockedBy, []);
+});
+
+test("limit, PR rejection, and relationship capabilities", async t => {
+  const { tracker, fake } = related(t);
+  assert.equal(tracker.capabilities.has("parent"), true);
+  assert.equal(tracker.capabilities.has("blocking"), true);
+  await tracker.detect();
+  assert.equal(tracker.capabilities.has("parent"), true);
+  assert.equal(tracker.capabilities.has("blocking"), true);
+  fake.set({ linkLimitOnce: true });
+  await assert.rejects(tracker.link!("#3", { parent: "#2" }), e => e instanceof TrackerError && e.code === "limit");
+  fake.set({ issues: [...fake.state().issues, issue(8, [], null, { pull_request: true })] });
+  await assert.rejects(tracker.link!("#8", { parent: "#2" }), e => e instanceof TrackerError && e.code === "not_found");
+  await assert.rejects(tracker.link!("#3", { blockedBy: "#8" }), e => e instanceof TrackerError && e.code === "not_found");
+});
+
+test("create with parent and blocker", async t => {
+  const { tracker } = related(t);
+  const created = await tracker.create({ kind: "task", title: "T", body: "B", parent: "#2", blockedBy: ["#5"] });
+  const relations = await tracker.relations!(created.ref);
+  assert.equal(relations.parent?.ref, "#2");
+  assert.deepEqual(relations.blockedBy.map(i => i.ref), ["#5"]);
+});
+
+test("create checks missing parent and hierarchy before POST", async t => {
+  const { tracker, fake } = related(t);
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", parent: "#99" }), e => e instanceof TrackerError && e.code === "not_found");
+  await assert.rejects(tracker.create({ kind: "epic", title: "T", body: "B", parent: "#2" }), e => e instanceof TrackerError && e.code === "hierarchy");
+  assert.equal(posts(fake.calls(), "issues").length, 0);
+});
+
+test("create checks missing blocker before POST", async t => {
+  const { tracker, fake } = related(t);
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", blockedBy: ["#99"] }),
+    e => e instanceof TrackerError && e.code === "not_found");
+  assert.equal(posts(fake.calls(), "issues").length, 0);
+});
+
+test("create dedups blockers", async t => {
+  const { tracker, fake } = related(t);
+  const created = await tracker.create({ kind: "task", title: "T", body: "B", blockedBy: ["#5", "5"] });
+  assert.equal(posts(fake.calls(), `issues/${created.ref.slice(1)}/dependencies/blocked_by`).length, 1);
+});
+
+test("create reports link failure after issue exists", async t => {
+  const { tracker, fake } = related(t);
+  fake.set({ linkLimitOnce: true });
+  await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", parent: "#2" }), e =>
+    e instanceof TrackerError && e.code === "limit" && /^created #\d+, but linking failed: .*; run maestro issue link$/.test(e.message));
+  assert.ok(fake.state().issues.some(i => i.number === 8));
+});
 
 test("create with a type kind", async t => {
   const { tracker, fake } = fixture(t, { owner: "Organization", issueTypes: [{ name: "Bug", isEnabled: true }] });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 export type FakeGhIssue = {
   id: number; number: number; title: string; body: string; state: "open" | "closed";
   labels: string[]; type: string | null; pull_request?: true; html_url: string;
+  parent?: number | null; blockedBy?: number[];
 };
 export type FakeGhState = {
   owner: "User" | "Organization";
@@ -13,6 +14,7 @@ export type FakeGhState = {
   nextNumber: number;
   loggedOut?: boolean; rateLimitOnce?: boolean; dropType?: boolean; lastSearch?: string;
   duplicateResponse?: "malformed" | "empty";
+  linkLimitOnce?: boolean;
 };
 
 type Call = { argv: string[]; stdin: string };
@@ -65,8 +67,40 @@ function route(s) {
   }
   if (path === root + '/issues' && method === 'POST') {
     const b = body(), number = s.nextNumber++;
-    const issue = { id: number, number, title: b.title, body: b.body || '', state: 'open', labels: b.labels || [], type: s.dropType ? null : b.type || null, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/issues/' + number };
+    const issue = { id: number + 1000, number, title: b.title, body: b.body || '', state: 'open', labels: b.labels || [], type: s.dropType ? null : b.type || null, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/issues/' + number };
     s.issues.push(issue); return ok(json(issue));
+  }
+  const relation = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/(parent|sub_issues|sub_issue|dependencies\/(?:blocked_by|blocking))(?:\/(\d+))?(?:\?per_page=100)?$/.exec(path || '');
+  if (relation) {
+    const source = s.issues.find(i => i.number === Number(relation[1])); if (!source) return notFound();
+    const route = relation[2], byId = id => s.issues.find(i => i.id === Number(id));
+    const list = issues => ok(args.includes('--slurp') ? [issues.map(json)] : issues.map(json));
+    if (route === 'parent' && method === 'GET') {
+      const parent = s.issues.find(i => i.number === source.parent); return parent ? ok(json(parent)) : notFound();
+    }
+    if (route === 'sub_issues' && method === 'GET') return list(s.issues.filter(i => i.parent === source.number));
+    if (route === 'dependencies/blocked_by' && method === 'GET') return list(s.issues.filter(i => (source.blockedBy || []).includes(i.number)));
+    if (route === 'dependencies/blocking' && method === 'GET') return list(s.issues.filter(i => (i.blockedBy || []).includes(source.number)));
+    if (method === 'POST' && (route === 'sub_issues' || route === 'dependencies/blocked_by')) {
+      if (s.linkLimitOnce) { s.linkLimitOnce = false; return fail(1, 'gh: Validation Failed: maximum number of sub-issues reached (HTTP 422)'); }
+      const target = byId(route === 'sub_issues' ? body().sub_issue_id : body().issue_id); if (!target) return notFound();
+      if (route === 'sub_issues') {
+        if (target.parent != null) return fail(1, 'gh: Validation Failed (HTTP 422)');
+        target.parent = source.number; return ok(json(target));
+      }
+      source.blockedBy ||= [];
+      if (!source.blockedBy.includes(target.number)) source.blockedBy.push(target.number);
+      return ok(json(target));
+    }
+    if (method === 'DELETE' && route === 'sub_issue') {
+      const child = byId(body().sub_issue_id); if (!child) return notFound();
+      if (child.parent !== source.number) return notFound();
+      child.parent = null; return ok(json(source));
+    }
+    if (method === 'DELETE' && route === 'dependencies/blocked_by') {
+      const blocker = byId(relation[3]); if (!blocker) return notFound();
+      source.blockedBy = (source.blockedBy || []).filter(n => n !== blocker.number); return { silent: true };
+    }
   }
   const match = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)(?:\/labels(?:\/(.+))?)?$/.exec(path || '');
   if (match) {
