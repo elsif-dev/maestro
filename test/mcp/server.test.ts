@@ -204,6 +204,23 @@ test("start_work accepts task arguments and guards an empty prompt", async () =>
   } finally { await c.close(); }
 });
 
+test("start_work accepts issue and issue_labels without branch or prompt", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1009, number: 9, title: "New page", body: "Build it", state: "open", labels: [], type: "Task", html_url: "https://github.com/o/r/issues/9" }] });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const out = await c.call("start_work", { issue: "#9", issue_labels: ["working"], mux: "none" });
+    assert.equal(out.isError, undefined);
+    assert.equal(out.structuredContent.branch, "task/9-new-page");
+    assert.equal(out.structuredContent.issue.claimed, true);
+    assert.deepEqual(gh.state().issues[0]?.labels, ["status:in-progress", "working"]);
+  } finally { await c.close(); }
+});
+
 test("Task 7: MCP inbox/answer/send tools, wait questions, and error exits", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });

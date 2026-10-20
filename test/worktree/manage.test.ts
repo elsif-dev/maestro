@@ -9,6 +9,7 @@ import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coord
 import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject, until } from "../helpers/project.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -23,6 +24,86 @@ function project(link = false) {
   const base = commitInit(p.root);
   return { p, base };
 }
+
+function issueProject() {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: { kind: github, repo: o/r }\n"));
+  commitInit(p.root);
+  const fake = fakeGh(p.binDir, { issues: [{ id: 1042, number: 42, title: "Fix login flow", body: "Details", state: "open", labels: [], type: "Bug", assignees: ["bob"], html_url: "https://github.com/o/r/issues/42" }] });
+  return { p, fake };
+}
+
+test("start with issue URL derives branch and prompt, claims it, and records ref", async () => {
+  const { p, fake } = issueProject();
+  const out = await startWork(p.ctx(), { issue: "https://github.com/O/R/issues/42" });
+  assert.equal(out.branch, "fix/42-fix-login-flow");
+  assert.deepEqual(out.issue, { ref: "#42", url: "https://github.com/o/r/issues/42", claimed: true });
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-fix-login-flow.prompt.md"), "utf8"), withCoordination("Work on https://github.com/o/r/issues/42: Fix login flow\n\nDetails"));
+  assert.deepEqual(fake.state().issues[0]?.assignees, ["bob", "me"]);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["status:in-progress"]);
+  assert.deepEqual(fake.state().issues[0]?.comments, ["Started on branch `fix/42-fix-login-flow`."]);
+  assert.equal(JSON.parse(p.store.muxState.get("worktree", out.path)!).issue, "#42");
+});
+
+test("explicit branch and prompt override defaults while labels are added", async () => {
+  const { p, fake } = issueProject();
+  const out = await startWork(p.ctx(), { issue: "42", branch: "custom/name", prompt: "custom", issueLabels: ["working"] });
+  assert.equal(out.branch, "custom/name");
+  assert.equal(readFileSync(join(p.runsDir, "start-custom-name.prompt.md"), "utf8"), withCoordination("custom"));
+  assert.deepEqual(fake.state().issues[0]?.labels, ["status:in-progress", "working"]);
+});
+
+test("tracker failure precedes worktree creation; claim failure keeps worktree", async () => {
+  const { p, fake } = issueProject();
+  const off = { ...p.ctx().cfg, issue_tracker: { kind: "none" as const } };
+  await assert.rejects(startWork(p.ctx({ cfg: off }), { issue: "#42" }), /issue tracking is off/);
+  assert.equal(existsSync(namedWorktreePath(p.root, "fix/42-fix-login-flow")), false);
+  fake.set({ rateLimitOnce: true });
+  await assert.rejects(startWork(p.ctx(), { issue: "#42" }), /rate limit/i);
+  assert.equal(existsSync(namedWorktreePath(p.root, "fix/42-fix-login-flow")), false);
+  fake.set({ assigneeFailureOnce: true });
+  const out = await startWork(p.ctx(), { issue: "#42", branch: "feat/claim-fails", prompt: "work" });
+  assert.equal(out.issue?.claimed, false);
+  assert.match(out.issue?.error ?? "", /assignee failure/);
+  assert.equal(existsSync(out.path), true);
+});
+
+test("remove releases saved issue, preserving assignment for merged branches", async () => {
+  const { p, fake } = issueProject();
+  const first = await startWork(p.ctx(), { issue: "#42", branch: "feat/unmerged", issueLabels: ["stage:design"] });
+  writeFileSync(join(first.path, "change.txt"), "x");
+  git(first.path, "add", "change.txt");
+  git(first.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "change");
+  const removed = await removeNamedWorktree(p.ctx(), { branch: first.branch });
+  assert.equal(removed.issue_released, true);
+  assert.equal(removed.branch_deleted, false);
+  assert.deepEqual(fake.state().issues[0]?.assignees, ["bob"]);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["stage:design"]);
+  const second = await startWork(p.ctx(), { issue: "#42", branch: "feat/merged" });
+  fake.set({ issues: fake.state().issues.map(issue => ({ ...issue, labels: issue.labels.filter(label => label !== "status:in-progress") })) });
+  const merged = await removeNamedWorktree(p.ctx(), { branch: second.branch });
+  assert.equal(merged.issue_released, true);
+  assert.equal(merged.branch_deleted, true);
+  assert.deepEqual(fake.state().issues[0]?.assignees, ["bob", "me"]);
+  assert.deepEqual(fake.state().issues[0]?.labels, ["stage:design"]);
+  const calls = fake.calls().length;
+  const plain = await createWorktree(p.ctx(), { branch: "feat/plain" });
+  const noIssue = await removeNamedWorktree(p.ctx(), { branch: plain.branch });
+  assert.equal("issue_released" in noIssue, false);
+  assert.equal(fake.calls().length, calls);
+});
+
+test("remove reports release failure after removing the worktree", async () => {
+  const { p, fake } = issueProject();
+  const started = await startWork(p.ctx(), { issue: "#42", branch: "feat/release-fails" });
+  writeFileSync(join(started.path, "change.txt"), "x");
+  git(started.path, "add", "change.txt");
+  git(started.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "change");
+  fake.set({ assigneeFailureOnce: true });
+  const removed = await removeNamedWorktree(p.ctx(), { branch: started.branch });
+  assert.equal(removed.issue_released, false);
+  assert.equal(existsSync(started.path), false);
+  assert.deepEqual(fake.state().issues[0]?.labels, []);
+});
 
 test("create new named branch at main HEAD with its configured link", async () => {
   const { p, base } = project(true);

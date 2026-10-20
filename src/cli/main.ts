@@ -247,12 +247,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "start": {
-        if (pos.length !== 1) throw new UsageError("usage: maestro start <branch> (--prompt TEXT | --prompt-file F | --prompt -)");
+        if (pos.length > 1 || (pos.length === 0 && typeof v.issue !== "string")) throw new UsageError("usage: maestro start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -]");
         const mux = parseMux(v.mux);
-        const prompt = await promptOf(io, io.cwd, v);
+        const prompt = v.prompt !== undefined || v["prompt-file"] !== undefined || v.issue === undefined ? await promptOf(io, io.cwd, v) : undefined;
         ctx = buildCtx(cwd, io.env, mux, io.ports);
         json(io, await startWork(ctx, {
-          branch: pos[0]!, prompt,
+          ...(pos[0] ? { branch: pos[0] } : {}), ...(prompt !== undefined ? { prompt } : {}),
+          ...(typeof v.issue === "string" ? { issue: v.issue } : {}),
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(mux !== undefined ? { mux } : {}),
           ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
