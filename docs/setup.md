@@ -25,7 +25,7 @@ issue_tracker: { kind: github, repo: owner/name }   # repo optional; defaults to
 # issue_tracker: { kind: none }
 ```
 
-Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels and the `stage:*` labels the feature workflow uses; it never creates org issue types (that needs org admin).
+Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels, the `stage:*` labels the feature workflow uses, and `status:in-progress`; it never creates org issue types (that needs org admin). `status:in-progress` applies to any work item independently of the `stage:*` feature workflow labels.
 
 ```
 maestro issue detect
@@ -60,11 +60,14 @@ Severity measures impact, not priority. When two levels fit, pick the more sever
 
 ### Start a feature in its own worktree
 
-Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The controller dispatches its workers from its worktree.
+Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. Maestro appends a short section telling the controller to coordinate with parallel worktrees and their sessions. Pass `--report-to NAME` (or MCP `report_to`) to name the main session that should receive its completion report. The controller dispatches its workers from its worktree.
 
 ```sh
 maestro start feat/my-change --prompt "Implement my change and review it."
+maestro start --issue '#42'
 ```
+
+With `--issue REF` (or `issue` in `start_work`), Maestro derives the branch from the issue kind, number and title, and builds the controller prompt from its URL, title and body. You can still supply a branch or prompt to override those defaults. After creating the worktree, it assigns the issue to the current `gh` user, adds `status:in-progress` plus any `issue_labels` supplied in MCP, and comments with the branch name. If claiming fails, Maestro warns and continues starting work. `remove_worktree` removes only `status:in-progress`; extra labels such as `stage:design` stay. It also unassigns the current user when the branch has not been merged.
 
 ### Run a role in a worktree
 

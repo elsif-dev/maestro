@@ -5,11 +5,14 @@ import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { assignPorts } from "../ports/assign.ts";
 import { ENV_FILE, envVar } from "../ports/envfile.ts";
+import { claimIssue, issueBranch, issuePrompt, releaseIssue } from "../tracker/claim.ts";
+import { requireTracker, trackerFor } from "../tracker/select.ts";
+import { withCoordination } from "./coordination.ts";
 import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeError } from "./worktree.ts";
 
 export { namedWorktreePath } from "./worktree.ts";
 
-type Saved = { mux: MuxName; ref: unknown | null; links: string[] };
+type Saved = { mux: MuxName; ref: unknown | null; links: string[]; issue?: string };
 
 function checkedOutBranch(main: string, env: Record<string, string>, path: string): string | undefined {
   const entries = git(main, env, "worktree", "list", "--porcelain").split(/\n\n+/);
@@ -26,7 +29,7 @@ function isOriginalLink(main: string, path: string, p: string): boolean {
 
 export async function createWorktree(
   ctx: Ctx,
-  o: { branch: string; base?: string; mux?: MuxName; services?: string[] },
+  o: { branch: string; base?: string; mux?: MuxName; services?: string[]; issue?: string },
 ): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
   const { mainCheckout: main, worktree_links: linkPaths } = ctx.cfg;
   try {
@@ -53,7 +56,7 @@ export async function createWorktree(
   else git(main, ctx.env, "worktree", "add", "-b", o.branch, path, base);
   const added = linkExisting(main, { path, branch: o.branch, base, links: [] }, linkPaths);
   const opened = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, o.branch);
-  ctx.store.muxState.set("worktree", path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links: added.links } satisfies Saved));
+  ctx.store.muxState.set("worktree", path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links: added.links, ...(o.issue ? { issue: o.issue } : {}) } satisfies Saved));
   if (Object.keys(ctx.cfg.services).length === 0 && (o.services?.length ?? 0) === 0) {
     return { branch: o.branch, path, base, workspace: opened.ref, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." };
   }
@@ -63,32 +66,43 @@ export async function createWorktree(
 
 export async function startWork(
   ctx: Ctx,
-  o: { branch: string; prompt: string; base?: string; mux?: MuxName; services?: string[] },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string } }> {
-  if (!o.prompt || o.prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
-  const created = await createWorktree(ctx, { branch: o.branch, base: o.base, mux: o.mux, services: o.services });
+  o: { branch?: string; prompt?: string; issue?: string; issueLabels?: string[]; base?: string; mux?: MuxName; services?: string[]; reportTo?: string },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string }; issue?: Awaited<ReturnType<typeof claimIssue>> }> {
+  if (o.reportTo !== undefined && (!o.reportTo.trim() || /[\r\n\0]/.test(o.reportTo) || o.reportTo.length > 300)) {
+    throw new UsageError("reportTo must be nonempty, contain no newline or NUL byte, and be at most 300 characters");
+  }
+  const tracker = o.issue ? requireTracker(ctx.cfg, { env: ctx.env }) : undefined;
+  const ticket = o.issue ? await tracker!.get(o.issue) : undefined;
+  const branch = o.branch ?? (ticket && issueBranch(ticket));
+  const prompt = o.prompt ?? (ticket && issuePrompt(ticket));
+  if (!branch) throw new UsageError("branch is required without an issue");
+  if (!prompt || prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
+  const created = await createWorktree(ctx, { branch, base: o.base, mux: o.mux, services: o.services, issue: ticket?.ref });
+  const issue = ticket && tracker ? await claimIssue(tracker, ticket, { branch, labels: o.issueLabels }) : undefined;
+  if (issue && !issue.claimed) process.stderr.write(`maestro: could not claim ${issue.ref}: ${issue.error}\n`);
+  const result = { ...created, ...(issue ? { issue } : {}) };
   const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
   const env = Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)]));
   if (created.workspace !== null && mux.startController) {
     try {
-      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", o.prompt], env });
-      return { ...created, controller: "started" };
+      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", withCoordination(prompt, { reportTo: o.reportTo })], env });
+      return { ...result, controller: "started" };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`maestro: could not start the controller for ${o.branch}: ${message.split("\n")[0]}\n`);
+      process.stderr.write(`maestro: could not start the controller for ${branch}: ${message.split("\n")[0]}\n`);
     }
   }
-  const promptFile = join(runsDir(ctx.cfg), `start-${o.branch.replaceAll("/", "-")}.prompt.md`);
+  const promptFile = join(runsDir(ctx.cfg), `start-${branch.replaceAll("/", "-")}.prompt.md`);
   mkdirSync(runsDir(ctx.cfg), { recursive: true });
-  writeFileSync(promptFile, o.prompt, { mode: 0o600 });
+  writeFileSync(promptFile, withCoordination(prompt, { reportTo: o.reportTo }), { mode: 0o600 });
   const source = Object.keys(created.ports).length ? `set -a && . ./${ENV_FILE} && set +a && ` : "";
-  return { ...created, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
+  return { ...result, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
 export async function removeNamedWorktree(
   ctx: Ctx,
   o: { branch: string },
-): Promise<{ branch: string; path: string; removed: true; branch_deleted: boolean; reason?: string }> {
+): Promise<{ branch: string; path: string; removed: true; branch_deleted: boolean; reason?: string; issue_released?: boolean }> {
   const { mainCheckout: main } = ctx.cfg;
   const path = namedWorktreePath(main, o.branch);
   const actual = checkedOutBranch(main, ctx.env, path);
@@ -119,11 +133,27 @@ export async function removeNamedWorktree(
   removeWorktree(main, { path, branch: o.branch, base: "", links: validLinks }, ctx.env);
   ctx.store.ports.release(o.branch);
   ctx.store.muxState.delete("worktree", path);
+  let branch_deleted = false;
+  let reason: string | undefined;
   try {
     git(main, ctx.env, "branch", "-d", o.branch);
-    return { branch: o.branch, path, removed: true, branch_deleted: true };
+    branch_deleted = true;
   } catch (e) {
     if (!(e instanceof WorktreeError)) throw e;
-    return { branch: o.branch, path, removed: true, branch_deleted: false, reason: e.message.split("\n")[0] };
+    reason = e.message.split("\n")[0];
   }
+  let issue_released: boolean | undefined;
+  if (saved?.issue) {
+    try {
+      const tracker = trackerFor(ctx.cfg, { env: ctx.env });
+      const release = tracker ? await releaseIssue(tracker, saved.issue, { merged: branch_deleted }) : undefined;
+      issue_released = release?.released ?? false;
+      if (release && !release.released) process.stderr.write(`maestro: could not release ${saved.issue}: ${release.error}\n`);
+    } catch (error) {
+      issue_released = false;
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`maestro: could not release ${saved.issue}: ${message.split("\n")[0]}\n`);
+    }
+  }
+  return { branch: o.branch, path, removed: true, branch_deleted, ...(reason ? { reason } : {}), ...(saved?.issue ? { issue_released } : {}) };
 }

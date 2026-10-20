@@ -14,6 +14,7 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -41,6 +42,32 @@ test("CLI context carries an injected port probe", () => {
   const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts);
   try { assert.equal(ctx.ports, freePorts); }
   finally { ctx.store.close(); }
+});
+
+test("start accepts an issue without branch or prompt and keeps old requirements without one", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1007, number: 7, title: "Build form", body: "Spec", state: "open", labels: [], type: "Feature", html_url: "https://github.com/o/r/issues/7" }] });
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  const started = await maestroWithPorts(p, ["start", "--issue", "#7"]);
+  assert.equal(started.code, 0, started.stderr);
+  assert.equal(started.json.branch, "feat/7-build-form");
+  assert.equal(started.json.issue.claimed, true);
+  assert.deepEqual(gh.state().issues[0]?.assignees, ["me"]);
+  const missing = await maestroWithPorts(p, ["start"]);
+  assert.equal(missing.code, 2);
+  const noPrompt = await maestroWithPorts(p, ["start", "feat/manual"]);
+  assert.equal(noPrompt.code, 2);
+});
+
+test("start --issue with --prompt - reads stdin", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1042, number: 42, title: "Repair login", body: "Spec", state: "open", labels: [], type: "Bug", html_url: "https://github.com/o/r/issues/42" }] });
+  const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.branch, "fix/42-repair-login");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), withCoordination("stdin issue prompt"));
 });
 
 test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
@@ -423,7 +450,7 @@ test("start accepts exactly one prompt source and one branch", async () => {
     const out = await maestro(p, ["start", branch, ...args, "--mux", "none"], { stdin });
     assert.equal(out.code, 0, out.stderr);
     assert.equal(out.json.branch, branch);
-    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), expected);
+    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), withCoordination(expected));
   }
   for (const args of [
     ["start", "feat/both", "--prompt", "x", "--prompt-file", "start-prompt.md"],
@@ -431,6 +458,15 @@ test("start accepts exactly one prompt source and one branch", async () => {
     ["start", "--prompt", "x"],
     ["start", "feat/a", "feat/b", "--prompt", "x"],
   ]) assert.equal((await maestro(p, args)).code, 2);
+});
+
+test("start passes --report-to into the controller prompt", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const out = await maestro(p, ["start", "feat/report-to", "--prompt", "Task", "--report-to", "main-session", "--mux", "none"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-report-to.prompt.md"), "utf8"), withCoordination("Task", { reportTo: "main-session" }));
+  assert.match(USAGE, /start .*\[--report-to NAME\]/);
 });
 
 test("resume continues a run's session", async () => {
