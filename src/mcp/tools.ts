@@ -81,15 +81,17 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
 
   server.registerTool("start_work", {
-    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it. Assigns ports for configured services plus `services` and returns them as `ports`.",
+    description: "Begin work in a worktree and start a Claude controller. With `issue`, branch and prompt default from the issue; Maestro assigns it to the current gh user, adds status:in-progress plus any `issue_labels`, and comments the branch. Assigns ports for configured services plus `services`.",
     inputSchema: z.object({
-      branch: z.string(),
-      prompt: z.string(),
+      branch: z.string().optional(),
+      prompt: z.string().optional(),
+      issue: z.string().optional(),
+      issue_labels: z.array(z.string()).optional().describe("Extra labels to add alongside status:in-progress"),
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
       services: z.array(z.string()).optional(),
     }),
-  }, (a) => guarded(() => startWork(getCtx(), a)));
+  }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels })));
 
   server.registerTool("ports", {
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
@@ -97,7 +99,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
 
   server.registerTool("remove_worktree", {
-    description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",
+    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged. Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 

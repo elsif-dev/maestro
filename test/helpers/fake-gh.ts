@@ -16,6 +16,7 @@ export type FakeGhState = {
   loggedOut?: boolean; rateLimitOnce?: boolean; dropType?: boolean; lastSearch?: string;
   duplicateResponse?: "malformed" | "empty";
   linkLimitOnce?: boolean;
+  assigneeFailureOnce?: boolean;
   login?: string;
 };
 
@@ -110,6 +111,17 @@ function route(s) {
     const issue = s.issues.find(i => i.number === Number(comment[1])); if (!issue) return notFound();
     const posted = body(); issue.comments ||= []; issue.comments.push(posted.body);
     return ok({ id: issue.comments.length, body: posted.body });
+  }
+  const assignees = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/assignees$/.exec(path || '');
+  if (assignees && (method === 'POST' || method === 'DELETE')) {
+    const issue = s.issues.find(i => i.number === Number(assignees[1])); if (!issue) return notFound();
+    if (s.assigneeFailureOnce) { s.assigneeFailureOnce = false; return fail(1, 'gh: injected assignee failure (HTTP 422)'); }
+    issue.assignees ||= [];
+    for (const name of body().assignees || []) {
+      if (method === 'POST' && !issue.assignees.some(a => same(a, name))) issue.assignees.push(name);
+      if (method === 'DELETE') issue.assignees = issue.assignees.filter(a => !same(a, name));
+    }
+    return ok(json(issue));
   }
   const match = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)(?:\/labels(?:\/(.+))?)?$/.exec(path || '');
   if (match) {
