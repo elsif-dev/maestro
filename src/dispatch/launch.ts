@@ -8,6 +8,7 @@ import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
+import type { PortProbe } from "../ports/probe.ts";
 import { resolve, RoutingError } from "../routing/resolve.ts";
 import { settle } from "../routing/settle.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
@@ -36,6 +37,7 @@ export type Ctx = {
   store: Store;
   mux: Multiplexer;
   probe: Probe;
+  ports?: PortProbe;
   now: () => number;
   env: Record<string, string>;
   /** The argv prefix that invokes maestro; the runner is `<self…> _run <run>/<n>`. */

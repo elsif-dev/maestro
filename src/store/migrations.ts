@@ -157,4 +157,13 @@ export const migrations: string[] = [
   );
   `,
   `ALTER TABLE runs ADD COLUMN worktree TEXT;`,
+  `
+  CREATE TABLE port_assignments (
+    branch      TEXT NOT NULL,
+    service     TEXT NOT NULL,
+    port        INTEGER NOT NULL UNIQUE,
+    assigned_at INTEGER NOT NULL,
+    PRIMARY KEY (branch, service)
+  );
+  `,
 ];

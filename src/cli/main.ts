@@ -15,6 +15,9 @@ import { MuxUnavailable } from "../mux/mux.ts";
 import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
+import { portsFor } from "../ports/assign.ts";
+import { envVar } from "../ports/envfile.ts";
+import type { PortProbe } from "../ports/probe.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -33,6 +36,7 @@ export type IO = {
   stderr: NodeJS.WritableStream;
   env: Record<string, string>;
   cwd: string;
+  ports?: PortProbe;
   /** Where `--brief -` reads; defaults to process.stdin. */
   stdin?: NodeJS.ReadableStream;
 };
@@ -167,7 +171,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
       ctx = buildCtx(io.cwd, io.env);
-      await runStdio(() => ctx!);
+      await runStdio(() => ctx!, io.cwd);
       return OK;
     }
     switch (cmd) {
@@ -232,15 +236,26 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         json(io, result);
         return OK;
       }
+      case "ports": {
+        ctx = buildCtx(io.cwd, io.env, undefined, io.ports);
+        const out = await portsFor(ctx, { cwd: io.cwd, services: pos, ...(typeof v.branch === "string" ? { branch: v.branch } : {}) });
+        if (v.env === true) {
+          for (const [service, port] of Object.entries(out.ports).sort((a, b) => a[1] - b[1])) {
+            io.stdout.write(`export ${envVar(service)}=${port}\n`);
+          }
+        } else json(io, out);
+        return OK;
+      }
       case "start": {
         if (pos.length !== 1) throw new UsageError("usage: maestro start <branch> (--prompt TEXT | --prompt-file F | --prompt -)");
         const mux = parseMux(v.mux);
         const prompt = await promptOf(io, io.cwd, v);
-        ctx = buildCtx(cwd, io.env, mux);
+        ctx = buildCtx(cwd, io.env, mux, io.ports);
         json(io, await startWork(ctx, {
           branch: pos[0]!, prompt,
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(mux !== undefined ? { mux } : {}),
+          ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
         }));
         return OK;
       }

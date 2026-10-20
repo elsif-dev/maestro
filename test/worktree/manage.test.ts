@@ -26,13 +26,62 @@ function project(link = false) {
 test("create new named branch at main HEAD with its configured link", async () => {
   const { p, base } = project(true);
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });
-  assert.deepEqual(out, { branch: "feat/x", path: namedWorktreePath(p.root, "feat/x"), base, workspace: null });
+  assert.deepEqual(out, { branch: "feat/x", path: namedWorktreePath(p.root, "feat/x"), base, workspace: null, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." });
   assert.equal(out.path, join(p.root, ".maestro", "worktrees", "feat-x"));
   assert.equal(git(out.path, "branch", "--show-current"), "feat/x");
   assert.equal(git(p.root, "rev-parse", "feat/x"), base);
   assert.equal(lstatSync(join(out.path, "node_modules")).isSymbolicLink(), true);
   assert.equal(readlinkSync(join(out.path, "node_modules")), join(p.root, "node_modules"));
   assert.deepEqual(JSON.parse(p.store.muxState.get("worktree", out.path)!), { mux: "none", ref: null, links: ["node_modules"] });
+});
+
+const freePorts = { isFree: async (_port: number) => true };
+
+test("create assigns configured and given services", async () => {
+  const { p } = project();
+  const ctx = p.ctx({ ports: freePorts, cfg: { ...p.ctx().cfg, services: { web: 3000 } } });
+  const out = await createWorktree(ctx, { branch: "feat/ports", services: ["api"] });
+  assert.deepEqual(Object.keys(out.ports), ["web", "api"]);
+  assert.equal(out.hint, undefined);
+  assert.match(readFileSync(join(out.path, ".env.worktree"), "utf8"), /WEB_PORT=\d+\nAPI_PORT=\d+/);
+});
+
+test("create with no services gives a hint and writes no env file", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/empty-services" });
+  assert.match(out.hint ?? "", /No ports assigned/);
+  assert.equal(existsSync(join(out.path, ".env.worktree")), false);
+});
+
+test("create keeps a recorded worktree when port assignment fails", async () => {
+  const { p } = project();
+  p.store.ports.insert([{ branch: "other", service: "web", port: 20000 }], Date.now());
+  const cfg = { ...p.ctx().cfg, services: { web: 3000 }, ports: { range: [20000, 20009] as [number, number], block: 10 } };
+  await assert.rejects(createWorktree(p.ctx({ cfg, ports: freePorts }), { branch: "feat/full" }), (e: unknown) => e instanceof UsageError && /no free port block/.test(e.message));
+  const path = namedWorktreePath(p.root, "feat/full");
+  assert.equal(existsSync(path), true);
+  assert.notEqual(p.store.muxState.get("worktree", path), undefined);
+});
+
+test("startWork passes ports to the controller and its fallback command", async () => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+  const started = await startWork(ctx, { branch: "feat/controller-port", prompt: "hi", services: ["web"] });
+  assert.equal(started.controller, "started");
+  await until(() => p.calls("claude").length > 0);
+  assert.equal(p.calls("claude")[0]?.env.WEB_PORT, String(started.ports.web));
+  const fallback = await startWork(p.ctx({ ports: freePorts }), { branch: "feat/fallback-port", prompt: "hi", services: ["web"] });
+  assert.match((fallback.controller as { command: string }).command, /set -a && \. \.\/\.env\.worktree && set \+a && claude/);
+});
+
+test("remove ignores the env file and releases assigned ports", async () => {
+  const { p } = project();
+  const ctx = p.ctx({ ports: freePorts });
+  const out = await createWorktree(ctx, { branch: "feat/release", services: ["web"] });
+  assert.equal(existsSync(join(out.path, ".env.worktree")), true);
+  await removeNamedWorktree(ctx, { branch: "feat/release" });
+  assert.deepEqual(p.store.ports.list("feat/release"), []);
 });
 
 test("create checks out an existing branch and records that branch's HEAD", async () => {

@@ -3,11 +3,11 @@ import { dirname, join } from "node:path";
 import { openWorktree, resolveMux, runsDir, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
-import { git, headOf, linkExisting, removeWorktree, WorktreeError } from "./worktree.ts";
+import { assignPorts } from "../ports/assign.ts";
+import { ENV_FILE, envVar } from "../ports/envfile.ts";
+import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeError } from "./worktree.ts";
 
-export function namedWorktreePath(main: string, branch: string): string {
-  return join(main, ".maestro", "worktrees", branch.replaceAll("/", "-"));
-}
+export { namedWorktreePath } from "./worktree.ts";
 
 type Saved = { mux: MuxName; ref: unknown | null; links: string[] };
 
@@ -26,8 +26,8 @@ function isOriginalLink(main: string, path: string, p: string): boolean {
 
 export async function createWorktree(
   ctx: Ctx,
-  o: { branch: string; base?: string; mux?: MuxName },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null }> {
+  o: { branch: string; base?: string; mux?: MuxName; services?: string[] },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
   const { mainCheckout: main, worktree_links: linkPaths } = ctx.cfg;
   try {
     git(main, ctx.env, "check-ref-format", "--branch", o.branch);
@@ -54,19 +54,24 @@ export async function createWorktree(
   const added = linkExisting(main, { path, branch: o.branch, base, links: [] }, linkPaths);
   const opened = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, o.branch);
   ctx.store.muxState.set("worktree", path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links: added.links } satisfies Saved));
-  return { branch: o.branch, path, base, workspace: opened.ref };
+  if (Object.keys(ctx.cfg.services).length === 0 && (o.services?.length ?? 0) === 0) {
+    return { branch: o.branch, path, base, workspace: opened.ref, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." };
+  }
+  const assigned = await assignPorts(ctx, { path, branch: o.branch, services: o.services });
+  return { branch: o.branch, path, base, workspace: opened.ref, ports: assigned.ports };
 }
 
 export async function startWork(
   ctx: Ctx,
-  o: { branch: string; prompt: string; base?: string; mux?: MuxName },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; controller: "started" | { command: string } }> {
+  o: { branch: string; prompt: string; base?: string; mux?: MuxName; services?: string[] },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string } }> {
   if (!o.prompt || o.prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
-  const created = await createWorktree(ctx, { branch: o.branch, base: o.base, mux: o.mux });
+  const created = await createWorktree(ctx, { branch: o.branch, base: o.base, mux: o.mux, services: o.services });
   const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
+  const env = Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)]));
   if (created.workspace !== null && mux.startController) {
     try {
-      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", o.prompt], env: {} });
+      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", o.prompt], env });
       return { ...created, controller: "started" };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -76,7 +81,8 @@ export async function startWork(
   const promptFile = join(runsDir(ctx.cfg), `start-${o.branch.replaceAll("/", "-")}.prompt.md`);
   mkdirSync(runsDir(ctx.cfg), { recursive: true });
   writeFileSync(promptFile, o.prompt, { mode: 0o600 });
-  return { ...created, controller: { command: `cd ${shQuote(created.path)} && claude "$(cat ${shQuote(promptFile)})"` } };
+  const source = Object.keys(created.ports).length ? `set -a && . ./${ENV_FILE} && set +a && ` : "";
+  return { ...created, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
 export async function removeNamedWorktree(
@@ -99,7 +105,7 @@ export async function removeNamedWorktree(
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
   const dirty = git(path, ctx.env, "status", "--porcelain", "--ignored", "--untracked-files=all")
     .split("\n").filter(Boolean).map((line) => line.slice(3))
-    .filter((entry) => !validLinks.some((p) => entry === p || entry === `${p}/`));
+    .filter((entry) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`));
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
   if (saved?.ref != null) {
@@ -111,6 +117,7 @@ export async function removeNamedWorktree(
     }
   }
   removeWorktree(main, { path, branch: o.branch, base: "", links: validLinks }, ctx.env);
+  ctx.store.ports.release(o.branch);
   ctx.store.muxState.delete("worktree", path);
   try {
     git(main, ctx.env, "branch", "-d", o.branch);
