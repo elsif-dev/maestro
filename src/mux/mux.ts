@@ -11,6 +11,10 @@ import type { Runtime } from "../config/schema.ts";
 export type AgentEvent = { source: Runtime; event: string };
 export type Notice = { title: string; body: string; level: "info" | "warning" | "error" };
 export type Capability = "agent" | "notify";
+export type MuxName =
+  | "none"
+  | "cmux"
+  | "herdr";
 
 export type HostOpts = {
   runId: string;
@@ -25,7 +29,7 @@ export type HostOpts = {
 
 /** Hosts runners. It never decides run state: the store does. */
 export interface Multiplexer {
-  name: "none" | "cmux" | "herdr";
+  name: MuxName;
   /** What this multiplexer instance supports beyond the required methods, e.g. `"agent"` when `agentEvent` is implemented. */
   capabilities: Set<Capability>;
   /** Starts the runner; resolves to a JSON-serialisable pane ref stored on the attempt. */

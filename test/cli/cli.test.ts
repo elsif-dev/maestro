@@ -7,10 +7,17 @@ import { fileURLToPath } from "node:url";
 import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
+import { parseMux, USAGE } from "../../src/cli/args.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 const envs = new WeakMap<Project, Record<string, string>>();
+
+test("parseMux accepts herdr and lists it in errors and usage", () => {
+  assert.equal(parseMux("herdr"), "herdr");
+  assert.throws(() => parseMux("x"), /use none, cmux or herdr/);
+  assert.match(USAGE, /--mux none\|cmux\|herdr/);
+});
 
 test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
   const p = makeProject();

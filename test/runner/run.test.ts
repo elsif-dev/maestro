@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { Writable } from "node:stream";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Attempt, Run, Store } from "../../src/store/store.ts";
@@ -12,7 +12,9 @@ import type { Multiplexer } from "../../src/mux/mux.ts";
 import { procStart, signalGroup, stopAttempt } from "../../src/runner/procs.ts";
 import { fakeBin, type FakeConfig } from "../helpers/fake-bin.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
+import { herdrMux, type HerdrRef } from "../../src/mux/herdr.ts";
 import { askQuestion, answer } from "../../src/inbox/inbox.ts";
 
 type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
@@ -371,6 +373,43 @@ async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Reco
   const setPaneRef = (): void => { store.casAttempt("r1", 1, { pane_ref: undefined }, { pane_ref: ref }); };
   return { dir, store, dbPath, bin, log, cmuxEnv, ref, agentCalls, fake, setPaneRef };
 }
+
+test("a herdr attempt sends runner lifecycle events through the fake herdr", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "miestro-runner-herdr-"));
+  const store = openStore(join(dir, "miestro.db"));
+  const fake = fakeHerdr(join(dir, "bin"));
+  fakeBin(dir, "fake", { sleep: 1200 });
+  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir };
+  store.insertRun({
+    id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
+    checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running",
+  });
+  const mux = herdrMux({ env, store, runsDir: dir, bin: fake.bin });
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", dir, "--no-focus"], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  const ref: HerdrRef = { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [join(dir, "fake")], env,
+    mux: "herdr", pane_ref: ref, launched_at: Date.now(), log_path: join(dir, "r1.1.jsonl"),
+  });
+  const states = () => fake.calls().filter(c => c.argv.includes("report-agent")).map(c => c.argv[c.argv.indexOf("--state") + 1]);
+  const child = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), join(dir, "miestro.db"), "r1", "1"], { env, stdio: "ignore" });
+  const exited = new Promise<number | null>(resolve => child.on("exit", resolve));
+  try {
+    await until(() => states().includes("working"));
+    const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), dir);
+    await until(() => states().includes("blocked"));
+    answer(store, id, "a", Date.now(), dir);
+    assert.equal(await exited, 0);
+    await until(() => fake.calls().some(c => c.argv.includes("release-agent")));
+    assert.deepEqual(states(), ["idle", "working", "blocked", "working"]);
+    assert.equal(store.getAttempt("r1", 1)?.exit_code, 0);
+  } finally {
+    child.kill("SIGKILL");
+    await mux.close(ref);
+  }
+});
 
 for (const runtime of ["claude", "codex", "opencode"] as const) {
   test(`${runtime} emits native lifecycle events in order and drives fake agent states`, async () => {

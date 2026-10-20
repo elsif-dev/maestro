@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
 import { expireOverdue } from "../inbox/inbox.ts";
 import { mintToken } from "../inbox/tokens.ts";
-import type { Multiplexer } from "../mux/mux.ts";
+import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
@@ -48,12 +48,12 @@ export type DispatchOpts = {
   cwd: string;
   detach: boolean;
   /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
-  mux?: "none" | "cmux";
+  mux?: MuxName;
 };
 
 /** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
 export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
-  return muxName === ctx.mux.name ? ctx.mux : muxFor(muxName as "none" | "cmux", { runsDir: runsDir(ctx.cfg), store: ctx.store, env: ctx.env });
+  return muxName === ctx.mux.name ? ctx.mux : muxFor(muxName as MuxName, { runsDir: runsDir(ctx.cfg), store: ctx.store, env: ctx.env });
 }
 
 /** Briefs larger than this many bytes are passed as a file the worker is told to read. */

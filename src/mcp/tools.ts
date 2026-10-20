@@ -61,7 +61,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
       tags,
       timeout_min: z.number().positive().optional().describe("Per-run timeout in minutes"),
       cwd: z.string().optional().describe("Directory the worker runs in; defaults to the server's cwd"),
-      mux: z.enum(["none", "cmux"]).optional().describe("Multiplexer override; defaults to the config's"),
+      mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Multiplexer override; defaults to the config's"),
     }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
@@ -117,7 +117,7 @@ export function createServer(getCtx: () => Ctx): McpServer {
       run_id: z.string(),
       brief: z.string(),
       timeout_min: z.number().positive().optional(),
-      mux: z.enum(["none", "cmux"]).optional().describe("Overrides the parent run's mux for this resume"),
+      mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Overrides the parent run's mux for this resume"),
     }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof resume>[1] = { runId: a.run_id, brief: a.brief, detach: true };

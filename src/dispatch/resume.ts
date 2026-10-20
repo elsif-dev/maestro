@@ -8,6 +8,7 @@ import { NEVER_STARTED } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 import { frame } from "../inbox/framing.ts";
+import type { MuxName } from "../mux/mux.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -15,7 +16,7 @@ export type ResumeOpts = {
   detach: boolean;
   timeoutMin?: number;
   /** Overrides the parent's last attempt's mux for this resume's first attempt. */
-  mux?: "none" | "cmux";
+  mux?: MuxName;
 };
 
 /**

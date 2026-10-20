@@ -8,6 +8,7 @@ import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
+import { muxFor } from "../../src/mux/select.ts";
 
 function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
   const dir = mkdtempSync(join(tmpdir(), "miestro-herdr-"));
@@ -23,6 +24,11 @@ function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
   return { dir, fake, store, env, mux, call, addRun };
 }
 const SLEEP = [process.execPath, "-e", "setTimeout(()=>{},30000)"];
+
+test("muxFor selects herdr", () => {
+  const x = setup();
+  assert.equal(muxFor("herdr", { env: x.env, store: x.store, runsDir: x.dir }).name, "herdr");
+});
 async function host(x: ReturnType<typeof setup>, id: string, argv = SLEEP, env: Record<string, string> = {}): Promise<HerdrRef> {
   x.addRun(id);
   return x.mux.host({ runId: id, n: 1, argv, env, cwd: x.dir, label: id }) as Promise<HerdrRef>;

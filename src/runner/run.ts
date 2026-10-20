@@ -4,7 +4,7 @@ import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
 import type { Runtime } from "../config/schema.ts";
-import type { Multiplexer } from "../mux/mux.ts";
+import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
@@ -193,7 +193,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     return finalCode(STOP_EXIT_CODE);
   }
 
-  const mux: Multiplexer = muxFor(attempt.mux === "cmux" ? "cmux" : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
+  const mux: Multiplexer = muxFor(attempt.mux === "cmux" || attempt.mux === "herdr" ? attempt.mux as MuxName : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
 
   // Events are chained so a slow call cannot finish after a later one.
   const runtime = attempt.runtime as Runtime;
@@ -330,13 +330,13 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       const ref = store.getAttempt(runId, n)?.pane_ref;
       if (ref !== undefined || !mux.capabilities.has("agent")) {
         syncAgentState(ref, () => "done");
-        settle();
+        void agentChain.then(settle, settle);
       } else {
         // Only a mux that can actually use the ref is worth waiting on: give the
         // dispatcher's pane_ref write a chance to land before giving up on it.
         waitForPaneRef().then((lateRef) => {
           syncAgentState(lateRef, () => "done");
-          settle();
+          void agentChain.then(settle, settle);
         });
       }
     };

@@ -50,6 +50,11 @@ test("local file can add a tier and set multiplexer", () => {
   assert.equal(cfg.multiplexer, "cmux");
 });
 
+test("herdr is a valid multiplexer and unknown names list all choices", () => {
+  assert.equal(loadConfig(repoWith(BASE, "multiplexer: herdr\n")).multiplexer, "herdr");
+  assert.ok(errors(BASE, "multiplexer: tmux\n").some(message => message.includes("known: cmux, herdr, none")));
+});
+
 test("local tier with no anchor goes on top of the ladder (end of list)", () => {
   const cfg = loadConfig(repoWith(BASE, `tiers:\n  - {name: mine, runtime: codex, models: [x], context: 10}\n`));
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus", "mine"]);
