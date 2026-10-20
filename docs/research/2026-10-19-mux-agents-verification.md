@@ -8,7 +8,7 @@ Method: one headless worker per runtime, run from a throwaway linked git worktre
 | Runtime | Hook fired headless | Event | Subagent type is in | Spec differs? |
 |---|---|---|---|---|
 | Claude | yes (also with the sandbox on) | `SubagentStart` (and `SubagentStop`) | stdin JSON field `agent_type` | yes: there is **no** `$CLAUDE_SUBAGENT_TYPE` env var |
-| Codex | **not verified**: no hook fired without `--dangerously-bypass-hook-trust`, and that flag was denied by the permission system in this session | `SubagentStart` / `SubagentStop` exist in the binary (names found with `strings`) | binary has an `agent_type` field in hook input (not observed firing) | unverified |
+| Codex | yes, with `--enable hooks --dangerously-bypass-hook-trust` and per-run `-c hooks.<Event>=[...]` | `SubagentStart` | stdin JSON field `agent_type` (no description, no env var) | no extra surprises: see "Codex" |
 | OpenCode | yes, but through the **v2 plugin API**, not `event` hooks | child `session.created` (has `parentID` and `agent`), and `session.tool.called` with tool name `subagent` | event `data.agent` (child `session.created`) and `data.input.agent` (`session.tool.called`) | yes: see "OpenCode" |
 
 ## Claude
@@ -41,18 +41,14 @@ Facts established:
 - Hooks are read from `hooks.json` (as in `~/.codex/hooks.json`: `{"hooks":{"<Event>":[{"hooks":[{"type":"command","command":"…","timeout":10}]}]}}`) and from `config.toml`. Trust is persisted in `config.toml` as `[hooks.state."<path>/hooks.json:<event>:<i>:<j>"] trusted_hash = "sha256:…"`.
 - A worker told to "spawn a subagent" in a repo whose `AGENTS.md` limits subagents refused. Phrasing it as read-only exploration under one minute and naming `spawn_agent` made it comply (`spawn_agent` and `wait_agent` calls appear in the rollout).
 
-What was tried, without `--dangerously-bypass-hook-trust` (not run with it, see below):
+Verified 2026-10-19 with `--dangerously-bypass-hook-trust` approved. Run: `CODEX_HOME=<tmp, auth.json copied> codex exec --json -m gpt-6-luna -s read-only -c approval_policy="never" --ignore-user-config --skip-git-repo-check --enable hooks --dangerously-bypass-hook-trust -c <hooks> -` with the prompt on stdin.
 
-1. `-c 'hooks.SubagentStart=[{hooks=[{type="command",command="…"}]}]'` with `--enable hooks`: subagent spawned, **hook did not fire**.
-2. `$CODEX_HOME/hooks.json` with `SessionStart` and `SubagentStart` hooks, `--enable hooks`: **neither fired** (`SessionStart` not firing shows untrusted hooks are skipped entirely).
-
-**Not verified:** whether the per-run hook is accepted and fires with `--dangerously-bypass-hook-trust`, which of the two forms (inline `-c hooks.…` or a `hooks.json` in `CODEX_HOME`) works, and the exact stdin payload. The attempt to run with the bypass flag was denied by the Claude Code auto-mode permission classifier ("Safety Bypass Flag"), so I did not retry or work around it. The task authorised the flag (spec decision 2026-10-19); someone needs to run these two commands with it approved:
-
-```
-CODEX_HOME=<tmp with auth.json symlink> codex exec --enable hooks --dangerously-bypass-hook-trust -m gpt-6-luna -s read-only --json \
-  -c 'hooks.SubagentStart=[{hooks=[{type="command",command="<stub>"}]}]' "<prompt>"
-# and the same with a $CODEX_HOME/hooks.json instead of -c
-```
+1. **Per-run form that works** (one `-c` per event, TOML inline tables, no `hooks.json` needed):
+   `-c 'hooks.SessionStart=[{hooks=[{type="command",command="<stub>"}]}]' -c 'hooks.SubagentStart=[{hooks=[{type="command",command="<stub>"}]}]'`
+   It works together with `--ignore-user-config`, so the user's own hooks do not fire. Without the bypass flag it did not fire (earlier probe).
+2. **`SubagentStart` fires in headless `codex exec`**: once, about 3 s after `SessionStart`, when the worker called `spawn_agent`. `SessionStart` also fired. `SubagentStop` was not registered, so not observed.
+3. **Subagent type is in stdin JSON `agent_type`** (value `default`). `SubagentStart` stdin: `{"session_id","turn_id","transcript_path","cwd","hook_event_name":"SubagentStart","model","permission_mode","agent_id","agent_type":"default"}`. There is **no description field** and **no subagent env var** (hook env is the inherited env plus `CODEX_HOME`). Hook argv is empty beyond the command string. Note `permission_mode` reads `bypassPermissions` here because of the trust-bypass flag, not the sandbox (the run used `-s read-only`).
+4. **Hooks run outside the sandbox**: with `-s read-only`, the hook appended to a file in the scratchpad. Same as Claude.
 
 Other notes: with a throwaway `CODEX_HOME` under `/tmp`, codex warns it cannot create PATH aliases (harmless). Using a throwaway `CODEX_HOME` also keeps the user's own `~/.codex/hooks.json` hooks (herdr, moshi) from firing during a probe.
 
@@ -118,11 +114,11 @@ Consequences for the spec table: for OpenCode "working" can only be reached with
 
 ## Item 4: `_agent-event` reaching Miestro
 
-`_agent-event` does not exist in the product yet (Task 1 has no product code), so the probe used a stub in its place: Claude's hook stub did run and received the stdin payload. Codex was not verified (above). OpenCode's plugin ran in-process and could log events but was not wired to a command. The end-to-end `_agent-event` check belongs to the later tasks.
+`_agent-event` does not exist in the product yet (Task 1 has no product code), so the probe used a stub in its place: Claude's hook stub did run and received the stdin payload. Codex hooks fire headless with the bypass flag (above). OpenCode's plugin ran in-process and could log events but was not wired to a command. The end-to-end `_agent-event` check belongs to the later tasks.
 
 ## Differences from the spec (summary)
 
 1. Claude: no `$CLAUDE_SUBAGENT_TYPE`; use stdin JSON `agent_type`.
 2. OpenCode: plugin entry must be a directory with `index.js`; default export `{id, setup(ctx)}`; events come from `ctx.event.subscribe` (async iterable); the subagent tool is named `subagent`; child `session.created` carries `parentID` and `agent`.
 3. OpenCode -> cmux: event names must be translated (`session.execution.*` is unknown to cmux); the spec's "working: none found" can be solved with `UserPromptSubmit`, and the end with `session.deleted`.
-4. Codex: per-run hook config unverified; needs a run with `--dangerously-bypass-hook-trust` approved.
+4. Codex: per-run hooks work as `-c 'hooks.<Event>=[{hooks=[{type="command",command="..."}]}]'` with `--enable hooks --dangerously-bypass-hook-trust`; type comes from stdin `agent_type`.
