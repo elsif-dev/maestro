@@ -13,10 +13,13 @@ test('renders paragraphs', () => {
 test('renders unordered and ordered lists', () => {
   assert.equal(renderMarkdown('- one\n- two'), '<ul><li>one</li><li>two</li></ul>');
   assert.equal(renderMarkdown('1. one\n2. two'), '<ol><li>one</li><li>two</li></ol>');
+  assert.equal(renderMarkdown('* one\n* two'), '<ul><li>one</li><li>two</li></ul>');
 });
 
 test('renders one nested list level', () => {
   assert.equal(renderMarkdown('- one\n  - child\n- two'), '<ul><li>one<ul><li>child</li></ul></li><li>two</li></ul>');
+  assert.equal(renderMarkdown('- parent\n  1. child'), '<ul><li>parent<ol><li>child</li></ol></li></ul>');
+  assert.equal(renderMarkdown('- parent\n  - child\n    - deeper\n  - sibling'), '<ul><li>parent<ul><li>child deeper</li><li>sibling</li></ul></li></ul>');
 });
 
 test('renders tables and preserves escaped pipes', () => {

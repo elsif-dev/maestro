@@ -71,13 +71,35 @@ export function renderMarkdown(src: string): string {
         const content = inline(item[3] ?? '');
         i++;
         const children: string[] = [];
+        let childTag: string | undefined;
+        let childItems: string[] = [];
+        let childIndent: number | undefined;
+        const flushChildren = () => {
+          if (childTag && childItems.length) children.push(`<${childTag}>${childItems.join('')}</${childTag}>`);
+          childTag = undefined;
+          childItems = [];
+          childIndent = undefined;
+        };
         while (i < lines.length) {
           const child = (lines[i] ?? '').match(/^(\s*)([-*]|\d+\.)\s+(.+)$/);
           if (!child || (child[1] ?? '').length <= (item[1] ?? '').length) break;
-          children.push(`<li>${inline(child[3] ?? '')}</li>`);
+          const nextIndent = (child[1] ?? '').length;
+          const nextTag = (child[2] ?? '').endsWith('.') ? 'ol' : 'ul';
+          if (childIndent !== undefined && nextIndent > childIndent) {
+            const continuation = inline(child[3] ?? '');
+            childItems[childItems.length - 1] = (childItems[childItems.length - 1] ?? '').replace('</li>', ` ${continuation}</li>`);
+            i++;
+            continue;
+          }
+          if (childIndent !== undefined && nextIndent !== childIndent) break;
+          if (childTag !== nextTag) flushChildren();
+          childIndent = nextIndent;
+          childTag = nextTag;
+          childItems.push(`<li>${inline(child[3] ?? '')}</li>`);
           i++;
         }
-        items.push(`<li>${content}${children.length ? `<ul>${children.join('')}</ul>` : ''}</li>`);
+        flushChildren();
+        items.push(`<li>${content}${children.join('')}</li>`);
       }
       output.push(`<${tag}>${items.join('')}</${tag}>`);
       continue;
