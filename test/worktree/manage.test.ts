@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
@@ -15,7 +15,10 @@ const linkedConfig = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nw
 
 function project(link = false) {
   const p = makeProject(link ? linkedConfig : CONFIG);
-  if (link) mkdirSync(join(p.root, "node_modules"));
+  if (link) {
+    mkdirSync(join(p.root, "node_modules"));
+    writeFileSync(join(p.root, ".gitignore"), "node_modules/\n");
+  }
   const base = commitInit(p.root);
   return { p, base };
 }
@@ -40,6 +43,16 @@ test("create checks out an existing branch and records that branch's HEAD", asyn
   const out = await createWorktree(p.ctx(), { branch: "feat/existing", base: "HEAD" });
   assert.equal(out.base, expected);
   assert.equal(git(out.path, "rev-parse", "HEAD"), expected);
+});
+
+test("existing branch base uses its head when a same-named tag points elsewhere", async () => {
+  const { p, base } = project();
+  git(p.root, "branch", "feat/tagged");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "main advanced");
+  git(p.root, "tag", "feat/tagged", "HEAD");
+  const out = await createWorktree(p.ctx(), { branch: "feat/tagged" });
+  assert.equal(out.base, base);
+  assert.equal(git(out.path, "rev-parse", "HEAD"), base);
 });
 
 test("create resolves an explicit base and rejects bad, reserved, or occupied names", async () => {
@@ -78,6 +91,42 @@ test("remove refuses untracked and modified files, keeping the worktree", async 
   execFileSync("git", ["-C", out.path, "add", "new.txt"]);
   await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) => e instanceof UsageError && /new\.txt/.test(e.message));
   assert.equal(existsSync(out.path), true);
+});
+
+test("remove refuses a colliding branch name without touching the other worktree", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  await assert.rejects(createWorktree(p.ctx(), { branch: "feat-x" }), WorktreeError);
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat-x" }), (e: unknown) =>
+    e instanceof UsageError && /feat\/x/.test(e.message));
+  assert.equal(git(out.path, "branch", "--show-current"), "feat/x");
+  assert.equal(existsSync(out.path), true);
+  assert.notEqual(p.store.muxState.get("worktree", out.path), undefined);
+});
+
+test("remove refuses a worktree switched to another branch", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  git(out.path, "switch", "-c", "feat/other");
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
+    e instanceof UsageError && /feat\/other/.test(e.message));
+  assert.equal(git(out.path, "branch", "--show-current"), "feat/other");
+  assert.equal(existsSync(out.path), true);
+  assert.notEqual(p.store.muxState.get("worktree", out.path), undefined);
+});
+
+test("remove refuses a recorded link replaced by an ignored real directory", async () => {
+  const { p } = project(true);
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  const link = join(out.path, "node_modules");
+  rmSync(link);
+  mkdirSync(link);
+  writeFileSync(join(link, "mine.txt"), "keep");
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
+    e instanceof UsageError && /node_modules/.test(e.message));
+  assert.equal(lstatSync(link).isDirectory(), true);
+  assert.equal(existsSync(join(link, "mine.txt")), true);
+  assert.notEqual(p.store.muxState.get("worktree", out.path), undefined);
 });
 
 test("remove ignores recorded links and deletes a clean merged branch", async () => {
