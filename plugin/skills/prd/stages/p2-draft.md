@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `pm` in draft mode, at its configured floor or cheapest capable tier. The brief names `.maestro/docs/prd/<date>-<slug>.md`, the notes path and commit, the idea, and the required Problem, Who it serves, Outcomes, Sub-features, Out of scope, and Risks and open questions sections. Require the table `Id | Sub-feature | Epic | Serves | Depends on | Issue` and a `### F<n>. <name>` section with a Given/When/Then bullet for each row. Status is Draft.
+Dispatch `pm` in draft mode; omit `tier`. The brief names `.maestro/docs/prd/<date>-<slug>.md`, the notes path and commit, the idea, and the required Problem, Who it serves, Outcomes, Sub-features, Out of scope, and Risks and open questions sections. Require the table `Id | Sub-feature | Epic | Serves | Depends on | Issue` and a `### F<n>. <name>` section with a Given/When/Then bullet for each row. Status is Draft.
 
 ## Check
 

@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `architect` for feasibility and sequencing and `po` for slices and supporting tasks, in parallel when independent. Use their configured floors or cheapest capable tiers. Each brief names the PRD path, notes path and upstream commit SHAs, `mode: review`, and asks for concrete findings. Resume `pm` to apply accepted findings; the controller does not edit the PRD.
+Dispatch `architect` for feasibility and sequencing and `po` for slices and supporting tasks, in parallel when independent; omit `tier`. Each brief names the PRD path, notes path and upstream commit SHAs, `mode: review`, and asks for concrete findings; tag both dispatches with `reviews: <run_id>` of the `pm` draft run from `stages/p2-draft.md`. Resume `pm` to apply accepted findings; the controller does not edit the PRD.
 
 ## Check
 

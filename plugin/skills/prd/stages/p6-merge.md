@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-If final docs need correction, resume `pm` with the PRD folder, approved PRD path and commit, and `mode: final correction`, at its configured floor. Otherwise no dispatch is needed.
+If final docs need correction, resume `pm` with the PRD folder, approved PRD path and commit, and `mode: final correction`; omit `tier`. Otherwise no dispatch is needed.
 
 ## Check
 

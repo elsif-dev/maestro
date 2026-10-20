@@ -4,7 +4,7 @@ The PRD passes review and `maestro feature stage` still says `review` because it
 
 ## Dispatch
 
-No artifact writer is needed. If the last feedback requires edits, resume `pm` with the PRD path, notes path and their commits, `mode: revise`; use its configured tier guidance.
+No artifact writer is needed. If the last feedback requires edits, resume `pm` with the PRD path, notes path and their commits, `mode: revise`; omit `tier`.
 
 ## Check
 

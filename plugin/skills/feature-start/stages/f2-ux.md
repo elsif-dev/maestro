@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `ux-designer` in `mode: draft` at its configured floor or cheapest capable tier. Brief it with feature folder, PRD F-section and commit, architecture.md and commit, flows, accessibility needs, and expected ux.md plus `mockups/*.html`. The controller does not edit either artifact.
+Dispatch `ux-designer` in `mode: draft`; omit `tier`. Brief it with feature folder, PRD F-section and commit, architecture.md and commit, flows, accessibility needs, and expected ux.md plus `mockups/*.html`. The controller does not edit either artifact.
 
 ## Check
 

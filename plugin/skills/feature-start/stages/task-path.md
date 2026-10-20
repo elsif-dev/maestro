@@ -4,7 +4,7 @@ The reference resolves to a task issue (`T<issue>`). Use the short F4–F8 path;
 
 ## Dispatch
 
-Start with `stages/f4-qa-plan.md`, then `stages/f5-plan.md`, `stages/f6-build.md`, `stages/f7-verify.md`, and `stages/f8-finish.md`. Brief each role with the task folder, task issue acceptance criteria and commit, other upstream documents when present, and `mode: task`. Use configured floors and the cheapest capable tiers. QA scenarios are automated only.
+Start with `stages/f4-qa-plan.md`, then `stages/f5-plan.md`, `stages/f6-build.md`, `stages/f7-verify.md`, and `stages/f8-finish.md`. Brief each role with the task folder, task issue acceptance criteria and commit, other upstream documents when present, and `mode: task`. Omit `tier` at each dispatch per `stages/f4-qa-plan.md` through `stages/f8-finish.md`. QA scenarios are automated only.
 
 ## Check
 

@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Resume `architect` in `mode: finalize` with the feature folder, PRD F-section and commit, architecture.md, and approved ux.md with commit when present. Use its configured floor or cheapest capable tier. Have it fold UX decisions into architecture and answer review findings.
+Resume `architect` in `mode: finalize` with the feature folder, PRD F-section and commit, architecture.md, and approved ux.md with commit when present; omit `tier`. Have it fold UX decisions into architecture and answer review findings.
 
 ## Check
 

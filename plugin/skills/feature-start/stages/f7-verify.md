@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `qa` in `mode: verify` at its configured floor or cheapest capable tier. Brief it with feature folder, approved PRD, architecture, UX, qa-plan and plan paths with commits, and `workflow.test_command`. QA runs checks and records QA verdicts with `maestro feature signoff <ref> --set S<n>=Pass --by qa` or Fail/Unverified as appropriate.
+Dispatch `qa` in `mode: verify`; omit `tier`. Brief it with feature folder, approved PRD, architecture, UX, qa-plan and plan paths with commits, and `workflow.test_command`. QA runs checks and records QA verdicts with `maestro feature signoff <ref> --set S<n>=Pass --by qa` or Fail/Unverified as appropriate.
 
 ## Check
 

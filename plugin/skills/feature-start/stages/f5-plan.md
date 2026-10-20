@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch a configured planning role to write plan.md; the controller may structure the plan in the brief but never writes the artifact. The brief names the feature folder, PRD section, architecture, UX and QA plan paths with commits, and `mode: plan`. Ask `architect` and `reviewer` for independent plan reviews. Use each role's configured floor and the cheapest tier that fits; state the tier reason. Split tasks that span languages or roles. Tasks share a wave only when independent and file-disjoint.
+Dispatch a configured planning role to write plan.md; the controller may structure the plan in the brief but never writes the artifact. The brief names the feature folder, PRD section, architecture, UX and QA plan paths with commits, and `mode: plan`; omit `tier`. Ask `architect` and `reviewer` for independent plan reviews, each tagged with `reviews: <run_id>` of the plan-writing run. Split tasks that span languages or roles. Tasks share a wave only when independent and file-disjoint. A plan task's `Tier` may be `pool` (omit `tier` at dispatch) or a named tier; recommend `pool` unless a task needs a specific tier.
 
 ## Check
 

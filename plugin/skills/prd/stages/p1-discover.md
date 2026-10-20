@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Use `explorer` for codebase facts and `analyst` for research if those roles are configured; use the cheapest capable tier. Brief each with the PRD folder `.maestro/docs/prd/`, the idea and any upstream docs with commits, and `mode: discover`. Have a docs-capable role write `<date>-<slug>.notes.md` with the answers. The controller does not write it.
+Use `explorer` for codebase facts and `analyst` for research if those roles are configured; omit `tier`. Brief each with the PRD folder `.maestro/docs/prd/`, the idea and any upstream docs with commits, and `mode: discover`. Have a docs-capable role write `<date>-<slug>.notes.md` with the answers. The controller does not write it.
 
 ## Check
 

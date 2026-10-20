@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `qa` in `mode: plan` at its configured floor or cheapest capable tier. Brief it with feature folder, PRD F-section or task acceptance criteria and commit, architecture.md and ux.md with commits when present, and the Scenarios table format. Require one or more scenarios per acceptance criterion, automated cases preferred, and Risk areas.
+Dispatch `qa` in `mode: plan`; omit `tier`. Brief it with feature folder, PRD F-section or task acceptance criteria and commit, architecture.md and ux.md with commits when present, and the Scenarios table format. Require one or more scenarios per acceptance criterion, automated cases preferred, and Risk areas.
 
 ## Check
 

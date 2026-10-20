@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-The planned `triager` decompose agent is not built yet. For the current fallback, the controller first runs `maestro issue search` for duplicates and writes a concrete batch to `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md`. Include epics, one feature per F-section with its section and `PRD: <path>@<sha> F<n>` marker, supporting tasks, and proposed parent and blocked-by links. Do not create issues yet. When `triager` exists, dispatch it with the PRD folder, `PRD <path>@<sha>`, the `po` task proposal and `mode: decompose` at the cheapest permitted tier; it writes the same proposal and stops.
+The controller writes the proposal: it first runs `maestro issue search` for duplicates, then writes a concrete batch to `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md`. Include epics, one feature per F-section with its section and `PRD: <path>@<sha> F<n>` marker, supporting tasks, and proposed parent and blocked-by links. Do not create issues yet. `triager` is not used to draft this batch because it files directly and would bypass the Gate.
 
 ## Check
 
@@ -16,8 +16,8 @@ AskUserQuestion: “Approve this exact issue batch?” Options: “Approve batch
 
 ## On changes
 
-Revise the proposal with user feedback and require a fresh sha256 and Gate answer. When available, resume `triager` to revise its proposal. If the PRD itself changes, return it to Draft and re-approve before filing.
+Revise the proposal with user feedback and require a fresh sha256 and Gate answer. If the PRD itself changes, return it to Draft and re-approve before filing.
 
 ## Exit
 
-Only after approval and a matching proposal sha256, file the approved batch. In the manual fallback, use `maestro issue create` with `--parent` and `--blocked-by` where known, then `maestro issue link` for remaining relationships; a future `triager` is resumed to do this. Write refs into the PRD Issue column through a docs-capable role. Run `maestro feature approve <prd-path>` after that change, then proceed to `stages/p6-merge.md`.
+Only after approval and a matching proposal sha256, file the approved batch. Use `maestro issue create` with `--parent` and `--blocked-by` where known, then `maestro issue link` for remaining relationships. If a `triager` role is configured, dispatch it with `triage <epic-ref>` for each new epic to audit the tree; it repairs links and never closes issues. Review its report before continuing. Write refs into the PRD Issue column through a docs-capable role. Run `maestro feature approve <prd-path>` after that change, then proceed to `stages/p6-merge.md`.

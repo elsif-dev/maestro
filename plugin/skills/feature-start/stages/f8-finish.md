@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `reviewer` over the whole branch and `tech-writer` for project docs, at their configured floors or cheapest capable tiers. Each brief gives feature folder, approved PRD, architecture, UX, QA plan, plan and signoff paths with commits, `mode: final`, and the base branch. Review the reports and any docs diff.
+Dispatch `reviewer` over the whole branch and `tech-writer` for project docs; omit `tier`. Tag the `reviewer` dispatch with `reviews: <run_id>` of the last build run from `stages/f6-build.md`. Each brief gives feature folder, approved PRD, architecture, UX, QA plan, plan and signoff paths with commits, `mode: final`, and the base branch. Review the reports and any docs diff.
 
 ## Check
 
