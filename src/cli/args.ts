@@ -14,6 +14,12 @@ export const USAGE = `usage: maestro <command> [options]
   inbox [--run R] [--all]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
+  issue detect|setup
+  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]...
+  issue get REF
+  issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
+  issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
+               [--severity N|none] [--add-label L]... [--remove-label L]...
   config check
   mcp [--worker]`;
 
@@ -55,6 +61,11 @@ const SPECS: Record<string, Spec> = {
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
+  issue: {
+    kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, "body-text": { type: "string" },
+    severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
+    label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
+  },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
 };

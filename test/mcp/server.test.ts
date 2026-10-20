@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
 import { commitInit, fixture, makeProject, type Project } from "../helpers/project.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -78,11 +79,45 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_create", "issue_detect", "issue_get", "issue_search", "issue_setup", "issue_update", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
   }
+});
+
+test("issue tools round-trip, missing kind, and unavailable gh", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"));
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const detected = await c.call("issue_detect", {});
+    assert.equal(detected.structuredContent.items.length, 4);
+    const missing = await c.call("issue_create", { kind: "bug", title: "T", body: "B" });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /maestro issue setup/);
+    const setup = await c.call("issue_setup", {});
+    assert.equal(setup.structuredContent.items.length, 4);
+    const created = await c.call("issue_create", { kind: "bug", title: "T", body: "B", severity: 2 });
+    assert.equal(created.structuredContent.severity, 2);
+    const ref = created.structuredContent.ref;
+    const got = await c.call("issue_get", { ref });
+    assert.equal(got.structuredContent.severity, 2);
+    assert.ok(got.structuredContent.labels.includes("severity:2"));
+    const found = await c.call("issue_search", { text: "T" });
+    assert.equal(found.structuredContent.items[0].ref, ref);
+    const updated = await c.call("issue_update", { ref, severity: null, add_labels: ["triage"] });
+    assert.equal(updated.structuredContent.severity, null);
+    assert.ok(updated.structuredContent.labels.includes("triage"));
+    gh.set({ loggedOut: true });
+    const unavailable = await c.call("issue_get", { ref });
+    assert.equal(unavailable.isError, true);
+  } finally { await c.close(); }
 });
 
 test("start_work accepts task arguments and guards an empty prompt", async () => {

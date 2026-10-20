@@ -7,6 +7,9 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { requireTracker } from "../tracker/select.ts";
+import { SEVERITIES } from "../tracker/severity.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
@@ -38,7 +41,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable) return fail(e.message);
     throw e;
   }
 }
@@ -75,6 +78,34 @@ export function createServer(getCtx: () => Ctx): McpServer {
     description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
+
+  const issue = () => {
+    const ctx = getCtx();
+    return requireTracker(ctx.cfg, { env: ctx.env });
+  };
+  const kind = z.enum(KINDS);
+  const severity = z.number().int().min(0).max(3);
+  server.registerTool("issue_detect", {
+    description: "Report for each issue kind (epic, feature, task, bug) whether it uses a native issue type, a label, or is missing.", inputSchema: z.object({}),
+  }, () => guarded(() => issue().detect()));
+  server.registerTool("issue_setup", {
+    description: "Create only missing type:<kind> labels and severity:0..3 labels.", inputSchema: z.object({}),
+  }, () => guarded(() => issue().setup()));
+  server.registerTool("issue_create", {
+    description: `Create an issue. Run issue_search first to avoid duplicates. Severity is for bugs only. Scale: ${SEVERITIES.map((s) => `${s.level} ${s.name}: ${s.definition}`).join(" ")}`,
+    inputSchema: z.object({ kind, title: z.string(), body: z.string(), labels: z.array(z.string()).optional(), severity: severity.optional() }),
+  }, (a) => guarded(() => issue().create({ ...a, severity: a.severity as Severity | undefined })));
+  server.registerTool("issue_get", {
+    description: "Get an issue by number or URL.", inputSchema: z.object({ ref: z.string() }),
+  }, (a) => guarded(() => issue().get(a.ref)));
+  server.registerTool("issue_search", {
+    description: "Lexical search scoped to the configured repository. Defaults to open issues; limit defaults to 10 and has a maximum of 50.",
+    inputSchema: z.object({ text: z.string(), kind: kind.optional(), state: z.enum(["open", "closed", "all"]).optional(), limit: z.number().int().positive().optional() }),
+  }, (a) => guarded(() => issue().search(a)));
+  server.registerTool("issue_update", {
+    description: "Update an issue. Set severity to null to remove it.",
+    inputSchema: z.object({ ref: z.string(), title: z.string().optional(), body: z.string().optional(), state: z.enum(["open", "closed"]).optional(), kind: kind.optional(), severity: severity.nullable().optional(), add_labels: z.array(z.string()).optional(), remove_labels: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => issue().update(a.ref, { title: a.title, body: a.body, state: a.state, kind: a.kind, severity: a.severity as Severity | null | undefined, addLabels: a.add_labels, removeLabels: a.remove_labels })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
