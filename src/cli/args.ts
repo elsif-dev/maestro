@@ -17,6 +17,16 @@ export const USAGE = `usage: maestro <command> [options]
   inbox [--run R] [--all]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
+  issue detect|setup
+  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]... [--parent R] [--blocked-by R]...
+  issue get REF
+  issue relations REF
+  issue link REF (--parent R | --blocked-by R | --blocks R)
+  issue unlink REF (--parent R | --blocked-by R | --blocks R)
+  issue comment REF (--body FILE|- | --body-text T)
+  issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
+  issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
+               [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
   config check
   mcp [--worker]`;
 
@@ -61,6 +71,13 @@ const SPECS: Record<string, Spec> = {
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
+  issue: {
+    kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, "body-text": { type: "string" },
+    severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
+    parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
+    label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
+    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+  },
   _run: {},
   _serve: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

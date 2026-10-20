@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -78,11 +79,93 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
   }
+});
+
+test("issue relationship tools link, unlink, validate, and create with links", async () => {
+  const p = makeProject();
+  const issue = (number: number, kind: string) => ({ id: number + 1000, number, title: `issue ${number}`, body: "body", state: "open", labels: [`type:${kind}`], type: null, html_url: `https://github.com/o/r/issues/${number}` });
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    labels: ["epic", "feature", "task"].map(name => ({ name: `type:${name}`, color: "123456", description: "" })),
+    issues: [issue(1, "epic"), issue(2, "feature"), issue(3, "task"), issue(5, "task")], nextNumber: 6,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    assert.equal((await c.call("issue_link", { ref: "#2" })).isError, true);
+    assert.equal((await c.call("issue_link", { ref: "#2", parent: "#1", blocks: "#3" })).isError, true);
+    assert.equal((await c.call("issue_relations", { ref: "#2" })).structuredContent.parent, null);
+    assert.deepEqual((await c.call("issue_link", { ref: "#2", parent: "#1" })).structuredContent, { ok: true });
+    assert.equal((await c.call("issue_relations", { ref: "#2" })).structuredContent.parent.ref, "#1");
+    assert.deepEqual((await c.call("issue_link", { ref: "#5", blocks: "#3" })).structuredContent, { ok: true });
+    assert.deepEqual((await c.call("issue_unlink", { ref: "#5", blocks: "#3" })).structuredContent, { ok: true });
+    assert.deepEqual((await c.call("issue_relations", { ref: "#3" })).structuredContent.blockedBy, []);
+    const created = await c.call("issue_create", { kind: "task", title: "new", body: "B", parent: "#2", blocked_by: ["#5"] });
+    assert.equal(created.isError, undefined);
+    const links = await c.call("issue_relations", { ref: created.structuredContent.ref });
+    assert.equal(links.structuredContent.parent.ref, "#2");
+    assert.equal(links.structuredContent.blockedBy[0].ref, "#5");
+  } finally { await c.close(); }
+});
+
+test("issue tools round-trip, missing kind, and unavailable gh", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"));
+  const { appendFileSync } = await import("node:fs");
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const detected = await c.call("issue_detect", {});
+    assert.equal(detected.structuredContent.items.length, 4);
+    const missing = await c.call("issue_create", { kind: "bug", title: "T", body: "B" });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /maestro issue setup/);
+    const setup = await c.call("issue_setup", {});
+    assert.equal(setup.structuredContent.items.length, 4);
+    const created = await c.call("issue_create", { kind: "bug", title: "T", body: "B", severity: 2 });
+    assert.equal(created.structuredContent.severity, 2);
+    const ref = created.structuredContent.ref;
+    const got = await c.call("issue_get", { ref });
+    assert.equal(got.structuredContent.severity, 2);
+    assert.ok(got.structuredContent.labels.includes("severity:2"));
+    const found = await c.call("issue_search", { text: "T" });
+    assert.equal(found.structuredContent.items[0].ref, ref);
+    const updated = await c.call("issue_update", { ref, severity: null, add_labels: ["triage"] });
+    assert.equal(updated.structuredContent.severity, null);
+    assert.ok(updated.structuredContent.labels.includes("triage"));
+    gh.set({ loggedOut: true });
+    const unavailable = await c.call("issue_get", { ref });
+    assert.equal(unavailable.isError, true);
+  } finally { await c.close(); }
+});
+
+test("issue tools comment and replace assignees", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1001, number: 1, title: "T", body: "B", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/1" }],
+    nextNumber: 2,
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const body = "hi `$(x)`\n";
+    assert.deepEqual((await c.call("issue_comment", { ref: "#1", body })).structuredContent, { ok: true });
+    assert.deepEqual(gh.state().issues[0]?.comments, [body]);
+    assert.deepEqual((await c.call("issue_update", { ref: "#1", assignees: ["@me"] })).structuredContent.assignees, ["me"]);
+  } finally { await c.close(); }
 });
 
 test("ports and create_worktree services work over stdio", async () => {
