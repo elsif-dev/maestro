@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { FeatureError, currentRef, listPrds, resolveRef, slugify } from '../../src/feature/ref.ts';
+
+function fixture(): { root: string; cleanup: () => void } {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-feature-ref-'));
+  const prdDir = join(root, '.maestro/docs/prd');
+  mkdirSync(prdDir, { recursive: true });
+  const doc = (rows: string, sections: string) => [
+    '# Product', '## Sub-features',
+    '| Id | Sub-feature | Epic | Serves | Depends on | Issue |',
+    '| --- | --- | --- | --- | --- | --- |', rows, sections,
+  ].join('\n');
+  writeFileSync(join(prdDir, '2026-10-01-foo.md'), doc('| F3 | Export → CSV (beta) | E1 | users | | #42 |', '### F3. Export → CSV (beta)'));
+  writeFileSync(join(prdDir, '2026-10-02-bar.md'), doc('| F3 | Other export | E1 | users | | |\n| F4 | Another feature | E1 | users | | |', '### F3. Other export\n### F4. Another feature'));
+  writeFileSync(join(prdDir, '2026-10-01-foo.notes.md'), '# notes');
+  return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test('lists PRDs and resolves qualified, bare, and PRD refs', () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(listPrds(f.root).map(({ prd }) => prd), ['foo', 'bar']);
+    const feature = resolveRef(f.root, 'foo F3');
+    assert.deepEqual(feature, {
+      kind: 'feature', prd: 'foo', prdPath: join(f.root, '.maestro/docs/prd/2026-10-01-foo.md'),
+      id: 'F3', title: 'Export → CSV (beta)', slug: 'export-csv-beta',
+      key: 'foo/F3-export-csv-beta', folder: '.maestro/docs/features/foo/F3-export-csv-beta',
+      branch: 'feat/foo-f3-export-csv-beta', issue: '#42',
+    });
+    assert.equal(resolveRef(f.root, 'F4').branch, 'feat/bar-f4-another-feature');
+    assert.deepEqual(resolveRef(f.root, 'bar'), {
+      kind: 'prd', prd: 'bar', prdPath: join(f.root, '.maestro/docs/prd/2026-10-02-bar.md'),
+      id: null, title: 'Product', slug: 'bar', key: 'bar', folder: null,
+      branch: 'prd/bar', issue: null,
+    });
+  } finally { f.cleanup(); }
+});
+
+test('ambiguous and unknown feature refs carry stable errors', () => {
+  const f = fixture();
+  try {
+    assert.throws(() => resolveRef(f.root, 'F3'), (error: unknown) => {
+      assert.ok(error instanceof FeatureError);
+      assert.equal(error.code, 'ambiguous');
+      assert.equal(error.message, 'F3 is in foo, bar; use "<prd> F3"');
+      return true;
+    });
+    assert.throws(() => resolveRef(f.root, 'F7'), (error: unknown) => {
+      assert.ok(error instanceof FeatureError);
+      assert.equal(error.code, 'not_found');
+      assert.equal(error.message, 'no F7 in any PRD');
+      return true;
+    });
+  } finally { f.cleanup(); }
+});
+
+test('slugify normalizes unicode and truncates on a dash boundary', () => {
+  assert.equal(slugify('Export → CSV (beta)', 'f3'), 'export-csv-beta');
+  assert.equal(slugify('日本', 'f3'), 'f3');
+  assert.equal(slugify(`${'a'.repeat(38)}-${'b'.repeat(20)}`, 'f3'), 'a'.repeat(38));
+});
+
+test('currentRef resolves PRD and computed feature branches only', () => {
+  const f = fixture();
+  try {
+    assert.equal(currentRef(f.root, 'prd/foo')?.kind, 'prd');
+    const feature = resolveRef(f.root, 'foo F3');
+    assert.equal(currentRef(f.root, feature.branch)?.key, feature.key);
+    assert.equal(currentRef(f.root, 'main'), null);
+  } finally { f.cleanup(); }
+});
