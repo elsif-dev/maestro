@@ -16,6 +16,44 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 The `maestro:configure` skill can set the multiplexer and `issue_tracker: { kind: github, repo: owner/name }` (not used yet).
 
+## Built-in agents
+
+Maestro provides nine agents. If `agents` is omitted, all nine are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
+
+The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad Code, LLC ([upstream project](https://github.com/bmad-code-org/BMAD-METHOD)); see [`agents/NOTICE`](../agents/NOTICE).
+
+| Name | Persona | Access | Weight | Produces |
+| --- | --- | --- | --- | --- |
+| `explorer` | Maestro's own | read | light | Answers citing `path:line` |
+| `analyst` | Mary | docs | standard | `brief`, `research`, `prfaq` docs |
+| `pm` | John | docs | heavy | `prd` docs |
+| `ux-designer` | Sally | docs | standard | `ux` docs |
+| `architect` | Winston | docs | heavy | `architecture` docs |
+| `po` | Sofia | docs | standard | `epic` and `story` docs, sliced and ordered with acceptance criteria |
+| `dev` | Amelia | write | heavy | Code, test first; never commits |
+| `reviewer` | Amelia's code review, split out | read | heavy | Findings with `path:line`, severity, and a verdict |
+| `tech-writer` | Paige | docs | light | Project docs under `docs_paths` |
+
+Planning artifacts use `.maestro/docs/<type>/<yyyy>-<mm>-<dd>-<name>.md`, where `<type>` is `brief`, `research`, `prfaq`, `prd`, `ux`, `architecture`, `epic`, or `story`. `.maestro/docs/**` is always appended to the effective `docs_paths`, so planning agents can write these artifacts without project config.
+
+All built-ins use the controller's worktree by default. Map weights to tier names in `weights`; the mapping can include any subset of `light`, `standard`, and `heavy`. A role's `default_tier` takes precedence over its weight mapping, and a dispatch `--tier` takes precedence over both. If none supplies a tier, dispatch fails with `pass --tier`. The role's `floor` raises the selected tier when needed.
+
+```yaml
+weights: {light: free-cloud, standard: luna, heavy: sol}
+agents: [explorer, dev, reviewer, tech-writer]
+roles:
+  dev:
+    floor: luna
+    grants: {network: true}
+    prompt_append_file: roles/dev.md
+  reviewer:
+    prompt_append: "Also check the project's review rules."
+```
+
+Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
+
+The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); see also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution).
+
 ### Run a role in a worktree
 
 Set `worktree: true` on a `docs` or `write` role to isolate its run. Override the role for one CLI dispatch with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts the optional `worktree` boolean. This repo links `node_modules` into each worktree through the top-level `worktree_links` setting.
