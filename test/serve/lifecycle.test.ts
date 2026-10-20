@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { MAIN_FILE } from '../../src/cli/context.ts';
+import { UsageError } from '../../src/dispatch/launch.ts';
+import { recordPath, serve, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
+import { commitInit, makeProject } from '../helpers/project.ts';
+
+const freePorts = { isFree: async () => true };
+
+function fixture(branch: string) {
+  const project = makeProject();
+  commitInit(project.root);
+  const root = join(project.root, 'linked');
+  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', branch, root]);
+  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  return { project, root, ctx, record: recordPath(project.root, branch) };
+}
+
+test('serve starts once, reuses its live record, and stop removes it', async (t) => {
+  const f = fixture('feat/serve-once');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serve(f.ctx, { cwd: f.root });
+  assert.equal(first.started, true);
+  assert.equal(first.url, `http://127.0.0.1:${first.port}`);
+  const second = await serve(f.ctx, { cwd: f.root });
+  assert.deepEqual(second, { ...first, started: false });
+  const record = JSON.parse(readFileSync(f.record, 'utf8')) as ServeRecord;
+  assert.equal(record.port, first.port);
+  assert.equal(record.pid, first.pid);
+  assert.equal(typeof record.started_at, 'number');
+  assert.equal(record.root, f.root);
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true });
+  assert.equal(existsSync(f.record), false);
+});
+
+test('concurrent serve calls start one server', async (t) => {
+  const f = fixture('feat/serve-race');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const results = await Promise.all([serve(f.ctx, { cwd: f.root }), serve(f.ctx, { cwd: f.root })]);
+  assert.equal(results.filter((r) => r.started).length, 1);
+  assert.equal(results[0]!.pid, results[1]!.pid);
+});
+
+test('an alive pid with no matching health response is replaced', async (t) => {
+  const f = fixture('feat/serve-foreign');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const stale: ServeRecord = { port: 1, pid: process.pid, started_at: Date.now(), root: f.root };
+  const { mkdirSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+  mkdirSync(dirname(f.record), { recursive: true });
+  writeFileSync(f.record, JSON.stringify(stale));
+  const result = await serve(f.ctx, { cwd: f.root });
+  assert.equal(result.started, true);
+  assert.notEqual(result.pid, process.pid);
+  assert.equal(JSON.parse(readFileSync(f.record, 'utf8')).pid, result.pid);
+});
+
+test('serve refuses the main checkout', async (t) => {
+  const f = fixture('feat/serve-main');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await assert.rejects(serve(f.ctx, { cwd: f.project.root }), (error: unknown) => error instanceof UsageError && error.message === 'maestro serve runs in a worktree, not the main checkout');
+});
+
+test('a child that exits before health responds reports its log', async (t) => {
+  const f = fixture('feat/serve-exits');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const ctx = { ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] };
+  await assert.rejects(serve(ctx, { cwd: f.root, waitMs: 2000 }),
+    (error: unknown) => error instanceof UsageError && error.message === `server did not start; see ${f.record.replace(/\.json$/, '.log')}`);
+});
+
+test('stop removes a foreign record without signalling its pid', async (t) => {
+  const f = fixture('feat/serve-stop-foreign');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const { mkdirSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+  mkdirSync(dirname(f.record), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port: 1, pid: process.pid, started_at: Date.now(), root: f.root }));
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false });
+  assert.equal(existsSync(f.record), false);
+});

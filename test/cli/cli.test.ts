@@ -21,6 +21,29 @@ const envs = new WeakMap<Project, Record<string, string>>();
 
 const freePorts: PortProbe = { isFree: async () => true };
 
+test("serve CLI prints start and stop JSON", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  const root = join(p.root, "serve-cli");
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "feat/serve-cli", root]);
+  t.after(async () => {
+    await maestroWithPorts(p, ["serve", "--stop"], root);
+    p.store.close();
+  });
+  const first = await maestroWithPorts(p, ["serve"], root);
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(Object.keys(first.json).sort(), ["pid", "port", "started", "url"]);
+  assert.equal(first.json.started, true);
+  const second = await maestroWithPorts(p, ["serve"], root);
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal(second.json.started, false);
+  assert.equal(second.json.pid, first.json.pid);
+  const stopped = await maestroWithPorts(p, ["serve", "--stop"], root);
+  assert.equal(stopped.code, 0, stopped.stderr);
+  assert.deepEqual(stopped.json, { stopped: true });
+});
+
 async function maestroWithPorts(p: Project, args: string[], cwd = p.root): Promise<Out> {
   let stdout = "";
   let stderr = "";

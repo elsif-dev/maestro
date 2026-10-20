@@ -23,6 +23,9 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
+import { serve, stopServe, runServe } from "../serve/lifecycle.ts";
+import { expandEnvFile } from "../serve/expand.ts";
+import { loadConfig } from "../config/load.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
@@ -152,6 +155,21 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "serve": {
+        if (pos.length) throw new UsageError("usage: maestro serve [--stop]");
+        ctx = buildCtx(cwd, io.env, undefined, io.ports);
+        json(io, v.stop === true ? await stopServe(ctx, { cwd }) : await serve(ctx, { cwd }));
+        return OK;
+      }
+      case "_serve": {
+        if (pos.length !== 2 || !Number.isInteger(Number(pos[1])) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) {
+          throw new UsageError("usage: maestro _serve <root> <port>");
+        }
+        const root = resolve(pos[0]!);
+        const signoff = loadConfig(root).workflow.signoff_url;
+        await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
+        return OK;
+      }
       case "ports": {
         ctx = buildCtx(io.cwd, io.env, undefined, io.ports);
         const out = await portsFor(ctx, { cwd: io.cwd, services: pos, ...(typeof v.branch === "string" ? { branch: v.branch } : {}) });

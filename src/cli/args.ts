@@ -5,6 +5,7 @@ import type { MuxName } from "../mux/mux.ts";
 export const USAGE = `usage: maestro <command> [options]
   start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]...
   ports [<service>...] [--branch B] [--env]
+  serve [--stop]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
   wait <run>... [--for SEC]
@@ -23,6 +24,7 @@ type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
+  serve: { stop: { type: "boolean" } },
   dispatch: {
     tier: { type: "string" },
     brief: { type: "string" },
@@ -58,6 +60,7 @@ const SPECS: Record<string, Spec> = {
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
   _run: {},
+  _serve: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
 };
 
