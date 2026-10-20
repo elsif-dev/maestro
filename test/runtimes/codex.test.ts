@@ -12,11 +12,11 @@ const base: CommandSpec = {
   grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs"], checkout: "/w/repo",
 };
 
-test("fresh write run: -s, brief on stdin, no hook bypass, no grants", () => {
+test("fresh write run: -s, brief on stdin, hooks enabled, no grants", () => {
   const c = codex.command(base);
   assert.deepEqual(c.argv, [
     "codex", "exec", "--json", "-m", "gpt-6", "-s", "workspace-write",
-    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+    "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-",
   ]);
   assert.equal(c.stdin, "You are a writer.\n\nFix the bug.");
   assert.deepEqual(c.env, {});
@@ -31,7 +31,7 @@ test("resume: exec resume <sid>, sandbox_mode via -c, no -s, brief only", () => 
   const c = codex.command({ ...base, resumeSession: "sid-1" });
   assert.deepEqual(c.argv, [
     "codex", "exec", "resume", "sid-1", "--json", "-m", "gpt-6", "-c", 'sandbox_mode="workspace-write"',
-    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+    "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-",
   ]);
   assert.ok(!c.argv.includes("-s"));
   assert.equal(c.stdin, "Fix the bug.");
@@ -54,17 +54,27 @@ test("empty grants add nothing", () => {
   assert.ok(!argv.some((a) => a.startsWith("sandbox_workspace_write")));
 });
 
-test("hooks flags only with the hooks grant", () => {
-  assert.ok(!codex.command(base).argv.includes("--dangerously-bypass-hook-trust"));
-  const { argv } = codex.command({ ...base, grants: { ...base.grants, hooks: true } });
+test("hooks flags on every worker", () => {
+  const { argv } = codex.command(base);
   const i = argv.indexOf("--enable");
   assert.deepEqual(argv.slice(i, i + 3), ["--enable", "hooks", "--dangerously-bypass-hook-trust"]);
+});
+
+test("SubagentStart uses a per-run TOML hook whose command reads stdin", () => {
+  const argv = codex.command({ ...base, agentEvent: ["/bin/echo", "/tmp/a b'c", "_agent-event", "r/1"] }).argv;
+  const value = argv[argv.findIndex((a) => a.startsWith("hooks.SubagentStart="))]!;
+  assert.match(value, /^hooks\.SubagentStart=\[\{hooks=\[\{type="command",command="/);
+  const quoted = value.match(/command=("(?:\\.|[^"\\])*")/);
+  assert.ok(quoted);
+  const command = JSON.parse(quoted[1]!);
+  assert.equal(command, "'/bin/echo' '/tmp/a b'\\''c' '_agent-event' 'r/1' 'SubagentStart' '--detail-from-stdin'");
 });
 
 test("never danger-full-access or the global bypass", () => {
   for (const access of ["read", "docs", "write"] as const) {
     const s = codex.command({ ...base, access }).argv.join(" ");
     assert.ok(!s.includes("danger-full-access") && !s.includes("dangerously-bypass-approvals"));
+    assert.ok(s.includes("--ignore-user-config"));
   }
 });
 
@@ -89,7 +99,7 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
       : resumeSession
         ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
         : ["-s", access === "read" ? "read-only" : "workspace-write"];
-  const rest = ["-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-"];
+  const rest = ["-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-"];
   return [...head, ...sandbox, ...rest];
 }
 
@@ -204,7 +214,7 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
     "-c", 'mcp_servers.miestro.args=["/w/main.js","mcp","--worker"]',
     "-c", 'mcp_servers.miestro.env_vars=["MIESTRO_RUN_TOKEN"]',
     "-c", 'mcp_servers.miestro.default_tools_approval_mode="approve"',
-    "-c", 'approval_policy="never"', "--ignore-user-config", "--skip-git-repo-check", "-",
+    "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-",
   ]);
   assert.deepEqual(c.env, {});
   assert.equal(c.stdin, `You are a writer.\n\n${ROLE_PREAMBLE}\n\nFix the bug.`);

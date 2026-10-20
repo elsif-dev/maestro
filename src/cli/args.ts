@@ -1,11 +1,12 @@
 import { parseArgs } from "node:util";
 import { UsageError } from "../dispatch/launch.ts";
+import type { MuxName } from "../mux/mux.ts";
 
 export const USAGE = `usage: miestro <command> [options]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--detach]
   wait <run>... [--for SEC]
-  resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux] [--detach]
+  resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
   status [<run>...] [--active]
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
@@ -51,6 +52,7 @@ const SPECS: Record<string, Spec> = {
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
   _run: {},
+  "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
 };
 
 export type Parsed = {
@@ -83,10 +85,10 @@ export function parseTags(tags: unknown): Record<string, string> {
   return out;
 }
 
-/** `--mux none|cmux`, or undefined to leave it to the config. */
-export function parseMux(v: unknown): "none" | "cmux" | undefined {
+/** `--mux none|cmux|herdr`, or undefined to leave it to the config. */
+export function parseMux(v: unknown): MuxName | undefined {
   if (v === undefined) return undefined;
-  if (v !== "none" && v !== "cmux") throw new UsageError(`bad --mux ${String(v)}; use none or cmux`);
+  if (v !== "none" && v !== "cmux" && v !== "herdr") throw new UsageError(`bad --mux ${String(v)}; use none, cmux or herdr`);
   return v;
 }
 

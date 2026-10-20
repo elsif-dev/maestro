@@ -207,39 +207,53 @@ test("a timed-out pane run's error message redacts env -i K=V argv values", asyn
 test("every call has a 12 s timeout", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
   const path = join(x.dir, "bin", "cmux"), original = readFileSync(path, "utf8");
-  writeFileSync(path, original.replace("try{const result=locked", "setTimeout(()=>{},1<<30);try{const result=locked"));
+  writeFileSync(path, original.replace("const result=locked(s=>{prune(s);", "setTimeout(()=>{},1<<30);const result=locked(s=>{prune(s);"));
   const start = Date.now(); await assert.rejects(x.mux.alive(ref), MuxUnavailable);
   assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
 });
 
 test("the cmux multiplexer advertises the agent capability", () => {
   const x = setup();
-  assert.deepEqual([...x.mux.capabilities], ["agent"]);
+  assert.deepEqual([...x.mux.capabilities], ["agent", "notify"]);
 });
 
-test("reportAgent issues agent report with the surface and state, and agent list shows it", async () => {
+test("agentEvent emits the exact native event command and swallows errors", async () => {
   const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
-  await x.mux.reportAgent!(ref, "working");
-  const call = x.logged().at(-1)!;
-  assert.deepEqual(call.argv.slice(3), ["agent", "report", "--terminal", ref.surface, "--state", "working", "--source", "socket"]);
-  const agents = x.call("agent", "list");
-  assert.deepEqual(JSON.parse(agents.stdout), [{ id: `agent_${ref.surface}`, terminal_id: ref.surface, state: "working", source: "socket", updated_at_ms: x.fake.state().agents[ref.surface]!.updated_at_ms }]);
-});
-
-test("the fake rejects an invalid state or source with usage.invalid", async () => {
-  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
-  const badState = x.call("agent", "report", "--terminal", ref.surface, "--state", "nope", "--source", "socket");
-  assert.equal(badState.status, 1);
-  assert.deepEqual(JSON.parse(badState.stderr), { code: "usage.invalid", details: {}, message: "--state must be one of working, blocked, idle, done, unknown", retryable: false });
-  const badSource = x.call("agent", "report", "--terminal", ref.surface, "--state", "working", "--source", "nope");
-  assert.equal(badSource.status, 1);
-  assert.deepEqual(JSON.parse(badSource.stderr), { code: "usage.invalid", details: {}, message: "--source must be one of hook, socket", retryable: false });
-});
-
-test("reportAgent swallows a gone-terminal error from the fake", async () => {
-  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
+  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["agent", "hook", "emit", "--source", "claude", "--event", "SessionStart", "--terminal", ref.surface]);
+  assert.equal(x.fake.state().agents[ref.surface]!.state, "idle");
+  await assert.doesNotReject(x.mux.agentEvent!(null, { source: "claude", event: "Stop" }));
   await x.mux.close(ref);
-  await assert.doesNotReject(x.mux.reportAgent!(ref, "working"));
+  await assert.doesNotReject(x.mux.agentEvent!(ref, { source: "claude", event: "Stop" }));
+});
+
+test("agentEvent closes stdin so hook emit can read to EOF", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  try {
+    await x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" });
+    assert.equal(x.fake.state().agents[ref.surface]?.state, "idle");
+  } finally { await x.mux.close(ref); }
+});
+
+test("a timed out cmux call kills a child that ignores SIGTERM", async () => {
+  const x = setup();
+  const path = join(x.dir, "bin", "cmux");
+  const pidFile = join(x.dir, "stubborn.pid");
+  writeFileSync(path, `#!/usr/bin/env node\nrequire('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));process.on('SIGTERM',()=>{});setInterval(()=>{},1000);\n`);
+  const start = Date.now();
+  await assert.rejects(x.mux.alive({ workspace: "w", screen: "s", pane: "p", surface: "t" }), MuxUnavailable);
+  assert.ok(Date.now() - start >= 11_000 && Date.now() - start < 20_000);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("notify creates a notification with explicit level and swallows errors", async () => {
+  const x = setup(); x.addRun("r1"); const ref = await host(x, "r1");
+  await x.mux.notify!(ref, { title: "miestro: asks", body: "question?", level: "warning" });
+  assert.deepEqual(x.logged().at(-1)!.argv.slice(3), ["notification", "create", "--title", "miestro: asks", "--body", "question?", "--level", "warning"]);
+  assert.equal(JSON.parse(x.call("notification", "list").stdout)[0].level, "warning");
+  x.fake.freeze();
+  await assert.doesNotReject(x.mux.notify!(ref, { title: "x", body: "y", level: "error" }));
 });
 
 test("closing a fake pane makes a dispatched run report pane closed", async () => {

@@ -1,13 +1,117 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
+import { parseMux, USAGE } from "../../src/cli/args.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 const envs = new WeakMap<Project, Record<string, string>>();
+
+test("_agent-event forwards a herdr event and subagent notice", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, log_path: "l" });
+  const event = await miestro(p, ["_agent-event", "r/1", "UserPromptSubmit"], { env });
+  const subagent = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+  assert.deepEqual([event.code, subagent.code], [0, 0]);
+  assert.equal(fake.state().agents[pane.terminal_id]?.state, "working");
+  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer spawned a subagent", body: "Explore", sound: "done" }]);
+});
+
+test("parseMux accepts herdr and lists it in errors and usage", () => {
+  assert.equal(parseMux("herdr"), "herdr");
+  assert.throws(() => parseMux("x"), /use none, cmux or herdr/);
+  assert.match(USAGE, /--mux none\|cmux\|herdr/);
+});
+
+test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"));
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
+  try {
+    const events = await Promise.all(Array.from({ length: 10 }, () => miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env })));
+    for (const e of events) assert.deepEqual([e.code, e.stdout, e.stderr], [0, "", ""]);
+    assert.equal(fake.state().notifications.length, 10);
+    assert.deepEqual(fake.state().notifications[0] && { title: fake.state().notifications[0]!.title, body: fake.state().notifications[0]!.body, level: fake.state().notifications[0]!.level },
+      { title: "miestro: explorer spawned a subagent", body: "Explore", level: "info" });
+    assert.equal(fake.state().agents[(ref as { surface: string }).surface]?.extra?.agent, "opencode");
+    const missing = await miestro(p, ["_agent-event", "missing/1", "SubagentStart"], { env });
+    assert.deepEqual([missing.code, missing.stdout, missing.stderr], [0, "", ""]);
+  } finally { await mux.close(ref); }
+});
+
+test("_agent-event sends the subagent notice while the native event is delayed", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 1500 });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
+  try {
+    const pending = miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
+    await until(() => fake.state().notifications.length === 1, 1000);
+    assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
+  } finally { await mux.close(ref); }
+});
+
+test("_agent-event with the none mux has no output or notification", async () => {
+  const p = makeProject();
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {}, mux: "none", pane_ref: { runId: "r", n: 1 }, log_path: "l" });
+  const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"]);
+  assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+});
+
+test("_agent-event reads agent_type from hook stdin without interpreting shell payload", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"));
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "codex", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
+  p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
+  try {
+    for (const agent of ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one\nline two"]) {
+      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
+      assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+    }
+    for (const stdin of ["", "{broken", "{}"] ) {
+      const out = await miestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
+      assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
+    }
+    assert.deepEqual(fake.state().notifications.map((n) => n.body),
+      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "", "", ""]);
+  } finally { await mux.close(ref); }
+});
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 

@@ -3,7 +3,8 @@ import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, rea
 import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
-import type { AgentState, Multiplexer } from "../mux/mux.ts";
+import type { Runtime } from "../config/schema.ts";
+import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
@@ -63,24 +64,39 @@ function definedEnv(): Record<string, string> {
 }
 
 /**
- * Best-effort `"unknown"` agent report for a runner that is about to die from an
+ * Best-effort end event for a runner that is about to die from an
  * uncaught exception or rejection. Never throws or rejects; a `ref` that is not yet
  * known, or a mux without the `"agent"` capability, is simply a no-op. The caller
  * decides how long to wait for the returned promise before giving up.
  */
-export function reportCrash(mux: Multiplexer, ref: unknown): Promise<void> {
-  if (ref === undefined || !mux.capabilities.has("agent") || !mux.reportAgent) return Promise.resolve();
-  return mux.reportAgent(ref, "unknown").then(() => undefined, () => undefined);
+export function lifecycleEvents(runtime: Runtime): { spawn: string[]; blocked: string; resumed: string; end: string } {
+  return runtime === "opencode"
+    ? { spawn: ["session.created", "UserPromptSubmit"], blocked: "permission.asked", resumed: "UserPromptSubmit", end: "session.deleted" }
+    : { spawn: ["SessionStart", "UserPromptSubmit"], blocked: "PermissionRequest", resumed: "UserPromptSubmit", end: "SessionEnd" };
+}
+
+export function reportCrash(mux: Multiplexer, ref: unknown, runtime: Runtime): Promise<void> {
+  if (ref === undefined || !mux.capabilities.has("agent") || !mux.agentEvent) return Promise.resolve();
+  return Promise.resolve().then(() => mux.agentEvent!(ref, { source: runtime, event: lifecycleEvents(runtime).end }))
+    .then(() => undefined, () => undefined);
 }
 
 /**
  * Installs process-level handlers that, on an uncaught exception or unhandled
- * rejection, best-effort report `"unknown"` (capped so a hung report can never
- * block the crash) before exiting 1. Returns a function that removes them.
+ * rejection, best-effort emit the end event (capped so a hung call can never
+ * block the crash) before exiting 1. `enqueueEnd` lets a runner append the event
+ * behind its pending lifecycle events. Returns a function that removes the handlers.
  */
-export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown): () => void {
+export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown, runtime: Runtime, enqueueEnd?: (ref: unknown) => Promise<void>): () => void {
   const onCrash = (err: unknown): void => {
-    const reported = reportCrash(mux, getRef());
+    let reported: Promise<void>;
+    try {
+      const ref = getRef();
+      reported = Promise.resolve(enqueueEnd ? enqueueEnd(ref) : reportCrash(mux, ref, runtime))
+        .then(() => undefined, () => undefined);
+    } catch {
+      reported = Promise.resolve();
+    }
     const capped = new Promise<void>((resolve) => setTimeout(resolve, CRASH_REPORT_CAP_MS));
     Promise.race([reported, capped]).then(() => {
       process.stderr.write(`miestro runner crashed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
@@ -177,28 +193,31 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     return finalCode(STOP_EXIT_CODE);
   }
 
-  const mux: Multiplexer = muxFor(attempt.mux === "cmux" ? "cmux" : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
+  const mux: Multiplexer = muxFor(attempt.mux === "cmux" || attempt.mux === "herdr" ? attempt.mux as MuxName : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
 
-  // Reports are chained so a slow call can never finish after (and so clobber) a later one:
-  // the next report is only issued once the previous one has settled.
-  let agentState: AgentState | undefined;
-  let agentChain: Promise<unknown> = Promise.resolve();
-  const queueAgentReport = (ref: unknown, state: AgentState): void => {
-    agentChain = agentChain.then(() => mux.reportAgent?.(ref, state)).catch(() => { /* swallowed by the mux; this is just a guard */ });
+  // Events are chained so a slow call cannot finish after a later one.
+  const runtime = attempt.runtime as Runtime;
+  const events = lifecycleEvents(runtime);
+  let agentState: "working" | "blocked" | "done" | undefined;
+  let crashing = false;
+  let agentChain: Promise<void> = Promise.resolve();
+  const queueAgentEvent = (ref: unknown, event: string): Promise<void> => {
+    agentChain = agentChain.then(() => mux.agentEvent?.(ref, { source: runtime, event })).catch(() => { /* swallowed by the mux; this is just a guard */ });
+    return agentChain;
   };
-  // The first report is always `working`, even if `desired()` would already say otherwise
+  // The first events establish identity and working, even if `desired()` would already say otherwise
   // (e.g. the run was already `input_required` the instant the ref appeared): `desired()`
   // is still checked right after, so a true `blocked` start still follows immediately.
-  const syncAgentState = (ref: unknown | undefined, desired: () => AgentState): void => {
-    if (ref === undefined || !mux.capabilities.has("agent")) return;
+  const syncAgentState = (ref: unknown | undefined, desired: () => "working" | "blocked" | "done"): void => {
+    if (crashing || ref === undefined || !mux.capabilities.has("agent")) return;
     if (agentState === undefined) {
       agentState = "working";
-      queueAgentReport(ref, "working");
+      for (const event of events.spawn) queueAgentEvent(ref, event);
     }
     const want = desired();
     if (want !== agentState) {
       agentState = want;
-      queueAgentReport(ref, want);
+      queueAgentEvent(ref, want === "blocked" ? events.blocked : want === "done" ? events.end : events.resumed);
     }
   };
 
@@ -271,8 +290,12 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     const handlers: [NodeJS.Signals, () => void][] = (["SIGHUP", "SIGINT", "SIGTERM"] as const).map((s) => [s, () => onSignal(s)]);
     for (const [s, h] of handlers) process.on(s, h);
 
-    // A crash this runner never recovers from: report best-effort `unknown` before it brings the process down.
-    const uninstallCrashHandlers = installCrashHandlers(mux, () => store.getAttempt(runId, n)?.pane_ref);
+    // A crash this runner never recovers from: emit best-effort end before it brings the process down.
+    const uninstallCrashHandlers = installCrashHandlers(mux, () => store.getAttempt(runId, n)?.pane_ref, runtime, (ref) => {
+      crashing = true;
+      if (ref === undefined || !mux.capabilities.has("agent") || !mux.agentEvent) return Promise.resolve();
+      return queueAgentEvent(ref, events.end);
+    });
 
     // Resolves once the pane_ref is known, polling briefly for one that arrives just
     // after the worker exits (the dispatcher's own write can lag a very fast exit).
@@ -298,7 +321,6 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       uninstallCrashHandlers();
       closeSync(logFd);
       const settle = (): void => {
-        try { writeExit(code); } catch { /* resolved from whatever is stored */ }
         if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
         view.pump(true);
         view.line(`── exit: ${finalCode(code)}`);
@@ -307,13 +329,15 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       const ref = store.getAttempt(runId, n)?.pane_ref;
       if (ref !== undefined || !mux.capabilities.has("agent")) {
         syncAgentState(ref, () => "done");
-        settle();
+        try { writeExit(code); } catch { /* resolved from whatever is stored */ }
+        void agentChain.then(settle, settle);
       } else {
         // Only a mux that can actually use the ref is worth waiting on: give the
         // dispatcher's pane_ref write a chance to land before giving up on it.
         waitForPaneRef().then((lateRef) => {
           syncAgentState(lateRef, () => "done");
-          settle();
+          try { writeExit(code); } catch { /* resolved from whatever is stored */ }
+          void agentChain.then(settle, settle);
         });
       }
     };

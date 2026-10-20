@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MuxName } from "../mux/mux.ts";
 
 export type Runtime = "claude" | "codex" | "opencode";
 export type Price = {
@@ -30,7 +31,7 @@ export type Access = Role["access"];
 export type Config = {
   version: 1;
   reference_tier?: string;
-  multiplexer: "cmux" | "none";
+  multiplexer: MuxName;
   docs_paths: string[];
   env_passthrough: string[];
   default_timeout_min: number;
@@ -104,7 +105,7 @@ const BOOL_MSG = "must be true or false";
 const GrantsSchema = z.strictObject({
   network: z.boolean(BOOL_MSG).default(false),
   writable: z.array(RelPath).default([]),
-  hooks: z.boolean(BOOL_MSG).default(false),
+  hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
 });
 
 export const RoleObject = z.strictObject({
@@ -139,8 +140,8 @@ export const BillingSchema = z.record(
   }),
 );
 
-const Multiplexer = z.enum(["cmux", "none"], {
-  error: (i) => `unknown multiplexer ${String(i.input)}; known: cmux, none`,
+const Multiplexer = z.enum(["cmux", "herdr", "none"], {
+  error: (i) => `unknown multiplexer ${String(i.input)}; known: cmux, herdr, none`,
 });
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
 const TIMEOUT_MSG = "must be a positive integer (minutes)";

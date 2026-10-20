@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
@@ -13,11 +13,80 @@ import { answer, askQuestion, openQuestions } from "../../src/inbox/inbox.ts";
 import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import { cmuxMux } from "../../src/mux/cmux.ts";
+import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
+
+test("wait sends a finish notification for a herdr attempt", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const created = spawnSync(fake.bin, ["workspace", "create", "--label", "miestro", "--cwd", p.root], { env, encoding: "utf8" });
+  assert.equal(created.status, 0, created.stderr);
+  const pane = JSON.parse(created.stdout).result.root_pane;
+  p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
+  const log = join(p.runsDir, "r.1.jsonl");
+  writeFileSync(log, fixture("opencode", "success"));
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env, mux: "herdr", pane_ref: { session: null, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id }, launched_at: Date.now(), exit_code: 0, log_path: log });
+  const result = await wait(p.ctx({ env }), ["r"]);
+  assert.equal(result.reports[0]?.status, "done");
+  assert.deepEqual(fake.state().notifications, [{ title: "miestro: explorer done", body: "ok", sound: "done" }]);
+});
+
+test("start and finish notices use exact copy; a rolled-back conclusion sends no finish notice", async () => {
+  const p = makeProject();
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const mux = cmuxMux({ env, store: p.store, session: "miestro" });
+  const ctx = p.ctx({ mux, env });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", label: "review", cwd: p.root, detach: true }));
+  const notice = () => fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
+  assert.deepEqual(notice(), [{ title: "miestro", body: "explorer@free-cloud started: review", level: "info" }]);
+  askQuestion(p.store, { kind: "worker", runId: id }, "need help", undefined, Date.now(), p.runsDir);
+  await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+  const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
+  await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
+  assert.equal(notice().length, 1);
+  await wait(ctx, [id]);
+  assert.deepEqual(notice().at(-1), { title: "miestro: explorer done", body: "ok", level: "info" });
+  assert.equal(notice().length, 2);
+  await wait(ctx, [id]);
+  assert.equal(notice().length, 2);
+});
+
+test("a failed fallback host sends the finish notice through the latest hosted attempt", async () => {
+  const p = makeProject();
+  p.bin("opencode", {
+    stdout: fixture("opencode", "success"),
+    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+  });
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
+  const runtimeDir = join(p.root, "cmux-runtime");
+  mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
+  writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "miestro.sock"), "");
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
+  const inner = cmuxMux({ env, store: p.store, session: "miestro" });
+  const mux: Multiplexer = { ...inner, host(o) { return o.n === 2 ? Promise.reject(new Error("pane busy")) : inner.host(o); } };
+  const ctx = p.ctx({ mux, env });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  const report = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(report.status, "error");
+  assert.equal(p.store.getAttempt(id, 2)!.pane_ref, undefined);
+  assert.ok(p.store.getAttempt(id, 1)!.pane_ref);
+  const notices = fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
+  assert.deepEqual(notices, [
+    { title: "miestro", body: "explorer@free-cloud started", level: "info" },
+    { title: "miestro: explorer error", body: "killed: host failed: pane busy", level: "error" },
+  ]);
+});
 
 test("newRunId: YYYYMMDDTHHMMSS-<role>-<hex6> in UTC", () => {
   const id = newRunId("ts-writer", Date.UTC(2026, 9, 16, 7, 8, 9));
@@ -54,8 +123,9 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.equal(a.model, "opencode/big-pickle");
   assert.equal(a.argv[0], "opencode");
   assert.ok(a.argv.includes("opencode/big-pickle"));
-  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_RUN_ID", "MIESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_AGENT_EVENT", "MIESTRO_RUN_ID", "MIESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
   assert.equal(a.env.MIESTRO_RUN_ID, ids[0]);
+  assert.deepEqual(JSON.parse(a.env.MIESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
   assert.equal(typeof a.launched_at, "number");
   assert.ok(a.pane_ref && typeof a.pane_ref === "object");
   assert.equal(a.log_path, join(p.runsDir, `${ids[0]}.1.jsonl`));

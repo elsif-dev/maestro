@@ -9,5 +9,6 @@ const root = process.argv[2]!;
 const token = process.argv[3];
 process.chdir(root);
 const store = openStore(join(root, ".miestro", "miestro.db"));
-await runWorkerStdio({ store, token, now: Date.now, askWaitMs: 300 });
+await runWorkerStdio({ store, token, now: Date.now, askWaitMs: 300,
+  env: Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined)) });
 process.exit(0);

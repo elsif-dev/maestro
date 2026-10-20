@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { ROLE_PREAMBLE } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
@@ -12,6 +13,16 @@ const base: CommandSpec = {
   grants: { network: false, writable: [], hooks: false }, docsPaths: ["docs"], checkout: "/w/repo",
 };
 const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1]!);
+
+test("SubagentStart hook shell-quotes its fixed argv and reads detail from stdin", () => {
+  const prefix = ["/bin/echo", "/tmp/a b'c", "_agent-event", "r/1"];
+  const settings = settingsOf(claude.command({ ...base, agentEvent: prefix }).argv);
+  const command = settings.hooks.SubagentStart[0].hooks[0].command;
+  assert.equal(settings.hooks.SubagentStart[0].hooks[0].type, "command");
+  assert.equal(execFileSync("sh", ["-c", command], { encoding: "utf8" }).trim(),
+    "/tmp/a b'c _agent-event r/1 SubagentStart --detail-from-stdin");
+  assert.ok(!command.includes("agent_type"));
+});
 
 test("fresh write run: exact argv, brief on stdin", () => {
   const c = claude.command(base);

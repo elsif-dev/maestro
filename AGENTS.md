@@ -11,6 +11,7 @@ Miestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - Source is erasable TypeScript only: no `enum`, `namespace` or parameter properties. Relative imports end in `.ts`.
 - Runtime dependencies are only `yaml`, `zod` and `@modelcontextprotocol/server`. Dev dependencies are only `typescript` and `@types/node`. No native modules.
 - Only `src/config/` and `src/runner/` read `process.env`; everything else gets `env`, a `Clock` and a `Probe` as arguments.
+- `src/runtimes/opencode-plugin/` may read `process.env` as an out-of-process OpenCode entry point.
 - Tests never call a real model CLI or a real cmux session. Run them with `npm test`.
 - Work test first.
 - Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.

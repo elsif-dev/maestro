@@ -6,9 +6,15 @@ export class MuxUnavailable extends Error {
   }
 }
 
-export type AgentState = "working" | "blocked" | "idle" | "done" | "unknown";
+import type { Runtime } from "../config/schema.ts";
 
-export type Capability = "agent";
+export type AgentEvent = { source: Runtime; event: string };
+export type Notice = { title: string; body: string; level: "info" | "warning" | "error" };
+export type Capability = "agent" | "notify";
+export type MuxName =
+  | "none"
+  | "cmux"
+  | "herdr";
 
 export type HostOpts = {
   runId: string;
@@ -23,8 +29,8 @@ export type HostOpts = {
 
 /** Hosts runners. It never decides run state: the store does. */
 export interface Multiplexer {
-  name: "none" | "cmux";
-  /** What this multiplexer instance supports beyond the required methods, e.g. `"agent"` when `reportAgent` is implemented. */
+  name: MuxName;
+  /** What this multiplexer instance supports beyond the required methods, e.g. `"agent"` when `agentEvent` is implemented. */
   capabilities: Set<Capability>;
   /** Starts the runner; resolves to a JSON-serialisable pane ref stored on the attempt. */
   host(o: HostOpts): Promise<unknown>;
@@ -33,6 +39,8 @@ export interface Multiplexer {
   close(ref: unknown): Promise<"closed" | "gone">;
   /** Errors are swallowed. */
   label(ref: unknown, text: string): Promise<void>;
-  /** Registers `ref` as an agent in state `state` with the multiplexer. Errors are swallowed. */
-  reportAgent?(ref: unknown, state: AgentState): Promise<void>;
+  /** Emits a native runtime event to the multiplexer. Errors are swallowed. */
+  agentEvent?(ref: unknown, e: AgentEvent): Promise<void>;
+  /** Creates a user notification. Errors are swallowed. */
+  notify?(ref: unknown, n: Notice): Promise<void>;
 }

@@ -1,6 +1,6 @@
 const ALLOWED = new Set([
   "HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "MIESTRO_RUN_TOKEN",
+  "MIESTRO_RUN_TOKEN", "MIESTRO_AGENT_EVENT",
 ]);
 
 /** The worker's env: an allowlist, never a scrub list. */

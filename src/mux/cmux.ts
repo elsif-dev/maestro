@@ -1,12 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./cmux-errors.ts";
-import { MuxUnavailable, type AgentState, type HostOpts, type Multiplexer } from "./mux.ts";
+import { MuxUnavailable, type AgentEvent, type HostOpts, type Multiplexer, type Notice } from "./mux.ts";
 
-const execFileAsync = promisify(execFile);
 export type CmuxRef = { workspace: string; screen: string; pane: string; surface: string; tab?: string };
 const isRef = (r: unknown): r is CmuxRef => typeof r === "object" && r !== null &&
   ["workspace", "screen", "pane", "surface"].every((k) => typeof (r as Record<string, unknown>)[k] === "string" && Boolean((r as Record<string, unknown>)[k]));
@@ -46,7 +44,15 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
 
   async function call(args: string[], callEnv = env, routed = true): Promise<any> {
     try {
-      const { stdout } = await execFileAsync(bin, routed ? ["--socket", socket, "--json", ...args] : args, { env: callEnv, timeout: CALL_TIMEOUT_MS, encoding: "utf8" });
+      const stdout = await new Promise<string>((resolve, reject) => {
+        const child = execFile(bin, routed ? ["--socket", socket, "--json", ...args] : args,
+          { env: callEnv, timeout: CALL_TIMEOUT_MS, killSignal: "SIGKILL", encoding: "utf8" },
+          (error, output, stderr) => {
+            if (error) { Object.assign(error, { stdout: output, stderr }); reject(error); }
+            else resolve(output);
+          });
+        child.stdin?.end();
+      });
       return routed && stdout.trim() ? JSON.parse(stdout) : {};
     } catch (e: any) {
       const stderr = typeof e.stderr === "string" ? e.stderr.trim() : "";
@@ -144,7 +150,7 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
     return { ref: ref(await run(old.pane, h)), screen: pane.screen, createdAt: now() };
   }
   return { name: "cmux",
-    capabilities: new Set(["agent"]),
+    capabilities: new Set(["agent", "notify"]),
     async host(h) {
       await ensureServer(); const workspace = await ensureWorkspace();
       const pane = await o.store.panes.claim("cmux", h.runId, h.n, () => listLive(workspace), (name) => createPane(workspace, name, h), (live) => reusePane(live, h));
@@ -164,9 +170,12 @@ export function cmuxMux(o: { env: Record<string, string>; store: Store; bin?: st
       if (!isRef(value)) return;
       try { const tab = value.tab ?? (await call(["terminal", value.surface, "show"])).tab_id; await call(["tab", tab, "rename", "--name", text]); } catch { /* labelling is best effort */ }
     },
-    async reportAgent(value, state: AgentState) {
+    async agentEvent(value, e: AgentEvent) {
       if (!isRef(value)) return;
-      try { await call(["agent", "report", "--terminal", value.surface, "--state", state, "--source", "socket"]); } catch { /* registration is best effort */ }
+      try { await call(["agent", "hook", "emit", "--source", e.source, "--event", e.event, "--terminal", value.surface]); } catch { /* event is best effort */ }
+    },
+    async notify(_value, n: Notice) {
+      try { await call(["notification", "create", "--title", n.title, "--body", n.body, "--level", n.level]); } catch { /* notification is best effort */ }
     },
   };
 }

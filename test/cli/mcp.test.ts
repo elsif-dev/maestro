@@ -82,6 +82,22 @@ test("miestro mcp serves the nine tools over stdio and routes _run through the C
   }
 });
 
+test("MCP dispatch and resume schemas accept herdr", async () => {
+  const p = makeProject();
+  const client = mcpClient(p);
+  await client.init();
+  try {
+    const list = await client.req("tools/list", {});
+    for (const name of ["dispatch", "resume"]) {
+      const tool = list.result.tools.find((item: { name: string }) => item.name === name);
+      assert.ok(tool, name);
+      assert.ok(tool.inputSchema.properties.mux.enum.includes("herdr"), name);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
 test("Important 3: repeated tool calls do not accumulate open handles on miestro.db", async () => {
   const p = makeProject();
   const client = mcpClient(p);
