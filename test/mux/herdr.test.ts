@@ -132,6 +132,19 @@ test("failed pane run removes launch script and claim reservation", async () => 
   assert.deepEqual(x.store.paneRows("herdr:default:w1"), []);
 });
 
+test("a successful herdr call with malformed JSON is an ordinary error", async () => {
+  const x = setup(); x.addRun("r1"); x.fake.malformedOnce();
+  await assert.rejects(
+    x.mux.host({ runId: "r1", n: 1, argv: SLEEP, env: {}, cwd: x.dir, label: "r1" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(!(error instanceof MuxUnavailable));
+      assert.equal((error as Error & { kind?: string }).kind, "error");
+      return true;
+    },
+  );
+});
+
 test("alive tracks runner and moved terminal, and rejects unavailable or malformed refs", async () => {
   const x = setup(); const ref = await host(x, "r1");
   assert.equal(await x.mux.alive(ref), true);

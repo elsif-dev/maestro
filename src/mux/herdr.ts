@@ -32,8 +32,9 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
 
   async function call(session: string | null, args: string[]): Promise<any> {
     const argv = session === null ? args : ["--session", session, ...args];
+    let stdout: string;
     try {
-      const stdout = await new Promise<string>((resolve, reject) => {
+      stdout = await new Promise<string>((resolve, reject) => {
         const child = execFile(bin, argv, { env, encoding: "utf8", timeout: TIMEOUT_MS, killSignal: "SIGKILL" },
           (error, output, stderr) => {
             if (error) { Object.assign(error, { stdout: output, stderr }); reject(error); }
@@ -41,9 +42,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
           });
         child.stdin?.end();
       });
-      return stdout.trim() ? JSON.parse(stdout) : {};
     } catch (error) {
-      if (error instanceof HerdrCallError || error instanceof MuxUnavailable) throw error;
       const e = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string; killed?: boolean; signal?: string };
       const exit = e.killed || e.signal || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
       const kind = classify(exit, e.stderr ?? "", e.stdout ?? "");
@@ -51,6 +50,9 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       if (kind === "unavailable") throw new MuxUnavailable(message);
       throw new HerdrCallError(message, kind === "gone" ? "gone" : "error");
     }
+    if (!stdout.trim()) return {};
+    try { return JSON.parse(stdout); }
+    catch { throw new HerdrCallError("malformed herdr response", "error"); }
   }
 
   async function workspace(session: string | null, preferred: string | undefined, cwd: string): Promise<string> {

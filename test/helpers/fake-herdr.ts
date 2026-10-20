@@ -10,6 +10,7 @@ export type FakeHerdrState = {
   notifications: Array<{ title: string; body: string; sound: string }>;
   launchModes?: Record<string, number>;
   failNextRun?: boolean;
+  malformedNext?: boolean;
 };
 
 function locked<T>(path: string, fn: () => T): T {
@@ -23,7 +24,7 @@ function locked<T>(path: string, fn: () => T): T {
 
 export function fakeHerdr(dir: string): {
   bin: string; state(): FakeHerdrState; calls(): Array<{ argv: string[]; env: Record<string, string> }>;
-  move(paneId: string): string; freeze(): void; failRunOnce(): void; closeWorkspace(id: string): void;
+  move(paneId: string): string; freeze(): void; failRunOnce(): void; closeWorkspace(id: string): void; malformedOnce(): void;
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
@@ -72,7 +73,7 @@ function value(s) {
  if (scope === 'notification' && action === 'show') { if (target === undefined || args[3] !== '--body' || args[4] === undefined || args[5] !== '--sound' || !['none', 'done', 'request'].includes(args[6])) return usage('unknown option: ' + (target || '')); s.notifications.push({ title: target, body: args[4], sound: args[6] }); return ok({ type: 'notification_show', shown: false, reason: 'disabled' }); }
  return usage();
 }
-try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.stringify({ argv: all, env: process.env }) + '\n'); if (s.frozen) return error('server_not_running', 'no herdr server is running', 'cli:' + args.slice(0, 2).join(':')); return value(s); }); if (result.exit) { process.stderr.write(result.exit === 2 ? result.usage + '\n' : result.plain ? result.plain + '\n' : JSON.stringify({ error: result.error, id: result.id }) + '\n'); process.exitCode = result.exit; } else if (!result.silent) process.stdout.write(JSON.stringify(result) + '\n'); } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 1; }
+try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.stringify({ argv: all, env: process.env }) + '\n'); if (s.frozen) return error('server_not_running', 'no herdr server is running', 'cli:' + args.slice(0, 2).join(':')); if (s.malformedNext) { s.malformedNext = false; return { malformed: true }; } return value(s); }); if (result.exit) { process.stderr.write(result.exit === 2 ? result.usage + '\n' : result.plain ? result.plain + '\n' : JSON.stringify({ error: result.error, id: result.id }) + '\n'); process.exitCode = result.exit; } else if (result.malformed) process.stdout.write('not-json\n'); else if (!result.silent) process.stdout.write(JSON.stringify(result) + '\n'); } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 1; }
 `;
   writeFileSync(bin, script); chmodSync(bin, 0o755);
   const state = () => locked(lockPath, () => JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState);
@@ -86,6 +87,7 @@ try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.s
     move: (paneId) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }),
     freeze: () => mutate(s => { s.frozen = true; }),
     failRunOnce: () => mutate(s => { s.failNextRun = true; }),
+    malformedOnce: () => mutate(s => { s.malformedNext = true; }),
     closeWorkspace: (id) => mutate(s => {
       s.workspaces = s.workspaces.filter(w => w.id !== id);
       s.tabs = s.tabs.filter(t => t.workspace !== id);
