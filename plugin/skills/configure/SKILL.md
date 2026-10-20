@@ -11,7 +11,21 @@ Configure only `multiplexer` and `issue_tracker` in a project's Maestro files. N
 
 Run `git rev-parse --path-format=absolute --git-common-dir`. The parent of that directory is the main checkout root, including when called from a linked worktree. Use `<main>/.maestro/config.yml` for the committed config and `<main>/.maestro/config.local.yml` for gitignored machine overrides.
 
-If `config.yml` does not exist, ask for one tier's name, runtime (`claude`, `codex`, or `opencode`), model, context length in tokens, and price per million tokens for input, output, cache read, and cache write. Create a minimal valid config with `version: 1`, the chosen `multiplexer`, the chosen `issue_tracker` if enabled, and `tiers` containing that tier with `models: [<model>]`, `context`, and `price`. Include no roles. When the tracker choice is `none`, omit `issue_tracker`.
+If `config.yml` does not exist, ask for one tier's name, runtime (`claude`, `codex`, or `opencode`), model, context length in tokens, and price per million tokens for input, output, cache read, and cache write. Write this minimal YAML, replacing the example values with the user's choices:
+
+```yaml
+version: 1
+multiplexer: none
+issue_tracker: {kind: github, repo: owner/name}
+tiers:
+  - name: starter
+    runtime: codex
+    models: [example-model]
+    context: 128000
+    price: {input: 0, output: 0, cache_read: 0, cache_write: 0}
+```
+
+Set `multiplexer` to the chosen value when it belongs in `config.yml`; otherwise keep `none` there and write the chosen value in `config.local.yml`. When the tracker choice is `none`, omit `issue_tracker`. Include no roles. Every tier requires `name`, `runtime`, `models`, and `context`; the example also includes all four required price fields.
 
 ## Choose settings
 
@@ -25,4 +39,4 @@ Use the host's question tool when available (for example, `AskUserQuestion`), pu
 
 Make targeted edits to the YAML lines for these keys only, preserving comments, ordering, and all other content. Add a missing key near related top-level keys. Do not rewrite the whole file. For a new config, create the minimal file described above.
 
-Show the change with `git diff -- .maestro/`; when `config.local.yml` is ignored, also show its changed lines separately. Validate by loading the config with the `maestro` MCP `status` tool or `maestro status` CLI. Report any config error verbatim and offer to revert this skill's edit.
+Show the committed-file change from the main checkout with `git -C <main> diff -- .maestro/config.yml`. If `config.yml` was newly created and is untracked, show its full content with `cat <main>/.maestro/config.yml` because `git diff` omits it. When `config.local.yml` changed, show its content or changed lines directly from `<main>/.maestro/config.local.yml` because it is gitignored. Validate by loading the config with the `maestro` MCP `status` tool or `maestro status` CLI. Report any config error verbatim and offer to revert this skill's edit.
