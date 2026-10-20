@@ -2,14 +2,17 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
+import { loadConfig } from "../config/load.ts";
 import { UsageError } from "../dispatch/launch.ts";
+import { requireTracker, trackerFor } from "../tracker/select.ts";
 import { approve } from "./approve.ts";
 import { checkPath, type Finding } from "./check.ts";
 import { docType, parseDoc } from "./doc.ts";
-import { FeatureError, currentRef, resolveRef, type FeatureRef } from "./ref.ts";
+import { FeatureError, currentRef, isIssueRef, resolveRef, type FeatureRef } from "./ref.ts";
 import { scaffold } from "./scaffold.ts";
 import { deriveStage } from "./stage.ts";
 import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading } from "./signoff.ts";
+import { mirrorFor, resolveIssueRef } from "./tracker.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -35,7 +38,13 @@ export function refFor(cwd: string, env: Record<string, string>, ref?: string, t
   return found;
 }
 
-export function featureResolve(cwd: string, env: Record<string, string>, ref: string) { return refFor(cwd, env, ref); }
+export async function featureResolve(cwd: string, env: Record<string, string>, ref: string) {
+  const info = featureRoot(cwd, env);
+  if (isIssueRef(ref)) {
+    return resolveIssueRef(requireTracker(loadConfig(info.root), { env }), info.root, ref);
+  }
+  return refFor(cwd, env, ref);
+}
 export function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
   const info = featureRoot(cwd, env); return deriveStage(info.root, refFor(cwd, env, ref, today), info.base, env);
 }
@@ -59,7 +68,10 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const type = docType(rel);
   if (!type) throw new FeatureError("findings", `${rel} is not a workflow doc`);
   const ref = refFor(info.root, env, findRefForPath(info.root, rel));
-  return approve({ root: info.root, path: rel, ref, roles, env });
+  let mirror: ReturnType<typeof mirrorFor>;
+  try { mirror = ref.issue ? mirrorFor(trackerFor(loadConfig(info.root), { env })) : undefined; }
+  catch (error) { mirror = async () => { throw error; }; }
+  return approve({ root: info.root, path: rel, ref, roles, env, mirror });
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);

@@ -190,7 +190,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await startFeature(ctx, { cwd, ref: pos[1]! });
         }
-        else if (sub === "resolve" && pos.length === 2) out = featureResolve(cwd, io.env, pos[1]!);
+        else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
         else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
         else if (sub === "check" && pos.length === 2) {
           out = featureCheck(cwd, io.env, pos[1]!, roles);

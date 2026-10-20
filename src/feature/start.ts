@@ -6,7 +6,9 @@ import { namedWorktreePath, startWork } from "../worktree/manage.ts";
 import { serve } from "../serve/lifecycle.ts";
 import { featureRoot } from "./surface.ts";
 import { deriveStage } from "./stage.ts";
-import { resolveRef, type FeatureRef } from "./ref.ts";
+import { isIssueRef, resolveRef, type FeatureRef } from "./ref.ts";
+import { requireTracker } from "../tracker/select.ts";
+import { resolveIssueRef } from "./tracker.ts";
 
 export type StartHooks = { onStarted?: (ref: FeatureRef) => Promise<string | null> };
 export type StartResult = {
@@ -29,7 +31,8 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
   const root = realpathSync(git(o.cwd, ctx.env, "rev-parse", "--show-toplevel"));
   const main = realpathSync(findMainCheckout(root));
   if (root !== main) throw new UsageError("run feature start from the main checkout");
-  const ref = resolveRef(main, o.ref);
+  const ref = isIssueRef(o.ref)
+    ? await resolveIssueRef(requireTracker(ctx.cfg, { env: ctx.env }), main, o.ref) : resolveRef(main, o.ref);
   const path = namedWorktreePath(main, ref.branch);
   if (existsSync(path)) {
     const info = featureRoot(path, ctx.env);
@@ -37,11 +40,14 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     return { ref, path, controller: "started", url: null, existing: true, stage };
   }
 
-  const started = await startDeps.startWork(ctx, { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.` });
+  const trackingOff = ctx.cfg.issue_tracker?.kind === 'none';
+  const started = await startDeps.startWork(ctx, { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.`, ...(ref.issue && !trackingOff ? { issue: ref.issue, issueLabels: ["stage:design"] } : {}) });
   let url: string | null = null;
   let warning: string | undefined;
   try { url = (await startDeps.serve(ctx, { cwd: started.path })).url; }
   catch (error) { warning = error instanceof Error ? error.message : String(error); }
+  if (trackingOff && ref.issue) warning = [warning, `issue tracking is off (issue_tracker.kind: none); ${ref.issue} was not claimed`].filter(Boolean).join('; ');
+  if (started.issue && !started.issue.claimed) warning = [warning, started.issue.error].filter(Boolean).join('; ');
   if (o.hooks?.onStarted) {
     const hookWarning = await o.hooks.onStarted(ref);
     if (hookWarning) warning = warning ? `${warning}; ${hookWarning}` : hookWarning;

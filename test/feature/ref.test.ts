@@ -69,13 +69,13 @@ test('slugify normalizes unicode and truncates on a dash boundary', () => {
   assert.ok(slug.length <= 40);
 });
 
-test('issue refs require the tracker', () => {
+test('synchronous resolution directs issue refs to the tracker resolver', () => {
   const f = fixture();
   try {
-    for (const ref of ['#42', 'T57']) {
+    for (const ref of ['#42', 'T57', 'https://github.com/o/r/issues/42']) {
       assert.throws(() => resolveRef(f.root, ref), (error: unknown) => {
         assert.ok(error instanceof UsageError);
-        assert.equal(error.message, 'issue refs need the tracker (slice A2)');
+        assert.equal(error.message, 'issue refs require the tracker');
         return true;
       });
     }

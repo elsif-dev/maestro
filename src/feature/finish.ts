@@ -4,11 +4,13 @@ import type { Ctx } from '../dispatch/launch.ts';
 import { stopServe } from '../serve/lifecycle.ts';
 import { removeNamedWorktree } from '../worktree/manage.ts';
 import { git, isDirty } from '../worktree/worktree.ts';
-import { FeatureError, type FeatureRef } from './ref.ts';
+import { FeatureError, isIssueRef, type FeatureRef } from './ref.ts';
 import { deriveStage } from './stage.ts';
 import { featureRoot, refFor } from './surface.ts';
+import { trackerFor, requireTracker } from '../tracker/select.ts';
+import { finishHooksFor, resolveIssueRef } from './tracker.ts';
 
-export type FinishHooks = { onMerged?: (ref: FeatureRef, mergeCommit: string) => Promise<string | null> };
+export type FinishHooks = { onMerged?: (ref: FeatureRef, mergeCommit: string, into: string) => Promise<string | null> };
 export type FinishResult = { ref: FeatureRef; into: string; merge: string; removed: boolean; cleanup?: string; warning?: string };
 
 export const finishDeps = { stopServe, removeNamedWorktree };
@@ -17,7 +19,9 @@ export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; ho
   const info = featureRoot(o.cwd, ctx.env);
   const main = realpathSync(findMainCheckout(info.root));
   const root = realpathSync(info.root);
-  const ref = refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
+  const ref = o.ref && isIssueRef(o.ref)
+    ? await resolveIssueRef(requireTracker(ctx.cfg, { env: ctx.env }), root, o.ref)
+    : refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
   if (root === main || info.branch !== ref.branch) throw new FeatureError('gate', `finish requires the ${ref.branch} worktree`);
 
   const stage = deriveStage(root, ref, info.base, ctx.env);
@@ -47,8 +51,18 @@ export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; ho
   await finishDeps.stopServe(ctx, { cwd: root });
   let removed = true;
   let cleanup: string | undefined;
-  try { await finishDeps.removeNamedWorktree(ctx, { branch: ref.branch }); }
+  let releaseWarning: string | undefined;
+  try {
+    const result = await finishDeps.removeNamedWorktree(ctx, { branch: ref.branch });
+    if (result.issue_released === false) releaseWarning = `could not release ${ref.issue ?? 'issue'}`;
+  }
   catch (error) { removed = false; cleanup = error instanceof Error ? error.message : String(error); }
-  const warning = await o.hooks?.onMerged?.(ref, merge) ?? undefined;
+  let warning: string | undefined;
+  if (o.hooks?.onMerged) warning = await o.hooks.onMerged(ref, merge, into) ?? undefined;
+  else if (ref.kind !== 'prd' && ref.issue) {
+    try { warning = await finishHooksFor(trackerFor(ctx.cfg, { env: ctx.env })).onMerged?.(ref, merge, into) ?? undefined; }
+    catch (error) { warning = error instanceof Error ? error.message : String(error); }
+  }
+  warning = [releaseWarning, warning].filter(Boolean).join('; ') || undefined;
   return { ref, into, merge, removed, ...(cleanup ? { cleanup } : {}), ...(warning ? { warning } : {}) };
 }

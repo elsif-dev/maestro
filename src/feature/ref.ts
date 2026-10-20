@@ -28,6 +28,10 @@ export type FeatureRef = {
   issue: string | null;
 };
 
+export function isIssueRef(ref: string): boolean {
+  return /^(?:#\d+|T\d+|https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+)$/i.test(ref);
+}
+
 type Prd = { prd: string; path: string };
 
 export function slugify(name: string, fallback: string): string {
@@ -51,7 +55,7 @@ export function listPrds(root: string): Prd[] {
 }
 
 export function resolveRef(root: string, ref: string): FeatureRef {
-  if (/^(#\d+|T\d+)$/i.test(ref)) throw new UsageError("issue refs need the tracker (slice A2)");
+  if (isIssueRef(ref)) throw new UsageError("issue refs require the tracker");
   const task = ref.match(/^([^\s]+)\s+(T\d+)$/i);
   if (task) {
     const dir = join(root, '.maestro', 'docs', 'features', task[1]!);
