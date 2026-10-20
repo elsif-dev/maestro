@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { classify, TIMEOUT_EXIT } from "./github-errors.ts";
+import { classify, GitHubAuthError, isAuthFailure, TIMEOUT_EXIT } from "./github-errors.ts";
 import { SEVERITIES, parseSeverity, severityLabel } from "./severity.ts";
 import { PRIORITIES, PRIORITY_KINDS, SECURITY_LABEL, parsePriority, priorityLabel } from "./priority.ts";
 import { STAGE_LABELS } from "./stages.ts";
@@ -45,7 +45,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       const exit = e.killed || e.signal || typeof e.code !== "number" ? TIMEOUT_EXIT : e.code;
       const kind = classify(exit, e.stderr ?? "");
       const message = e.killed || e.signal ? `gh api timed out` : e.stderr?.trim() || e.message || "gh api failed";
-      if (kind === "unavailable") throw new TrackerUnavailable(message);
+      if (kind === "unavailable") throw isAuthFailure(exit, e.stderr ?? "") ? new GitHubAuthError(message) : new TrackerUnavailable(message);
       throw Object.assign(new TrackerError(kind === "ok" ? "invalid" : kind, message), { stdout: e.stdout ?? "" });
     }
     return stdout.trim() ? JSON.parse(stdout) : {};

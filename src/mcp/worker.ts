@@ -10,6 +10,10 @@ import {
 import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyQuestion } from "../mux/agent-notify.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
+import { requireTracker } from "../tracker/select.ts";
+import { GitHubAuthError } from "../tracker/github-errors.ts";
+import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
+import { registerIssueTools } from "./issue-tools.ts";
 import type { Store } from "../store/store.ts";
 import { VERSION } from "../version.ts";
 
@@ -24,17 +28,18 @@ type ToolResult = {
 
 const ok = (value: unknown): ToolResult => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
-  structuredContent: value as Record<string, unknown>,
+  structuredContent: (Array.isArray(value) ? { items: value } : value) as Record<string, unknown>,
 });
 
 const fail = (message: string): ToolResult => ({ content: [{ type: "text", text: message }], isError: true });
 
 /** Runs `fn`; an unknown or revoked token (or any other inbox refusal) becomes a tool error. */
-async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult> {
+async function guarded(fn: () => unknown | Promise<unknown>, issueTool = false): Promise<ToolResult> {
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof InboxError) return fail(e.message);
+    if (issueTool && e instanceof GitHubAuthError) return fail(`${e.message}\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to this role's env_passthrough.`);
+    if (e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable) return fail(e.message);
     throw e;
   }
 }
@@ -103,6 +108,17 @@ export function createWorkerServer(d: Deps): McpServer {
     const who = whoFor(d, "send:controller");
     return sendMessage(d.store, who, "controller", "note", a.body, d.now(), d.runsDir);
   }));
+
+  try {
+    if (resolveToken(d.store, d.token).scopes.includes("issues")) {
+      registerIssueTools(server, () => {
+        whoFor(d, "issues");
+        return requireTracker(d.cfg!, { env: d.env ?? {} });
+      }, (fn) => guarded(fn, true), { admin: false });
+    }
+  } catch (e) {
+    if (!(e instanceof InboxError)) throw e;
+  }
 
   return server;
 }

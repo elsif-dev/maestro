@@ -96,6 +96,7 @@ export const claude: RuntimeAdapter = {
         }),
         "--strict-mcp-config",
         "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
+        ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
       );
     }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs

@@ -238,8 +238,9 @@ test("issue CLI round-trip and usage/errors", async () => {
   const setup = await run(["setup"]);
   assert.equal(setup.code, 0, setup.stderr);
   assert.equal(setup.json.length, 4);
-  const created = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "2"]);
+  const created = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "2", "--priority", "2"]);
   assert.equal(created.code, 0, created.stderr);
+  assert.equal(created.json.priority, 2);
   const ref = created.json.ref;
   assert.match(ref, /^#\d+$/);
   const got = await run(["get", ref]);
@@ -247,9 +248,13 @@ test("issue CLI round-trip and usage/errors", async () => {
   const unusedFlag = await run(["get", "1", "--state", "closed"]);
   assert.equal(unusedFlag.code, 2, unusedFlag.stderr);
   assert.match(unusedFlag.stderr, /--state/);
-  const updated = await run(["update", ref, "--severity", "none"]);
+  const updated = await run(["update", ref, "--severity", "none", "--priority", "none"]);
   assert.equal(updated.code, 0, updated.stderr);
   assert.equal(updated.json.severity, null);
+  assert.equal(updated.json.priority, null);
+  const badPriority = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--priority", "5"]);
+  assert.equal(badPriority.code, 2);
+  assert.match(badPriority.stderr, /bad --priority 5; use 0, 1, 2, 3/);
   const search = await run(["search", "T", "--state", "all", "--limit", "5"]);
   assert.equal(search.code, 0, search.stderr);
   assert.ok(search.json.some((item: { ref: string }) => item.ref === ref));

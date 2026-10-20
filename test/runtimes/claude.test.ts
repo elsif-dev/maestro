@@ -14,6 +14,16 @@ const base: CommandSpec = {
 };
 const settingsOf = (argv: string[]) => JSON.parse(argv[argv.indexOf("--settings") + 1]!);
 
+test("issue tools are allowed only with the issues grant", () => {
+  const inbox = { node: "/usr/bin/node", main: "/maestro/main.ts" };
+  const without = claude.command({ ...base, inbox }).argv;
+  const withIssues = claude.command({ ...base, inbox, grants: { ...base.grants, issues: true } }).argv;
+  assert.equal(without.includes("mcp__maestro__issue_create"), false);
+  for (const name of ["search", "get", "create", "update", "link", "unlink", "comment", "relations"]) {
+    assert.ok(withIssues.includes(`mcp__maestro__issue_${name}`));
+  }
+});
+
 test("SubagentStart hook shell-quotes its fixed argv and reads detail from stdin", () => {
   const prefix = ["/bin/echo", "/tmp/a b'c", "_agent-event", "r/1"];
   const settings = settingsOf(claude.command({ ...base, agentEvent: prefix }).argv);

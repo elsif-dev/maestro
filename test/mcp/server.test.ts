@@ -132,20 +132,23 @@ test("issue tools round-trip, missing kind, and unavailable gh", async () => {
     assert.match(missing.content[0].text, /maestro issue setup/);
     const setup = await c.call("issue_setup", {});
     assert.equal(setup.structuredContent.items.length, 4);
-    const created = await c.call("issue_create", { kind: "bug", title: "T", body: "B", severity: 2 });
+    const created = await c.call("issue_create", { kind: "bug", title: "T", body: "B", severity: 2, priority: 1 });
     assert.equal(created.structuredContent.severity, 2);
+    assert.equal(created.structuredContent.priority, 1);
     const ref = created.structuredContent.ref;
     const got = await c.call("issue_get", { ref });
     assert.equal(got.structuredContent.severity, 2);
     assert.ok(got.structuredContent.labels.includes("severity:2"));
     const found = await c.call("issue_search", { text: "T" });
     assert.equal(found.structuredContent.items[0].ref, ref);
-    const updated = await c.call("issue_update", { ref, severity: null, add_labels: ["triage"] });
+    const updated = await c.call("issue_update", { ref, severity: null, priority: null, add_labels: ["triage"] });
     assert.equal(updated.structuredContent.severity, null);
+    assert.equal(updated.structuredContent.priority, null);
     assert.ok(updated.structuredContent.labels.includes("triage"));
     gh.set({ loggedOut: true });
     const unavailable = await c.call("issue_get", { ref });
     assert.equal(unavailable.isError, true);
+    assert.doesNotMatch(unavailable.content[0].text, /Workers use gh's stored login/);
   } finally { await c.close(); }
 });
 

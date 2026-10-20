@@ -112,7 +112,7 @@ export function buildAttempt(
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
-  const token = mintToken(ctx.store, run.id, ctx.now());
+  const token = mintToken(ctx.store, run.id, ctx.now(), role.grants.issues ? ["issues"] : []);
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const spec: CommandSpec = {
     prompt: role.prompt,

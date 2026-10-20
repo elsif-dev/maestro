@@ -21,7 +21,7 @@ import type { PortProbe } from "../ports/probe.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type Link, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -109,6 +109,13 @@ function issueSeverity(value: unknown, allowNone = false): Severity | null | und
   return Number(value) as Severity;
 }
 
+function issuePriority(value: unknown, allowNone = false): Priority | null | undefined {
+  if (value === undefined) return undefined;
+  if (allowNone && value === "none") return null;
+  if (typeof value !== "string" || !/^[0-3]$/.test(value)) throw new UsageError(`bad --priority ${String(value)}; use 0, 1, 2, 3${allowNone ? " or none" : ""}`);
+  return Number(value) as Priority;
+}
+
 function issueState(value: unknown, allowAll = false): "open" | "closed" | "all" | undefined {
   if (value === undefined) return undefined;
   if (value === "open" || value === "closed" || (allowAll && value === "all")) return value;
@@ -185,9 +192,9 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           detect: [], setup: [], get: [], relations: [],
           link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
           comment: ["body", "body-text"],
-          create: ["kind", "title", "body", "body-text", "severity", "label", "parent", "blocked-by"],
+          create: ["kind", "title", "body", "body-text", "severity", "priority", "label", "parent", "blocked-by"],
           search: ["kind", "state", "limit"],
-          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label", "assignee", "no-assignees"],
+          update: ["title", "body", "body-text", "state", "kind", "severity", "priority", "add-label", "remove-label", "assignee", "no-assignees"],
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
@@ -202,6 +209,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (sub === "update" && v.assignee !== undefined && v["no-assignees"] === true) throw new UsageError("use --assignee or --no-assignees, not both");
         const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
         const severity = issueSeverity(v.severity, sub === "update");
+        const priority = issuePriority(v.priority, sub === "update");
         const state = issueState(v.state, sub === "search");
         const limit = v.limit === undefined ? undefined : Number(v.limit);
         if (v.limit !== undefined && (typeof v.limit !== "string" || !/^\d+$/.test(v.limit) || !Number.isSafeInteger(limit) || limit! < 1)) {
@@ -215,7 +223,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           case "detect": result = await tracker.detect(); break;
           case "setup": result = await tracker.setup(); break;
           case "create": {
-            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
+            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(priority !== undefined ? { priority: priority as Priority } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
             requireDraftSupport(tracker, draft);
             result = await tracker.create(draft);
             break;
@@ -231,7 +239,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             break;
           }
           case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
-          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
+          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(priority !== undefined ? { priority } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
         }
         json(io, result);
         return OK;

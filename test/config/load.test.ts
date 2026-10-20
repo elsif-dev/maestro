@@ -28,13 +28,19 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.deepEqual(cfg.env_passthrough, []);
   assert.deepEqual(cfg.worktree_links, []);
   assert.equal(cfg.default_timeout_min, 60);
-  assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false });
+  assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false, issues: false });
   assert.equal(cfg.roles.explorer?.prompt, "You explore.");
   assert.equal(cfg.roles.explorer?.name, "explorer");
   assert.equal(cfg.roles.explorer?.worktree, false);
   assert.equal(tierIndex(cfg, "opus"), 2);
   assert.equal(tierIndex(cfg, "nope"), -1);
   assert.ok(cfg.dir.endsWith(".maestro"));
+});
+
+test("issues grant parses and defaults to false", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: You explore.\n    grants: {issues: true}")));
+  assert.equal(cfg.roles.explorer?.grants.issues, true);
+  assert.equal(loadConfig(repoWith(BASE)).roles.explorer?.grants.issues, false);
 });
 
 test("weights give the default tier", () => {
