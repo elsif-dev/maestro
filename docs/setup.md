@@ -25,19 +25,29 @@ issue_tracker: { kind: github, repo: owner/name }   # repo optional; defaults to
 # issue_tracker: { kind: none }
 ```
 
-Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels plus `severity:0`…`severity:3`; it never creates org issue types (that needs org admin).
+Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels and the `stage:*` labels the feature workflow uses; it never creates org issue types (that needs org admin).
 
 ```
 maestro issue detect
 maestro issue setup
-maestro issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]...
+maestro issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]... [--parent R] [--blocked-by R]...
 maestro issue get REF
+maestro issue relations REF
+maestro issue link REF (--parent R | --blocked-by R | --blocks R)
+maestro issue unlink REF (--parent R | --blocked-by R | --blocks R)
+maestro issue comment REF (--body FILE|- | --body-text T)
 maestro issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
 maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
-                     [--severity N|none] [--add-label L]... [--remove-label L]...
+                     [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
 ```
 
-All six print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_search`, `issue_update`.
+All ten print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_comment`, `issue_search`, `issue_update`.
+
+`issue link` adds a parent or blocking link and `issue unlink` removes one; both take exactly one of the three flags. `--blocks R` on A ("A blocks B") is stored as a blocked-by link on B. `issue relations REF` prints the parent, children, blocked-by and blocking issues. `create --parent` and `create --blocked-by` set the links at creation time.
+
+A parent must outrank its child: an epic holds features, tasks and bugs; a feature holds tasks and bugs; a task holds bugs; a bug holds nothing. A link that breaks this fails with `hierarchy`, naming both kinds; an unknown or missing kind skips the check. An issue that already has a parent must be unlinked before it can be re-parented. Self-links are `invalid`, blocking cycles are `cycle`, and GitHub's caps (100 children, 8 levels, 50 dependencies per relationship) surface as `limit` errors.
+
+`issue update --assignee L` (repeatable) replaces the issue's assignees; use `@me` for the authenticated user, and `--no-assignees` to clear them.
 
 Severity measures impact, not priority. When two levels fit, pick the more severe. Only bugs carry a severity.
 
