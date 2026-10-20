@@ -19,6 +19,7 @@ export type Report = {
   model: string;
   fell_back: boolean;
   fell_back_reason: string | null;
+  tier_reason: string | null;
   session_id: string | null;
   result: string;
   tokens: Tokens;
@@ -36,7 +37,7 @@ export type Report = {
 export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
 
 export const REPORT_KEYS: (keyof Report)[] = [
-  "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
+  "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason", "tier_reason",
   "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
 ];
 
@@ -150,6 +151,7 @@ export function buildReport(
     model: last.model,
     fell_back: fellBack !== undefined,
     fell_back_reason: fellBack?.fallback_reason ?? null,
+    tier_reason: run.tier_reason ?? null,
     session_id: last.session_id ?? lastParsed.sessionId ?? null,
     result: resultOf(last, lastParsed, outcome),
     tokens,

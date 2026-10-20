@@ -13,7 +13,7 @@ export type PickOpts = {
   probe: Probe;
   adapters?: Adapters;
 };
-export type Pick = Placement & { why: string };
+export type Pick = Placement & { requested: string; why: string };
 
 export const USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -42,7 +42,7 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
     const tier = resolve(cfg, role, o.requested);
     const p = await settle(cfg, role, tier, o.briefChars, o.probe, o.adapters);
     const why = (o.requested !== undefined ? "requested" : "role default") + missingNote;
-    return { ...p, why };
+    return { ...p, requested: tier.name, why };
   }
 
   if (role.pool === undefined) {
@@ -103,7 +103,7 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
     const reason = await check(t);
     if (reason === null) {
       const why = poolWhy(weight, t, sorted, o.usage) + skipNote(skipped, t.name) + reviewNote + missingNote;
-      return { tier: t, model: t.models[0]!, fellBack: false, reason: null, why };
+      return { tier: t, model: t.models[0]!, fellBack: false, reason: null, requested: t.name, why };
     }
     skipped.push({ name: t.name, reason });
   }
@@ -111,5 +111,5 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
   const start = sorted[0]!;
   const p = await settle(cfg, role, start, o.briefChars, o.probe, o.adapters);
   const why = poolWhy(weight, start, sorted, o.usage) + skipNote(skipped, start.name) + reviewNote + missingNote;
-  return { ...p, why };
+  return { ...p, requested: start.name, why };
 }

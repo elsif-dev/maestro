@@ -63,6 +63,7 @@ test("pick: explicit tier wins, floor still raises it", async () => {
   const r = role({ floor: "luna", default_tier: "opus", weight: "heavy", pool: ["sonnet", "sol"] });
   const p = await pick(cfg(), r, { ...base, requested: "free-local", usage: new Map() });
   assert.equal(p.tier.name, "luna");
+  assert.equal(p.requested, "luna");
   assert.equal(p.why, "requested");
 });
 
@@ -70,6 +71,7 @@ test("pick: role default wins over pool", async () => {
   const r = role({ default_tier: "sonnet", weight: "heavy", pool: ["sonnet", "sol"] });
   const p = await pick(cfg(), r, { ...base, usage: new Map() });
   assert.equal(p.tier.name, "sonnet");
+  assert.equal(p.requested, "sonnet");
   assert.equal(p.why, "role default");
 });
 
@@ -82,6 +84,7 @@ test("pick: least used pool member wins", async () => {
     false,
     "pool heavy: sonnet least used (2 vs sol 9 in 24h)",
   ]);
+  assert.equal(p.requested, "sonnet");
 });
 
 test("pick: ties go to the cheaper tier", async () => {
@@ -143,6 +146,7 @@ test("pick: all pool members unusable falls back via settle", async () => {
   const r = role({ weight: "light", pool: ["free-local", "free-cloud"] });
   const p = await pick(cfg(), r, { ...base, probe: probe({ missing: ["opencode"] }), usage: new Map() });
   assert.deepEqual([p.tier.name, p.fellBack, p.reason], ["luna", true, "unreachable"]);
+  assert.equal(p.requested, "free-local");
   assert.match(p.why, /^pool light: /);
 });
 

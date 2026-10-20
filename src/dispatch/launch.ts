@@ -9,8 +9,8 @@ import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
 import type { PortProbe } from "../ports/probe.ts";
-import { resolve, RoutingError } from "../routing/resolve.ts";
-import { settle } from "../routing/settle.ts";
+import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
+import { RoutingError } from "../routing/resolve.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
@@ -250,8 +250,17 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
-  const requested = resolve(cfg, role, o.tier);
-  const place = await settle(cfg, role, requested, o.brief.length, ctx.probe);
+  const reviewId = o.tags?.reviews;
+  const reviewRun = reviewId !== undefined ? store.getRun(reviewId) : undefined;
+  const reviewAttempt = reviewRun !== undefined ? store.attempts(reviewRun.id).at(-1) : undefined;
+  const place = await pick(cfg, role, {
+    requested: o.tier,
+    ...(reviewAttempt ? { reviewsRuntime: reviewAttempt.runtime } : {}),
+    ...(reviewId !== undefined && reviewRun === undefined ? { reviewsMissing: reviewId } : {}),
+    usage: store.tierUsage(ctx.now() - USAGE_WINDOW_MS),
+    briefChars: o.brief.length,
+    probe: ctx.probe,
+  });
 
   const now = ctx.now();
   const id = newRunId(role.name, now);
@@ -272,7 +281,8 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   const run: Run = {
     id,
     role: role.name,
-    requested_tier: o.tier ?? requested.name,
+    requested_tier: o.tier ?? place.requested,
+    tier_reason: place.why,
     label: o.label ?? "",
     tags: o.tags ?? {},
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
