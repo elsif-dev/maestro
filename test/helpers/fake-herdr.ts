@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 export type FakeHerdrState = {
   frozen: boolean; nextId: number;
-  workspaces: Array<{ id: string; label: string; nextTab: number; nextPane: number }>;
+  workspaces: Array<{ id: string; label: string; nextTab: number; nextPane: number; worktreePath?: string }>;
+  worktreeOpens?: Array<{ path: string; cwd: string; label: string }>;
   tabs: Array<{ id: string; workspace: string; label: string; number: number }>;
   panes: Array<{ id: string; tab: string; workspace: string; terminal: string; cwd: string; label?: string; pid?: number; typed: string[] }>;
   agents: Record<string, { agent: string; state: string; source: string }>;
@@ -51,13 +52,16 @@ function pane(s, id) { return s.panes.find(x => x.id === id); }
 function paneJSON(p) { return { pane_id: p.id, tab_id: p.tab, workspace_id: p.workspace, terminal_id: p.terminal, cwd: p.cwd, ...(p.label === undefined ? {} : { label: p.label }) }; }
 function tabJSON(s, t) { return { tab_id: t.id, workspace_id: t.workspace, label: t.label, number: t.number, pane_count: s.panes.filter(p => p.tab === t.id).length, focused: t.number === 1, agent_status: 'unknown' }; }
 function workspaceJSON(w) { return { workspace_id: w.id, label: w.label }; }
+function newWorkspace(s, label, cwd, worktreePath) { const id = 'w' + (s.workspaces.length + 1); const w = { id, label, nextTab: 1, nextPane: 1, ...(worktreePath ? { worktreePath } : {}) }; s.workspaces.push(w); return { w, made: addTab(s, w, '1', cwd) }; }
 function addPane(s, t, cwd) { const w = workspace(s, t.workspace); const p = { id: w.id + ':p' + w.nextPane++, tab: t.id, workspace: w.id, terminal: 'term_' + (s.nextId++).toString(16), cwd, typed: [] }; s.panes.push(p); return p; }
 function addTab(s, w, label, cwd) { const number = w.nextTab++; const t = { id: w.id + ':t' + number, workspace: w.id, label, number }; s.tabs.push(t); return { tab: t, root: addPane(s, t, cwd) }; }
 function parseScript(command) { const match = /^exec sh '((?:[^']|'\\'')*)'$/.exec(command); return match ? match[1].replace(/'\\''/g, "'") : null; }
 function value(s) {
  const [scope, action, target] = args; const cwd = option('--cwd') || process.cwd();
  if (scope === 'workspace' && action === 'list') return ok({ workspaces: s.workspaces.map(workspaceJSON) });
- if (scope === 'workspace' && action === 'create') { if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const id = 'w' + (s.workspaces.length + 1); const w = { id, label: option('--label'), nextTab: 1, nextPane: 1 }; s.workspaces.push(w); const made = addTab(s, w, '1', cwd); return ok({ workspace: workspaceJSON(w), tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root) }); }
+ if (scope === 'workspace' && action === 'create') { if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const { w, made } = newWorkspace(s, option('--label'), cwd); return ok({ workspace: workspaceJSON(w), tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root) }); }
+ if (scope === 'worktree' && action === 'open') { const path = option('--path'), label = option('--label'); if (!path || option('--cwd') === undefined || label === undefined || !args.includes('--no-focus')) return usage(); s.worktreeOpens ||= []; s.worktreeOpens.push({ path, cwd, label }); if (!s.workspaces.some(w => !w.worktreePath)) newWorkspace(s, cwd.split('/').at(-1), cwd); let w = s.workspaces.find(w => w.worktreePath === path); const already_open = !!w; let made; if (w) { w.label = label; const t = s.tabs.find(t => t.workspace === w.id); made = { tab: t, root: s.panes.find(p => p.tab === t.id) }; } else ({ w, made } = newWorkspace(s, label, path, path)); const worktree = { checkout_path: path, is_linked_worktree: true, open_workspace_id: w.id }; return ok({ type: 'worktree_opened', already_open, workspace: { ...workspaceJSON(w), worktree }, tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root), worktree }); }
+ if (scope === 'workspace' && action === 'close') { const w = workspace(s, target); if (!w) return gone('workspace', target, 'workspace:close'); s.workspaces = s.workspaces.filter(x => x !== w); s.tabs = s.tabs.filter(t => t.workspace !== target); s.panes = s.panes.filter(p => p.workspace !== target); return ok({ type: 'ok' }); }
  if (scope === 'workspace' && action === 'get') { const w = workspace(s, target); return w ? ok({ workspace: workspaceJSON(w) }) : gone('workspace', target, 'workspace:get'); }
  if (scope === 'tab' && action === 'list') { const ws = option('--workspace'); if (ws && !workspace(s, ws)) return gone('workspace', ws, 'tab:list'); return ok({ tabs: s.tabs.filter(t => !ws || t.workspace === ws).map(t => tabJSON(s, t)) }); }
  if (scope === 'tab' && action === 'create') { const ws = option('--workspace'), w = workspace(s, ws); if (!w) return gone('workspace', ws, 'tab:create'); if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const made = addTab(s, w, option('--label'), cwd); return ok({ tab: tabJSON(s, made.tab), root_pane: paneJSON(made.root) }); }
