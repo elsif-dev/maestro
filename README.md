@@ -55,7 +55,9 @@ roles:
 
 Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. Grants default off: `network` allows network access, `writable` lists additional relative writable paths (without `..`), and `hooks` has no effect because Codex hooks are always enabled. The `docs` access level uses `docs_paths`.
 
-An optional, git-ignored `.maestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier` or `multiplexer`. New tiers without placement are appended. It cannot move or remove tiers. Run `maestro config check` to validate the base and merged configuration and probe tier reachability.
+An optional, git-ignored `.maestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier`, `multiplexer`, or `issue_tracker`. New tiers without placement are appended. It cannot move or remove tiers. Run `maestro config check` to validate the base and merged configuration and probe tier reachability.
+
+Use `maestro:configure` to set the multiplexer and optional `issue_tracker: { kind: github, repo: owner/name }` (not used yet).
 
 Set `worktree: true` on a `docs` or `write` role to give its runs an isolated worktree. `worktree_links` lists ignored paths to symlink from the main checkout (this repo links `node_modules`). Dispatch can override the role with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts an optional `worktree` boolean.
 

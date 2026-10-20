@@ -23,6 +23,7 @@ test("S5: loads with defaults and preserves tier order", () => {
   const cfg = loadConfig(repoWith(BASE));
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free", "sonnet", "opus"]);
   assert.equal(cfg.multiplexer, "none");
+  assert.equal(cfg.issue_tracker, undefined);
   assert.deepEqual(cfg.docs_paths, ["docs/**", "**/*.md"]);
   assert.deepEqual(cfg.env_passthrough, []);
   assert.deepEqual(cfg.worktree_links, []);
@@ -55,6 +56,26 @@ test("local file can add a tier and set multiplexer", () => {
 test("herdr is a valid multiplexer and unknown names list all choices", () => {
   assert.equal(loadConfig(repoWith(BASE, "multiplexer: herdr\n")).multiplexer, "herdr");
   assert.ok(errors(BASE, "multiplexer: tmux\n").some(message => message.includes("known: cmux, herdr, none")));
+});
+
+test("github issue tracker loads from committed config", () => {
+  const cfg = loadConfig(repoWith(BASE + "issue_tracker: {kind: github, repo: owner/name}\n"));
+  assert.deepEqual(cfg.issue_tracker, { kind: "github", repo: "owner/name" });
+});
+
+test("issue tracker validates repository and kind", () => {
+  assert.ok(errors(BASE + "issue_tracker: {kind: github, repo: nope}\n").includes(
+    "config.yml: issue_tracker.repo: must be owner/name",
+  ));
+  assert.ok(errors(BASE + "issue_tracker: {kind: linear, repo: owner/name}\n").includes(
+    "config.yml: issue_tracker.kind: unknown issue tracker linear; known: github",
+  ));
+});
+
+test("local config can set issue tracker and multiplexer", () => {
+  const cfg = loadConfig(repoWith(BASE, "issue_tracker: {kind: github, repo: owner/name}\nmultiplexer: herdr\n"));
+  assert.deepEqual(cfg.issue_tracker, { kind: "github", repo: "owner/name" });
+  assert.equal(cfg.multiplexer, "herdr");
 });
 
 test("local tier with no anchor goes on top of the ladder (end of list)", () => {

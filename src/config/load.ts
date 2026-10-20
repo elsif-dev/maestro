@@ -52,7 +52,7 @@ function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: 
 function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): string {
   if (!local) return COMMITTED;
   const [head, key] = path;
-  if (head === "reference_tier" || head === "multiplexer" || head === "billing") {
+  if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing") {
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
   if (head === "tiers" && typeof key === "number") {
@@ -138,6 +138,7 @@ export function loadConfig(cwd: string): Config {
     dir,
   };
   if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
+  if (final.issue_tracker !== undefined) cfg.issue_tracker = final.issue_tracker;
   if (final.billing !== undefined) cfg.billing = final.billing;
   return cfg;
 }
