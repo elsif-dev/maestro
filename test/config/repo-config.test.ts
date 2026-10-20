@@ -17,21 +17,25 @@ function copyOfRepoConfig(): string {
   return makeRepo(files);
 }
 
-test("this repo's .maestro/config.yml loads with its four roles", () => {
+test("this repo's .maestro/config.yml loads with the built-in agents", () => {
   const cfg = loadConfig(copyOfRepoConfig());
-  const access = Object.fromEntries(Object.entries(cfg.roles).map(([n, r]) => [n, r.access]));
-  assert.deepEqual(access, { explorer: "read", analyst: "docs", pm: "docs", "ux-designer": "docs", architect: "docs", po: "docs", dev: "write", reviewer: "read", "tech-writer": "docs", "ts-writer": "write", "docs-writer": "docs" });
+  assert.deepEqual(Object.keys(cfg.roles).sort(), ["analyst", "architect", "dev", "explorer", "pm", "po", "reviewer", "tech-writer", "ux-designer"]);
   assert.equal(cfg.multiplexer, "herdr");
   assert.equal(cfg.reference_tier, "sonnet");
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);
-  assert.equal(cfg.roles["ts-writer"]!.default_tier, undefined);
-  assert.equal(cfg.roles["ts-writer"]!.grants.network, true);
+  assert.equal(cfg.roles.dev!.default_tier, "sol");
+  assert.equal(cfg.roles.dev!.floor, "luna");
+  assert.equal(cfg.roles.dev!.grants.network, true);
   assert.equal(cfg.roles.reviewer!.default_tier, "sol");
+  assert.equal(cfg.roles.reviewer!.floor, "luna");
+  assert.equal(cfg.roles.explorer!.default_tier, "free-cloud");
+  assert.equal(cfg.roles["tech-writer"]!.default_tier, "free-cloud");
+  assert.equal(cfg.roles.pm!.default_tier, "sol");
+  assert.equal(cfg.roles.analyst!.default_tier, "luna");
+  assert.match(cfg.roles.dev!.prompt, /Amelia/);
+  assert.match(cfg.roles.dev!.prompt, /erasable TypeScript/);
   assert.deepEqual(cfg.worktree_links, ["node_modules"]);
-  assert.equal(cfg.roles["ts-writer"]!.worktree, true);
-  assert.equal(cfg.roles["docs-writer"]!.worktree, true);
-  assert.equal(cfg.roles.explorer!.worktree, false);
-  assert.equal(cfg.roles.reviewer!.worktree, false);
+  for (const role of Object.values(cfg.roles)) assert.equal(role.worktree, false);
 });
 
 test("CLAUDE.md imports AGENTS.md", () => {
