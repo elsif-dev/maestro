@@ -11,8 +11,8 @@ import { portsFor } from "../ports/assign.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { SEVERITIES } from "../tracker/severity.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
-import { addTask, closeTree, createTree, listTrees, readTree, TaskError, updateTask, WAKING, type Item } from "../tasks/tree.ts";
-import { nest, present, walk } from "../tasks/view.ts";
+import { taskItemsSchema } from "../tasks/schema.ts";
+import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING } from "../tasks/tree.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
@@ -51,10 +51,6 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
 
 const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/value pairs");
 const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"]);
-const item: z.ZodType<Item> = z.lazy(() => z.object({
-  key: z.string().optional(), title: z.string(), body: z.string().optional(),
-  depends_on: z.array(z.string()).optional(), children: z.array(item).optional(),
-}));
 
 /**
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
@@ -191,7 +187,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   const controller = { kind: "controller" as const };
   server.registerTool("task_tree_create", {
     description: "Create a task tree with optional nested tasks and key-based dependencies.",
-    inputSchema: z.object({ title: z.string(), issue_ref: z.string().optional(), tasks: z.array(item).optional() }),
+    inputSchema: z.object({ title: z.string(), issue_ref: z.string().optional(), tasks: taskItemsSchema.optional() }),
   }, (a) => guarded(() => {
     const c = getCtx();
     return createTree(c.store, { ...a, worktree: cwd }, c.now(), runsDir(c.cfg));
@@ -214,9 +210,8 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => {
     const c = getCtx();
     const { id, ...patch } = a;
-    const task = updateTask(c.store, controller, id, patch, c.now(), runsDir(c.cfg));
-    const nodes = present(nest(c.store.tasks.list(task.tree_id), c.store.tasks.deps(task.tree_id)));
-    return { task: walk(nodes).find(node => node.id === id)! };
+    updateTask(c.store, controller, id, patch, c.now(), runsDir(c.cfg));
+    return presentUpdatedTask(c.store, id);
   }));
 
   server.registerTool("task_tree", {

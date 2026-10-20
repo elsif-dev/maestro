@@ -348,6 +348,13 @@ export function readTree(store: Store, who: Who, treeId: string): TreeView {
     tasks: present(nest(store.tasks.list(id), store.tasks.deps(id), who.kind === "worker" ? who.runId : undefined)) };
 }
 
+/** Controller-facing shape shared by the task_update MCP tool and CLI. */
+export function presentUpdatedTask(store: Store, id: string): { task: TaskNode } {
+  const task = store.tasks.get(id)!;
+  const nodes = present(nest(store.tasks.list(task.tree_id), store.tasks.deps(task.tree_id)));
+  return { task: walk(nodes).find(node => node.id === id)! };
+}
+
 export function listTrees(store: Store, all: boolean): TaskTree[] {
   return store.tasks.listTrees(all ? {} : { open: true });
 }

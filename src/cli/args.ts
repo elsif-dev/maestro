@@ -6,7 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start <branch> (--prompt TEXT | --prompt-file F | --prompt -) [--base REF] [--mux none|cmux|herdr] [--service NAME]...
   ports [<service>...] [--branch B] [--env]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
@@ -21,6 +21,12 @@ export const USAGE = `usage: maestro <command> [options]
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                [--severity N|none] [--add-label L]... [--remove-label L]...
+  task tree new <title> [--issue R] [--file plan.json] [--json]
+  task tree list [--all] [--json]
+  task tree show|close <tree> [--json]
+  task add <tree> <title> [--parent T] [--body B] [--dep T]... [--json]
+  task update <task> [--state S] [--assignee R|--unassign] [--parent T|--top]
+              [--dep T]... [--note N] [--title T] [--body B] [--json]
   config check
   mcp [--worker]`;
 
@@ -41,6 +47,7 @@ const SPECS: Record<string, Spec> = {
     detach: { type: "boolean" },
     worktree: { type: "boolean" },
     "no-worktree": { type: "boolean" },
+    task: { type: "string" },
   },
   wait: { for: { type: "string" } },
   resume: {
@@ -67,6 +74,12 @@ const SPECS: Record<string, Spec> = {
     kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, "body-text": { type: "string" },
     severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
+  },
+  task: {
+    issue: { type: "string" }, file: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" },
+    parent: { type: "string" }, body: { type: "string" }, dep: { type: "string", multiple: true },
+    state: { type: "string" }, assignee: { type: "string" }, unassign: { type: "boolean" },
+    top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
