@@ -169,7 +169,7 @@ test("_agent-event emits the native event and a subagent notice; ten concurrent 
 
 test("_agent-event sends the subagent notice while the native event is delayed", async () => {
   const p = makeProject();
-  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 1500 });
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 5000 });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
   writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
@@ -181,7 +181,7 @@ test("_agent-event sends the subagent notice while the native event is delayed",
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
     const pending = maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
-    await until(() => fake.state().notifications.length === 1, 1000);
+    await until(() => fake.state().notifications.length === 1, 4000);
     assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
   } finally { await mux.close(ref); }
 });
