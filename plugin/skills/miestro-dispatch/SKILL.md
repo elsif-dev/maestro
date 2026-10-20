@@ -49,7 +49,7 @@ To continue a finished run with the same session context, call `resume {run_id, 
 
 ## What the developer sees in cmux
 
-With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`miestro: <role> asks`), a run concluding (`miestro: <role> <status>`) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `none` there is none of this.
+With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`miestro: <role> asks`), a run concluding (`miestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `none` there is none of this.
 
 ## Stopping
 
