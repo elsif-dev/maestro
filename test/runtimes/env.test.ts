@@ -30,6 +30,6 @@ test("Task 6: MIESTRO_RUN_TOKEN is allowlisted so the worker's real env can expa
 });
 
 test("agent event prefix passes the worker env allowlist", () => {
-  assert.equal(workerEnv({ MIESTRO_AGENT_EVENT: "node main _agent-event r/1" }, [], "r").MIESTRO_AGENT_EVENT,
-    "node main _agent-event r/1");
+  assert.equal(workerEnv({ MIESTRO_AGENT_EVENT: '["node","main","_agent-event","r/1"]' }, [], "r").MIESTRO_AGENT_EVENT,
+    '["node","main","_agent-event","r/1"]');
 });

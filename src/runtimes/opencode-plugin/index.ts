@@ -8,7 +8,9 @@ export function handleAgentEvent(event: unknown, prefix: string | undefined, run
   try {
     const e = event as Event | null;
     if (e?.type !== "session.created" || !e.data?.parentID || typeof e.data.agent !== "string" || !prefix) return;
-    const [file, ...args] = prefix.split(" ").filter(Boolean);
+    const parsed: unknown = JSON.parse(prefix);
+    if (!Array.isArray(parsed) || !parsed.length || !parsed.every(value => typeof value === "string")) return;
+    const [file, ...args] = parsed as string[];
     if (!file) return;
     const child = run(file, [...args, "SubagentStart", "--detail", e.data.agent], { stdio: "ignore" });
     if (child && typeof child === "object" && "on" in child && typeof child.on === "function") {

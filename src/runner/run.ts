@@ -321,7 +321,6 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       uninstallCrashHandlers();
       closeSync(logFd);
       const settle = (): void => {
-        try { writeExit(code); } catch { /* resolved from whatever is stored */ }
         if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
         view.pump(true);
         view.line(`── exit: ${finalCode(code)}`);
@@ -330,12 +329,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       const ref = store.getAttempt(runId, n)?.pane_ref;
       if (ref !== undefined || !mux.capabilities.has("agent")) {
         syncAgentState(ref, () => "done");
+        try { writeExit(code); } catch { /* resolved from whatever is stored */ }
         void agentChain.then(settle, settle);
       } else {
         // Only a mux that can actually use the ref is worth waiting on: give the
         // dispatcher's pane_ref write a chance to land before giving up on it.
         waitForPaneRef().then((lateRef) => {
           syncAgentState(lateRef, () => "done");
+          try { writeExit(code); } catch { /* resolved from whatever is stored */ }
           void agentChain.then(settle, settle);
         });
       }

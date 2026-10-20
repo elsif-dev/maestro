@@ -86,7 +86,7 @@ export const codex: RuntimeAdapter = {
       // Grants render only under sandbox_workspace_write; a profile carries its own.
       ...(mode === null ? [] : grantFlags(spec.grants)),
       ...inboxFlags,
-      "-c", 'approval_policy="never"', "--skip-git-repo-check",
+      "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config",
       "--enable", "hooks", "--dangerously-bypass-hook-trust",
       ...(spec.agentEvent ? ["-c", `hooks.SubagentStart=[{hooks=[{type="command",command=${q(shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]))}}]}]`] : []),
       "-",

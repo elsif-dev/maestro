@@ -83,7 +83,7 @@ test("a failed fallback host sends the finish notice through the latest hosted a
   assert.ok(p.store.getAttempt(id, 1)!.pane_ref);
   const notices = fake.state().notifications.map(({ title, body, level }) => ({ title, body, level }));
   assert.deepEqual(notices, [
-    { title: "miestro", body: "explorer@free-cloud started: ", level: "info" },
+    { title: "miestro", body: "explorer@free-cloud started", level: "info" },
     { title: "miestro: explorer error", body: "killed: host failed: pane busy", level: "error" },
   ]);
 });
@@ -125,6 +125,7 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.ok(a.argv.includes("opencode/big-pickle"));
   assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MIESTRO_AGENT_EVENT", "MIESTRO_RUN_ID", "MIESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
   assert.equal(a.env.MIESTRO_RUN_ID, ids[0]);
+  assert.deepEqual(JSON.parse(a.env.MIESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
   assert.equal(typeof a.launched_at, "number");
   assert.ok(a.pane_ref && typeof a.pane_ref === "object");
   assert.equal(a.log_path, join(p.runsDir, `${ids[0]}.1.jsonl`));

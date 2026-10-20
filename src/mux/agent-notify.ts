@@ -27,7 +27,7 @@ async function send(mux: Multiplexer, ref: unknown, n: Notice): Promise<void> {
 }
 
 export const notifyStarted = (o: { mux: Multiplexer; ref: unknown; role: string; tier: string; label: string }): Promise<void> =>
-  send(o.mux, o.ref, { title: "miestro", body: noticeBody(`${o.role}@${o.tier} started: ${o.label}`), level: "info" });
+  send(o.mux, o.ref, { title: "miestro", body: noticeBody(`${o.role}@${o.tier} started${o.label ? `: ${o.label}` : ""}`), level: "info" });
 
 export const notifyQuestion = (o: { mux: Multiplexer; ref: unknown; role: string; body: string }): Promise<void> =>
   send(o.mux, o.ref, { title: `miestro: ${o.role} asks`, body: noticeBody(o.body), level: "warning" });

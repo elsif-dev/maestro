@@ -451,6 +451,16 @@ test("a failing agentEvent never changes the exit code", async () => {
   assert.equal(code, 0);
 });
 
+test("records worker exit while an agent event is still pending", async () => {
+  const s = await setupCmux({ sleepMs: 50, agentEventDelayMs: 3000 });
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+  await until(() => s.store.getAttempt("r1", 1)?.exit_code === 0);
+  let resolved = false;
+  void done.then(() => { resolved = true; });
+  assert.equal(resolved, false);
+  assert.equal(await done, 0);
+});
+
 test("Important: the first events after spawn establish identity and working even when the run is already input_required", async () => {
   const s = await setupCmux({ runStatus: "input_required" });
   const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });

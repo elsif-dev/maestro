@@ -6,7 +6,7 @@ test("child session invokes agent event with literal hostile detail as one argv 
   for (const agent of ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one\nline two"]) {
     const calls: { file: string; argv: string[]; options: unknown }[] = [];
     handleAgentEvent({ type: "session.created", data: { parentID: "parent", agent } },
-      "node /w/main.js _agent-event r/1",
+      JSON.stringify(["node", "/w/main.js", "_agent-event", "r/1"]),
       (file, argv, options) => { calls.push({ file, argv, options }); return undefined as never; });
     assert.deepEqual(calls, [{ file: "node", argv: ["/w/main.js", "_agent-event", "r/1", "SubagentStart", "--detail", agent],
       options: { stdio: "ignore" } }]);
@@ -16,8 +16,17 @@ test("child session invokes agent event with literal hostile detail as one argv 
 test("root sessions, invalid events and spawn errors are silent", () => {
   let calls = 0;
   const spawn = () => { calls++; throw new Error("unavailable"); };
-  handleAgentEvent({ type: "session.created", data: { agent: "general" } }, "node main", spawn);
-  handleAgentEvent({ type: "other", data: { parentID: "p", agent: "general" } }, "node main", spawn);
-  handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } }, "node main", spawn);
+  handleAgentEvent({ type: "session.created", data: { agent: "general" } }, '["node","main"]', spawn);
+  handleAgentEvent({ type: "other", data: { parentID: "p", agent: "general" } }, '["node","main"]', spawn);
+  handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } }, '["node","main"]', spawn);
+  handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } }, "invalid", spawn);
   assert.equal(calls, 1);
+});
+
+test("JSON argv preserves spaces in the executable and script paths", () => {
+  const calls: Array<[string, string[]]> = [];
+  handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } },
+    JSON.stringify(["/Users/Jane Doe/node", "/Users/Jane Doe/miestro/main.js", "_agent-event", "r/1"]),
+    (file, argv) => { calls.push([file, argv]); });
+  assert.deepEqual(calls, [["/Users/Jane Doe/node", ["/Users/Jane Doe/miestro/main.js", "_agent-event", "r/1", "SubagentStart", "--detail", "general"]]]);
 });

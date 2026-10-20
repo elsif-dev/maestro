@@ -1,4 +1,5 @@
 import { ROLE_PREAMBLE } from "../inbox/framing.ts";
+import { existsSync } from "node:fs";
 import { dirname, resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
@@ -11,11 +12,12 @@ type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
-function permissionJson(spec: CommandSpec): string {
+function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): string {
   const config: Json = {};
   if (spec.agentEvent) {
     const moduleDir = dirname(fileURLToPath(import.meta.url));
-    config.plugin = [resolve(moduleDir, basename(dirname(moduleDir)) === "src" ? "../../dist/runtimes/opencode-plugin" : "opencode-plugin")];
+    const plugin = resolve(moduleDir, basename(dirname(moduleDir)) === "src" ? "../../dist/runtimes/opencode-plugin" : "opencode-plugin");
+    if (exists(plugin)) config.plugin = [plugin];
   }
   switch (spec.access) {
     case "read":
@@ -57,6 +59,7 @@ function tokensFrom(t: Json | undefined): Tokens {
 }
 
 export const opencode: RuntimeAdapter & {
+  command(spec: CommandSpec, exists?: (path: string) => boolean): Command;
   /** The command that prints the session's JSON export; run after exit when `parse` set `needsExport`. */
   exportTokens(sessionId: string): Command;
   parseExport(json: string | unknown): Tokens;
@@ -64,10 +67,10 @@ export const opencode: RuntimeAdapter & {
   name: "opencode",
   promptCountsTowardContext: true,
 
-  command(spec: CommandSpec): Command {
+  command(spec: CommandSpec, exists: (path: string) => boolean = existsSync): Command {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
-    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec), ...(spec.agentEvent ? { MIESTRO_AGENT_EVENT: spec.agentEvent.join(" ") } : {}) };
+    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists), ...(spec.agentEvent ? { MIESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}) };
     const prompt = spec.inbox ? `${spec.prompt}\n\n${ROLE_PREAMBLE}\n\n${EXECUTE_HINT}` : spec.prompt;
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.

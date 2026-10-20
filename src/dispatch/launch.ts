@@ -118,7 +118,7 @@ export function buildAttempt(
     runtime: place.tier.runtime,
     model: place.model,
     argv: cmd.argv,
-    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token, MIESTRO_AGENT_EVENT: agentEvent.join(" ") }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
+    env: { ...workerEnv({ ...ctx.env, MIESTRO_RUN_TOKEN: token, MIESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
   };

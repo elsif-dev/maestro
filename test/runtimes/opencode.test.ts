@@ -59,7 +59,13 @@ test("agent event adds the built plugin directory and argv prefix", () => {
   const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"] });
   const config = cfg(command);
   assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
-  assert.equal(command.env.MIESTRO_AGENT_EVENT, "/usr/bin/node /w/main.js _agent-event r/1");
+  assert.equal(command.env.MIESTRO_AGENT_EVENT, JSON.stringify(["/usr/bin/node", "/w/main.js", "_agent-event", "r/1"]));
+});
+
+test("agent event omits plugin registration when its built directory is missing", () => {
+  const command = opencode.command({ ...base, agentEvent: ["/usr/bin/node", "/w/main.js"] }, () => false);
+  assert.equal(cfg(command).plugin, undefined);
+  assert.equal(command.env.MIESTRO_AGENT_EVENT, '["/usr/bin/node","/w/main.js"]');
 });
 
 /** Exact expected argv/env for an access level, built the same way opencode.ts's command() does. */

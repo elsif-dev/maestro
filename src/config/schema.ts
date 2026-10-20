@@ -105,7 +105,7 @@ const BOOL_MSG = "must be true or false";
 const GrantsSchema = z.strictObject({
   network: z.boolean(BOOL_MSG).default(false),
   writable: z.array(RelPath).default([]),
-  hooks: z.boolean(BOOL_MSG).default(false),
+  hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
 });
 
 export const RoleObject = z.strictObject({

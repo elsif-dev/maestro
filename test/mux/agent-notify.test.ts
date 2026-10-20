@@ -28,6 +28,8 @@ test("start notice bounds the complete body and strips label controls", async ()
   assert.equal(notices[0]!.body, "explorer@luna started: " + "x".repeat(120 - "explorer@luna started: ".length));
   assert.equal(notices[0]!.body.length, 120);
   assert.equal(notices[1]!.body, "explorer@luna started: abcd");
+  await notifyStarted({ mux, ref: {}, role: "explorer", tier: "luna", label: "" });
+  assert.equal(notices[2]!.body, "explorer@luna started");
 });
 
 test("attemptMux reads the attempt's mux and ignores unknown or unhosted attempts", () => {

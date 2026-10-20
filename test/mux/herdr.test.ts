@@ -64,6 +64,40 @@ test("duplicate workers tabs split the lowest numbered one", async () => {
   assert.equal(x.fake.state().panes.filter(p => p.tab === "w1:t2").length, 2);
 });
 
+test("host labels each new pane and survives a failed rename", async () => {
+  const x = setup();
+  const first = await host(x, "r1");
+  assert.equal(x.fake.state().panes.find(p => p.id === first.pane)?.label, "r1");
+  x.fake.failRenameOnce();
+  const second = await host(x, "r2");
+  assert.equal(await x.mux.alive(second), true);
+  assert.equal(x.fake.state().panes.find(p => p.id === second.pane)?.label, undefined);
+});
+
+test("empty HERDR_SESSION uses the default session", async () => {
+  const x = setup({ HERDR_SESSION: "" });
+  const ref = await host(x, "r1");
+  assert.equal(ref.session, null);
+  assert.ok(x.fake.calls().every(c => !c.argv.includes("--session")));
+});
+
+for (const kind of ["pane", "tab"] as const) {
+  test(`host recovers when the newest ${kind} disappears during split`, async () => {
+    const x = setup();
+    const old = await host(x, "r1");
+    if (kind === "pane") await host(x, "r2");
+    const dying = x.fake.state().panes.at(-1)!;
+    assert.equal(x.store.casRun(kind === "pane" ? "r2" : "r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" }), true);
+    x.fake.removeOnNextSplit(kind);
+    const next = await host(x, "r3");
+    assert.notEqual(next.pane, dying.id);
+    assert.equal(await x.mux.alive(next), true);
+    assert.equal(x.fake.state().panes.find(p => p.id === next.pane)?.label, "r3");
+    if (kind === "pane") assert.equal(next.tab, old.tab);
+    else assert.notEqual(next.tab, old.tab);
+  });
+}
+
 test("creates and reuses fallback workspace, including when caller workspace was closed", async () => {
   for (const extra of [{}, { HERDR_WORKSPACE_ID: "w1" }]) {
     const x = setup(extra);

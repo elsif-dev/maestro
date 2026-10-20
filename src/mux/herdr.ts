@@ -98,20 +98,30 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     });
   }
 
-  async function create(session: string | null, workspaceId: string, screen: string, h: Parameters<Multiplexer["host"]>[0], reuseTab?: string): Promise<LivePane> {
+  async function create(session: string | null, workspaceId: string, screen: string, h: Parameters<Multiplexer["host"]>[0]): Promise<LivePane> {
     const tabs = (await call(session, ["tab", "list", "--workspace", workspaceId])).result.tabs as Array<{ tab_id: string; label: string; number: number }>;
-    const found = reuseTab
-      ? tabs.find(t => t.tab_id === reuseTab)
-      : tabs.filter(t => t.label === screen).sort((a, b) => a.number - b.number)[0];
-    if (reuseTab && !found) throw new MuxUnavailable(`herdr tab ${reuseTab} is gone`);
+    const found = tabs.filter(t => t.label === screen).sort((a, b) => a.number - b.number)[0];
+    const newTab = async (): Promise<any> => (await call(session, ["tab", "create", "--workspace", workspaceId, "--label", screen, "--cwd", h.cwd, "--no-focus"])).result.root_pane;
+    const split = async (paneId: string): Promise<any> => (await call(session, ["pane", "split", paneId, "--direction", "right", "--cwd", h.cwd, "--no-focus"])).result.pane;
     let pane: any;
     if (found) {
       const inTab = (await panes(session, workspaceId)).filter(p => p.tab_id === found.tab_id);
       const newest = inTab.at(-1);
-      if (!newest) throw new MuxUnavailable(`herdr tab ${screen} has no pane to split`);
-      pane = (await call(session, ["pane", "split", newest.pane_id, "--direction", "right", "--cwd", h.cwd, "--no-focus"])).result.pane;
+      if (newest) {
+        try { pane = await split(newest.pane_id); }
+        catch (error) {
+          if (!(error instanceof HerdrCallError && error.kind === "gone")) throw error;
+          const live = (await listLive(session, workspaceId)).filter(p => p.screen === screen && (p.ref as HerdrRef).pane !== newest.pane_id);
+          const alternate = live.at(-1);
+          if (alternate) {
+            try { pane = await split((alternate.ref as HerdrRef).pane); }
+            catch (retryError) { if (!(retryError instanceof HerdrCallError && retryError.kind === "gone")) throw retryError; }
+          }
+        }
+      }
+      pane ??= await newTab();
     } else {
-      pane = (await call(session, ["tab", "create", "--workspace", workspaceId, "--label", screen, "--cwd", h.cwd, "--no-focus"])).result.root_pane;
+      pane = await newTab();
     }
     const ref: HerdrRef = { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
     const path = join(o.runsDir, `${h.runId}.${h.n}.launch.sh`);
@@ -119,6 +129,8 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     writeFileSync(path, `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
     try { await call(session, ["pane", "run", pane.pane_id, `exec sh ${shQuote(path)}`]); }
     catch (error) { rmSync(path, { force: true }); throw error; }
+    try { await call(session, ["pane", "rename", pane.pane_id, h.label === "--clear" ? " --clear" : h.label]); }
+    catch { /* Pane naming is best effort. */ }
     return { ref, screen, createdAt: now() };
   }
 
@@ -126,13 +138,13 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     name: "herdr",
     capabilities: new Set(["agent", "notify"]),
     async host(h) {
-      const session = o.env.HERDR_SESSION ?? null;
+      const session = o.env.HERDR_SESSION || null;
       try {
         const ws = await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
           () => listLive(session, ws), screen => create(session, ws, screen, h),
-          live => create(session, ws, live.screen, h, (live.ref as HerdrRef).tab));
+          live => create(session, ws, live.screen, h));
         return pane.ref;
       } catch (error) {
         if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);

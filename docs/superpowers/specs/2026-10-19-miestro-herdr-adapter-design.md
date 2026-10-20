@@ -21,7 +21,7 @@ workspace manager for coding agents, the same way it hosts them in cmux:
 - the automated tests below pass;
 - a live run from inside herdr shows one worker per runtime in a
   `workers` tab of the dispatcher's workspace, as a herdr agent named
-  after its runtime, moving through `idle`, `working` and `blocked`.
+  after its runtime, moving through `working` and `blocked`, then released.
 
 ## Order of work on this branch
 
