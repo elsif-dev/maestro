@@ -130,7 +130,7 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
     const fields = ['Role', 'Tier', 'Wave', 'Depends on', 'Files', 'Covers'] as const;
     for (const task of tasks) {
       const lines = d.lines.slice(task.line, d.sections.find((s) => s.line === task.line)?.end ?? task.line);
-      for (const field of fields) if (!lines.some((line) => fieldValue(line, field) !== null)) add(task.line, `Task ${task.n} missing ${field}`);
+      for (const field of fields) if (!lines.some((line) => Boolean(fieldValue(line, field)?.trim()))) add(task.line, `Task ${task.n} missing ${field}`);
       if (task.role && c.roles && !c.roles.includes(task.role)) add(task.line, `Task ${task.n}: unknown role ${task.role}`);
     }
     const automated = (c.scenarios ?? []).filter((scenario) => scenario.mode === 'automated');
@@ -174,7 +174,7 @@ export function planTasks(d: Doc): PlanTask[] {
     const match = s.level === 3 && s.title.match(/^Task (\d+)\.\s+(.+)$/);
     if (!match) return [];
     const get = (name: string) => d.lines.slice(s.line, s.end).map((line) => fieldValue(line, name)).find((value) => value !== null) ?? '';
-    return [{ n: Number(match[1]), name: match[2]!, role: get('Role'), tier: get('Tier'), wave: Number(get('Wave')),
+    return [{ n: Number(match[1]), name: match[2]!, role: get('Role'), tier: get('Tier'), wave: Number(get('Wave') || NaN),
       dependsOn: list(get('Depends on')).map((value) => Number(value.replace(/^Task\s+/i, ''))).filter(Number.isFinite),
       files: list(get('Files')), covers: list(get('Covers')), line: s.line }];
   });

@@ -92,6 +92,16 @@ test('plan reports missing fields, scenario coverage, wave conflicts and unknown
   finding('plan.md', original.replace('- Role: dev', '- Role: intern'), 'Task 2: unknown role intern', 18, ctx);
 });
 
+test('plan treats blank task fields as missing while none is valid for Depends on', () => {
+  const original = load('plan.md');
+  const ctx = { scenarios: scenarios(parse('qa-plan.md')), roles: ['dev'] };
+  finding('plan.md', original.replace('**Role:** dev', '**Role:** '), 'Task 1 missing Role', 10, ctx);
+  const blankWave = original.replace('- Wave: 2', '- Wave: ');
+  finding('plan.md', blankWave, 'Task 2 missing Wave', 18, ctx);
+  assert.ok(Number.isNaN(planTasks(parse('plan.md', blankWave))[1]?.wave));
+  assert.deepEqual(planTasks(parse('plan.md'))[0]?.dependsOn, []);
+});
+
 test('checkPath loads sibling QA plan and reports missing sibling or unknown doc', () => {
   const root = mkdtempSync(join(tmpdir(), 'maestro-check-'));
   try {
