@@ -5,6 +5,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 
@@ -193,12 +194,13 @@ test("start_work accepts task arguments and guards an empty prompt", async () =>
     await c.init();
     const bad = await c.call("start_work", { branch: "feat/empty", prompt: "" });
     assert.equal(bad.isError, true);
-    const out = await c.call("start_work", { branch: "feat/mcp", prompt: "MCP prompt", base, mux: "none" });
+    const out = await c.call("start_work", { branch: "feat/mcp", prompt: "MCP prompt", base, mux: "none", report_to: "main-session" });
     assert.equal(out.isError, undefined);
     assert.equal(out.structuredContent.branch, "feat/mcp");
     assert.equal(out.structuredContent.base, base);
     assert.equal(typeof out.structuredContent.controller.command, "string");
-    assert.equal(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), "MCP prompt");
+    assert.equal(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), withCoordination("MCP prompt", { reportTo: "main-session" }));
+    assert.match(readFileSync(join(p.runsDir, "start-feat-mcp.prompt.md"), "utf8"), /main-session/);
   } finally { await c.close(); }
 });
 

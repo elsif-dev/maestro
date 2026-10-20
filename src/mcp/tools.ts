@@ -77,8 +77,9 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
       services: z.array(z.string()).optional(),
+      report_to: z.string().optional().describe("Claude session name of the session that started this work"),
     }),
-  }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels })));
+  }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels, reportTo: a.report_to })));
 
   server.registerTool("ports", {
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",

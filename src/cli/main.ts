@@ -257,6 +257,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(mux !== undefined ? { mux } : {}),
           ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
+          ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}),
         }));
         return OK;
       }

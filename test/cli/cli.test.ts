@@ -14,6 +14,7 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -66,7 +67,7 @@ test("start --issue with --prompt - reads stdin", async () => {
   const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
   assert.equal(out.code, 0, out.stderr);
   assert.equal(out.json.branch, "fix/42-repair-login");
-  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), "stdin issue prompt");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), withCoordination("stdin issue prompt"));
 });
 
 test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
@@ -449,7 +450,7 @@ test("start accepts exactly one prompt source and one branch", async () => {
     const out = await maestro(p, ["start", branch, ...args, "--mux", "none"], { stdin });
     assert.equal(out.code, 0, out.stderr);
     assert.equal(out.json.branch, branch);
-    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), expected);
+    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), withCoordination(expected));
   }
   for (const args of [
     ["start", "feat/both", "--prompt", "x", "--prompt-file", "start-prompt.md"],
@@ -457,6 +458,15 @@ test("start accepts exactly one prompt source and one branch", async () => {
     ["start", "--prompt", "x"],
     ["start", "feat/a", "feat/b", "--prompt", "x"],
   ]) assert.equal((await maestro(p, args)).code, 2);
+});
+
+test("start passes --report-to into the controller prompt", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const out = await maestro(p, ["start", "feat/report-to", "--prompt", "Task", "--report-to", "main-session", "--mux", "none"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-report-to.prompt.md"), "utf8"), withCoordination("Task", { reportTo: "main-session" }));
+  assert.match(USAGE, /start .*\[--report-to NAME\]/);
 });
 
 test("resume continues a run's session", async () => {
