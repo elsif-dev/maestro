@@ -18,19 +18,19 @@ The `maestro:configure` skill can set the multiplexer and `issue_tracker` (see [
 
 ### Issue tracking
 
-With no `issue_tracker` key, Maestro uses GitHub and takes `owner/name` from the main checkout's `origin` remote; only github.com is supported. Set `repo: owner/name` to point at a different repo, or `issue_tracker: { kind: none }` to turn issue tracking off — the commands and tools below then report `issue tracking is off`. GitHub access goes through the `gh` CLI, which must be installed and logged in (`gh auth login`).
+With no `issue_tracker` key, Maestro uses GitHub and takes `owner/name` from the main checkout's `origin` remote; only github.com is supported. Set `repo: owner/name` to point at a different repo, or `issue_tracker: { kind: none }` to turn issue tracking off — the commands and tools below then report `issue tracking is off`. GitHub access goes through the `gh` CLI, which must be installed and logged in (`gh auth login`). Workers use `gh`'s stored login, or `GH_TOKEN` when included in the top-level `env_passthrough` setting in `.maestro/config.yml`.
 
 ```yaml
 issue_tracker: { kind: github, repo: owner/name }   # repo optional; defaults to origin
 # issue_tracker: { kind: none }
 ```
 
-Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels and the `stage:*` labels the feature workflow uses; it never creates org issue types (that needs org admin).
+Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only missing `type:<kind>`, `severity:0`…`severity:3`, `priority:0`…`priority:3`, `security`, and `stage:*` labels; it never creates org issue types (that needs org admin).
 
 ```
 maestro issue detect
 maestro issue setup
-maestro issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]... [--parent R] [--blocked-by R]...
+maestro issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--priority N] [--label L]... [--parent R] [--blocked-by R]...
 maestro issue get REF
 maestro issue relations REF
 maestro issue link REF (--parent R | --blocked-by R | --blocks R)
@@ -38,7 +38,7 @@ maestro issue unlink REF (--parent R | --blocked-by R | --blocks R)
 maestro issue comment REF (--body FILE|- | --body-text T)
 maestro issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
 maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
-                     [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+                     [--severity N|none] [--priority N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
 ```
 
 All ten print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_comment`, `issue_search`, `issue_update`.
@@ -58,6 +58,10 @@ Severity measures impact, not priority. When two levels fit, pick the more sever
 | `severity:2` | Moderate | A non-core feature broken, or a core one broken with a workaround; limited reach. |
 | `severity:3` | Minor | Cosmetic, typo, small annoyance or edge case; no loss of function. |
 
+Only bugs and epics have priority. `priority:0` (P0 Security) is reserved for security bugs, which also carry the `security` label. `priority:1` is P1 Urgent, `priority:2` is P2 Normal, and `priority:3` is P3 Low. Use `--priority 0` through `--priority 3` when creating or updating, and `--priority none` to clear it on update. Dispatch `triager` to file and audit tickets; dispatch `pm` to prioritise each epic ref returned in `needsPriority`.
+
+Roles with `grants: {issues: true}` can use the eight worker `issue_*` tools: search, get, create, update, link, unlink, comment and relations. The grant defaults to `false`; `triager` and `pm` have it enabled.
+
 ### Start a feature in its own worktree
 
 Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The controller dispatches its workers from its worktree.
@@ -74,7 +78,7 @@ Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro
 
 ## Built-in agents
 
-Maestro provides nine agents. If `agents` is omitted, all nine are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
+Maestro provides ten agents. If `agents` is omitted, all ten are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
 
 The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad Code, LLC ([upstream project](https://github.com/bmad-code-org/BMAD-METHOD)); see [`agents/NOTICE`](../agents/NOTICE).
 
@@ -86,6 +90,7 @@ The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad 
 | `ux-designer` | Sally | docs | standard | `ux` docs |
 | `architect` | Winston | docs | heavy | `architecture` docs |
 | `po` | Sofia | docs | standard | `epic` and `story` docs, sliced and ordered with acceptance criteria |
+| `triager` | Maestro's own | read | light | Filed and audited issues; epic refs needing priority |
 | `dev` | Amelia | write | heavy | Code, test first; never commits |
 | `reviewer` | Amelia's code review, split out | read | heavy | Findings with `path:line`, severity, and a verdict |
 | `tech-writer` | Paige | docs | light | Project docs under `docs_paths` |

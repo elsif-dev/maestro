@@ -38,7 +38,7 @@ async function guarded(fn: () => unknown | Promise<unknown>, issueTool = false):
   try {
     return ok(await fn());
   } catch (e) {
-    if (issueTool && e instanceof GitHubAuthError) return fail(`${e.message}\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to this role's env_passthrough.`);
+    if (issueTool && e instanceof GitHubAuthError) return fail(`${e.message}\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to env_passthrough in .maestro/config.yml.`);
     if (e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable) return fail(e.message);
     throw e;
   }

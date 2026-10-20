@@ -521,6 +521,8 @@ A non-security severity-0 bug is P1 at most, because P0 is for security only.
   - `p0_not_security`: P0 on anything other than a bug whose resulting
     labels include `security`. This includes removing `security` from a
     P0 bug.
+  - `security_not_p0`: a bug whose resulting labels include `security`
+    and whose resulting priority is P1, P2 or P3. A null priority is allowed.
 - `issue setup` also creates `priority:0` … `priority:3`, each with its
   table row as the description, and `security`.
 - Surfaces: `issue_create` and `issue_update` take `priority`, and their

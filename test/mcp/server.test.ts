@@ -81,6 +81,8 @@ test("tools/list returns the controller tools", async () => {
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
       "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
+    const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
+    assert.match(setup.description, /stage:\*/);
   } finally {
     await c.close();
   }

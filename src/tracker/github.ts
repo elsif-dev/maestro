@@ -192,6 +192,8 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
       throw new TrackerError("priority_kind", "priority is for epics and bugs only");
     if (priority === 0 && (kind !== "bug" || !labels.some(l => l.toLowerCase() === SECURITY_LABEL)))
       throw new TrackerError("p0_not_security", "P0 is reserved for security bugs; label it security");
+    if (kind === "bug" && priority !== null && priority !== 0 && labels.some(l => l.toLowerCase() === SECURITY_LABEL))
+      throw new TrackerError("security_not_p0", "security bugs are always P0");
   }
 
   function rejectRawPriorityLabels(labels: string[]): void {

@@ -26,7 +26,7 @@ export function registerIssueTools(
     description: "Report for each issue kind (epic, feature, task, bug) whether it uses a native issue type, a label, or is missing.", inputSchema: z.object({}),
   }, () => guarded(() => issue().detect()));
   if (o.admin) server.registerTool("issue_setup", {
-    description: "Create only missing type:<kind>, severity:0..3, priority:0..3 and security labels.", inputSchema: z.object({}),
+    description: "Create only missing type:<kind>, severity:0..3, priority:0..3, security and stage:* labels.", inputSchema: z.object({}),
   }, () => guarded(() => issue().setup()));
   server.registerTool("issue_create", {
     description: `Create an issue. Run issue_search first to avoid duplicates. Severity is for bugs only. Parent hierarchy: epic > feature > task; bugs can sit under any of those, and nothing can sit under a bug. A blocks B is stored on B. Scale: ${SEVERITIES.map((s) => `${s.level} ${s.name}: ${s.definition}`).join(" ")}${priorityHelp}`,

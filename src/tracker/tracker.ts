@@ -55,7 +55,7 @@ export class TrackerUnavailable extends Error {
   }
 }
 
-export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "priority_kind" | "p0_not_security" | "bad_ref" | "unsupported" | "limit" | "cycle" | "hierarchy";
+export type TrackerErrorCode = "no_repo" | "off" | "not_found" | "forbidden" | "invalid" | "rate_limited" | "kind_missing" | "type_dropped" | "severity_not_bug" | "priority_kind" | "p0_not_security" | "security_not_p0" | "bad_ref" | "unsupported" | "limit" | "cycle" | "hierarchy";
 
 export class TrackerError extends Error {
   code: TrackerErrorCode;

@@ -177,7 +177,7 @@ test("worker issue tools explain how to authenticate gh on the host", async () =
     const result = await c.call("issue_get", { ref: "#1" });
     assert.equal(result.result.isError, true);
     assert.equal(result.result.content[0].text,
-      "To get started with GitHub CLI, please run:  gh auth login\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to this role's env_passthrough.");
+      "To get started with GitHub CLI, please run:  gh auth login\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to env_passthrough in .maestro/config.yml.");
   } finally { await c.close(); }
 });
 

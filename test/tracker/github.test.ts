@@ -367,6 +367,14 @@ test("create validates priority kind and P0 security before writes", async t => 
   assert.equal((await tracker.create({ kind: "bug", title: "T", body: "B", priority: 0, labels: ["security"] })).priority, 0);
 });
 
+test("create rejects a security bug below P0 before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")] });
+  await assert.rejects(tracker.create({ kind: "bug", title: "T", body: "B", labels: ["SeCuRiTy"], priority: 1 }),
+    e => e instanceof TrackerError && e.code === "security_not_p0" && e.message === "security bugs are always P0");
+  assert.equal(fake.calls().filter(c => c.argv.includes("POST") || c.argv.includes("PATCH") || c.argv.includes("DELETE")).length, 0);
+  assert.equal((await tracker.create({ kind: "bug", title: "T", body: "B", labels: ["security"] })).priority, null);
+});
+
 test("create rejects priority labels supplied directly before writes", async t => {
   const { tracker, fake } = fixture(t, { labels: [label("type:task")] });
   await assert.rejects(tracker.create({ kind: "task", title: "T", body: "B", labels: ["Priority:2"] }),
@@ -512,6 +520,15 @@ test("update can add security and P0 together", async t => {
   const ticket = await tracker.update("#3", { addLabels: ["security"], priority: 0 });
   assert.equal(ticket.priority, 0);
   assert.ok(ticket.labels.includes("security"));
+});
+
+test("update rejects resulting security bugs below P0 before writes", async t => {
+  const { tracker, fake } = fixture(t, { labels: [label("bug")], issues: [issue(3, ["bug", "priority:0", "SeCuRiTy"]), issue(4, ["bug", "priority:2"])] });
+  await assert.rejects(tracker.update("#3", { priority: 2 }), e => e instanceof TrackerError && e.code === "security_not_p0");
+  await assert.rejects(tracker.update("#4", { addLabels: ["security"] }), e => e instanceof TrackerError && e.code === "security_not_p0");
+  assert.equal(fake.calls().filter(c => c.argv.includes("POST") || c.argv.includes("PATCH") || c.argv.includes("DELETE")).length, 0);
+  assert.equal((await tracker.update("#4", { addLabels: ["security"], priority: 0 })).priority, 0);
+  assert.equal((await tracker.update("#3", { priority: null })).priority, null);
 });
 
 test("update rejects priority labels supplied directly before writes", async t => {
