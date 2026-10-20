@@ -4,6 +4,7 @@ import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { findMainCheckout } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
+import { normalizeWeights } from "./pools.ts";
 import {
   ConfigError,
   ConfigSchema,
@@ -66,7 +67,7 @@ function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): st
   if (head === "roles" && typeof key === "string") {
     if (local.roles && key in local.roles) return LOCAL_FILE;
     const role = merged.roles?.[key];
-    if (path[2] === "default_tier" && role?.default_tier === undefined && typeof role?.weight === "string" &&
+    if ((path[2] === "default_tier" || path[2] === "weight") && role?.default_tier === undefined && typeof role?.weight === "string" &&
         Object.hasOwn(local.weights ?? {}, role.weight)) return LOCAL_FILE;
     return COMMITTED;
   }
@@ -130,6 +131,7 @@ export function loadConfig(cwd: string): Config {
     if (t.price !== undefined) tier.price = t.price;
     return tier;
   });
+  const weights = normalizeWeights(final.weights, tiers.map((t) => t.name));
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
     const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
@@ -137,13 +139,17 @@ export function loadConfig(cwd: string): Config {
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.weight !== undefined) role.weight = r.weight;
-    const defaultTier = r.default_tier ?? (r.weight === undefined ? undefined : final.weights[r.weight]);
-    if (defaultTier !== undefined) role.default_tier = defaultTier;
+    if (r.default_tier !== undefined) {
+      role.default_tier = r.default_tier;
+    } else if (r.weight !== undefined && weights[r.weight] !== undefined) {
+      role.pool = weights[r.weight];
+    }
     roles[name] = role;
   }
   const cfg: Config = {
     version: 1,
     multiplexer: final.multiplexer,
+    pr: final.pr,
     services: final.services,
     ports: final.ports,
     docs_paths: final.docs_paths.includes(".maestro/docs/**") ? final.docs_paths : [...final.docs_paths, ".maestro/docs/**"],
@@ -151,7 +157,7 @@ export function loadConfig(cwd: string): Config {
     env_passthrough: final.env_passthrough,
     default_timeout_min: final.default_timeout_min,
     tiers,
-    weights: final.weights,
+    weights,
     roles,
     workflow: final.workflow,
     mainCheckout,

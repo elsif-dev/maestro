@@ -63,7 +63,7 @@ test("release removes only that branch", () => {
 test("migration applies to an existing db", () => {
   const path = dbPath();
   const db = new DatabaseSync(path);
-  for (const migration of migrations.slice(0, -1)) db.exec(migration);
+  for (const migration of migrations.slice(0, -1)) db.exec(migration.sql);
   db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
   db.close();
   const store = openStore(path);

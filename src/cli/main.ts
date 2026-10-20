@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { loadConfig } from "../config/load.ts";
@@ -20,16 +21,24 @@ import { runWorkerStdio } from "../mcp/worker.ts";
 import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
+import { prCreate } from "../pr/create.ts";
+import { prRerun } from "../pr/rerun.ts";
+import { prClient } from "../pr/github-pr.ts";
+import { poll } from "../pr/poll.ts";
+import { startWatch } from "../pr/watch.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
-import { KINDS, TrackerError, TrackerUnavailable, type Link, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
+import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
 import { serve, stopServe, runServe } from "../serve/lifecycle.ts";
 import { expandEnvFile } from "../serve/expand.ts";
+import { taskItemsSchema } from "../tasks/schema.ts";
+import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
+import { renderChecklist } from "../tasks/view.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
@@ -54,6 +63,7 @@ const ERROR = 1;
 const USAGE_ERR = 2;
 const PENDING = 3;
 const QUESTIONS = 4;
+const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
@@ -115,6 +125,13 @@ function issueSeverity(value: unknown, allowNone = false): Severity | null | und
   if (allowNone && value === "none") return null;
   if (typeof value !== "string" || !/^[0-3]$/.test(value)) throw new UsageError(`bad --severity ${String(value)}; use 0, 1, 2, 3${allowNone ? " or none" : ""}`);
   return Number(value) as Severity;
+}
+
+function issuePriority(value: unknown, allowNone = false): Priority | null | undefined {
+  if (value === undefined) return undefined;
+  if (allowNone && value === "none") return null;
+  if (typeof value !== "string" || !/^[0-3]$/.test(value)) throw new UsageError(`bad --priority ${String(value)}; use 0, 1, 2, 3${allowNone ? " or none" : ""}`);
+  return Number(value) as Priority;
 }
 
 function issueState(value: unknown, allowAll = false): "open" | "closed" | "all" | undefined {
@@ -226,6 +243,78 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
         return OK;
       }
+      case "task": {
+        const [group, action, ...args] = pos;
+        const treeAction = group === "tree" && ["new", "list", "show", "close"].includes(action ?? "");
+        const operation = treeAction ? `tree ${action}` : group ?? "";
+        const expected = operation === "tree new" || operation === "tree show" || operation === "tree close" || operation === "update" ? 1
+          : operation === "add" ? 2 : operation === "tree list" ? 0 : -1;
+        const actual = treeAction ? args : pos.slice(1);
+        if (expected < 0 || actual.length !== expected) throw new UsageError("usage: maestro task tree new|list|show|close or task add|update ...");
+        const allowed: Record<string, string[]> = {
+          "tree new": ["issue", "file", "json"], "tree list": ["all", "json"],
+          "tree show": ["json"], "tree close": ["json"],
+          add: ["parent", "body", "dep", "json"],
+          update: ["state", "assignee", "unassign", "parent", "top", "dep", "note", "title", "body", "json"],
+        };
+        for (const flag of Object.keys(v)) {
+          if (!allowed[operation]!.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro task ${operation}`);
+        }
+        if (v.assignee !== undefined && v.unassign === true) throw new UsageError("use --assignee or --unassign, not both");
+        if (v.parent !== undefined && v.top === true) throw new UsageError("use --parent or --top, not both");
+        const states = ["open", "in_progress", "done", "failed", "cancelled"] as const;
+        if (v.state !== undefined && !states.includes(v.state as typeof states[number])) throw new UsageError(`bad --state ${String(v.state)}`);
+        let items: Item[] | undefined;
+        if (operation === "tree new" && v.file !== undefined) {
+          let raw: unknown;
+          try {
+            raw = JSON.parse(readFileSync(resolve(io.cwd, v.file as string), "utf8"));
+          } catch (e) { throw new UsageError(`cannot read plan ${String(v.file)}: ${e instanceof Error ? e.message : String(e)}`); }
+          const parsed = taskItemsSchema.safeParse(raw);
+          if (!parsed.success) {
+            const summary = parsed.error.issues.map(issue => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+            throw new TaskError(`tasks: invalid plan file: ${summary}`);
+          }
+          items = parsed.data;
+        }
+        ctx = buildCtx(cwd, io.env);
+        const store = ctx.store;
+        const now = ctx.now();
+        const controller = { kind: "controller" as const };
+        let out: unknown;
+        switch (operation) {
+          case "tree new": out = createTree(store, { title: actual[0]!, worktree: cwd,
+            ...(v.issue !== undefined ? { issue_ref: v.issue as string } : {}), ...(items !== undefined ? { tasks: items } : {}) }, now, runsDir(ctx.cfg)); break;
+          case "tree list": out = { items: listTrees(store, v.all === true) }; break;
+          case "tree show": {
+            const view = readTree(store, controller, actual[0]!);
+            if (v.json === true) json(io, view);
+            else io.stdout.write(renderChecklist(store.tasks.getTree(actual[0]!)!, view.tasks, id => store.getRun(id)?.role) + "\n");
+            return OK;
+          }
+          case "tree close": closeTree(store, actual[0]!, now); out = { id: actual[0] }; break;
+          case "add": out = addTask(store, controller, { tree_id: actual[0]!, title: actual[1]!,
+            ...(v.parent !== undefined ? { parent_id: v.parent as string } : {}),
+            ...(v.body !== undefined ? { body: v.body as string } : {}),
+            ...(v.dep !== undefined ? { depends_on: v.dep as string[] } : {}) }, now, runsDir(ctx.cfg)); break;
+          case "update": {
+            const patch: TaskPatch = {
+              ...(v.state !== undefined ? { state: v.state as TaskPatch["state"] } : {}),
+              ...(v.assignee !== undefined || v.unassign === true ? { assignee: v.unassign === true ? null : v.assignee as string } : {}),
+              ...(v.parent !== undefined || v.top === true ? { parent_id: v.top === true ? null : v.parent as string } : {}),
+              ...(v.dep !== undefined ? { depends_on: v.dep as string[] } : {}),
+              ...(v.note !== undefined ? { note: v.note as string } : {}),
+              ...(v.title !== undefined ? { title: v.title as string } : {}),
+              ...(v.body !== undefined ? { body: v.body as string } : {}),
+            };
+            updateTask(store, controller, actual[0]!, patch, now, runsDir(ctx.cfg));
+            out = presentUpdatedTask(store, actual[0]!);
+            break;
+          }
+        }
+        json(io, out);
+        return OK;
+      }
       case "bug-report": {
         const { collectDiagnostics, projectRootFor } = await import("../bugreport/diagnostics.ts");
         const { fileReport, searchDuplicates } = await import("../bugreport/file.ts");
@@ -288,9 +377,9 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           detect: [], setup: [], get: [], relations: [],
           link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
           comment: ["body", "body-text"],
-          create: ["kind", "title", "body", "body-text", "severity", "label", "parent", "blocked-by"],
+          create: ["kind", "title", "body", "body-text", "severity", "priority", "label", "parent", "blocked-by"],
           search: ["kind", "state", "limit"],
-          update: ["title", "body", "body-text", "state", "kind", "severity", "add-label", "remove-label", "assignee", "no-assignees"],
+          update: ["title", "body", "body-text", "state", "kind", "severity", "priority", "add-label", "remove-label", "assignee", "no-assignees"],
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
@@ -305,6 +394,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (sub === "update" && v.assignee !== undefined && v["no-assignees"] === true) throw new UsageError("use --assignee or --no-assignees, not both");
         const kind = v.kind === undefined && sub !== "create" ? undefined : issueKind(v.kind);
         const severity = issueSeverity(v.severity, sub === "update");
+        const priority = issuePriority(v.priority, sub === "update");
         const state = issueState(v.state, sub === "search");
         const limit = v.limit === undefined ? undefined : Number(v.limit);
         if (v.limit !== undefined && (typeof v.limit !== "string" || !/^\d+$/.test(v.limit) || !Number.isSafeInteger(limit) || limit! < 1)) {
@@ -318,7 +408,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           case "detect": result = await tracker.detect(); break;
           case "setup": result = await tracker.setup(); break;
           case "create": {
-            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
+            const draft: TicketDraft = { kind: kind!, title: v.title as string, body: body!, ...(severity !== undefined ? { severity: severity as Severity } : {}), ...(priority !== undefined ? { priority: priority as Priority } : {}), ...(v.label !== undefined ? { labels: v.label as string[] } : {}), ...(typeof v.parent === "string" ? { parent: v.parent } : {}), ...(v["blocked-by"] !== undefined ? { blockedBy: v["blocked-by"] as string[] } : {}) };
             requireDraftSupport(tracker, draft);
             result = await tracker.create(draft);
             break;
@@ -334,10 +424,78 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             break;
           }
           case "search": result = await tracker.search({ text: args[0]!, ...(kind !== undefined ? { kind } : {}), ...(state !== undefined ? { state } : {}), ...(limit !== undefined ? { limit } : {}) }); break;
-          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
+          case "update": result = await tracker.update(args[0]!, { ...(typeof v.title === "string" ? { title: v.title } : {}), ...(body !== undefined ? { body } : {}), ...(state !== undefined ? { state: state as "open" | "closed" } : {}), ...(kind !== undefined ? { kind } : {}), ...(severity !== undefined ? { severity } : {}), ...(priority !== undefined ? { priority } : {}), ...(v["add-label"] !== undefined ? { addLabels: v["add-label"] as string[] } : {}), ...(v["remove-label"] !== undefined ? { removeLabels: v["remove-label"] as string[] } : {}), ...(v.assignee !== undefined ? { assignees: v.assignee as string[] } : v["no-assignees"] === true ? { assignees: [] } : {}) }); break;
         }
         json(io, result);
         return OK;
+      }
+      case "pr": {
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+          (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+        }
+        if (pos[0] === "rerun") {
+          if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");
+          ctx = buildCtx(cwd, io.env);
+          json(io, await prRerun(ctx, { cwd, check: pos[1]! }));
+          return OK;
+        }
+        if (pos[0] === "watch") {
+          const intervalS = parseNumber("interval", v.interval);
+          const appearS = parseNumber("appear", v.appear);
+          const timeoutMin = parseNumber("timeout", v.timeout);
+          ctx = buildCtx(cwd, io.env);
+          json(io, await startWatch(ctx, {
+            cwd,
+            ...(intervalS !== undefined ? { intervalS } : {}),
+            ...(appearS !== undefined ? { appearS } : {}),
+            ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+          }));
+          return OK;
+        }
+        if (typeof v.title !== "string") throw new UsageError("maestro pr create needs --title T");
+        if ((v.body === undefined) === (v["body-file"] === undefined)) throw new UsageError("give exactly one of --body B, --body-file F");
+        const body = typeof v.body === "string" ? v.body : readFileSync(resolve(cwd, v["body-file"] as string), "utf8");
+        ctx = buildCtx(cwd, io.env);
+        json(io, await prCreate(ctx, {
+          cwd, title: v.title, body,
+          ...(typeof v.base === "string" ? { base: v.base } : {}),
+          ...(v.draft === true ? { draft: true } : {}),
+        }));
+        return OK;
+      }
+      case "_pr-poll": {
+        if (typeof v.repo !== "string" || typeof v.pr !== "string" || typeof v.head !== "string" ||
+          typeof v.interval !== "string" || typeof v.appear !== "string" || typeof v["log-prefix"] !== "string") {
+          throw new UsageError("usage: maestro _pr-poll --repo o/r --pr N --head SHA --interval S --appear S --log-prefix P");
+        }
+        const pr = Number(v.pr);
+        const intervalSec = Number(v.interval);
+        const appearSec = Number(v.appear);
+        if (!Number.isInteger(pr) || pr < 1) throw new UsageError(`bad --pr ${v.pr}`);
+        if (!Number.isFinite(intervalSec) || intervalSec < 0) throw new UsageError(`bad --interval ${v.interval}`);
+        if (!Number.isFinite(appearSec) || appearSec < 0) throw new UsageError(`bad --appear ${v.appear}`);
+        ctx = buildCtx(cwd, io.env, "none");
+        const pollCtx = ctx;
+        const client = prClient({ repo: v.repo, env: io.env });
+        const rerunAfter: Record<string, number> = {};
+        for (const entry of (v["rerun-after"] as string[] | undefined) ?? []) {
+          const i = entry.indexOf("=");
+          if (i > 0) rerunAfter[entry.slice(0, i)] = Number(entry.slice(i + 1));
+        }
+        const report = await poll({
+          client, pr, head: v.head,
+          intervalMs: intervalSec * 1000,
+          appearMs: appearSec * 1000,
+          logDir: runsDir(pollCtx.cfg),
+          logPrefix: v["log-prefix"],
+          rerunAfter,
+          now: pollCtx.now,
+          sleep: (ms) => sleep(ms),
+          emit: (line) => json(io, line),
+        });
+        json(io, { type: "verdict", ...report });
+        return report.verdict === "error" ? ERROR : OK;
       }
       case "ports": {
         ctx = buildCtx(io.cwd, io.env, undefined, io.ports);
@@ -387,6 +545,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
           ...(typeof v.label === "string" ? { label: v.label } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
+          ...(typeof v.task === "string" ? { task: v.task } : {}),
         });
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
@@ -398,6 +557,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const out = await wait(ctx, pos, forSec);
         json(io, out);
         if (out.questions.length) return QUESTIONS;
+        if (out.tasks.some(WAKING)) return TASKS;
         if (out.pending.length) return PENDING;
         return out.reports.some((r) => r.status !== "done") ? ERROR : OK;
       }
@@ -476,8 +636,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "costs": {
         const by = (typeof v.by === "string" ? v.by : "tier") as string;
-        if (by !== "tier" && by !== "model" && !(by.startsWith("tag:") && by.length > 4)) {
-          throw new UsageError(`bad --by ${by}; use tier, model or tag:K`);
+        if (by !== "tier" && by !== "model" && by !== "runtime" && !(by.startsWith("tag:") && by.length > 4)) {
+          throw new UsageError(`bad --by ${by}; use tier, model, runtime or tag:K`);
         }
         const tags = parseTags(v.tag);
         ctx = buildCtx(cwd, io.env);
@@ -540,7 +700,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   }
 }
 
-/** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 wait pending). */
+/** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 pending, 4 questions, 5 tasks). */
 export async function main(argv: string[], io: IO): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === "_agent-event") {
@@ -554,6 +714,10 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (!isCommand(cmd)) throw new UsageError(`unknown command ${cmd}`);
     return await runCommand(cmd, rest, io);
   } catch (e) {
+    if (e instanceof TaskError) {
+      io.stderr.write(`maestro: ${e.message}\n`);
+      return USAGE_ERR;
+    }
     if (e instanceof UsageError || e instanceof RoutingError) {
       io.stderr.write(`maestro: ${e.message}\n`);
       if (e instanceof UsageError) io.stderr.write(USAGE + "\n");

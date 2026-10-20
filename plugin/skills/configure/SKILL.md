@@ -67,4 +67,6 @@ Show the committed-file change from the main checkout with `git -C <main> diff -
 
 After writing, show the change from the main checkout with `git -C <main> diff -- AGENTS.md` (or `CLAUDE.md` when targeted). For a newly created untracked file, show its full content with `cat` instead. Do not commit this change.
 
-For GitHub, after validation, run `maestro issue detect` or the `issue_detect` MCP tool and show the result for each kind. If any kind is `missing`, use the host's question tool to offer `maestro issue setup`. Explain that setup creates only `type:<kind>` labels for missing kinds and `severity:0` through `severity:3` labels. If detection fails because `gh` is not logged in, tell the user to run `gh auth login`.
+For GitHub, after validation, run `maestro issue detect` or the `issue_detect` MCP tool and show the result for each kind. If any kind is `missing`, use the host's question tool to offer `maestro issue setup`. Explain that setup creates only missing `type:<kind>`, `severity:0` through `severity:3`, `priority:0` through `priority:3`, and `security` labels. If detection fails because `gh` is not logged in, tell the user to run `gh auth login`.
+
+Recommend dispatching `triager` to file tickets. For each ref it returns in `needsPriority`, dispatch `pm` with `prioritise epic <ref>`.

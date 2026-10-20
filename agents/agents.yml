@@ -13,6 +13,7 @@ analyst:
 pm:
   description: Turns product evidence into a measurable product requirements document.
   access: docs
+  grants: { issues: true }
   weight: heavy
   worktree: false
   prompt_file: pm.md
@@ -40,6 +41,13 @@ qa:
   weight: standard
   worktree: false
   prompt_file: qa.md
+triager:
+  description: Files, deduplicates, links and prioritises issues; audits issue trees.
+  access: read
+  grants: { issues: true }
+  weight: light
+  worktree: false
+  prompt_file: triager.md
 dev:
   description: Implements an approved story with test-first discipline and verifies the result.
   access: write

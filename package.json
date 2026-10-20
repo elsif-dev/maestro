@@ -16,7 +16,7 @@
     "workflow"
   ],
   "scripts": {
-    "test": "node ./test/helpers/run-tests.ts",
+    "test": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p ."
   },

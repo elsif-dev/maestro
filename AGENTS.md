@@ -16,6 +16,7 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - Work test first.
 - Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.
 - Always use the `maestro` MCP tools when one exists for the job, instead of manual Bash: `start_work`, `create_worktree` and `remove_worktree` rather than `git worktree`; `dispatch`, `wait`, `answer`, `resume`, `stop` and `status` rather than the `maestro` CLI; `issue_*` rather than `gh issue`; `ports` rather than picking ports by hand. Fall back to the CLI or Bash only when no MCP tool covers it or the MCP server is unavailable.
+- Migrations in `src/store/migrations.ts` are append-only `{ id, sql }` entries; never edit, reorder, remove or reuse an id.
 
 ## Dispatching work
 
@@ -23,6 +24,7 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 2. Create a new worktree for it.
 3. Spawn a Claude controller session in that worktree with the task, feature or bug prompt. `start_work` / `maestro start` does steps 2–3.
 4. The controller dispatches implementation and review work through Maestro (the `maestro` MCP tools or CLI), using this repo's roles: `explorer`, `reviewer`, `dev`, `tech-writer` (see `.maestro/config.yml`). Planning agents `analyst`, `pm`, `ux-designer`, `architect` and `po` are also available. Runs use the controller's cwd (the worktree); roles do not use per-run worktrees.
+   Omit `--tier` by default so the weight pool balances runtimes; pass it only when the plan names a tier or model, or to escalate after a weak result. Tag reviews with `reviews: <run_id>` so they prefer another runtime.
 
 Use native subagents only for read-only exploration under one minute. The controller reviews each diff with `git diff` and the reviewer role, commits in its worktree, and the feature branch is merged when ready.
 

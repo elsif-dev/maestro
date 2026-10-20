@@ -24,9 +24,9 @@ function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export function mintToken(store: TokenStore, runId: string, now: number): string {
+export function mintToken(store: TokenStore, runId: string, now: number, extraScopes: string[] = []): string {
   const token = randomBytes(32).toString("hex");
-  store.insertToken({ hash: tokenHash(token), run_id: runId, scopes: [...WORKER_SCOPES], issued_at: now });
+  store.insertToken({ hash: tokenHash(token), run_id: runId, scopes: [...WORKER_SCOPES, ...extraScopes], issued_at: now });
   return token;
 }
 

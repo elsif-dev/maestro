@@ -28,7 +28,7 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.deepEqual(cfg.env_passthrough, []);
   assert.deepEqual(cfg.worktree_links, []);
   assert.equal(cfg.default_timeout_min, 60);
-  assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false });
+  assert.deepEqual(cfg.roles.explorer?.grants, { network: false, writable: [], hooks: false, issues: false });
   assert.equal(cfg.roles.explorer?.prompt, "You explore.");
   assert.equal(cfg.roles.explorer?.name, "explorer");
   assert.equal(cfg.roles.explorer?.worktree, false);
@@ -37,32 +37,102 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.ok(cfg.dir.endsWith(".maestro"));
 });
 
-test("weights give the default tier", () => {
-  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n") + "weights: {heavy: opus}\n"));
-  assert.equal(cfg.roles.explorer?.default_tier, "opus");
+test("pr config defaults", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE)).pr, {
+    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+  });
+});
+
+test("pr config accepts overrides and keeps other defaults", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
+    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+  });
+});
+
+test("pr config rejects zero with a field-specific error", () => {
+  assert.ok(errors(BASE + "pr: {interval_s: 0}\n").some((e) => e.includes("pr.interval_s")));
+});
+
+test("tier named watch is reserved", () => {
+  const config = BASE.replace("name: free", "name: watch");
+  assert.ok(errors(config).some((e) => e.includes("tier name watch is reserved")));
+});
+
+test("issues grant parses and defaults to false", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: You explore.\n    grants: {issues: true}")));
+  assert.equal(cfg.roles.explorer?.grants.issues, true);
+  assert.equal(loadConfig(repoWith(BASE)).roles.explorer?.grants.issues, false);
+});
+
+test("weights give the pool", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n") + "weights: {heavy: [opus, sonnet]}\n"));
+  assert.equal(cfg.roles.explorer?.default_tier, undefined);
+  assert.deepEqual(cfg.roles.explorer?.pool, ["opus", "sonnet"]);
   assert.equal(cfg.roles.explorer?.weight, "heavy");
-  assert.deepEqual(cfg.weights, { heavy: "opus" });
+  assert.deepEqual(cfg.weights, { heavy: ["opus", "sonnet"] });
+});
+
+test("a single name weight still works and loads as a one-member pool", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n") + "weights: {heavy: opus}\n"));
+  assert.deepEqual(cfg.roles.explorer?.pool, ["opus"]);
+  assert.deepEqual(cfg.weights, { heavy: ["opus"] });
 });
 
 test("default_tier beats weights", () => {
   const cfg = loadConfig(repoWith(BASE.replace("    prompt: You explore.", "    weight: heavy\n    prompt: You explore.") + "weights: {heavy: opus}\n"));
   assert.equal(cfg.roles.explorer?.default_tier, "sonnet");
+  assert.equal(cfg.roles.explorer?.pool, undefined);
 });
 
-test("weight-derived default below floor is an error", () => {
+test("empty pool and duplicate members are rejected", () => {
+  assert.ok(errors(BASE + "weights: {heavy: []}\n").some((m) => m.startsWith("config.yml: weights.heavy:")));
+  assert.ok(errors(BASE + "weights: {heavy: [sonnet, sonnet]}\n").some((m) => m.startsWith("config.yml: weights.heavy:")));
+});
+
+test("unknown member of a pool is reported at its index", () => {
+  assert.ok(errors(BASE + "weights: {heavy: [sonnet, nope]}\n").includes("config.yml: weights.heavy[1]: unknown tier nope"));
+});
+
+test("a pool partly below the floor loads fine", () => {
+  const cfg = loadConfig(
+    repoWith(BASE.replace("floor: free", "floor: sonnet").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: [free, sonnet]}\n"),
+  );
+  assert.deepEqual(cfg.roles.explorer?.pool, ["free", "sonnet"]);
+});
+
+test("a pool entirely below the floor is an error", () => {
   const cfg = BASE.replace("floor: free", "floor: opus").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: free}\n";
-  assert.ok(errors(cfg).includes("config.yml: roles.explorer.default_tier: free (from weights.light) is below its floor opus"));
+  assert.ok(errors(cfg).includes("config.yml: roles.explorer.weight: light pool (from weights.light) is entirely below its floor opus"));
+});
+
+test("a pool of only unknown members is not also reported as entirely below the floor", () => {
+  const cfg = BASE.replace("floor: free", "floor: opus").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: nope}\n";
+  const msgs = errors(cfg);
+  assert.deepEqual(msgs, ["config.yml: weights.light: unknown tier nope"]);
 });
 
 test("local weight causing a role to fall below its floor is attributed to local config", () => {
   const cfg = BASE.replace("floor: free", "floor: opus").replace("    default_tier: sonnet\n", "    weight: light\n") + "weights: {light: opus}\n";
   assert.deepEqual(errors(cfg, "weights: {light: free}\n"), [
-    "config.local.yml: roles.explorer.default_tier: free (from weights.light) is below its floor opus",
+    "config.local.yml: roles.explorer.weight: light pool (from weights.light) is entirely below its floor opus",
   ]);
 });
 
 test("unknown tier in weights", () => {
   assert.ok(errors(BASE + "weights: {light: nope}\n").includes("config.yml: weights.light: unknown tier nope"));
+});
+
+test("with no weights key, a weighted role gets the derived pool", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n")));
+  assert.deepEqual(cfg.weights, { light: ["free"], standard: ["free", "sonnet"], heavy: ["sonnet"] });
+  assert.deepEqual(cfg.roles.explorer?.pool, ["sonnet"]);
+});
+
+test("with weights set for only some keys, the rest stay unset", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    default_tier: sonnet\n", "    weight: heavy\n") + "weights: {light: free}\n"));
+  assert.deepEqual(cfg.weights, { light: ["free"] });
+  assert.equal(cfg.roles.explorer?.pool, undefined);
+  assert.equal(cfg.roles.explorer?.default_tier, undefined);
 });
 
 test("prompt_append appends after a blank line", () => {

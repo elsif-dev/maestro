@@ -1,0 +1,218 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
+import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
+import type { Migration } from "../../src/store/migrations.ts";
+
+function tmpDb(): string {
+  return join(mkdtempSync(join(tmpdir(), "maestro-migrations-")), "maestro.db");
+}
+
+const base: Migration[] = [
+  { id: "base-1", sql: "CREATE TABLE t (id TEXT PRIMARY KEY);" },
+];
+const branchA: Migration[] = [...base, { id: "a-x", sql: "ALTER TABLE t ADD COLUMN x TEXT;" }];
+const branchB: Migration[] = [...base, { id: "b-y", sql: "CREATE TABLE y (id TEXT PRIMARY KEY);" }];
+const mainBeforeA: Migration[] = [...base, { id: "b-y", sql: "CREATE TABLE y (id TEXT PRIMARY KEY);" }, { id: "a-x", sql: "ALTER TABLE t ADD COLUMN x TEXT;" }];
+const mainBeforeB: Migration[] = [...base, { id: "a-x", sql: "ALTER TABLE t ADD COLUMN x TEXT;" }, { id: "b-y", sql: "CREATE TABLE y (id TEXT PRIMARY KEY);" }];
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+}
+function hasTable(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+}
+function appliedIds(db: DatabaseSync): string[] {
+  return (db.prepare("SELECT id FROM schema_migrations ORDER BY id").all() as { id: string }[]).map((r) => r.id);
+}
+
+test("branch A merges first, then main (base+b-y+a-x) merges the same db", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, branchA);
+  const unknown = migrate(db, mainBeforeA);
+  assert.deepEqual(unknown, []);
+  assert.ok(hasColumn(db, "t", "x"));
+  assert.ok(hasTable(db, "y"));
+  assert.deepEqual(appliedIds(db), ["a-x", "b-y", "base-1"]);
+  db.close();
+});
+
+test("branch A merges first, then main (base+a-x+b-y) merges the same db", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, branchA);
+  const unknown = migrate(db, mainBeforeB);
+  assert.deepEqual(unknown, []);
+  assert.ok(hasColumn(db, "t", "x"));
+  assert.ok(hasTable(db, "y"));
+  assert.deepEqual(appliedIds(db), ["a-x", "b-y", "base-1"]);
+  db.close();
+});
+
+test("branch B merges first, then main (base+a-x+b-y) merges the same db", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, branchB);
+  const unknown = migrate(db, mainBeforeB);
+  assert.deepEqual(unknown, []);
+  assert.ok(hasColumn(db, "t", "x"));
+  assert.ok(hasTable(db, "y"));
+  assert.deepEqual(appliedIds(db), ["a-x", "b-y", "base-1"]);
+  db.close();
+});
+
+test("branch B merges first, then main (base+b-y+a-x) merges the same db", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, branchB);
+  const unknown = migrate(db, mainBeforeA);
+  assert.deepEqual(unknown, []);
+  assert.ok(hasColumn(db, "t", "x"));
+  assert.ok(hasTable(db, "y"));
+  assert.deepEqual(appliedIds(db), ["a-x", "b-y", "base-1"]);
+  db.close();
+});
+
+test("unknown applied migration id is tolerated, not an error", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, branchA);
+  const unknown = migrate(db, base);
+  assert.deepEqual(unknown, ["a-x"]);
+  db.close();
+});
+
+test("a conflicting known migration fails with a clear error naming both ids, and rolls back", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  const branchC: Migration[] = [...base, { id: "c-x", sql: "ALTER TABLE t ADD COLUMN x TEXT;" }];
+  migrate(db, branchC);
+
+  const extraThenConflict: Migration[] = [
+    ...base,
+    { id: "a-extra", sql: "CREATE TABLE extra (id TEXT PRIMARY KEY);" },
+    { id: "a-x", sql: "ALTER TABLE t ADD COLUMN x TEXT;" },
+  ];
+  assert.throws(
+    () => migrate(db, extraThenConflict),
+    (err: Error) => err.message.includes("a-x") && err.message.includes("c-x"),
+  );
+  assert.deepEqual(appliedIds(db), ["base-1", "c-x"]);
+  assert.ok(!hasTable(db, "extra"));
+  db.close();
+});
+
+test("legacy bootstrap: fully migrated old-scheme db", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  for (const m of migrations) db.exec(m.sql);
+  db.exec(`PRAGMA user_version = ${migrations.length}`);
+  db.close();
+
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, []);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  assert.deepEqual(appliedIds(raw), [...LEGACY_ORDER].sort());
+  assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
+  raw.close();
+});
+
+test("legacy bootstrap: partially migrated old-scheme db applies the rest", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  for (const m of migrations.slice(0, 6)) db.exec(m.sql);
+  db.exec("PRAGMA user_version = 6");
+  db.close();
+
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, []);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  assert.deepEqual(appliedIds(raw), [...migrations.map((m) => m.id)].sort());
+  assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
+  raw.close();
+});
+
+test("legacy bootstrap: user_version beyond known legacy ids records a legacy-index placeholder", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  for (const m of migrations) db.exec(m.sql);
+  // Simulates an old-scheme branch build that applied one more migration of its
+  // own (index 9) than this build knows about.
+  db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
+  db.exec("PRAGMA user_version = 10");
+  db.close();
+
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, ["legacy-index-9"]);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  assert.deepEqual(appliedIds(raw), [...LEGACY_ORDER, "legacy-index-9"].sort());
+  assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
+  raw.close();
+});
+
+test("a later migration colliding with an unrecorded legacy index fails naming both ids and leaves schema_migrations unchanged", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  for (const m of migrations) db.exec(m.sql);
+  db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
+  db.exec("PRAGMA user_version = 10");
+  db.close();
+
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, ["legacy-index-9"]);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  const before = appliedIds(raw);
+
+  const withDuplicate: Migration[] = [...migrations, { id: "new-dup", sql: "ALTER TABLE runs ADD COLUMN ghost_col TEXT;" }];
+  assert.throws(
+    () => migrate(raw, withDuplicate),
+    (err: Error) => err.message.includes("new-dup") && err.message.includes("legacy-index-9"),
+  );
+  assert.deepEqual(appliedIds(raw), before);
+  raw.close();
+});
+
+test("legacy bootstrap: user_version = 0 on a fresh db bootstraps no legacy ids", () => {
+  const p = tmpDb();
+  const raw = new DatabaseSync(p);
+  assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 0);
+  raw.close();
+
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, []);
+  store.close();
+
+  const check = new DatabaseSync(p);
+  assert.deepEqual(appliedIds(check), [...migrations.map((m) => m.id)].sort());
+  assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
+  check.close();
+});
+
+test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => {
+  const p = tmpDb();
+  const store = openStore(p);
+  assert.deepEqual(store.unknownMigrations, []);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  assert.deepEqual(appliedIds(raw), [...migrations.map((m) => m.id)].sort());
+  assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
+  raw.close();
+
+  const reopened = openStore(p);
+  assert.deepEqual(reopened.unknownMigrations, []);
+  reopened.close();
+});

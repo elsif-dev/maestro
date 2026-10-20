@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
@@ -142,6 +142,10 @@ test("parseMux accepts herdr and lists it in errors and usage", () => {
   assert.equal(parseMux("herdr"), "herdr");
   assert.throws(() => parseMux("x"), /use none, cmux or herdr/);
   assert.match(USAGE, /--mux none\|cmux\|herdr/);
+});
+
+test("USAGE lists pr rerun", () => {
+  assert.match(USAGE, /pr rerun <check>/);
 });
 
 test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
@@ -288,8 +292,9 @@ test("issue CLI round-trip and usage/errors", async () => {
   const setup = await run(["setup"]);
   assert.equal(setup.code, 0, setup.stderr);
   assert.equal(setup.json.length, 4);
-  const created = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "2"]);
+  const created = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--severity", "2", "--priority", "2"]);
   assert.equal(created.code, 0, created.stderr);
+  assert.equal(created.json.priority, 2);
   const ref = created.json.ref;
   assert.match(ref, /^#\d+$/);
   const got = await run(["get", ref]);
@@ -297,9 +302,13 @@ test("issue CLI round-trip and usage/errors", async () => {
   const unusedFlag = await run(["get", "1", "--state", "closed"]);
   assert.equal(unusedFlag.code, 2, unusedFlag.stderr);
   assert.match(unusedFlag.stderr, /--state/);
-  const updated = await run(["update", ref, "--severity", "none"]);
+  const updated = await run(["update", ref, "--severity", "none", "--priority", "none"]);
   assert.equal(updated.code, 0, updated.stderr);
   assert.equal(updated.json.severity, null);
+  assert.equal(updated.json.priority, null);
+  const badPriority = await run(["create", "--kind", "bug", "--title", "T", "--body-text", "B", "--priority", "5"]);
+  assert.equal(badPriority.code, 2);
+  assert.match(badPriority.stderr, /bad --priority 5; use 0, 1, 2, 3/);
   const search = await run(["search", "T", "--state", "all", "--limit", "5"]);
   assert.equal(search.code, 0, search.stderr);
   assert.ok(search.json.some((item: { ref: string }) => item.ref === ref));
@@ -315,6 +324,30 @@ test("issue CLI round-trip and usage/errors", async () => {
   const off = await run(["detect"]);
   assert.equal(off.code, 1, off.stderr);
   assert.match(off.stderr, /issue tracking is off/);
+});
+
+test("pr create pushes the branch and opens a PR", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  const gitRoot = (...args: string[]) => execFileSync("git", ["-C", p.root, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(join(p.root, ".gitignore"), "/.maestro/maestro.db*\n/.maestro/runs/\n/bin/\n/ghbin/\n");
+  commitInit(p.root);
+  gitRoot("branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  gitRoot("remote", "add", "origin", originDir);
+  gitRoot("push", "-q", "origin", "main");
+  gitRoot("checkout", "-q", "-b", "feat/x");
+  writeFileSync(join(p.root, "feature.txt"), "x");
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, "ghbin"));
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const out = await maestro(p, ["pr", "create", "--title", "t", "--body-text", "b"], { env });
+  assert.equal(out.code, 2, out.stderr);
+  const created = await maestro(p, ["pr", "create", "--title", "t", "--body", "b"], { env });
+  assert.equal(created.code, 0, created.stderr);
+  assert.equal(created.json.created, true);
+  const ls = execFileSync("git", ["ls-remote", "origin", "feat/x"], { cwd: p.root, encoding: "utf8" });
+  assert.ok(ls.includes(created.json.head));
 });
 
 function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
@@ -591,7 +624,7 @@ test("exit 3: wait --for elapses with a run pending", async () => {
   await until(() => p.store.getAttempt(id, 1)?.pid);
   const w = await maestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 3, w.stderr);
-  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [], tasks: [] });
   const st = await maestro(p, ["stop", id]);
   assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
   const w2 = await maestro(p, ["wait", id, "--for", "30"]);

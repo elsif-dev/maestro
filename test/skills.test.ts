@@ -52,7 +52,8 @@ test("workflow skills name every stage file and each stage has the required sect
 
 test("skill CLI commands and MCP tool names exist in the checked-in interfaces", () => {
   const files = markdownFiles("");
-  const tools = readFileSync(new URL("../src/mcp/tools.ts", import.meta.url), "utf8");
+  const mcp = new URL("../src/mcp/", import.meta.url);
+  const tools = readdirSync(mcp).filter((name) => name.endsWith(".ts")).map((name) => readFileSync(new URL(name, mcp), "utf8")).join("\n");
   for (const file of files) {
     const body = read(file);
     assert.deepEqual(commandErrors(USAGE, body, file), []);

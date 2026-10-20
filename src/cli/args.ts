@@ -8,7 +8,7 @@ export const USAGE = `usage: maestro <command> [options]
   serve [--stop]
   feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
@@ -18,7 +18,7 @@ export const USAGE = `usage: maestro <command> [options]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
   issue detect|setup
-  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--label L]... [--parent R] [--blocked-by R]...
+  issue create --kind K --title T (--body FILE|- | --body-text T) [--severity N] [--priority N] [--label L]... [--parent R] [--blocked-by R]...
   issue get REF
   issue relations REF
   issue link REF (--parent R | --blocked-by R | --blocks R)
@@ -26,11 +26,20 @@ export const USAGE = `usage: maestro <command> [options]
   issue comment REF (--body FILE|- | --body-text T)
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
-               [--severity N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+               [--severity N|none] [--priority N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
+  pr create --title T (--body B | --body-file F) [--base B] [--draft]
+  pr watch [--interval S] [--appear S] [--timeout MIN]
+  pr rerun <check>
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
                   [--run ID]... [--comment-on REF] [--dry-run | --confirm-digest D]
+  task tree new <title> [--issue R] [--file plan.json] [--json]
+  task tree list [--all] [--json]
+  task tree show|close <tree> [--json]
+  task add <tree> <title> [--parent T] [--body B] [--dep T]... [--json]
+  task update <task> [--state S] [--assignee R|--unassign] [--parent T|--top]
+              [--dep T]... [--note N] [--title T] [--body B] [--json]
   config check
   mcp [--worker]`;
 
@@ -53,6 +62,7 @@ const SPECS: Record<string, Spec> = {
     detach: { type: "boolean" },
     worktree: { type: "boolean" },
     "no-worktree": { type: "boolean" },
+    task: { type: "string" },
   },
   wait: { for: { type: "string" } },
   resume: {
@@ -77,10 +87,15 @@ const SPECS: Record<string, Spec> = {
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
   issue: {
     kind: { type: "string" }, title: { type: "string" }, body: { type: "string" }, "body-text": { type: "string" },
-    severity: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
+    severity: { type: "string" }, priority: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
     parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
     assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+  },
+  pr: {
+    title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
+    base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
@@ -88,9 +103,20 @@ const SPECS: Record<string, Spec> = {
     expected: { type: "string" }, actual: { type: "string" }, severity: { type: "string" },
     "severity-reason": { type: "string" }, "comment-on": { type: "string" }, "dry-run": { type: "boolean" }, "confirm-digest": { type: "string" },
   },
+  task: {
+    issue: { type: "string" }, file: { type: "string" }, all: { type: "boolean" }, json: { type: "boolean" },
+    parent: { type: "string" }, body: { type: "string" }, dep: { type: "string", multiple: true },
+    state: { type: "string" }, assignee: { type: "string" }, unassign: { type: "boolean" },
+    top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
+  },
   _run: {},
   _serve: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
+  "_pr-poll": {
+    repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },
+    interval: { type: "string" }, appear: { type: "string" }, "log-prefix": { type: "string" },
+    "rerun-after": { type: "string", multiple: true },
+  },
 };
 
 export type Parsed = {

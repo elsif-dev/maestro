@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
-import { migrations } from "./migrations.ts";
+import { LEGACY_ORDER, migrations } from "./migrations.ts";
+import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, TokenRow, Tokens } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -19,8 +20,11 @@ const TOKEN_COLS: Record<keyof Tokens, string> = {
 };
 const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
-  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree",
+  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "task_tree", "tier_reason",
 ];
+const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
+const TASK_COLS = ["id", "tree_id", "parent_id", "title", "body", "body_path", "state", "assignee", "created_by", "note", "note_by", "position", "created_at", "updated_at"];
+const EVENT_COLS = ["tree_id", "task_id", "run_id", "actor", "kind", "from_state", "to_state", "note", "at"];
 const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
@@ -77,18 +81,84 @@ function messageFromRow(row: Row): Message { return fromRow(row, new Set()) as u
 function deliveryFromRow(row: Row): Delivery { return fromRow(row, new Set()) as unknown as Delivery; }
 
 const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
+const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
+const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
+const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
 
-function migrate(db: DatabaseSync): void {
-  const current = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
-  if (current() >= migrations.length) return;
+// Any build still running the old index-based user_version scheme sees this and
+// treats the database as fully migrated under that scheme, so it never ALTERs a
+// shared database another branch's build has already migrated past it.
+export const SCHEMA_VERSION_SENTINEL = 1_000_000;
+
+function hasTable(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+}
+
+function readAppliedIds(db: DatabaseSync): Set<string> {
+  return new Set((db.prepare("SELECT id FROM schema_migrations").all() as { id: string }[]).map((row) => row.id));
+}
+
+/**
+ * Applies every migration in `list` not yet recorded in schema_migrations, in
+ * file order, bootstrapping that table from a legacy PRAGMA user_version on
+ * first run. Returns ids recorded in schema_migrations that `list` doesn't
+ * know about (applied by some other branch's build against this shared
+ * database) so callers can surface them rather than treat them as an error.
+ */
+export function migrate(db: DatabaseSync, list: Migration[] = migrations): string[] {
+  const known = new Set(list.map((m) => m.id));
+
+  if (hasTable(db, "schema_migrations")) {
+    const applied = readAppliedIds(db);
+    if (list.every((m) => applied.has(m.id))) return [...applied].filter((id) => !known.has(id));
+  }
+
   db.exec("BEGIN IMMEDIATE");
   try {
     // Re-read inside the write lock: another process may have migrated meanwhile.
-    for (let v = current(); v < migrations.length; v++) {
-      db.exec(migrations[v]!);
-      db.exec(`PRAGMA user_version = ${v + 1}`);
+    if (!hasTable(db, "schema_migrations")) {
+      db.exec(`
+        CREATE TABLE schema_migrations (
+          id TEXT PRIMARY KEY,
+          applied_at INTEGER NOT NULL
+        );
+      `);
+      const legacyVersion = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+      if (legacyVersion > 0) {
+        const now = Date.now();
+        const insertLegacy = db.prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)");
+        for (let i = 0; i < legacyVersion; i++) {
+          // Indices beyond LEGACY_ORDER were applied by an old-scheme build this
+          // one doesn't know about (e.g. another branch, never merged here). Record
+          // a placeholder id instead of forgetting them, so they still surface via
+          // the unknownMigrations return value and, if a later migration collides
+          // with whatever they did, the failure names them instead of looking like
+          // an unexplained SQL error.
+          insertLegacy.run(i < LEGACY_ORDER.length ? LEGACY_ORDER[i]! : `legacy-index-${i}`, now);
+        }
+      }
     }
+
+    const applied = readAppliedIds(db);
+    const insert = db.prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)");
+    for (const m of list) {
+      if (applied.has(m.id)) continue;
+      try {
+        db.exec(m.sql);
+      } catch (e) {
+        const unknown = [...applied].filter((id) => !known.has(id));
+        const hint = unknown.length > 0
+          ? ` Unknown applied migrations [${unknown.join(", ")}] were likely applied by another branch's build against this shared database.`
+          : "";
+        throw new Error(`migration '${m.id}' failed: ${(e as Error).message}${hint}`);
+      }
+      insert.run(m.id, Date.now());
+      applied.add(m.id);
+    }
+
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION_SENTINEL}`);
     db.exec("COMMIT");
+    return [...applied].filter((id) => !known.has(id));
   } catch (e) {
     db.exec("ROLLBACK");
     throw e;
@@ -130,10 +200,11 @@ export interface OpenOptions {
 export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
   const db = new DatabaseSync(dbPath);
   const deadline = Date.now() + (opts.openDeadlineMs ?? OPEN_DEADLINE_MS);
+  let unknownMigrations: string[] = [];
   try {
     retryBusy(db, () => db.exec("PRAGMA journal_mode = WAL"), deadline);
     retryBusy(db, () => db.exec("PRAGMA synchronous = NORMAL"), deadline);
-    retryBusy(db, () => migrate(db), deadline);
+    retryBusy(db, () => { unknownMigrations = migrate(db); }, deadline);
   } catch (e) {
     db.close();
     throw e;
@@ -207,6 +278,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       return row ? attemptFromRow(row) : undefined;
     },
     attempts: (run) => db.prepare("SELECT * FROM attempts WHERE run_id = ? ORDER BY n").all(run).map(attemptFromRow),
+    tierUsage(since) {
+      const rows = db.prepare("SELECT tier, COUNT(*) AS count FROM attempts WHERE launched_at >= ? GROUP BY tier").all(since) as Array<{ tier: string; count: number }>;
+      return new Map(rows.map((row) => [row.tier, Number(row.count)]));
+    },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),
     casRun: (id, where, set) =>
@@ -265,6 +340,57 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         }
       },
       release(branch) { db.prepare("DELETE FROM port_assignments WHERE branch = ?").run(branch); },
+    },
+    tasks: {
+      insertTree: (t) => insert("task_trees", TREE_COLS, toCells(t, new Set(), false)),
+      getTree(id) {
+        const row = db.prepare("SELECT * FROM task_trees WHERE id = ?").get(id);
+        return row ? treeFromRow(row) : undefined;
+      },
+      listTrees(f) {
+        const sql = `SELECT * FROM task_trees ${f.open ? "WHERE closed_at IS NULL" : ""} ORDER BY created_at, id`;
+        return db.prepare(sql).all().map(treeFromRow);
+      },
+      casTree: (id, where, set) => cas("task_trees", TREE_COLS, [["id", id]],
+        toCells(where, new Set(), false), skipUndefined(set)),
+      insert: (t) => insert("tasks", TASK_COLS, toCells(t, new Set(), false)),
+      get(id) {
+        const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+        return row ? taskFromRow(row) : undefined;
+      },
+      list(treeId) {
+        return db.prepare("SELECT * FROM tasks WHERE tree_id = ? ORDER BY parent_id, position, id").all(treeId).map(taskFromRow);
+      },
+      cas: (id, where, set) => cas("tasks", TASK_COLS, [["id", id]],
+        toCells(where, new Set(), false), skipUndefined(set)),
+      deps(treeId) {
+        return db.prepare("SELECT d.task_id, d.depends_on FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE t.tree_id = ? ORDER BY d.task_id, d.depends_on")
+          .all(treeId).map((row) => ({ task_id: row.task_id as string, depends_on: row.depends_on as string }));
+      },
+      setDeps(taskId, dependsOn) {
+        tx(() => {
+          db.prepare("DELETE FROM task_deps WHERE task_id = ?").run(taskId);
+          const stmt = db.prepare("INSERT INTO task_deps (task_id, depends_on) VALUES (?, ?)");
+          for (const id of new Set(dependsOn)) stmt.run(taskId, id);
+        });
+      },
+      appendEvent(e) {
+        const cells = toCells(e, new Set(), false);
+        insert("task_events", EVENT_COLS, cells);
+        return Number((db.prepare("SELECT last_insert_rowid() AS seq").get() as { seq: number | bigint }).seq);
+      },
+      events(f) {
+        if (f.treeIds.length === 0) return [];
+        return db.prepare(`SELECT * FROM task_events WHERE tree_id IN (${f.treeIds.map(() => "?").join(",")}) AND seq > ? ORDER BY seq`)
+          .all(...f.treeIds, f.afterSeq).map(eventFromRow);
+      },
+      cursor(consumer) {
+        return (db.prepare("SELECT seq FROM task_cursors WHERE consumer = ?").get(consumer) as { seq: number } | undefined)?.seq ?? 0;
+      },
+      setCursor(consumer, seq) {
+        db.prepare("INSERT INTO task_cursors (consumer, seq) VALUES (?, ?) ON CONFLICT (consumer) DO UPDATE SET seq = excluded.seq")
+          .run(consumer, seq);
+      },
     },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {
@@ -343,13 +469,14 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     },
     revokeTokens(runId, at) { db.prepare("UPDATE tokens SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL").run(at, runId); },
     dataVersion() { return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version; },
+    unknownMigrations,
     close: () => db.close(),
   };
   store.panes = createPaneRegistry(store);
   return store;
 
   // In `set`, an undefined field means "leave unchanged", unlike `where`.
-  function skipUndefined(set: Partial<Attempt> | Partial<Run>, json: Set<string> = ATTEMPT_JSON): Map<string, Cell> {
+  function skipUndefined(set: object, json: Set<string> = ATTEMPT_JSON): Map<string, Cell> {
     const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
     return toCells(defined, json, json === ATTEMPT_JSON);
   }

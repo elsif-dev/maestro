@@ -7,6 +7,13 @@ export type FakeGhIssue = {
   parent?: number | null; blockedBy?: number[];
   assignees?: string[]; comments?: string[];
 };
+export type FakeGhPull = {
+  number: number; head: string; base: string; title: string; body: string;
+  state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null;
+};
+export type FakeGhCheckRun = {
+  name: string; status: string; conclusion: string | null; details_url: string | null; html_url: string; started_at?: string | null;
+};
 export type FakeGhState = {
   owner: "User" | "Organization";
   issueTypes: { name: string; isEnabled: boolean }[] | null;
@@ -18,6 +25,14 @@ export type FakeGhState = {
   linkLimitOnce?: boolean;
   assigneeFailureOnce?: boolean;
   login?: string;
+  defaultBranch?: string;
+  pulls?: FakeGhPull[];
+  checks?: Record<string, FakeGhCheckRun[][]>;
+  statuses?: Record<string, { context: string; state: string; target_url: string | null }[]>;
+  jobLogs?: Record<string, string>;
+  reruns?: number[];
+  failOnce?: { path: string; stderr: string; exit: number };
+  refs?: Record<string, string>;
 };
 
 type Call = { argv: string[]; stdin: string };
@@ -56,10 +71,61 @@ function route(s) {
   if (argv[0] !== 'api') return notFound();
   const method = opt('--method') || 'GET';
   const path = args.find(a => a === 'graphql' || a === 'user' || a === 'search/issues' || a.startsWith('repos/'));
+  if (s.failOnce && path && path.startsWith(s.failOnce.path)) { const f = s.failOnce; s.failOnce = undefined; return fail(f.exit, f.stderr); }
   if (path === 'user' && method === 'GET') return ok({ login: s.login || 'me' });
+  if (path === 'graphql' && method === 'GET' && (field('query') || '').includes('reviewDecision')) {
+    const pull = (s.pulls || []).find(p => p.number === Number(field('number')));
+    return ok({ data: { repository: { pullRequest: { reviewDecision: pull ? (pull.review_decision ?? null) : null } } } });
+  }
   if (path === 'graphql' && method === 'GET' && (field('query') || '').includes('repository')) return ok({ data: { repository: { owner: { __typename: s.owner }, issueTypes: s.issueTypes === null ? null : { nodes: s.issueTypes } } } });
-  const repo = /^repos\/([^/]+)\/([^/]+)\//.exec(path || '');
+  const repo = /^repos\/([^/]+)\/([^/]+)(?=\/|\?|$)/.exec(path || '');
   const root = repo ? 'repos/' + repo[1] + '/' + repo[2] : '';
+  if (repo && path === root && method === 'GET') return ok({ default_branch: s.defaultBranch || 'main' });
+  const commit = /^repos\/[^/]+\/[^/]+\/commits\/([^/?]+)$/.exec(path || '');
+  if (commit && method === 'GET') {
+    const sha = s.refs && s.refs[commit[1]];
+    return sha ? ok({ sha }) : notFound();
+  }
+  const checkRuns = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/check-runs$/.exec(path || '');
+  if (checkRuns && method === 'GET') {
+    const sha = checkRuns[1];
+    const scripts = (s.checks && s.checks[sha]) || [];
+    s.checksIndex = s.checksIndex || {};
+    const idx = s.checksIndex[sha] || 0;
+    const snapshot = scripts.length ? scripts[Math.min(idx, scripts.length - 1)] : [];
+    if (scripts.length) s.checksIndex[sha] = idx + 1;
+    const page = { check_runs: snapshot };
+    return ok(args.includes('--slurp') ? [page] : page);
+  }
+  const status = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/status$/.exec(path || '');
+  if (status && method === 'GET') return ok({ statuses: (s.statuses && s.statuses[status[1]]) || [] });
+  const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
+  if (path === root + '/pulls' && method === 'POST') {
+    const b = body(), number = s.nextNumber++;
+    const pull = { number, head: b.head, base: b.base, title: b.title, body: b.body || '', state: 'open', merged: false, sha: 'sha-' + number, review_decision: null };
+    s.pulls = s.pulls || []; s.pulls.push(pull);
+    return ok(pullJson(pull));
+  }
+  const pullsQuery = /^repos\/[^/]+\/[^/]+\/pulls\?head=([^&]+)&state=open$/.exec(path || '');
+  if (pullsQuery && method === 'GET') {
+    const headParam = decodeURIComponent(pullsQuery[1]);
+    const branch = headParam.includes(':') ? headParam.split(':').slice(1).join(':') : headParam;
+    const matches = (s.pulls || []).filter(p => p.state === 'open' && p.head === branch).map(pullJson);
+    return ok(args.includes('--slurp') ? [matches] : matches);
+  }
+  const pullMatch = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(path || '');
+  if (pullMatch) {
+    const pull = (s.pulls || []).find(p => p.number === Number(pullMatch[1])); if (!pull) return notFound();
+    if (method === 'GET') return ok(pullJson(pull));
+    if (method === 'PATCH') { const b = body(); if (b.title !== undefined) pull.title = b.title; if (b.body !== undefined) pull.body = b.body; return ok(pullJson(pull)); }
+  }
+  const jobLog = /^repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(path || '');
+  if (jobLog && method === 'GET') {
+    const text = s.jobLogs && s.jobLogs[jobLog[1]];
+    return text !== undefined ? { raw: text } : notFound();
+  }
+  const rerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(path || '');
+  if (rerun && method === 'POST') { s.reruns = s.reruns || []; s.reruns.push(Number(rerun[1])); return { silent: true }; }
   if (path === root + '/labels?per_page=100' && method === 'GET') return ok(args.includes('--slurp') ? [s.labels] : s.labels);
   if (path === root + '/labels' && method === 'POST') {
     const b = body();
