@@ -19,7 +19,7 @@ function parseRef(ref: string, repo: string): number {
   return Number(match[1]);
 }
 
-export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string }): IssueTracker {
+export function githubTracker(o: { repo: string; env: Record<string, string>; bin?: string; createMissingSeverity?: boolean }): IssueTracker {
   const bin = o.bin ?? "gh";
   const [owner, name] = o.repo.split("/");
   const base = `repos/${o.repo}`;
@@ -170,6 +170,7 @@ export function githubTracker(o: { repo: string; env: Record<string, string>; bi
     const name = severityLabel(level);
     const existing = knownLabels.find(l => l.name.toLowerCase() === name);
     if (existing) return existing.name;
+    if (o.createMissingSeverity === false) throw new TrackerError("kind_missing", `no label for ${name}`);
     const row = SEVERITIES.find(s => s.level === level)!;
     await createLabel(name, `${row.name}: ${row.definition}`);
     knownLabels.push({ name, color: "ededed", description: "" });

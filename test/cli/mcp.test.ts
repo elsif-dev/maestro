@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readlinkSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { commitInit, fixture, makeProject } from "../helpers/project.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 /** A minimal JSON-RPC client over an `maestro mcp` child process's stdio. */
-function mcpClient(p: ReturnType<typeof makeProject>) {
-  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
+function mcpClient(p: ReturnType<typeof makeProject>, env = p.ctx().env) {
+  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, (m: any) => void>();
   let buf = "";
   c.stdout.on("data", (d: Buffer) => {
@@ -38,6 +39,30 @@ function mcpClient(p: ReturnType<typeof makeProject>) {
   const close = () => new Promise<void>((r) => { c.once("exit", () => r()); c.stdin.end(); });
   return { child: c, req, call, init, close };
 }
+
+test("maestro mcp serves bug-report tools without config and preserves config errors for other tools", async () => {
+  const p = makeProject();
+  const env = p.ctx().env;
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  rmSync(join(p.root, ".maestro", "config.yml"));
+  const client = mcpClient(p, env);
+  try {
+    await client.init();
+    const context = await client.call("bug_report_context", {});
+    assert.equal(context.result.structuredContent.multiplexer, "unknown");
+    const search = await client.call("bug_report_search", { text: "Crash" });
+    assert.deepEqual(search.result.structuredContent.results, []);
+    const preview = await client.call("bug_report_file", { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited", dry_run: true });
+    assert.equal(preview.result.structuredContent.repo, "elsif-dev/maestro");
+    const issue = await client.call("issue_detect", {});
+    assert.equal(issue.result.isError, true);
+    assert.match(issue.result.content[0].text, /config.yml is missing/);
+    const wait = await client.call("wait", { ids: ["missing"], for: 0 });
+    assert.equal(wait.result.isError, true);
+    assert.match(wait.result.content[0].text, /config.yml is missing/);
+  } finally { client.child.kill(); }
+});
 
 test("maestro mcp serves the tools over stdio and routes _run through the CLI", async () => {
   const p = makeProject();
@@ -67,7 +92,7 @@ test("maestro mcp serves the tools over stdio and routes _run through the CLI", 
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const list = await req("tools/list", {});
     assert.deepEqual(list.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
     const d = await req("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "find it" } });
     const id = d.result.structuredContent.run_id as string;

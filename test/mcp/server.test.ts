@@ -79,11 +79,37 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
+      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "costs", "create_worktree", "dispatch", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "ports", "remove_worktree", "resume", "send", "start_work", "status", "stop", "wait",
     ]);
   } finally {
     await c.close();
   }
+});
+
+test("bug report tools ignore the project's disabled issue tracker", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: none}\n");
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const context = await c.call("bug_report_context", {});
+    assert.equal(context.structuredContent.multiplexer, "none");
+    const fields = { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited" };
+    const report = await c.call("bug_report_file", { ...fields, dry_run: true });
+    assert.equal(report.structuredContent.repo, "elsif-dev/maestro");
+    assert.equal(gh.calls().length, 0);
+    const missing = await c.call("bug_report_file", fields);
+    assert.equal(missing.structuredContent.previewChanged, true);
+    assert.equal(gh.calls().length, 0);
+    const filed = await c.call("bug_report_file", { ...fields, confirm_digest: report.structuredContent.digest });
+    assert.match(filed.structuredContent.filed, /elsif-dev\/maestro\/issues\/\d+/);
+    const search = await c.call("bug_report_search", { text: "Crash" });
+    assert.equal(search.isError, undefined);
+    assert.equal(search.structuredContent.results[0].title, "Crash");
+    assert.match(gh.state().lastSearch ?? "", /repo:elsif-dev\/maestro/);
+  } finally { await c.close(); }
 });
 
 test("issue relationship tools link, unlink, validate, and create with links", async () => {

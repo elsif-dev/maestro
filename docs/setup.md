@@ -43,6 +43,21 @@ maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S]
 
 All ten print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_comment`, `issue_search`, `issue_update`.
 
+### Reporting Maestro bugs
+
+Maestro bug reports target `elsif-dev/maestro` regardless of this project's `issue_tracker` setting. Review a dry run and confirm the full body with the user before filing.
+
+```
+maestro bug-report context [--run ID]...
+maestro bug-report search TEXT
+maestro bug-report file --input FILE|- [--dry-run | --confirm-digest D]
+maestro bug-report file --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X [--run ID]... [--comment-on REF] [--dry-run | --confirm-digest D]
+```
+
+The matching MCP tools are `bug_report_context`, `bug_report_search`, and `bug_report_file`.
+
+The dry run returns the filing target, full body and an action-bound digest. Show the target and body to the user and obtain approval before filing with that digest. A changed preview returns a new target, body and digest for another review. When reusing JSON input, remove `dry_run` or set it to `false` for the real call. Search returns `results`, or `unavailable` with an empty result list if GitHub cannot be reached.
+
 `issue link` adds a parent or blocking link and `issue unlink` removes one; both take exactly one of the three flags. `--blocks R` on A ("A blocks B") is stored as a blocked-by link on B. `issue relations REF` prints the parent, children, blocked-by and blocking issues. `create --parent` and `create --blocked-by` set the links at creation time.
 
 A parent must outrank its child: an epic holds features, tasks and bugs; a feature holds tasks and bugs; a task holds bugs; a bug holds nothing. A link that breaks this fails with `hierarchy`, naming both kinds; an unknown or missing kind skips the check. An issue that already has a parent must be unlinked before it can be re-parented. Self-links are `invalid`, blocking cycles are `cycle`, and GitHub's caps (100 children, 8 levels, 50 dependencies per relationship) surface as `limit` errors.
