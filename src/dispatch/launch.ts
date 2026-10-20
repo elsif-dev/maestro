@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import type { Config, Role, Tier } from "../config/schema.ts";
-import { expireOverdue } from "../inbox/inbox.ts";
 import { mintToken } from "../inbox/tokens.ts";
+import { frame } from "../inbox/framing.ts";
+import { bindTask, validateTask } from "../tasks/tree.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
@@ -15,6 +16,7 @@ import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
+import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
 import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
@@ -56,6 +58,7 @@ export type DispatchOpts = {
   /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
   mux?: MuxName;
   worktree?: boolean;
+  task?: string;
 };
 
 /** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
@@ -112,7 +115,8 @@ export function buildAttempt(
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
-  const token = mintToken(ctx.store, run.id, ctx.now());
+  const token = mintToken(ctx.store, run.id, ctx.now(), run.task_tree ? [`tasks:${run.task_tree}`] : []);
+  const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const spec: CommandSpec = {
     prompt: role.prompt,
@@ -124,6 +128,7 @@ export function buildAttempt(
     checkout: run.checkout,
     inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
     agentEvent,
+    ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
@@ -234,9 +239,7 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
     const atts = store.attempts(run.id);
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
-    store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report });
-    store.revokeTokens(run.id, ctx.now());
-    expireOverdue(store, ctx.now());
+    concludeRun(store, run.id, { status: report.status, report }, ctx.now());
   });
   await finishWorktree(ctx, run.id);
 }
@@ -246,8 +249,9 @@ export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for a report or question. */
 export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report | QuestionPending> {
   const { cfg, store } = ctx;
-  await sweepWorktrees(ctx);
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
+  if (o.task !== undefined) validateTask(store, o.task);
+  await sweepWorktrees(ctx);
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
   const requested = resolve(cfg, role, o.tier);
@@ -285,8 +289,12 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     status: "pending",
   };
   const first = store.tx(() => {
-    const a = buildAttempt(ctx, run, 1, place, role, o.brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux);
-    writeFileSync(run.brief_path, o.brief);
+    const bound = o.task ? bindTask(store, o.task, run.id, now) : undefined;
+    if (bound) run.task_tree = bound.tree_id;
+    const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
+      body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
+    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux);
+    writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
@@ -299,6 +307,6 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     throw e;
   }
   if (o.detach) return { run_id: id };
-  const result = await wait(ctx, [id]);
+  const result = await wait(ctx, [id], undefined, { tasks: false });
   return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
 }

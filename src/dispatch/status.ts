@@ -2,11 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { openQuestions } from "../inbox/inbox.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Parsed } from "../runtimes/runtime.ts";
-import type { Attempt, RunStatus } from "../store/store.ts";
+import type { Attempt, RunStatus, TaskState } from "../store/store.ts";
 import { UsageError, type Ctx } from "./launch.ts";
 import { buildReport, type Report } from "./report.ts";
 
-export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number };
+export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; task?: { id: string; state: TaskState } };
 
 const parse = (a: Attempt): Parsed =>
   runtimeFor(a.runtime).parse(existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "");
@@ -32,7 +32,13 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
       ? (run.report as Report)
       : buildReport(run, attempts, parse, cfg.mainCheckout, ctx.now());
     const { result: _result, ...rest } = report;
-    if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0 }];
+    const binding = run.task_tree === undefined ? undefined : store.tasks.events({ treeIds: [run.task_tree], afterSeq: 0 })
+      .findLast(event => event.run_id === run.id &&
+        ((event.kind === "claimed" && event.actor === "controller") || event.kind === "rebound"));
+    const bound = binding?.task_id ? store.tasks.get(binding.task_id)
+      : run.task_tree === undefined ? undefined : store.tasks.list(run.task_tree).find(task => task.assignee === run.id);
+    const task = bound && { id: bound.id, state: bound.state };
+    if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0, ...(task ? { task } : {}) }];
     const open_questions = openQuestions(store, [run.id], ctx.now()).length;
     const freshStatus = store.getRun(run.id)!.status; // openQuestions may have just expired a question and flipped status
     // In flight: a requested or finished stop shows as its outcome, else the run's own status.
@@ -40,6 +46,7 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
     const ending = last.stop_requested_at !== undefined || last.exit_code !== undefined;
     // `wait` is what flips pending to running, so a live pid counts too.
     const live: RunStatus = freshStatus === "pending" && last.pid !== undefined ? "running" : freshStatus;
-    return [ending ? { ...rest, open_questions } : { ...rest, status: live, open_questions }];
+    return [ending ? { ...rest, open_questions, ...(task ? { task } : {}) }
+      : { ...rest, status: live, open_questions, ...(task ? { task } : {}) }];
   });
 }

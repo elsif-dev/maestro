@@ -1,6 +1,7 @@
 {
   "name": "maestro",
   "version": "0.1.0",
+  "repository": { "type": "git", "url": "git+https://github.com/elsif-dev/maestro.git" },
   "description": "Dispatcher for coding-agent workers on Claude Code, Codex and OpenCode",
   "type": "module",
   "engines": {
@@ -14,7 +15,7 @@
     "agents"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "test": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p ."
   },

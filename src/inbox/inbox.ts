@@ -24,7 +24,7 @@ function newMessageId(): string {
 }
 
 /** Writes an oversized body to `<runsDir>/<id>.body.md`; the returned body is a stub naming the path. */
-function storeBody(id: string, body: string, runsDir: string): { body: string; body_path?: string } {
+export function storeBody(id: string, body: string, runsDir: string): { body: string; body_path?: string } {
   if (Buffer.byteLength(body, "utf8") <= BODY_MAX_BYTES) return { body };
   const body_path = join(runsDir, `${id}.body.md`);
   writeFileSync(body_path, body, "utf8");

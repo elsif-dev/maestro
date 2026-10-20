@@ -3,14 +3,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { cost } from "../costs/price.ts";
 import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyFinished } from "../mux/agent-notify.ts";
-import { expireOverdue, openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
+import { openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
+import type { TaskEvent } from "../store/store.ts";
+import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
 import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
+import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
 } from "./report.ts";
@@ -21,7 +24,7 @@ const STARTUP_LIMIT_MS = 60_000;
 const STARTUP_GRACE_MS = 10_000;
 const EXPORT_TIMEOUT_MS = 10_000;
 
-export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[] };
+export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[]; tasks: TaskEvent[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -34,10 +37,11 @@ const framed = (qs: OpenQuestion[]): OpenQuestion[] =>
  * `forSec`, runs still going when it elapses (on `ctx.now`) are `pending`.
  * Returns as soon as any waited run has an open question.
  */
-export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<WaitResult> {
+export async function wait(ctx: Ctx, ids: string[], forSec?: number, opts: { tasks?: boolean } = {}): Promise<WaitResult> {
   const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
   const w = waiter(ctx);
   const done = new Map<number, Report | UnknownRunReport>();
+  const trees = [...new Set(ids.map(id => ctx.store.getRun(id)?.task_tree).filter((id): id is string => id !== undefined))];
   try {
     for (;;) {
       for (let i = 0; i < ids.length; i++) {
@@ -45,7 +49,8 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
         const r = await w.step(ids[i]!);
         if (r) done.set(i, r);
       }
-      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length) break;
+      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length ||
+          (opts.tasks !== false && taskEvents(ctx.store, trees, "controller", false).some(WAKING))) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -55,6 +60,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
     questions: framed(openQuestions(ctx.store, ids, ctx.now())),
+    tasks: opts.tasks === false ? [] : taskEvents(ctx.store, trees, "controller", true),
   };
 }
 
@@ -158,10 +164,7 @@ function waiter(ctx: Ctx) {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
       const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
-      if (!store.casRun(run.id, { concluded_at: undefined }, { concluded_at: ctx.now(), status: report.status, report })) return false;
-      store.revokeTokens(run.id, ctx.now());
-      expireOverdue(store, ctx.now());
-      return true;
+      return concludeRun(store, run.id, { status: report.status, report }, ctx.now());
     });
     if (!ok) return undefined;
     await finishNotice(run, store.getRun(run.id)!.report as Report);
@@ -229,14 +232,7 @@ function waiter(ctx: Ctx) {
       }
       if (run.report !== undefined) {
         // A report stored without its conclusion: finish concluding it, atomically with its cleanup.
-        const committed = store.tx(() => {
-          if (store.casRun(id, { concluded_at: undefined }, { concluded_at: ctx.now() })) {
-            store.revokeTokens(id, ctx.now());
-            expireOverdue(store, ctx.now());
-            return true;
-          }
-          return false;
-        });
+        const committed = concludeRun(store, id, {}, ctx.now());
         if (committed) await finishNotice(run, store.getRun(id)!.report as Report);
         return finished(id);
       }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
+import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -66,7 +67,7 @@ test("start --issue with --prompt - reads stdin", async () => {
   const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
   assert.equal(out.code, 0, out.stderr);
   assert.equal(out.json.branch, "fix/42-repair-login");
-  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), "stdin issue prompt");
+  assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), withCoordination("stdin issue prompt"));
 });
 
 test("ports prints JSON and shell exports, and start accepts repeatable services", async () => {
@@ -341,6 +342,56 @@ function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; 
   });
 }
 
+test("bug-report CLI parses input JSON and dry-runs without GitHub", async () => {
+  const p = makeProject();
+  const input = { title: "Crash", summary: "summary", happened: "command failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited" };
+  const out = await maestro(p, ["bug-report", "file", "--input", "-", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.repo, "elsif-dev/maestro");
+  assert.match(out.json.digest, /^[0-9a-f]{64}$/);
+  assert.match(out.json.body, /command failed/);
+  const bad = await maestro(p, ["bug-report", "file", "--input", "-", "--title", "other", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(bad.code, 2);
+});
+
+test("bug-report CLI requires the current preview digest and works without config", async () => {
+  const p = makeProject();
+  const env = p.ctx().env;
+  envs.set(p, env);
+  rmSync(join(p.root, ".maestro", "config.yml"));
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  const o = { env: { PATH: `${dirname(gh.bin)}:${env.PATH}` } };
+  const fields = ["file", "--title", "Crash", "--summary", "summary", "--happened", "failed", "--repro", "step", "--expected", "works", "--actual", "fails", "--severity", "2", "--severity-reason", "limited"];
+  const context = await maestro(p, ["bug-report", "context"], o);
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.multiplexer, "unknown");
+  const preview = await maestro(p, ["bug-report", ...fields, "--dry-run"], o);
+  assert.equal(preview.code, 0, preview.stderr);
+  const missing = await maestro(p, ["bug-report", ...fields], o);
+  assert.equal(missing.json.previewChanged, true);
+  assert.equal(gh.calls().length, 0);
+  const filed = await maestro(p, ["bug-report", ...fields, "--confirm-digest", preview.json.digest], o);
+  assert.equal(filed.code, 0, filed.stderr);
+  assert.match(filed.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+  const jsonInput = { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited", confirm_digest: preview.json.digest };
+  const fromInput = await maestro(p, ["bug-report", "file", "--input", "-"], { ...o, stdin: JSON.stringify(jsonInput) });
+  assert.equal(fromInput.code, 0, fromInput.stderr);
+  assert.match(fromInput.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+});
+
+test("bug-report CLI context and search work with issue tracking off", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: none}\n");
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const context = await maestro(p, ["bug-report", "context", "--run", "missing"], { env });
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.runLogs[0].tail, "(no log found)");
+  const search = await maestro(p, ["bug-report", "search", "Crash"], { env });
+  assert.equal(search.code, 0, search.stderr);
+  assert.match(gh.state().lastSearch ?? "", /repo:elsif-dev\/maestro/);
+});
+
 test("dispatch prints the report and exits 0", async () => {
   const p = makeProject();
   const r = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "do it"]);
@@ -473,7 +524,7 @@ test("start accepts exactly one prompt source and one branch", async () => {
     const out = await maestro(p, ["start", branch, ...args, "--mux", "none"], { stdin });
     assert.equal(out.code, 0, out.stderr);
     assert.equal(out.json.branch, branch);
-    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), expected);
+    assert.equal(readFileSync(join(p.runsDir, `start-${branch.replaceAll("/", "-")}.prompt.md`), "utf8"), withCoordination(expected));
   }
   for (const args of [
     ["start", "feat/both", "--prompt", "x", "--prompt-file", "start-prompt.md"],
@@ -481,6 +532,15 @@ test("start accepts exactly one prompt source and one branch", async () => {
     ["start", "--prompt", "x"],
     ["start", "feat/a", "feat/b", "--prompt", "x"],
   ]) assert.equal((await maestro(p, args)).code, 2);
+});
+
+test("start passes --report-to into the controller prompt", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const out = await maestro(p, ["start", "feat/report-to", "--prompt", "Task", "--report-to", "main-session", "--mux", "none"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(readFileSync(join(p.runsDir, "start-feat-report-to.prompt.md"), "utf8"), withCoordination("Task", { reportTo: "main-session" }));
+  assert.match(USAGE, /start .*\[--report-to NAME\]/);
 });
 
 test("resume continues a run's session", async () => {
@@ -532,7 +592,7 @@ test("exit 3: wait --for elapses with a run pending", async () => {
   await until(() => p.store.getAttempt(id, 1)?.pid);
   const w = await maestro(p, ["wait", id, "--for", "1"]);
   assert.equal(w.code, 3, w.stderr);
-  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(w.json, { reports: [], pending: [id], questions: [], tasks: [] });
   const st = await maestro(p, ["stop", id]);
   assert.deepEqual(st.json, { stopped: [id], unknown: [], already_ended: [] });
   const w2 = await maestro(p, ["wait", id, "--for", "30"]);

@@ -178,7 +178,7 @@ test("S37: wait --for runs out with the run pending; the next wait finishes it",
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const first = await wait(ctx, [id], 1);
-  assert.deepEqual(first, { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(first, { reports: [], pending: [id], questions: [], tasks: [] });
   const second = await wait(ctx, [id]);
   assert.equal(second.reports[0]!.status, "done");
   assert.deepEqual(second.pending, []);
@@ -387,9 +387,9 @@ test("S45: no pid 60 s after launch (fake clock) is never_started", async () => 
   const ctx = p.ctx({ mux, now: clock.now });
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   assert.equal(mux.hosts.length, 1);
-  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [], tasks: [] });
   clock.advance(59_000);
-  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [] });
+  assert.deepEqual(await wait(ctx, [id], 0), { reports: [], pending: [id], questions: [], tasks: [] });
   clock.advance(2_000);
   const r = (await wait(ctx, [id], 0)).reports[0] as Report;
   assert.equal(r.status, "never_started");
@@ -487,6 +487,7 @@ test("S27: an unknown id gives 'unknown run'", async () => {
     reports: [{ run_id: "nope", status: "error", result: "unknown run" }],
     pending: [],
     questions: [],
+    tasks: [],
   });
 });
 
