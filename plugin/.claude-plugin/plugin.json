@@ -1,7 +1,7 @@
 {
   "name": "maestro",
   "description": "Dispatch coding-agent workers across a cost-tier ladder through the maestro MCP server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "keywords": ["dispatch", "agents", "mcp", "cost"]
 }

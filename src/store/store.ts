@@ -34,7 +34,19 @@ export type Run = {
   report?: unknown;
   tier_reason?: string;
   worktree?: WorktreeState;
+  task_tree?: string;
 };
+
+export type TaskState = "open" | "in_progress" | "done" | "failed" | "cancelled";
+export type TaskTree = { id: string; title: string; worktree?: string; issue_ref?: string; created_at: number; closed_at?: number };
+export type Task = { id: string; tree_id: string; parent_id?: string; title: string; body?: string; body_path?: string;
+  state: TaskState; assignee?: string; created_by: string; note?: string; note_by?: string; position: number;
+  created_at: number; updated_at: number };
+export type TaskDep = { task_id: string; depends_on: string };
+export type TaskEventKind = "created" | "claimed" | "state" | "note" | "edited" | "released" | "rebound" | "tree_closed";
+export type TaskEvent = { seq: number; tree_id: string; task_id?: string; run_id?: string; actor: string; kind: TaskEventKind;
+  from_state?: TaskState; to_state?: TaskState; note?: string; at: number };
+type TaskSet<T> = { [K in keyof T]?: T[K] | (undefined extends T[K] ? null : never) };
 
 export type Attempt = {
   run_id: string;
@@ -106,6 +118,22 @@ export interface Store {
     list(branch?: string): PortRow[];
     insert(rows: PortRow[], at: number): void;
     release(branch: string): void;
+  };
+  tasks: {
+    insertTree(t: TaskTree): void;
+    getTree(id: string): TaskTree | undefined;
+    listTrees(f: { open?: boolean }): TaskTree[];
+    casTree(id: string, where: Partial<TaskTree>, set: TaskSet<TaskTree>): boolean;
+    insert(t: Task): void;
+    get(id: string): Task | undefined;
+    list(treeId: string): Task[];
+    cas(id: string, where: Partial<Task>, set: TaskSet<Task>): boolean;
+    deps(treeId: string): TaskDep[];
+    setDeps(taskId: string, dependsOn: string[]): void;
+    appendEvent(e: Omit<TaskEvent, "seq">): number;
+    events(f: { treeIds: string[]; afterSeq: number }): TaskEvent[];
+    cursor(consumer: string): number;
+    setCursor(consumer: string, seq: number): void;
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */

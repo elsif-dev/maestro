@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { dirname } from "node:path";
+import { ConfigError } from "../config/schema.ts";
 import { costRows } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -12,6 +14,8 @@ import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { SEVERITIES } from "../tracker/severity.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Severity, type TicketDraft } from "../tracker/tracker.ts";
+import { taskItemsSchema } from "../tasks/schema.ts";
+import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING } from "../tasks/tree.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 
@@ -43,18 +47,19 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TrackerError || e instanceof TrackerUnavailable) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError) return fail(e.message);
     throw e;
   }
 }
 
 const tags = z.record(z.string(), z.string()).optional().describe("Tags as key/value pairs");
+const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"]);
 
 /**
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("create_worktree", {
@@ -68,15 +73,18 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
 
   server.registerTool("start_work", {
-    description: "Begin a task, feature or bug: create its worktree and start an interactive Claude controller session there with the prompt, or return the command to start it. Assigns ports for configured services plus `services` and returns them as `ports`.",
+    description: "Begin work in a worktree and start a Claude controller. With `issue`, branch and prompt default from the issue; Maestro assigns it to the current gh user, adds status:in-progress plus any `issue_labels`, and comments the branch. Assigns ports for configured services plus `services`.",
     inputSchema: z.object({
-      branch: z.string(),
-      prompt: z.string(),
+      branch: z.string().optional(),
+      prompt: z.string().optional(),
+      issue: z.string().optional(),
+      issue_labels: z.array(z.string()).optional().describe("Extra labels to add alongside status:in-progress"),
       base: z.string().optional(),
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
       services: z.array(z.string()).optional(),
+      report_to: z.string().optional().describe("Claude session name of the session that started this work"),
     }),
-  }, (a) => guarded(() => startWork(getCtx(), a)));
+  }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels, reportTo: a.report_to })));
 
   server.registerTool("ports", {
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
@@ -84,7 +92,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
 
   server.registerTool("remove_worktree", {
-    description: "Refuse a worktree with uncommitted or untracked changes, close its workspace, remove it, and delete its branch only if merged.",
+    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged. Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 
@@ -92,6 +100,42 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     const ctx = getCtx();
     return requireTracker(ctx.cfg, { env: ctx.env });
   };
+  const bugSettings = async () => {
+    try {
+      const c = getCtx();
+      return { env: c.env, projectRoot: dirname(c.cfg.dir), cfg: c.cfg };
+    } catch (error) {
+      if (!(error instanceof ConfigError) || !bugEnv) throw error;
+      const { projectRootFor } = await import("../bugreport/diagnostics.ts");
+      return { env: bugEnv, projectRoot: projectRootFor(cwd), cfg: undefined };
+    }
+  };
+  server.registerTool("bug_report_context", {
+    description: "Collect redacted Maestro, runtime and run-log diagnostics for a bug report to elsif-dev/maestro.",
+    inputSchema: z.object({ runs: z.array(z.string()).optional() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { collectDiagnostics } = await import("../bugreport/diagnostics.ts");
+    return collectDiagnostics({ ...o, cwd, runs: a.runs });
+  }));
+  server.registerTool("bug_report_search", {
+    description: "Search bug reports in elsif-dev/maestro, independent of the project's issue tracker.",
+    inputSchema: z.object({ text: z.string() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { searchDuplicates } = await import("../bugreport/file.ts");
+    return searchDuplicates(a.text, o);
+  }));
+  server.registerTool("bug_report_file", {
+    description: "Always call with dry_run first, show the user the target and full body, and get explicit confirmation. On approval pass confirm_digest from that target's preview; if previewChanged, show the new target and body and confirm again. Files to elsif-dev/maestro, never the project's tracker.",
+    inputSchema: z.object({ title: z.string(), summary: z.string(), happened: z.string(), repro: z.string(), expected: z.string(), actual: z.string(), severity: z.number().int().min(0).max(3), severity_reason: z.string(), runs: z.array(z.string()).optional(), comment_on: z.string().optional(), dry_run: z.boolean().optional(), confirm_digest: z.string().optional() }),
+  }, (a) => guarded(async () => {
+    const o = await bugSettings();
+    const { collectDiagnostics } = await import("../bugreport/diagnostics.ts");
+    const { fileReport } = await import("../bugreport/file.ts");
+    const diagnostics = collectDiagnostics({ ...o, cwd, runs: a.runs });
+    return fileReport({ input: { title: a.title, summary: a.summary, happened: a.happened, repro: a.repro, expected: a.expected, actual: a.actual, severity: a.severity as Severity, severityReason: a.severity_reason, runs: a.runs }, diagnostics, commentOn: a.comment_on, dryRun: a.dry_run, confirmDigest: a.confirm_digest }, o);
+  }));
   const kind = z.enum(KINDS);
   const severity = z.number().int().min(0).max(3);
   server.registerTool("issue_detect", {
@@ -151,6 +195,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
       cwd: z.string().optional().describe("Directory the worker runs in; defaults to the server's cwd"),
       mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Multiplexer override; defaults to the config's"),
       worktree: z.boolean().optional().describe("Override the role's worktree setting"),
+      task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
@@ -160,11 +205,12 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
     if (a.mux !== undefined) o.mux = a.mux;
     if (a.worktree !== undefined) o.worktree = a.worktree;
+    if (a.task !== undefined) o.task = a.task;
     return dispatch(getCtx(), o);
   }));
 
   server.registerTool("wait", {
-    description: `Wait up to \`for\` seconds (default ${WAIT_DEFAULT_SEC}, max ${WAIT_MAX_SEC}) for runs to conclude. Returns {reports, pending}; call again with the pending ids.`,
+    description: `Wait up to \`for\` seconds (default ${WAIT_DEFAULT_SEC}, max ${WAIT_MAX_SEC}) for runs to conclude or for a task to finish. Returns {reports, pending, questions, tasks}; call again with the pending ids.`,
     inputSchema: z.object({
       ids: z.array(z.string()).min(1).describe("Run ids"),
       for: z.number().optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}, capped at ${WAIT_MAX_SEC}`),
@@ -176,6 +222,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
     const byId = new Map<string, WaitResult["reports"][number]>();
     let pending = [...new Set(a.ids)];
     let questions: WaitResult["questions"] = [];
+    const tasks: WaitResult["tasks"] = [];
     let tick = 0;
     try {
       for (;;) {
@@ -184,7 +231,8 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
         for (const rep of r.reports) byId.set(rep.run_id, rep);
         pending = r.pending;
         questions = r.questions;
-        if (!pending.length || questions.length || c.now() >= end) break;
+        tasks.push(...r.tasks);
+        if (!pending.length || questions.length || tasks.some(WAKING) || c.now() >= end) break;
         tick++;
         if (token !== undefined) {
           await ctx.mcpReq.notify({
@@ -194,12 +242,61 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd()): McpServer 
         }
       }
     } catch (e) {
-      if (e instanceof UsageError || e instanceof RoutingError) return fail(e.message);
+      if (e instanceof UsageError || e instanceof RoutingError || e instanceof ConfigError) return fail(e.message);
       throw e;
     }
     const reports = [...new Set(a.ids)].flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
-    return ok({ reports, pending, questions });
+    return ok({ reports, pending, questions, tasks });
   });
+
+  const controller = { kind: "controller" as const };
+  server.registerTool("task_tree_create", {
+    description: "Create a task tree with optional nested tasks and key-based dependencies.",
+    inputSchema: z.object({ title: z.string(), issue_ref: z.string().optional(), tasks: taskItemsSchema.optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return createTree(c.store, { ...a, worktree: cwd }, c.now(), runsDir(c.cfg));
+  }));
+
+  server.registerTool("task_add", {
+    description: "Add a task to a tree.",
+    inputSchema: z.object({ tree_id: z.string(), parent_id: z.string().optional(), title: z.string(),
+      body: z.string().optional(), depends_on: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return addTask(c.store, controller, a, c.now(), runsDir(c.cfg));
+  }));
+
+  server.registerTool("task_update", {
+    description: "Edit a task, its assignment, state, note, parent or dependencies.",
+    inputSchema: z.object({ id: z.string(), title: z.string().optional(), body: z.string().optional(),
+      state: taskState.optional(), assignee: z.string().nullable().optional(), parent_id: z.string().nullable().optional(),
+      depends_on: z.array(z.string()).optional(), note: z.string().optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    const { id, ...patch } = a;
+    updateTask(c.store, controller, id, patch, c.now(), runsDir(c.cfg));
+    return presentUpdatedTask(c.store, id);
+  }));
+
+  server.registerTool("task_tree", {
+    description: "Show a task tree with nested tasks, readiness and dependencies.",
+    inputSchema: z.object({ id: z.string() }),
+  }, (a) => guarded(() => readTree(getCtx().store, controller, a.id)));
+
+  server.registerTool("task_trees", {
+    description: "List open task trees, or all trees.",
+    inputSchema: z.object({ all: z.boolean().optional() }),
+  }, (a) => guarded(() => listTrees(getCtx().store, a.all === true)));
+
+  server.registerTool("task_tree_close", {
+    description: "Close a task tree.",
+    inputSchema: z.object({ id: z.string() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    closeTree(c.store, a.id, c.now());
+    return { id: a.id };
+  }));
 
   server.registerTool("resume", {
     description: "Continue a finished run's session with a follow-up brief, as a new run; returns {run_id}.",

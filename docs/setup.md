@@ -25,7 +25,7 @@ issue_tracker: { kind: github, repo: owner/name }   # repo optional; defaults to
 # issue_tracker: { kind: none }
 ```
 
-Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels and the `stage:*` labels the feature workflow uses; it never creates org issue types (that needs org admin).
+Each kind (`epic`, `feature`, `task`, `bug`) is detected as an enabled native org issue type with that name, else a `type:<kind>` label, else a bare `<kind>` label (such as GitHub's built-in `bug`), else `missing`. `maestro issue setup` creates only the missing `type:<kind>` labels, the `severity:0`…`severity:3` labels, the `stage:*` labels the feature workflow uses, and `status:in-progress`; it never creates org issue types (that needs org admin). `status:in-progress` applies to any work item independently of the `stage:*` feature workflow labels.
 
 ```
 maestro issue detect
@@ -42,6 +42,21 @@ maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S]
 ```
 
 All ten print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_comment`, `issue_search`, `issue_update`.
+
+### Reporting Maestro bugs
+
+Maestro bug reports target `elsif-dev/maestro` regardless of this project's `issue_tracker` setting. Review a dry run and confirm the full body with the user before filing.
+
+```
+maestro bug-report context [--run ID]...
+maestro bug-report search TEXT
+maestro bug-report file --input FILE|- [--dry-run | --confirm-digest D]
+maestro bug-report file --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X [--run ID]... [--comment-on REF] [--dry-run | --confirm-digest D]
+```
+
+The matching MCP tools are `bug_report_context`, `bug_report_search`, and `bug_report_file`.
+
+The dry run returns the filing target, full body and an action-bound digest. Show the target and body to the user and obtain approval before filing with that digest. A changed preview returns a new target, body and digest for another review. When reusing JSON input, remove `dry_run` or set it to `false` for the real call. Search returns `results`, or `unavailable` with an empty result list if GitHub cannot be reached.
 
 `issue link` adds a parent or blocking link and `issue unlink` removes one; both take exactly one of the three flags. `--blocks R` on A ("A blocks B") is stored as a blocked-by link on B. `issue relations REF` prints the parent, children, blocked-by and blocking issues. `create --parent` and `create --blocked-by` set the links at creation time.
 
@@ -60,11 +75,14 @@ Severity measures impact, not priority. When two levels fit, pick the more sever
 
 ### Start a feature in its own worktree
 
-Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. The controller dispatches its workers from its worktree.
+Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. Maestro appends a short section telling the controller to coordinate with parallel worktrees and their sessions. Pass `--report-to NAME` (or MCP `report_to`) to name the main session that should receive its completion report. The controller dispatches its workers from its worktree.
 
 ```sh
 maestro start feat/my-change --prompt "Implement my change and review it."
+maestro start --issue '#42'
 ```
+
+With `--issue REF` (or `issue` in `start_work`), Maestro derives the branch from the issue kind, number and title, and builds the controller prompt from its URL, title and body. You can still supply a branch or prompt to override those defaults. After creating the worktree, it assigns the issue to the current `gh` user, adds `status:in-progress` plus any `issue_labels` supplied in MCP, and comments with the branch name. If claiming fails, Maestro warns and continues starting work. `remove_worktree` removes only `status:in-progress`; extra labels such as `stage:design` stay. It also unassigns the current user when the branch has not been merged.
 
 ### Run a role in a worktree
 
@@ -121,6 +139,8 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 ```
 claude --plugin-dir ./plugin
 ```
+
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, and `idea`; `idea` shapes a raw idea into a concept before a PRD. An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 

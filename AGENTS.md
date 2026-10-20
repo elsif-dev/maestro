@@ -15,6 +15,7 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - Tests never call a real model CLI or a real cmux session. Run them with `npm test`.
 - Work test first.
 - Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.
+- Always use the `maestro` MCP tools when one exists for the job, instead of manual Bash: `start_work`, `create_worktree` and `remove_worktree` rather than `git worktree`; `dispatch`, `wait`, `answer`, `resume`, `stop` and `status` rather than the `maestro` CLI; `issue_*` rather than `gh issue`; `ports` rather than picking ports by hand. Fall back to the CLI or Bash only when no MCP tool covers it or the MCP server is unavailable.
 
 ## Dispatching work
 
@@ -34,3 +35,24 @@ Every commit message ends with:
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d
 ```
+
+<!-- maestro:begin (managed by /maestro:configure; edits inside are replaced) -->
+## Working with Maestro
+
+Start every task, feature or bug in its own worktree with a controller session via the `start_work` MCP tool or `maestro start`. Do not work in the main checkout. Use `create_worktree` and `remove_worktree` to manage worktrees.
+
+From the worktree, dispatch implementation, review, exploration and docs work through Maestro. Use the project's roles: the custom roles in `.maestro/config.yml` and the enabled built-in agents (such as `explorer`). Call `dispatch`, then keep calling `wait` with pending run IDs until none remain. Answer worker questions with `inbox` and `answer`, send corrections with `send`, continue finished runs with `resume`, end runs with `stop`, and check `status` and `costs`. Use native subagents only for read-only exploration under one minute.
+
+Review each diff with `git diff`, and with the `reviewer` role when the project has one. Commit in the worktree; merge the feature branch when ready.
+
+Track tasks, bugs and features with the `issue_create`, `issue_get`, `issue_search` and `issue_update` MCP tools or `maestro issue`.
+
+### Dynamic ports
+
+Each git worktree gets its own ports for this project's services. In a
+worktree, start services only on their assigned ports: read
+`<NAME>_PORT` from the environment or `.env.worktree` at the worktree
+root. Never hard-code a default port. If a service has no assigned port,
+get one with the `maestro` MCP `ports` tool or `maestro ports <service>`
+before starting it.
+<!-- maestro:end -->

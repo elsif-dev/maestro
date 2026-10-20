@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,12 @@ import { fakeBin, type FakeConfig } from "./fake-bin.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 export const RUN_ENTRY = join(here, "run-entry.ts");
 const FIXTURES = join(here, "..", "fixtures", "runtimes");
+const projectDirs = new Set<string>();
+process.on("exit", () => {
+  for (const dir of projectDirs) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* Best effort at process exit. */ }
+  }
+});
 
 /** A Shin fixture's bytes, e.g. fixture("claude", "success"). */
 export const fixture = (runtime: string, name: string, ext = "jsonl"): string =>
@@ -106,6 +112,7 @@ export type Project = {
 /** A temp git repo with a six-tier `.maestro/config.yml` and fake runtimes replaying the Shin fixtures. */
 export function makeProject(config = CONFIG): Project {
   const root = mkdtempSync(join(tmpdir(), "maestro-proj-"));
+  projectDirs.add(root);
   execFileSync("git", ["init", "-q", root]);
   mkdirSync(join(root, ".maestro", "runs"), { recursive: true });
   writeFileSync(join(root, ".maestro", "config.yml"), config);

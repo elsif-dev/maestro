@@ -4,18 +4,37 @@ import { join } from "node:path";
 export type FakeWorkerOpts = {
   /** The question body it asks once its MCP server connects; default "which db?". */
   question?: string;
+  /** Split and finish the bound task instead of asking a question. */
+  tasks?: boolean;
 };
 
 /**
  * Writes an executable node script `<dir>/<name>` that stands in for a runtime binary
  * (e.g. installed on PATH as `claude`). It pulls the `--mcp-config` the real adapter
  * embeds in its argv, spawns that server (`node <main> mcp --worker`) with its own env
- * (which already carries `MAESTRO_RUN_TOKEN`), asks a question over MCP, keeps resuming
- * it until the controller answers, then prints the answer as a final stream-json
- * `result` event (Claude's shape) and exits 0.
+ * (which already carries `MAESTRO_RUN_TOKEN`), performs the selected MCP workflow,
+ * then prints a final stream-json `result` event (Claude's shape) and exits 0.
  */
 export function fakeMcpWorker(dir: string, name: string, opts: FakeWorkerOpts = {}): void {
   const question = opts.question ?? "which db?";
+  const workflow = opts.tasks ? `
+  const tree = (await call("tasks", {})).result.structuredContent;
+  const visit = (items) => items.flatMap((item) => [item, ...visit(item.children)]);
+  const own = visit(tree.tasks).find((task) => task.mine && task.state === "in_progress");
+  if (!own) throw new Error("bound task not found");
+  const first = (await call("add_task", { parent_id: own.id, title: "First subtask" })).result.structuredContent.id;
+  const second = (await call("add_task", { parent_id: own.id, title: "Second subtask" })).result.structuredContent.id;
+  await call("update_task", { id: first, state: "done" });
+  await call("update_task", { id: second, state: "done" });
+  await call("update_task", { id: own.id, state: "done" });
+  const answer = "Completed task and subtasks";
+` : `
+  let sc = (await call("ask", { body: ${JSON.stringify(question)} })).result.structuredContent;
+  while (sc.status === "pending") {
+    sc = (await call("ask", { id: sc.id })).result.structuredContent;
+  }
+  const answer = sc.status === "answered" ? sc.answer : JSON.stringify(sc);
+`;
   const path = join(dir, name);
   const script = `#!/usr/bin/env node
 const cp = require("child_process");
@@ -62,11 +81,7 @@ function call(toolName, args) {
   await req("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-worker", version: "0" } });
   notify("notifications/initialized", {});
 
-  let sc = (await call("ask", { body: ${JSON.stringify(question)} })).result.structuredContent;
-  while (sc.status === "pending") {
-    sc = (await call("ask", { id: sc.id })).result.structuredContent;
-  }
-  const answer = sc.status === "answered" ? sc.answer : JSON.stringify(sc);
+${workflow}
 
   child.stdin.end();
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: answer }) + "\\n");
