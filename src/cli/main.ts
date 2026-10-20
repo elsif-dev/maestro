@@ -29,6 +29,7 @@ import { loadConfig } from "../config/load.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
+import { startFeature } from "../feature/start.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -161,7 +162,11 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const sub = pos[0];
         const roles = Object.keys(loadConfig(cwd).roles);
         let out: unknown;
-        if (sub === "resolve" && pos.length === 2) out = featureResolve(cwd, io.env, pos[1]!);
+        if (sub === "start" && pos.length === 2) {
+          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          out = await startFeature(ctx, { cwd, ref: pos[1]! });
+        }
+        else if (sub === "resolve" && pos.length === 2) out = featureResolve(cwd, io.env, pos[1]!);
         else if (sub === "stage" && pos.length <= 2) out = featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
         else if (sub === "check" && pos.length === 2) {
           out = featureCheck(cwd, io.env, pos[1]!, roles);
@@ -172,7 +177,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
-        } else throw new UsageError("usage: maestro feature resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF]");
+        } else throw new UsageError("usage: maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF]");
         json(io, out);
         return OK;
       }
