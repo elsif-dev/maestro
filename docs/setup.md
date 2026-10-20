@@ -92,10 +92,14 @@ The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad 
 
 Planning artifacts use `.maestro/docs/<type>/<yyyy>-<mm>-<dd>-<name>.md`, where `<type>` is `brief`, `research`, `prfaq`, `prd`, `ux`, `architecture`, `epic`, or `story`. `.maestro/docs/**` is always appended to the effective `docs_paths`, so planning agents can write these artifacts without project config.
 
-All built-ins use the controller's worktree by default. Map weights to tier names in `weights`; the mapping can include any subset of `light`, `standard`, and `heavy`. A role's `default_tier` takes precedence over its weight mapping, and a dispatch `--tier` takes precedence over both. If none supplies a tier, dispatch fails with `pass --tier`. The role's `floor` raises the selected tier when needed.
+All built-ins use the controller's worktree by default. Map weights to pools of tier names in `weights`; each of `light`, `standard`, and `heavy` takes one tier name or a non-empty list without duplicates, and a single name means a pool of one. The keys you leave out stay unset, so a role whose weight has no pool and no `default_tier` needs `--tier`.
+
+With no `weights` key at all, Maestro derives all three pools from the tier ladder (cheapest first): it drops the most expensive tier when the ladder has three or more tiers, then takes windows of `ceil(n / 3)` tiers — `light` from the cheap end, `heavy` from the expensive end, `standard` the middle with one neighbour on each side. For this repo's ladder (free-local, free-cloud, luna, sonnet, sol, opus) that gives `light: [free-local, free-cloud]`, `standard: [free-cloud, luna, sonnet]`, `heavy: [sonnet, sol]`.
+
+Dispatch picks in this order: a `--tier` request, then the role's `default_tier`, then the pool. From the pool it drops members below the role's `floor` (a pool entirely below the floor is a config error), then takes the tier with the fewest attempts in the last 24 hours across all roles and runs, ties going to the cheaper tier. A dispatch tagged `reviews: <run_id>` prefers a runtime other than the run under review's, when one is usable. Unusable members are skipped; if none is usable, dispatch falls back as usual. The report's `tier_reason` field records the choice (`null` on older runs), and `costs by: runtime` (`--by runtime`, or the MCP `costs` tool) shows each runtime's share of runs.
 
 ```yaml
-weights: {light: free-cloud, standard: luna, heavy: sol}
+weights: {light: [free-cloud, luna], standard: [free-cloud, luna, sonnet], heavy: [sonnet, sol]}
 agents: [explorer, dev, reviewer, tech-writer]
 roles:
   dev:
@@ -108,7 +112,7 @@ roles:
 
 Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
 
-The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); see also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution).
+The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); pools and the derived default in [`src/config/pools.ts`](../src/config/pools.ts), with role-pool derivation in [`src/config/load.ts`](../src/config/load.ts). Usage counts come from `Store.tierUsage` in [`src/store/store.ts`](../src/store/store.ts). See also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution) and the [tier pools design](superpowers/specs/2026-10-20-maestro-tier-pools-design.md).
 
 ## Claude Code
 

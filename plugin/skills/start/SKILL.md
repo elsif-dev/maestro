@@ -5,6 +5,6 @@ description: Use when beginning any task, feature or bug to start it in its own 
 
 # Starting work
 
-Begin work with `start_work` (MCP) or `maestro start` (CLI), rather than working in the main checkout. Choose a branch name (for example, `feat/...` or `fix/...`) and write a self-contained prompt for the new controller.
+Begin work with `start_work` (MCP) or `maestro start` (CLI), rather than working in the main checkout. Choose a branch name (for example, `feat/...` or `fix/...`) and write a self-contained prompt for the new controller. Do not pin a tier by default; let the role's weight pool balance runtimes, and pass a tier only when the plan names one or to escalate after a weak result. Ask the controller to tag reviews with `reviews: <run_id>` so they prefer another runtime.
 
 If the result's `controller` is `"started"`, tell the user the session is running in its workspace. If it has a `command`, give the user that command to run. Then stop; the new controller does the work.
