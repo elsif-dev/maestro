@@ -335,7 +335,7 @@ export function taskEvents(store: Store, treeIds: string[], consumer: string, ad
       return visible;
     }).sort((a, b) => a.seq - b.seq)
       .map(event => event.note === undefined ? event : {
-        ...event, note: frame({ id: event.task_id ?? event.tree_id, kind: "task", from: event.actor, body: event.note! }),
+        ...event, note: frame({ id: `e${event.seq}`, kind: "task", from: event.actor, body: event.note! }),
       });
     return events;
   });

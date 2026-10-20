@@ -9,6 +9,8 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
+import type { TaskEvent } from "../store/store.ts";
+import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
 import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
@@ -22,7 +24,7 @@ const STARTUP_LIMIT_MS = 60_000;
 const STARTUP_GRACE_MS = 10_000;
 const EXPORT_TIMEOUT_MS = 10_000;
 
-export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[] };
+export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[]; tasks: TaskEvent[] };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -39,6 +41,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
   const until = forSec === undefined ? Infinity : ctx.now() + forSec * 1000;
   const w = waiter(ctx);
   const done = new Map<number, Report | UnknownRunReport>();
+  const trees = [...new Set(ids.map(id => ctx.store.getRun(id)?.task_tree).filter((id): id is string => id !== undefined))];
   try {
     for (;;) {
       for (let i = 0; i < ids.length; i++) {
@@ -46,7 +49,8 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
         const r = await w.step(ids[i]!);
         if (r) done.set(i, r);
       }
-      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length) break;
+      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length ||
+          taskEvents(ctx.store, trees, "controller", false).some(WAKING)) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -56,6 +60,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number): Promise<Wa
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
     questions: framed(openQuestions(ctx.store, ids, ctx.now())),
+    tasks: taskEvents(ctx.store, trees, "controller", true),
   };
 }
 
