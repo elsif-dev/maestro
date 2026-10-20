@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { SQLInputValue } from "node:sqlite";
 import { migrations } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, TokenRow, Tokens } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -19,8 +19,11 @@ const TOKEN_COLS: Record<keyof Tokens, string> = {
 };
 const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
-  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree",
+  "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "task_tree",
 ];
+const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
+const TASK_COLS = ["id", "tree_id", "parent_id", "title", "body", "body_path", "state", "assignee", "created_by", "note", "note_by", "position", "created_at", "updated_at"];
+const EVENT_COLS = ["tree_id", "task_id", "actor", "kind", "from_state", "to_state", "note", "at"];
 const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
@@ -77,6 +80,9 @@ function messageFromRow(row: Row): Message { return fromRow(row, new Set()) as u
 function deliveryFromRow(row: Row): Delivery { return fromRow(row, new Set()) as unknown as Delivery; }
 
 const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
+const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
+const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
+const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
 
 function migrate(db: DatabaseSync): void {
   const current = () => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
@@ -266,6 +272,57 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       },
       release(branch) { db.prepare("DELETE FROM port_assignments WHERE branch = ?").run(branch); },
     },
+    tasks: {
+      insertTree: (t) => insert("task_trees", TREE_COLS, toCells(t, new Set(), false)),
+      getTree(id) {
+        const row = db.prepare("SELECT * FROM task_trees WHERE id = ?").get(id);
+        return row ? treeFromRow(row) : undefined;
+      },
+      listTrees(f) {
+        const sql = `SELECT * FROM task_trees ${f.open ? "WHERE closed_at IS NULL" : ""} ORDER BY created_at, id`;
+        return db.prepare(sql).all().map(treeFromRow);
+      },
+      casTree: (id, where, set) => cas("task_trees", TREE_COLS, [["id", id]],
+        toCells(where, new Set(), false), skipUndefined(set)),
+      insert: (t) => insert("tasks", TASK_COLS, toCells(t, new Set(), false)),
+      get(id) {
+        const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+        return row ? taskFromRow(row) : undefined;
+      },
+      list(treeId) {
+        return db.prepare("SELECT * FROM tasks WHERE tree_id = ? ORDER BY parent_id, position, id").all(treeId).map(taskFromRow);
+      },
+      cas: (id, where, set) => cas("tasks", TASK_COLS, [["id", id]],
+        toCells(where, new Set(), false), skipUndefined(set)),
+      deps(treeId) {
+        return db.prepare("SELECT d.task_id, d.depends_on FROM task_deps d JOIN tasks t ON t.id = d.task_id WHERE t.tree_id = ? ORDER BY d.task_id, d.depends_on")
+          .all(treeId).map((row) => ({ task_id: row.task_id as string, depends_on: row.depends_on as string }));
+      },
+      setDeps(taskId, dependsOn) {
+        tx(() => {
+          db.prepare("DELETE FROM task_deps WHERE task_id = ?").run(taskId);
+          const stmt = db.prepare("INSERT INTO task_deps (task_id, depends_on) VALUES (?, ?)");
+          for (const id of new Set(dependsOn)) stmt.run(taskId, id);
+        });
+      },
+      appendEvent(e) {
+        const cells = toCells(e, new Set(), false);
+        insert("task_events", EVENT_COLS, cells);
+        return Number((db.prepare("SELECT last_insert_rowid() AS seq").get() as { seq: number | bigint }).seq);
+      },
+      events(f) {
+        if (f.treeIds.length === 0) return [];
+        return db.prepare(`SELECT * FROM task_events WHERE tree_id IN (${f.treeIds.map(() => "?").join(",")}) AND seq > ? ORDER BY seq`)
+          .all(...f.treeIds, f.afterSeq).map(eventFromRow);
+      },
+      cursor(consumer) {
+        return (db.prepare("SELECT seq FROM task_cursors WHERE consumer = ?").get(consumer) as { seq: number } | undefined)?.seq ?? 0;
+      },
+      setCursor(consumer, seq) {
+        db.prepare("INSERT INTO task_cursors (consumer, seq) VALUES (?, ?) ON CONFLICT (consumer) DO UPDATE SET seq = excluded.seq")
+          .run(consumer, seq);
+      },
+    },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {
       return db.prepare("SELECT ref, screen, run_id, n, claimed_at FROM panes WHERE mux = ?").all(mux).map((row) => {
@@ -349,7 +406,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
   return store;
 
   // In `set`, an undefined field means "leave unchanged", unlike `where`.
-  function skipUndefined(set: Partial<Attempt> | Partial<Run>, json: Set<string> = ATTEMPT_JSON): Map<string, Cell> {
+  function skipUndefined(set: object, json: Set<string> = ATTEMPT_JSON): Map<string, Cell> {
     const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
     return toCells(defined, json, json === ATTEMPT_JSON);
   }
