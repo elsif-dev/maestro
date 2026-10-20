@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +18,7 @@ import { runWorkerStdio } from "../mcp/worker.ts";
 import { runAttempt } from "../runner/run.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
+import { isDirty } from "../worktree/worktree.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
 
@@ -133,17 +135,24 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     switch (cmd) {
       case "dispatch": {
         if (pos.length !== 1) throw new UsageError("usage: maestro dispatch <role> ...");
+        if (v.worktree === true && v["no-worktree"] === true) throw new UsageError("use --worktree or --no-worktree, not both");
         const mux = parseMux(v.mux);
         const brief = await briefOf(io, io.cwd, v);
         const timeoutMin = parseNumber("timeout", v.timeout);
         const tags = parseTags(v.tag);
         ctx = buildCtx(cwd, io.env, mux);
+        const worktree = v.worktree === true ? true : v["no-worktree"] === true ? false : undefined;
+        if (worktree ?? ctx.cfg.roles[pos[0]!]?.worktree) {
+          const checkout = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env: io.env, encoding: "utf8" }).trim();
+          if (isDirty(checkout, io.env)) io.stderr.write(`maestro: uncommitted changes in ${checkout} are not in the worktree\n`);
+        }
         const out = await dispatch(ctx, {
           role: pos[0]!,
           brief,
           tags,
           cwd,
           detach: v.detach === true,
+          ...(worktree !== undefined ? { worktree } : {}),
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
           ...(typeof v.label === "string" ? { label: v.label } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),

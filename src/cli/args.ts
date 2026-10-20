@@ -4,7 +4,7 @@ import type { MuxName } from "../mux/mux.ts";
 
 export const USAGE = `usage: maestro <command> [options]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--detach]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
@@ -29,6 +29,8 @@ const SPECS: Record<string, Spec> = {
     cwd: { type: "string" },
     mux: { type: "string" },
     detach: { type: "boolean" },
+    worktree: { type: "boolean" },
+    "no-worktree": { type: "boolean" },
   },
   wait: { for: { type: "string" } },
   resume: {

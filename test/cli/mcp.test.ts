@@ -4,7 +4,7 @@ import { appendFileSync, readdirSync, readlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fixture, makeProject } from "../helpers/project.ts";
+import { commitInit, fixture, makeProject } from "../helpers/project.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
@@ -93,6 +93,20 @@ test("MCP dispatch and resume schemas accept herdr", async () => {
       assert.ok(tool, name);
       assert.ok(tool.inputSchema.properties.mux.enum.includes("herdr"), name);
     }
+  } finally {
+    await client.close();
+  }
+});
+
+test("MCP dispatch passes worktree true through", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const client = mcpClient(p);
+  await client.init();
+  try {
+    const d = await client.call("dispatch", { role: "ts-writer", brief: "x", worktree: true });
+    const id = d.result.structuredContent.run_id as string;
+    assert.equal(p.store.getRun(id)?.worktree?.path, join(p.root, ".maestro", "worktrees", id));
   } finally {
     await client.close();
   }
