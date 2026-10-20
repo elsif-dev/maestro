@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -317,6 +317,56 @@ function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; 
     c.stdin.end(o.stdin ?? "");
   });
 }
+
+test("bug-report CLI parses input JSON and dry-runs without GitHub", async () => {
+  const p = makeProject();
+  const input = { title: "Crash", summary: "summary", happened: "command failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited" };
+  const out = await maestro(p, ["bug-report", "file", "--input", "-", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.repo, "elsif-dev/maestro");
+  assert.match(out.json.digest, /^[0-9a-f]{64}$/);
+  assert.match(out.json.body, /command failed/);
+  const bad = await maestro(p, ["bug-report", "file", "--input", "-", "--title", "other", "--dry-run"], { stdin: JSON.stringify(input) });
+  assert.equal(bad.code, 2);
+});
+
+test("bug-report CLI requires the current preview digest and works without config", async () => {
+  const p = makeProject();
+  const env = p.ctx().env;
+  envs.set(p, env);
+  rmSync(join(p.root, ".maestro", "config.yml"));
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  const o = { env: { PATH: `${dirname(gh.bin)}:${env.PATH}` } };
+  const fields = ["file", "--title", "Crash", "--summary", "summary", "--happened", "failed", "--repro", "step", "--expected", "works", "--actual", "fails", "--severity", "2", "--severity-reason", "limited"];
+  const context = await maestro(p, ["bug-report", "context"], o);
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.multiplexer, "unknown");
+  const preview = await maestro(p, ["bug-report", ...fields, "--dry-run"], o);
+  assert.equal(preview.code, 0, preview.stderr);
+  const missing = await maestro(p, ["bug-report", ...fields], o);
+  assert.equal(missing.json.previewChanged, true);
+  assert.equal(gh.calls().length, 0);
+  const filed = await maestro(p, ["bug-report", ...fields, "--confirm-digest", preview.json.digest], o);
+  assert.equal(filed.code, 0, filed.stderr);
+  assert.match(filed.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+  const jsonInput = { title: "Crash", summary: "summary", happened: "failed", repro: "step", expected: "works", actual: "fails", severity: 2, severity_reason: "limited", confirm_digest: preview.json.digest };
+  const fromInput = await maestro(p, ["bug-report", "file", "--input", "-"], { ...o, stdin: JSON.stringify(jsonInput) });
+  assert.equal(fromInput.code, 0, fromInput.stderr);
+  assert.match(fromInput.json.filed, /elsif-dev\/maestro\/issues\/\d+/);
+});
+
+test("bug-report CLI context and search work with issue tracking off", async () => {
+  const p = makeProject();
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: none}\n");
+  const gh = fakeGh(join(p.root, "ghbin"), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const context = await maestro(p, ["bug-report", "context", "--run", "missing"], { env });
+  assert.equal(context.code, 0, context.stderr);
+  assert.equal(context.json.runLogs[0].tail, "(no log found)");
+  const search = await maestro(p, ["bug-report", "search", "Crash"], { env });
+  assert.equal(search.code, 0, search.stderr);
+  assert.match(gh.state().lastSearch ?? "", /repo:elsif-dev\/maestro/);
+});
 
 test("dispatch prints the report and exits 0", async () => {
   const p = makeProject();
