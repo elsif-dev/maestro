@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
 import { runAttempt } from "../../src/runner/run.ts";
 import { fakeBin } from "../helpers/fake-bin.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(runtime: string, stdout: string, status = 0) {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-view-"));
+  const dir = tempDir("maestro-view-");
   const store = openStore(join(dir, "maestro.db"));
   fakeBin(dir, "fake", { stdout, status });
   const log = join(dir, "r1.1.jsonl");

@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 type Reply = { status: number; body: string };
 function listen(server: ReturnType<typeof createDocsServer>): Promise<number> {
@@ -28,7 +28,7 @@ function close(server: ReturnType<typeof createDocsServer>): Promise<void> {
 }
 
 test('index and sign-off page render workflow state and accept user verdicts', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-signoff-'));
+  const root = tempDir('maestro-signoff-');
   const docs = join(root, '.maestro/docs');
   const folder = join(docs, 'features/shop/F1-cart');
   mkdirSync(join(docs, 'prd'), { recursive: true });

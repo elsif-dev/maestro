@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { Writable } from "node:stream";
@@ -16,11 +15,12 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { herdrMux, type HerdrRef } from "../../src/mux/herdr.ts";
 import { askQuestion, answer } from "../../src/inbox/inbox.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
 
 function setup(cfg: FakeConfig, over: { run?: Partial<Run>; attempt?: Partial<Attempt> } = {}): Setup {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-runner-"));
+  const dir = tempDir("maestro-runner-");
   const dbPath = join(dir, "maestro.db");
   const store = openStore(dbPath);
   fakeBin(dir, "fake", cfg);
@@ -193,7 +193,7 @@ test("minor: the runner returns a stored exit code without spawning when one is 
 });
 
 test("Important 6: empty Claude sandbox stub files/dirs created by the worker are removed after it exits; non-empty ones survive", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-runner-"));
+  const dir = tempDir("maestro-runner-");
   const dbPath = join(dir, "maestro.db");
   const store = openStore(dbPath);
   const bin = join(dir, "claude-fake");
@@ -230,7 +230,7 @@ process.exit(0);
 });
 
 test("Important 6: a pre-existing (non-stub) file at a stub path is never touched", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-runner-"));
+  const dir = tempDir("maestro-runner-");
   writeFileSync(join(dir, ".gitconfig"), "[user]\nname = me\n");
   const dbPath = join(dir, "maestro.db");
   const store = openStore(dbPath);
@@ -341,7 +341,7 @@ type CmuxSetupOpts = {
 };
 
 async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): Array<{ source: string; event: string }>; fake: ReturnType<typeof fakeCmux>; setPaneRef(): void }> {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-runner-cmux-"));
+  const dir = tempDir("maestro-runner-cmux-");
   const dbPath = join(dir, "maestro.db");
   const store = openStore(dbPath);
   fakeBin(dir, "fake", { sleep: o.sleepMs ?? 600 });
@@ -375,7 +375,7 @@ async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Reco
 }
 
 test("a herdr attempt sends runner lifecycle events through the fake herdr", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-runner-herdr-"));
+  const dir = tempDir("maestro-runner-herdr-");
   const store = openStore(join(dir, "maestro.db"));
   const fake = fakeHerdr(join(dir, "bin"));
   fakeBin(dir, "fake", { sleep: 1200 });
@@ -551,7 +551,7 @@ test("reportCrash swallows a synchronous agentEvent failure", async () => {
 });
 
 test("Important: installCrashHandlers awaits the end event (capped) before exiting 1", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-crash-"));
+  const dir = tempDir("maestro-crash-");
   const marker = join(dir, "reported.marker");
   const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker], { stdio: "ignore" });
   const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
@@ -560,7 +560,7 @@ test("Important: installCrashHandlers awaits the end event (capped) before exiti
 });
 
 test("crash end event waits behind a delayed lifecycle event", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-crash-order-"));
+  const dir = tempDir("maestro-crash-order-");
   const marker = join(dir, "events.marker");
   const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker, "ordered"], { stdio: "ignore" });
   const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
@@ -569,7 +569,7 @@ test("crash end event waits behind a delayed lifecycle event", async () => {
 });
 
 test("crash exit remains capped when an earlier event never settles", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-crash-cap-"));
+  const dir = tempDir("maestro-crash-cap-");
   const started = Date.now();
   const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), join(dir, "unused"), "stalled"], { stdio: "ignore" });
   const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));

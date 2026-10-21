@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUILTIN_DIR, loadBuiltins } from "../../src/config/builtin.ts";
 import { loadConfig } from "../../src/config/load.ts";
 import { ConfigError } from "../../src/config/schema.ts";
 import { BASE, repoWith } from "./helpers.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const noRoles = BASE.slice(0, BASE.indexOf("roles:\n"));
 const names = ["explorer", "analyst", "pm", "ux-designer", "architect", "po", "qa", "triager", "dev", "reviewer", "tech-writer"];
@@ -98,7 +98,7 @@ test("BUILTIN_DIR points at the package agents/", () => {
 });
 
 test("broken agents.yml names the file", () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-builtin-"));
+  const dir = tempDir("maestro-builtin-");
   writeFileSync(join(dir, "agents.yml"), "dev: {access: write, weight: heavy, prompt_file: dev.md}\n");
   assert.throws(() => loadBuiltins(dir), (error: unknown) => {
     assert.ok(error instanceof ConfigError, String(error));

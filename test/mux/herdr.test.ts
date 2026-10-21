@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
@@ -11,9 +10,10 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { muxFor } from "../../src/mux/select.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-herdr-"));
+  const dir = tempDir("maestro-herdr-");
   const fake = fakeHerdr(join(dir, "bin"));
   const store = openStore(join(dir, "maestro.db"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, ...extraEnv };
@@ -234,7 +234,7 @@ test("#30: a concluded run's live pane on a full screen does not push it past fo
 });
 
 test("launch script quotes every word, has mode 0600, deletes itself and hides env values", async () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-herdr-runs-"));
+  const root = tempDir("maestro-herdr-runs-");
   const runsDir = join(root, "it's runs");
   mkdirSync(runsDir);
   const x = setup({}, runsDir);

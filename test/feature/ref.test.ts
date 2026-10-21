@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { FeatureError, currentRef, listPrds, resolveRef, slugify } from '../../src/feature/ref.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 function fixture(): { root: string; cleanup: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-feature-ref-'));
+  const root = tempDir('maestro-feature-ref-');
   const prdDir = join(root, '.maestro/docs/prd');
   mkdirSync(prdDir, { recursive: true });
   const doc = (rows: string, sections: string) => [
