@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { approvalMessage } from "../../src/feature/stages.ts";
+import type { FeatureRef } from "../../src/feature/ref.ts";
+import type { GateDeps, GateName } from "../../src/pr/gates.ts";
+import { classify, evaluateGates } from "../../src/pr/gates.ts";
+import { prClient } from "../../src/pr/github-pr.ts";
+import type { Attempt, Run } from "../../src/store/store.ts";
+import type { IssueTracker, Relations } from "../../src/tracker/tracker.ts";
+import { fakeGh } from "../helpers/fake-gh.ts";
+import { commitInit, makeProject } from "../helpers/project.ts";
+
+const folder = ".maestro/docs/features/foo/F1-list";
+const ref: FeatureRef = { kind: "feature", prd: "foo", prdPath: "", id: "F1", title: "List", slug: "list", key: "foo/F1-list", folder, branch: "feat/foo-f1-list", issue: "#38" };
+const env = { PATH: process.env.PATH ?? "" };
+const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", env }).trim();
+function write(root: string, path: string, body: string) { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), body); }
+function commit(root: string, message: string) { git(root, "add", "-A"); git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message); }
+function docs(root: string, qa = "Pass", user = "Works") {
+  const files = [
+    ["architecture", `# Architecture\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n**User-visible:** yes\n`],
+    ["ux", "# UX\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n"],
+    ["qa-plan", "# QA Plan\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | List | F1 | automated | y | test/x.ts |\n| S2 | Save | F1 | automated | n | test/y.ts |\n| S3 | Review | F1 | manual | y | |\n"],
+    ["plan", "# Plan\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n"],
+  ] as const;
+  for (const [name, body] of files) { write(root, `${folder}/${name}.md`, body); commit(root, approvalMessage(name, ref.key)); }
+  write(root, `${folder}/signoff.md`, `# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | ${qa} | | |\n| S3 | Review | manual | y | Unverified | ${user} | |\n`);
+  commit(root, "signoff");
+}
+function reviewer(d: GateDeps, result = "verdict: approve", tree?: string, ended = 100) {
+  const id = `review-${ended}`;
+  d.store.insertRun({ id, role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: d.feature?.root ?? "", cwd: d.feature?.root ?? "", timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: ended, report: { result } } satisfies Run);
+  d.store.insertAttempt({ run_id: id, n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", ended_at: ended, ...(tree === undefined ? {} : { tree }) } satisfies Attempt);
+}
+function fixture(t: { after(fn: () => void): void }, feature = true) {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  if (feature) docs(p.root);
+  else write(p.root, "README.md", "test\n");
+  const head = feature ? git(p.root, "rev-parse", "HEAD") : commitInit(p.root);
+  const fake = fakeGh(p.root, { pulls: [{ number: 1, head: "feat", base: "main", title: "test", body: "Closes #38", state: "open", merged: false, sha: head }] });
+  const ctx = p.ctx();
+  const d: GateDeps = { client: prClient({ repo: "o/r", env: ctx.env, bin: fake.bin }), store: p.store, env: ctx.env, cfg: ctx.cfg, tracker: null, feature: feature ? { root: p.root, ref, base: head } : null, issueRef: "#38", changedPaths: [] };
+  return { p, d, fake, head, tree: git(p.root, "rev-parse", `${head}^{tree}`), run: () => evaluateGates(d, { worktree: p.root, pr: 1, localHead: head }) };
+}
+const gate = (gates: Awaited<ReturnType<typeof evaluateGates>>["gates"], name: GateName) => gates.find(g => g.name === name)!;
+
+test("classification uses docs, scenario flags, mixed paths, and configured docless paths", t => {
+  const f = fixture(t);
+  assert.equal(classify(f.d), "user-facing");
+  write(f.p.root, `${folder}/architecture.md`, "# Architecture\n**User-visible:** no\n");
+  assert.equal(classify(f.d), "user-facing");
+  f.d.changedPaths = ["src/x.ts"];
+  assert.equal(classify(f.d), "mixed");
+  f.d.feature = null;
+  assert.equal(classify(f.d), "backend");
+  f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"];
+  f.d.changedPaths = ["plugin/skills/a.md"];
+  assert.equal(classify(f.d), "user-facing");
+});
+
+test("green feature has ordered passing gates", async t => {
+  const f = fixture(t); reviewer(f.d, "**Verdict: approve**", f.tree);
+  const result = await f.run();
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "signoff"]);
+  assert.ok(result.gates.every(g => g.ok), JSON.stringify(result.gates));
+  assert.equal(result.head, f.head); assert.equal(result.tree, f.tree);
+});
+
+test("PR, mergeability, checks and review thread failures keep exact details", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  const pull = f.fake.state().pulls![0]!;
+  f.fake.set({ pulls: [{ ...pull, draft: true, mergeable_state: "dirty", threads: [{ resolved: false }] }] });
+  const r = await f.run();
+  assert.deepEqual(gate(r.gates, "pr-open"), { name: "pr-open", ok: false, detail: "PR is a draft" });
+  assert.equal(gate(r.gates, "mergeable").ok, false);
+  assert.deepEqual(gate(r.gates, "review-threads"), { name: "review-threads", ok: false, detail: "1 unresolved review thread" });
+  f.fake.set({ pulls: [{ ...pull, sha: "abcdef012345" }] });
+  assert.equal(gate((await f.run()).gates, "pr-open").detail, `local HEAD ${f.head.slice(0, 7)} is not PR head abcdef0`);
+  f.d.client = { ...f.d.client, checks: async () => { throw new Error("HTTP 403 rate limit\nmore"); } };
+  const error = await f.run();
+  assert.deepEqual(gate(error.gates, "checks"), { name: "checks", ok: false, detail: "HTTP 403 rate limit" });
+  assert.ok(error.gates.some(g => g.name === "signoff"));
+});
+
+test("issue blocker, docs stage, QA and user verdict report failures", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.tracker = { relations: async (): Promise<Relations> => ({ parent: null, children: [], blocking: [], blockedBy: [{ ref: "#41", title: "blocker", state: "open", kind: "bug" }] }) } as IssueTracker;
+  assert.equal(gate((await f.run()).gates, "blocking-issues").detail, "#41 blocks #38 and is open");
+  write(f.p.root, `${folder}/plan.md`, "# Plan\n**Status:** Draft\n");
+  assert.match(gate((await f.run()).gates, "docs-approved").detail, /plan\.md is not Approved/);
+  git(f.p.root, "restore", `${folder}/plan.md`);
+  rmSync(join(f.p.root, folder, "signoff.md"));
+  assert.equal(gate((await f.run()).gates, "docs-approved").detail, "signoff.md is missing.");
+  write(f.p.root, `${folder}/signoff.md`, "# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | Unverified | | |\n| S3 | Review | manual | y | Unverified | Broken | |\n");
+  const r = await f.run();
+  assert.equal(gate(r.gates, "qa").detail, "S2 QA is Unverified");
+  assert.equal(gate(r.gates, "signoff").detail, "S3 user verdict is Broken");
+});
+
+test("reviewer requires matching recorded tree and final unqualified approval", async t => {
+  const f = fixture(t);
+  assert.equal(gate((await f.run()).gates, "reviewer").detail, "no reviewer run in this worktree");
+  reviewer(f.d, "verdict: approve");
+  assert.equal(gate((await f.run()).gates, "reviewer").detail, "no reviewed tree recorded");
+  reviewer(f.d, "verdict: approve", "a".repeat(40), 101);
+  assert.equal(gate((await f.run()).gates, "reviewer").detail, `reviewer approved tree aaaaaaa, head tree is ${f.tree.slice(0, 7)}`);
+  reviewer(f.d, "verdict: approve\nverdict: changes", f.tree, 102);
+  assert.equal(gate((await f.run()).gates, "reviewer").ok, false);
+  reviewer(f.d, "verdict: approve after fixes", f.tree, 103);
+  assert.equal(gate((await f.run()).gates, "reviewer").ok, false);
+  reviewer(f.d, "verdict: changes\nverdict: approve", f.tree, 104);
+  assert.equal(gate((await f.run()).gates, "reviewer").ok, true);
+});
+
+test("docless configured user-facing PR fails signoff", async t => {
+  const f = fixture(t, false); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"]; f.d.changedPaths = ["plugin/skills/a.md"];
+  const r = await f.run();
+  assert.equal(r.kind, "user-facing");
+  assert.deepEqual(gate(r.gates, "signoff"), { name: "signoff", ok: false, detail: "no feature docs to sign off" });
+  assert.deepEqual(gate(r.gates, "docs-approved"), { name: "docs-approved", ok: true, detail: "n/a: no feature docs" });
+});
+
+
+test("checks distinguish pending and failing names; tracker errors fail only their gate", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  f.d.client = { ...f.d.client, checks: async () => [{ name: "build", state: "pending", conclusion: "", url: "" }] };
+  assert.equal(gate((await f.run()).gates, "checks").detail, "checks pending: build");
+  f.d.client = { ...f.d.client, checks: async () => [{ name: "unit", state: "fail", conclusion: "failure", url: "" }] };
+  assert.equal(gate((await f.run()).gates, "checks").detail, "checks failed: unit");
+  f.d.tracker = { relations: async () => { throw new Error("tracker unavailable\nretry later"); } } as unknown as IssueTracker;
+  const r = await f.run();
+  assert.deepEqual(gate(r.gates, "blocking-issues"), { name: "blocking-issues", ok: false, detail: "tracker unavailable" });
+  assert.equal(gate(r.gates, "reviewer").ok, true);
+});
