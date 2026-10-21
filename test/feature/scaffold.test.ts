@@ -50,6 +50,16 @@ test('scaffold writes every document with required headings and replaces placeho
   }
 });
 
+test('scaffold formats bare and prefixed issue numbers once in feature headers', (t) => {
+  for (const issue of ['42', '#42']) {
+    const repo = repository();
+    t.after(repo.cleanup);
+    const path = scaffold(repo.root, 'architecture', { ...ref, issue }, '2026-10-20');
+    const text = readFileSync(join(repo.root, path), 'utf8');
+    assert.match(text, /^\*\*Feature:\*\* F3 Gift checkout \(#42\)$/m);
+  }
+});
+
 test('prd and notes use dated PRD paths, and PRD table has exact columns', (t) => {
   const repo = repository();
   t.after(repo.cleanup);
