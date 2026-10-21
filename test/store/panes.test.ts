@@ -84,7 +84,7 @@ test("claims allocate four panes per screen and discard registered panes no long
 
 test("six concurrent processes reserve no more than four panes per screen", async () => {
   const path = dbPath();
-  const muxDir = mkdtempSync(join(tmpdir(), "maestro-panes-mux-"));
+  const muxDir = tempDir("maestro-panes-mux-");
   const storeUrl = new URL("../../src/store/sqlite.ts", import.meta.url).href;
   const script = `
     import { openStore } from ${JSON.stringify(storeUrl)};
