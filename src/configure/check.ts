@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Facts } from "./facts.ts";
 import { lint, type Conflict } from "./lint.ts";
-import { RULES } from "./manifest.ts";
+import { LEGACY_RULE_IDS, RULES } from "./manifest.ts";
 import { bodyHash, renderBlock } from "./render.ts";
 
 export type FileName = "AGENTS.md" | "CLAUDE.md";
@@ -46,12 +46,14 @@ export function checkInstructions(input: { text: string | null; facts: Facts; fi
   const stamp = stampMatch ? { v: stampMatch[1]!, h: stampMatch[2]!, rules: stampMatch[3]!.split(",") } : null;
   const body = paired ? text.slice(begins[0]!.index + begins[0]![0].length + 1, ends[0]!.index) : "";
   const edited = !!stamp && bodyHash(body) !== stamp.h;
+  const hasLegacySection = /^## Dynamic ports\s*$/m.test(text);
   let block: Report["block"];
-  if (paired) block = actual === expected.text ? "current" : "outdated";
+  if (paired) block = (actual.endsWith("\n") ? actual : `${actual}\n`) === expected.text ? "current" : "outdated";
   else if (begins.length || ends.length) block = "broken";
-  else if (/^## Dynamic ports\s*$/m.test(text)) block = "legacy";
+  else if (hasLegacySection) block = "legacy";
   else block = "missing";
-  const missing = RULES.filter((rule) => expected.ids.includes(rule.id) && !(stamp ? stamp.rules.includes(rule.id) : text.includes(rule.render(facts)))).map(({ id, title, since }) => ({ id, title, since }));
+  const present: readonly string[] = stamp?.rules ?? (paired || hasLegacySection ? LEGACY_RULE_IDS : []);
+  const missing = RULES.filter((rule) => expected.ids.includes(rule.id) && !present.includes(rule.id)).map(({ id, title, since }) => ({ id, title, since }));
   const removed = (stamp?.rules ?? []).filter((id) => !expected.ids.includes(id)).map((id) => ({ id }));
   let proposed: string;
   if (paired) proposed = text.slice(0, start) + expected.text + text.slice(finish + (text[finish] === "\n" ? 1 : 0));
@@ -64,5 +66,6 @@ export function checkInstructions(input: { text: string | null; facts: Facts; fi
     if (block === "legacy") kept = kept.replace(/^## Dynamic ports\s*\n[\s\S]*?(?=^#{1,2} |$(?![\s\S]))/m, "");
     proposed = kept.trimEnd() + "\n\n" + expected.text;
   }
+  if (!proposed.endsWith("\n")) proposed += "\n";
   return { file, block, stamp, edited, missing, removed, conflicts: lint(text, facts), proposed };
 }

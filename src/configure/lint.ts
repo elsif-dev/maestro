@@ -17,7 +17,7 @@ export const LINT_RULES: LintRule[] = [
   { id: "bypass", group: "workflow", pattern: /--dangerously-bypass-approvals-and-sandbox|bypassPermissions|danger-full-access|--dangerously-skip-permissions/i, negatable: true, suggestion: "Remove approval bypass flags." },
 ];
 
-const NEGATION = /\b(?:never|don't|do not|instead of|rather than|avoid|disabled)\b/i;
+const NEGATION = /\b(?:never|don't|do not|instead of|rather than|avoid|disabled|forbidden|prohibited|not allowed|isn't allowed|must not|should not|shouldn't|no longer|no one should|historically|used to)\b/i;
 export function lint(text: string, facts: Facts): Conflict[] {
   let inBlock = false;
   const conflicts: Conflict[] = [];

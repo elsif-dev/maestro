@@ -4,7 +4,8 @@ import { Writable } from "node:stream";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { inMainCheckout } from "../../src/configure/surface.ts";
+import { hookLine, inMainCheckout } from "../../src/configure/surface.ts";
+import type { Report } from "../../src/configure/check.ts";
 import { main } from "../../src/cli/main.ts";
 import { makeProject, commitInit } from "../helpers/project.ts";
 
@@ -43,4 +44,13 @@ test("configure check JSON and hook output", async () => {
   assert.equal(inMainCheckout("/other/worktree", "/main"), false);
   rmSync(join(p.root, ".maestro", "config.yml"));
   assert.deepEqual(await run(p.root, ["--hook"]), { code: 0, stdout: "", stderr: "" });
+});
+
+test("hook summary counts added rules and conflicts cleanly", () => {
+  const base = { file: "AGENTS.md", block: "outdated", stamp: { v: "0.1.0", h: "deadbeef", rules: [] }, missing: [1, 2, 3].map((i) => ({ id: `${i}`, title: `${i}`, since: "0.2.0" })), conflicts: [{ line: 1, text: "x", rule: "x", suggestion: "x" }] } as Report;
+  assert.equal(hookLine(base), "Maestro: AGENTS.md block is outdated (3 rules added since 0.1.0, 1 conflict) — run /maestro:configure.");
+  assert.equal(hookLine({ ...base, stamp: null }), "Maestro: AGENTS.md block is outdated (3 rules added since 0.1.0, 1 conflict) — run /maestro:configure.");
+  assert.equal(hookLine({ ...base, missing: [], conflicts: [] }), "Maestro: AGENTS.md block is outdated — run /maestro:configure.");
+  assert.equal(hookLine({ ...base, missing: [], conflicts: [{ ...base.conflicts[0] }, { ...base.conflicts[0] }] }), "Maestro: AGENTS.md block is outdated (2 conflicts) — run /maestro:configure.");
+  assert.equal(hookLine({ ...base, block: "missing", stamp: null, conflicts: [] }), "Maestro: AGENTS.md block is missing (3 rules missing) — run /maestro:configure.");
 });

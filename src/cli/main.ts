@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
-import { configureCheck, configureCheckWithMain, hookLine, inMainCheckout } from "../configure/surface.ts";
+import { findMainCheckout } from "../config/checkout.ts";
+import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.ts";
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
@@ -192,8 +193,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     if (pos.length !== 1 || pos[0] !== "check" || (v.json && v.hook)) throw new UsageError("usage: maestro configure check [--json] [--hook]");
     if (v.hook) {
       try {
-        const { report, main } = configureCheckWithMain(io.cwd);
-        if (!inMainCheckout(io.cwd, main) || (report.block === "current" && !report.conflicts.length)) return OK;
+        const main = findMainCheckout(io.cwd);
+        if (!inMainCheckout(io.cwd, main)) return OK;
+        const report = configureCheck(io.cwd);
+        if (report.block === "current" && !report.conflicts.length) return OK;
         const line = hookLine(report);
         json(io, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line }, systemMessage: line });
       } catch { /* Hooks must stay silent on configuration and filesystem errors. */ }
