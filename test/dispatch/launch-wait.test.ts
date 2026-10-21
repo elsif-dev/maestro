@@ -194,7 +194,7 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.equal(a.model, "opencode/big-pickle");
   assert.equal(a.argv[0], "opencode");
   assert.ok(a.argv.includes("opencode/big-pickle"));
-  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MAESTRO_AGENT_EVENT", "MAESTRO_RUN_ID", "MAESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MAESTRO_AGENT_EVENT", "MAESTRO_INBOX_NUDGE", "MAESTRO_RUN_ID", "MAESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
   assert.equal(a.env.MAESTRO_RUN_ID, ids[0]);
   assert.deepEqual(JSON.parse(a.env.MAESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
   assert.equal(typeof a.launched_at, "number");
