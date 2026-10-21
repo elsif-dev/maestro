@@ -3,7 +3,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig } from "../config/load.ts";
-import { UsageError } from "../dispatch/launch.ts";
+import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { shQuote } from "../mux/herdr.ts";
 import { approve } from "./approve.ts";
 import { checkPath, type Finding } from "./check.ts";
 import { docType, parseDoc } from "./doc.ts";
@@ -98,4 +99,37 @@ export async function featureSignoff(cwd: string, env: Record<string, string>, r
   const text = renderSignoff(title, headerLine, rows);
   writeFileSync(path, text);
   return { path: relative(info.root, path), rows };
+}
+
+export async function featureSignoffSheet(cwd: string, env: Record<string, string>, ref?: string): Promise<string> {
+  const info = featureRoot(cwd, env), feature = await refFor(cwd, env, ref);
+  if (!feature.folder) throw new FeatureError("gate", "signoff requires a feature ref");
+  const qaPath = join(info.root, feature.folder, "qa-plan.md");
+  if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${feature.folder}/qa-plan.md`);
+  const plan = parseDoc(join(feature.folder, "qa-plan.md"), readFileSync(qaPath, "utf8"));
+  const signoffPath = join(info.root, feature.folder, "signoff.md");
+  const verdicts = new Map((existsSync(signoffPath) ? readSignoff(readFileSync(signoffPath, "utf8")) : []).map(row => [row.id, row.qa]));
+  const lines = [`Sign-off: ${feature.id} ${feature.title}`];
+  for (const row of scenarios(plan).filter(row => row.userFacing)) {
+    lines.push(`${row.id}  ${row.scenario}`, `  source: ${row.source}  QA: ${verdicts.get(row.id) ?? "Unverified"}`);
+  }
+  lines.push("Answer in the controller session.");
+  return lines.join("\n");
+}
+
+export async function featureSignoffOpen(ctx: Ctx, opts: { cwd: string; ref?: string }): Promise<{ opened: boolean; sheet: string; command: string }> {
+  const info = featureRoot(opts.cwd, ctx.env), feature = await refFor(opts.cwd, ctx.env, opts.ref);
+  const sheet = await featureSignoffSheet(info.root, ctx.env, opts.ref);
+  const command = `${ctx.self.map(shQuote).join(" ")} feature signoff-sheet ${shQuote(feature.id!)}; exec "\${SHELL:-sh}"`;
+  const raw = ctx.store.muxState.get("worktree", info.root);
+  let workspace: unknown;
+  if (raw) {
+    try {
+      const saved = JSON.parse(raw) as { mux?: string; ref?: unknown };
+      if (saved?.mux === ctx.mux.name && saved.ref != null) workspace = saved.ref;
+    } catch { /* An invalid workspace record uses the fallback. */ }
+  }
+  if (workspace === undefined || !ctx.mux.openTab) return { opened: false, sheet, command };
+  await ctx.mux.openTab({ cwd: info.root, label: `signoff: ${feature.id}`, command, env: ctx.env, workspace });
+  return { opened: true, sheet, command };
 }

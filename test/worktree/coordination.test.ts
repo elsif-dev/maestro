@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
+import { COORDINATION_SECTION, coordinationSection, withCoordination } from "../../src/worktree/coordination.ts";
 
 test("withCoordination appends the fixed section once after the prompt", () => {
   const prompt = "Implement the feature.  \n\n";
@@ -27,12 +27,15 @@ test("withCoordination gives completion instructions with the named main session
   assert.match(result, /## When you finish/);
   assert.match(result, /main-session/);
   assert.match(result, /pr_create/);
+  assert.match(result, /pr_watch` until green or no_checks/);
+  assert.match(result, /maestro:pr-merge skill \(`pr_merge`\)/);
+  assert.match(result, /If pr_merge refuses, send the starting session and your user each failing gate's detail/);
   assert.match(result, /pr_watch.*until.*merged/);
   assert.match(result, /Done means merged, not green/);
   assert.match(result, /closed.*error.*timeout.*message the starting session and your user, then stop/i);
   assert.match(result, /SendMessage/);
   assert.match(result, /branch.*PR number.*url.*merge sha.*what landed.*test results/i);
-  assert.match(result, /merge sha.*from.*pr_watch.*merge_sha/i);
+  assert.match(result, /merge sha from pr_merge's or pr_watch's `merge_sha`/i);
   assert.match(result, /git fetch origin/);
   assert.match(result, /maestro serve --stop/);
   assert.match(result, /remove_worktree/);
@@ -43,6 +46,12 @@ test("withCoordination gives completion instructions with the named main session
   );
   assert.ok(result.indexOf("Before the PR") < result.indexOf("pr_create"));
   assert.equal(result.split("## Coordinate with parallel work").length - 1, 1);
+});
+
+test("coordination finish flow keeps cleanup after the gated merge and human fallback", () => {
+  const result = coordinationSection("x");
+  assert.ok(result.indexOf("maestro:pr-merge") < result.indexOf("If pr_merge refuses"));
+  assert.ok(result.indexOf("If pr_merge refuses") < result.indexOf("remove_worktree"));
 });
 
 test("withCoordination finds the main-checkout session when reportTo is absent", () => {

@@ -29,7 +29,7 @@ const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
   "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
-  ...Object.values(TOKEN_COLS), "cost_usd", "log_path",
+  ...Object.values(TOKEN_COLS), "cost_usd", "log_path", "tree", "head",
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
 const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by"];
