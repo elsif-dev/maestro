@@ -48,7 +48,8 @@ export function rotate(
 
   if (cands.length === 1) {
     const c = cands[0]!;
-    return { order: [{ ...c, cls: classOf(c.tier, subs) }], why: `${label}: ${c.tier.name} ${c.model} (only candidate)` };
+    const cls = subs.size === 0 ? "prepaid" : classOf(c.tier, subs);
+    return { order: [{ ...c, cls }], why: `${label}: ${c.tier.name} ${c.model} (only candidate)` };
   }
 
   if (subs.size === 0) {
