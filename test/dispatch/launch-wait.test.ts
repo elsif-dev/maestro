@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
 import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
-import { buildReport, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
+import { buildReport, NEVER_STARTED, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
@@ -15,6 +16,7 @@ import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
+import { herdrMux } from "../../src/mux/herdr.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
@@ -414,6 +416,43 @@ test("S44: no pid and the pane is gone is never_started at once", async () => {
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
   const r = (await wait(ctx, [id], 0)).reports[0] as Report;
   assert.equal(r.status, "never_started");
+});
+
+test("a real `_run` on mux none spawns the worker and concludes done even with an invalid config.yml on disk", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ self: [process.execPath, MAIN] });
+  writeFileSync(join(p.root, ".maestro", "config.yml"), CONFIG + "\nunknown_top_level_key: true\n");
+  const id = runIdOf(await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: true }));
+  const report = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(report.status, "done");
+});
+
+test("a real `_run` on herdr spawns the worker and concludes done even with an invalid config.yml on disk", async () => {
+  const p = makeProject();
+  const fake = fakeHerdr(join(p.root, "herdrbin"));
+  const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const mux = herdrMux({ env, store: p.store, runsDir: p.runsDir, bin: fake.bin });
+  const ctx = p.ctx({ mux, env, self: [process.execPath, MAIN] });
+  writeFileSync(join(p.root, ".maestro", "config.yml"), CONFIG + "\nunknown_top_level_key: true\n");
+  const id = runIdOf(await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: true }));
+  const report = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(report.status, "done");
+});
+
+test("a never_started result surfaces the runner's own last words from its view.log", () => {
+  const dir = mkdtempSync(join(tmpdir(), "maestro-never-started-"));
+  const run = {
+    id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
+  };
+  const a = {
+    run_id: "r", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none",
+    log_path: join(dir, "r.1.jsonl"), stop_reason: NEVER_STARTED,
+  };
+  const parse = () => ({ isError: false, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  assert.equal(buildReport(run, [a], parse, dir, 0).result, "worker never started");
+  writeFileSync(join(dir, "r.1.view.log"), "\nmaestro: something broke\n");
+  assert.equal(buildReport(run, [a], parse, dir, 0).result, "worker never started: maestro: something broke");
 });
 
 test("S24: the report has exactly the spec's keys, in order", async () => {

@@ -1,4 +1,5 @@
-import { relative } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import type { Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
 import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
@@ -99,8 +100,21 @@ export function statusOf(o: Outcome): FinalStatus {
   return o === "model_unavailable" || o === "context_exceeded" ? "error" : o;
 }
 
+/** The runner's own last words, for a never_started report: mux `none` sends the
+ * runner's stdout/stderr to a view.log beside the attempt's jsonl log. */
+function neverStartedResult(a: Attempt): string {
+  let text: string;
+  try {
+    text = readFileSync(join(dirname(a.log_path), `${a.run_id}.${a.n}.view.log`), "utf8");
+  } catch {
+    return "worker never started";
+  }
+  const trimmed = text.trim();
+  return trimmed ? `worker never started: ${trimmed.slice(-500)}` : "worker never started";
+}
+
 function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {
-  if (outcome === "never_started") return "worker never started";
+  if (outcome === "never_started") return neverStartedResult(a);
   if (a.stop_reason !== undefined) return `killed: ${shownStopReason(a.stop_reason)}`;
   if (parsed.result) return parsed.result;
   if (a.exit_code === undefined || a.exit_code === 0) return "";

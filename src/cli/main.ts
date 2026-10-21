@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
 import { loadConfig } from "../config/load.ts";
+import { findMainCheckout } from "../config/checkout.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
@@ -27,6 +28,8 @@ import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
 import { runAttempt } from "../runner/run.ts";
+import { openStore } from "../store/sqlite.ts";
+import type { Store } from "../store/store.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
@@ -188,6 +191,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
 
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
   let ctx: Ctx | undefined;
+  let runStore: Store | undefined;
   try {
     if (cmd === "mcp") {
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
@@ -658,11 +662,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const slash = spec.lastIndexOf("/");
         const n = Number(spec.slice(slash + 1));
         if (pos.length !== 1 || slash < 1 || !Number.isInteger(n) || n < 1) throw new UsageError("usage: maestro _run <run>/<n>");
-        ctx = buildCtx(cwd, io.env, "none"); // the runner only needs the store, whatever mux hosted it
+        // Just the store, not the full Ctx: loadConfig() would make the runner fail on any config
+        // or dist/agents skew, killing a run that config has nothing to do with.
+        runStore = openStore(join(findMainCheckout(cwd), ".maestro", "maestro.db"));
         const runId = spec.slice(0, slash);
-        if (!ctx.store.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
+        if (!runStore.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
         const view = (io.stdout as { isTTY?: boolean }).isTTY || io.env.MAESTRO_VIEW === "1" ? io.stdout : undefined;
-        const code = await runAttempt({ store: ctx.store, runId, n, now: ctx.now, ...(view ? { view } : {}) });
+        const code = await runAttempt({ store: runStore, runId, n, now: Date.now, ...(view ? { view } : {}) });
         return code === 0 ? OK : ERROR;
       }
       case "_agent-event": {
@@ -702,6 +708,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     }
   } finally {
     ctx?.store.close();
+    runStore?.close();
   }
 }
 
