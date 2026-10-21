@@ -15,6 +15,8 @@ Dispatch when the work is self-contained and a brief can describe it: implementi
 
 Roles come from the project's `.maestro/config.yml`. Each role has an access level, a floor (the lowest tier it may run on) and sometimes a default tier.
 
+Workflow roles also include `qa` for planning and verification, and `triager`, which files, dedupes, links and audits issues (`triage <ref>`). In the P5 backlog stage, `triager` does not draft the batch — the controller drafts the proposal and the user approves it under the sha256 gate; `triager` then audits each newly filed epic.
+
 ## Choosing a tier
 
 Omit `tier` by default: the role's weight pool balances runs across runtimes. Pass `tier` only when the plan names a specific tier or model, or to escalate after a weak result. An explicit tier or the role's fixed `default_tier` wins over pool selection. A tier below the role's floor is rejected.

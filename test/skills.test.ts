@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import test from "node:test";
+import { USAGE } from "../src/cli/args.ts";
+
+const root = new URL("../plugin/skills/", import.meta.url);
+const read = (path: string): string => readFileSync(new URL(path, root), "utf8");
+const stages = {
+  prd: ["p1-discover", "p2-draft", "p3-review", "p4-approve", "p5-backlog", "p6-merge"],
+  "feature-start": ["f1-design", "f2-ux", "f3-hld", "f4-qa-plan", "f5-plan", "f6-build", "f7-verify", "f8-finish", "task-path"],
+};
+const headings = ["Enter when", "Dispatch", "Check", "Gate", "On changes", "Exit"];
+
+function markdownFiles(dir: string): string[] {
+  return readdirSync(new URL(dir, root), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${dir}${entry.name}`;
+    return entry.isDirectory() ? markdownFiles(`${path}/`) : entry.name.endsWith(".md") ? [path] : [];
+  });
+}
+
+function commandErrors(usage: string, body: string, file: string): string[] {
+  const errors: string[] = [];
+  const commands = new Set([...usage.matchAll(/^  ([a-z][\w-]*)\b/gm)].map((match) => match[1]));
+  const featureEntry = usage.match(/^  feature (.+)$/m)?.[1] ?? "";
+  const feature = new Set(featureEntry.split(/ \| /).map((part) => part.match(/^[a-z][\w-]*/)?.[0]).filter(Boolean));
+  const issue = new Set([...usage.matchAll(/^  issue ([a-z][\w-]*(?:\|[a-z][\w-]*)?)/gm)]
+    .flatMap((match) => match[1]!.split("|")));
+  for (const match of body.matchAll(/`maestro ([\w-]+)(?: ([\w-]+))?[^`]*`/g)) {
+    const [, command, sub] = match;
+    if (!commands.has(command)) errors.push(`${file}: unknown maestro ${command}`);
+    if (command === "feature" && (!sub || !feature.has(sub))) errors.push(`${file}: unknown maestro feature ${sub}`);
+    if (command === "issue" && sub && !issue.has(sub)) errors.push(`${file}: unknown maestro issue ${sub}`);
+    if (command === "config" && sub !== "check") errors.push(`${file}: unknown maestro config ${sub}`);
+  }
+  return errors;
+}
+
+test("workflow skills name every stage file and each stage has the required sections", () => {
+  for (const [skill, names] of Object.entries(stages)) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /^---\nname: .+\ndescription: Use when /);
+    for (const name of names) {
+      const path = `${skill}/stages/${name}.md`;
+      assert.ok(body.includes(`stages/${name}.md`), `${skill} does not name ${path}`);
+      const stage = read(path);
+      assert.deepEqual([...stage.matchAll(/^## (.+)$/gm)].map((match) => match[1]), headings, path);
+      assert.ok(stage.trim().split("\n").length < 60, `${path} exceeds 59 lines`);
+    }
+    assert.deepEqual(markdownFiles(`${skill}/stages/`).sort(), names.map((name) => `${skill}/stages/${name}.md`).sort());
+  }
+});
+
+test("skill CLI commands and MCP tool names exist in the checked-in interfaces", () => {
+  const files = markdownFiles("");
+  const mcp = new URL("../src/mcp/", import.meta.url);
+  const tools = readdirSync(mcp).filter((name) => name.endsWith(".ts")).map((name) => readFileSync(new URL(name, mcp), "utf8")).join("\n");
+  for (const file of files) {
+    const body = read(file);
+    assert.deepEqual(commandErrors(USAGE, body, file), []);
+    for (const match of body.matchAll(/\b(?:feature|issue)_(?!tracker\b)[a-z_]+\b/g)) {
+      assert.ok(tools.includes(`registerTool("${match[0]}"`), `${file}: unknown MCP tool ${match[0]}`);
+    }
+  }
+});
+
+test("feature subcommands must occur in the feature usage entry", () => {
+  const withoutFeatureStart = USAGE.replace("feature start REF |", "feature resolve REF |");
+  assert.deepEqual(commandErrors(withoutFeatureStart, "`maestro feature start F1`", "fixture.md"), ["fixture.md: unknown maestro feature start"]);
+});

@@ -5,6 +5,8 @@ import type { MuxName } from "../mux/mux.ts";
 export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
+  serve [--stop]
+  feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
@@ -50,6 +52,8 @@ type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
+  serve: { stop: { type: "boolean" } },
+  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" } },
   dispatch: {
     tier: { type: "string" },
     brief: { type: "string" },
@@ -111,6 +115,7 @@ const SPECS: Record<string, Spec> = {
     top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
+  _serve: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
   "_pr-poll": {
     repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },

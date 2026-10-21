@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { commitInit } from '../helpers/project.ts';
+import { resolveRef } from '../../src/feature/ref.ts';
+import { deriveStage } from '../../src/feature/stage.ts';
+import { approvalCommit } from '../../src/feature/history.ts';
+import { approvalMessage } from '../../src/feature/stages.ts';
+import type { DocType } from '../../src/feature/doc.ts';
+
+const env = { PATH: process.env.PATH ?? '' };
+const trailer = '\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d';
+const prdPath = '.maestro/docs/prd/2026-10-20-foo.md';
+const notesPath = '.maestro/docs/prd/2026-10-20-foo.notes.md';
+const folder = '.maestro/docs/features/foo/F1-list';
+
+function git(root: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env }).trim();
+}
+
+function commit(root: string, message: string): void {
+  git(root, 'add', '-A');
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', message + trailer);
+}
+
+function write(root: string, path: string, body: string): void {
+  mkdirSync(join(root, path, '..'), { recursive: true });
+  writeFileSync(join(root, path), body);
+}
+
+function approve(root: string, path: string, type: DocType, key: string, body: string): void {
+  write(root, path, body);
+  commit(root, approvalMessage(type, key));
+}
+
+function fixture(): { root: string; base: string; cleanup: () => void } {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-feature-stage-'));
+  git(root, 'init', '-q');
+  write(root, 'README.md', 'fixture\n');
+  const base = commitInit(root);
+  return { root, base, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+function prd(issue = ''): string {
+  return `# Foo\n**Status:** Approved\n\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F1 | List | E1 | users | | ${issue} |\n\n### F1. List\n`;
+}
+
+function feature(root: string): ReturnType<typeof resolveRef> {
+  write(root, prdPath, prd('#12'));
+  commit(root, 'fixture PRD');
+  return resolveRef(root, 'foo F1');
+}
+
+test('PRD advances through discover, draft, review, backlog and merge', () => {
+  const f = fixture();
+  try {
+    const ref = { kind: 'prd' as const, prd: 'foo', prdPath: join(f.root, prdPath), id: null, title: 'Foo', slug: 'foo', key: 'foo', folder: null, branch: 'prd/foo', issue: null };
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'discover');
+    write(f.root, notesPath, '# Notes\n');
+    commit(f.root, 'notes');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'draft');
+    write(f.root, prdPath, prd().replace('Approved', 'Draft'));
+    commit(f.root, 'draft PRD');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'review');
+    approve(f.root, prdPath, 'prd', 'foo', prd());
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'backlog');
+    write(f.root, prdPath, prd('#12'));
+    commit(f.root, approvalMessage('prd', 'foo'));
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'merge');
+  } finally { f.cleanup(); }
+});
+
+test('feature advances through every stage and tracks open task commits', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    const stage = () => deriveStage(f.root, ref, f.base, env);
+    assert.equal(stage().stage, 'design');
+    write(f.root, `${folder}/architecture.md`, '# Architecture\n**Status:** Draft\n**User-visible:** yes — users interact with it.\n');
+    commit(f.root, 'draft architecture');
+    assert.equal(stage().stage, 'ux');
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    assert.equal(stage().stage, 'hld');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users interact with it.\n');
+    assert.equal(stage().stage, 'qa-plan');
+    approve(f.root, `${folder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n');
+    assert.equal(stage().stage, 'plan');
+    approve(f.root, `${folder}/plan.md`, 'plan', ref.key, '# Plan\n**Status:** Approved\n\n### Task 1. First\n\n### Task 2. Second\n');
+    assert.deepEqual(stage().openTasks, [1, 2]);
+    assert.equal(stage().stage, 'build');
+    commit(f.root, 'plan task 1');
+    assert.deepEqual(stage().openTasks, [2]);
+    commit(f.root, 'Plan Task 2');
+    assert.equal(stage().stage, 'verify');
+    write(f.root, `${folder}/signoff.md`, '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n');
+    commit(f.root, 'signoff');
+    assert.equal(stage().stage, 'finish');
+  } finally { f.cleanup(); }
+});
+
+test('non-user-visible feature skips UX; stale or unrecorded approval falls back', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    const path = `${folder}/architecture.md`;
+    const approved = '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n';
+    write(f.root, path, '# Architecture\n**Status:** Draft\n**User-visible:** no — internal only.\n');
+    commit(f.root, 'draft architecture');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'hld');
+    write(f.root, path, approved);
+    commit(f.root, 'status without approval history');
+    let report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'hld');
+    assert.equal(report.docs.find((doc) => doc.type === 'architecture')?.changed, true);
+    assert.match(report.reason, /architecture\.md.*changed since approval/);
+    approve(f.root, path, 'architecture', ref.key, approved + '\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
+    write(f.root, path, approved + '\nEdited after approval\n');
+    report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'hld');
+    assert.match(report.reason, /architecture\.md.*changed since approval/);
+  } finally { f.cleanup(); }
+});
+
+test('a longer approval key does not approve this feature document', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    const path = `${folder}/architecture.md`;
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n');
+    commit(f.root, approvalMessage('architecture', `${ref.key}-extended`));
+    assert.equal(approvalCommit(f.root, path, 'architecture', ref.key, env), null);
+    const report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'hld');
+    assert.equal(report.docs.find((doc) => doc.type === 'architecture')?.changed, true);
+    assert.match(report.reason, /architecture\.md changed since approval/);
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n\nReviewed.\n');
+    commit(f.root, approvalMessage('architecture', ref.key));
+    const exact = git(f.root, 'rev-parse', 'HEAD');
+    write(f.root, path, '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n\nEdited again.\n');
+    commit(f.root, approvalMessage('architecture', `${ref.key}-extended`));
+    assert.equal(approvalCommit(f.root, path, 'architecture', ref.key, env), exact);
+  } finally { f.cleanup(); }
+});
+
+test('editing UX after architecture approval returns to UX', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Approved\nEdited.\n');
+    const report = deriveStage(f.root, ref, f.base, env);
+    assert.equal(report.stage, 'ux');
+    assert.match(report.reason, /changed since approval/);
+  } finally { f.cleanup(); }
+});
+
+test('approved visible architecture still requires an approved UX document', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'ux');
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Draft\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'ux');
+  } finally { f.cleanup(); }
+});
+
+test('a task ref skips architecture and UX and starts at qa-plan', () => {
+  const f = fixture();
+  try {
+    const taskFolder = '.maestro/docs/features/tasks/T57-fix-it';
+    const ref = { kind: 'feature' as const, prd: 'tasks', prdPath: join(f.root, '.maestro/docs/prd/none.md'), id: 'T57', title: 'fix it', slug: 'fix-it', key: 'tasks/T57-fix-it', folder: taskFolder, branch: 'feat/tasks-t57-fix-it', issue: '#57' };
+    const stage = () => deriveStage(f.root, ref, f.base, env);
+    assert.equal(stage().stage, 'qa-plan');
+    assert.equal(stage().userVisible, false);
+    assert.equal(stage().docs.some((doc) => doc.type === 'architecture'), false);
+    assert.equal(stage().docs.some((doc) => doc.type === 'ux'), false);
+    approve(f.root, `${taskFolder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n');
+    assert.equal(stage().stage, 'plan');
+    approve(f.root, `${taskFolder}/plan.md`, 'plan', ref.key, '# Plan\n**Status:** Approved\n\n### Task 1. First\n');
+    assert.equal(stage().stage, 'build');
+    commit(f.root, 'plan task 1');
+    assert.equal(stage().stage, 'verify');
+    write(f.root, `${taskFolder}/signoff.md`, '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
+    commit(f.root, 'signoff');
+    assert.equal(stage().stage, 'finish');
+  } finally { f.cleanup(); }
+});

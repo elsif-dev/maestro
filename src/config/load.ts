@@ -59,6 +59,7 @@ function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): st
   if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
+  if (head === "workflow") return local.workflow && (key === undefined || Object.hasOwn(local.workflow, key)) ? LOCAL_FILE : COMMITTED;
   if (head === "tiers" && typeof key === "number") {
     const name = merged.tiers?.[key]?.name;
     return (local.tiers ?? []).some((t: Obj) => t.name === name) ? LOCAL_FILE : COMMITTED;
@@ -158,6 +159,7 @@ export function loadConfig(cwd: string): Config {
     tiers,
     weights,
     roles,
+    workflow: final.workflow,
     mainCheckout,
     dir,
   };

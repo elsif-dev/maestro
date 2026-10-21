@@ -14,7 +14,7 @@ npm link        # puts `maestro` on PATH
 
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
-The `maestro:configure` skill can set the multiplexer and `issue_tracker` (see [Issue tracking](#issue-tracking)).
+The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
 ### Issue tracking
 
@@ -94,9 +94,54 @@ Set `worktree: true` on a `docs` or `write` role to isolate its run. Override th
 
 Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
 
+## Feature workflow
+
+Two skills shipped in the plugin run a gated, idea-to-merge workflow: `/prd <idea>` for a new idea and `/feature-start <ref>` for one feature or task issue. The `start` skill routes to them; each hands off from the main checkout to its own worktree and controller session. In the worktree the controller runs `maestro feature stage` and follows the matching stage file under `plugin/skills/prd/stages/` or `plugin/skills/feature-start/stages/`. There is no coded stage engine: the skills hold the conversation and the gates, workers write the artifacts, and `maestro feature` owns the mechanics.
+
+Two tracks:
+
+- **PRD track** (`/prd`): discover, draft, review, approve, backlog, merge, on branch `prd/<slug>`. The approved PRD lands on main with its issues linked.
+- **Feature track** (`/feature-start`): design, ux, hld, qa-plan, plan, build, verify, finish, on branch `feat/<prd>-f<n>-<slug>`. From the main checkout, `maestro feature start REF` resolves the ref, starts the controller, claims the feature's issue through `start_work` (assigns the current `gh` user, adds `status:in-progress` and `stage:design`, comments the branch) and starts the worktree server. A task issue (`T<n>`) takes the short path qa-plan → finish, with automated scenarios only and no user sign-off.
+
+```
+maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
+maestro serve [--stop]
+```
+
+`stage` is derived, never stored: the first required document that is missing or not Approved, then `build` while a plan task has no commit, then `verify` until signoff is complete, then `finish`. `check` reports findings as `path:line` and exits 1; `new` scaffolds `prd`, `notes`, `architecture`, `ux`, `qa-plan`, `plan` or `signoff` from `workflow/templates/` and refuses to overwrite. `approve` refuses on findings, sets `**Status:** Approved`, commits only that document, and mirrors the next `stage:*` label plus a comment onto the feature's issue (skipped when the tracker is `none`; a tracker failure is reported but keeps the commit). A document edited after approval is reported as changed since approval and its stage falls back until it is approved again — never skip a gate. `finish` merges `--no-ff` into the branch the main checkout has checked out, stops the server, removes the worktree, closes the issue with `stage:done` and comments the merge commit; for a PRD branch it requires an Approved PRD with an Issue in every Sub-features row.
+
+Documents live beside the planning artifacts:
+
+```
+.maestro/docs/prd/<date>-<prd>.md            the PRD
+.maestro/docs/prd/<date>-<prd>.notes.md      discovery notes
+.maestro/docs/features/<prd>/F<n>-<slug>/
+  architecture.md  ux.md  mockups/*.html
+  qa-plan.md  plan.md  signoff.md  feedback.jsonl
+.maestro/docs/features/<prd>/T<issue>-<slug>/   a task issue's folder
+```
+
+Every document starts with a `**Status:** Draft | Approved` line and a `**Feature:** F<n> … (#<issue>)` line (a task's documents use `**Task:** T<n> …` instead); a PRD has `**Status:**` only, and its issue refs live in the Sub-features table's Issue column. `architecture.md` also carries `**User-visible:** yes | no — <reason>`, which decides whether the UX stage and user sign-off run.
+
+`maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs` with a feedback box, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `feature start` and the `/prd` hand-off start it; `feature finish` and `maestro serve --stop` stop it.
+
+Optional `workflow:` key in `.maestro/config.yml`:
+
+```yaml
+workflow:
+  test_command: npm test                     # what qa verify runs; the default
+  signoff_url: http://127.0.0.1:${WEB_PORT}  # optional, linked from /signoff
+```
+
+`${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
+
+The built-in `qa` agent (Quinn) writes `qa-plan.md` in plan mode. In verify mode it runs `workflow.test_command` and records verdicts with `maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa`. Its access is `docs`, so on Codex its writes are confined to doc paths — a test command that writes caches or coverage outside them can fail. Patch the role with `roles: {qa: {access: write}}` or narrow `test_command`; the `maestro:configure` skill says the same.
+
+The backlog stage (P5) needs issue tracking (`issue_tracker` must not be `none`). `triager` is built in: it files, dedupes, links and audits issues (`triage <ref>`), but in P5 it does not draft the batch — the controller checks duplicates with `maestro issue search TEXT` and writes a proposal to `<main>/.maestro/runs/issues/<prd>-<n>.proposal.md`, you approve that exact batch under a sha256 gate, then the controller files it with the [Issue tracking](#issue-tracking) commands (`issue create` with `--parent`/`--blocked-by`, `issue link` for the rest) and a docs-capable role writes the refs into the PRD's Issue column; `triager` then audits each new epic. Only then does `stage` say `merge`.
+
 ## Built-in agents
 
-Maestro provides ten agents. If `agents` is omitted, all ten are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
+Maestro provides eleven agents. If `agents` is omitted, all eleven are enabled; set it to a list to select a subset. `roles` entries matching enabled built-ins patch those agents. Other `roles` entries remain custom roles.
 
 The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad Code, LLC ([upstream project](https://github.com/bmad-code-org/BMAD-METHOD)); see [`agents/NOTICE`](../agents/NOTICE).
 
@@ -107,7 +152,8 @@ The personas are adaptations from the BMad Method, MIT, Copyright (c) 2025 BMad 
 | `pm` | John | docs | heavy | `prd` docs |
 | `ux-designer` | Sally | docs | standard | `ux` docs |
 | `architect` | Winston | docs | heavy | `architecture` docs |
-| `po` | Sofia | docs | standard | `epic` and `story` docs, sliced and ordered with acceptance criteria |
+| `po` | Sofia | docs | standard | Reviews PRD slicing and proposes supporting tasks |
+| `qa` | Quinn, the test architect | docs | standard | QA plans, verification reports and sign-off verdicts |
 | `triager` | Maestro's own | read | light | Filed and audited issues; epic refs needing priority |
 | `dev` | Amelia | write | heavy | Code, test first; never commits |
 | `reviewer` | Amelia's code review, split out | read | heavy | Findings with `path:line`, severity, and a verdict |
@@ -145,7 +191,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, and `pull-request`; `idea` shapes a raw idea into a concept before a PRD, and `pull-request` opens a PR for a finished branch and drives its checks to green. An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, `pull-request`, `prd` and `feature-start`. `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 

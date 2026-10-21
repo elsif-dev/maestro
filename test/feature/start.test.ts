@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { test } from "node:test";
+import { commitInit, makeProject } from "../helpers/project.ts";
+import { main } from "../../src/cli/main.ts";
+import { startDeps, startFeature } from "../../src/feature/start.ts";
+
+const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n`;
+
+function fixture(p: ReturnType<typeof makeProject>) {
+  mkdirSync(join(p.root, ".maestro/docs/prd"), { recursive: true });
+  writeFileSync(join(p.root, ".maestro/docs/prd/2026-10-20-demo.md"), prd);
+  commitInit(p.root);
+}
+
+test("feature start builds the exact kickoff, recognizes existing worktrees, and rejects worktree cwd", async () => {
+  const p = makeProject();
+  fixture(p);
+  const originalStart = startDeps.startWork;
+  const originalServe = startDeps.serve;
+  let prompt = "";
+  startDeps.startWork = async (_ctx, o) => {
+    prompt = o.prompt;
+    return { branch: o.branch, path: join(p.root, ".maestro/worktrees/feat-demo-f3-workflow"), base: "", workspace: null, ports: {}, controller: { command: "claude" } };
+  };
+  startDeps.serve = async () => ({ url: "http://127.0.0.1:1234", port: 1234, pid: 1, started: true });
+  try {
+    const out = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
+    assert.equal(out.ref.branch, "feat/demo-f3-workflow");
+    assert.equal(prompt, "/feature-start F3, continuing a hand-off.");
+
+    const path = join(p.root, ".maestro/worktrees/feat-demo-f3-workflow");
+    execFileSync("git", ["-C", p.root, "worktree", "add", "-b", out.ref.branch, path]);
+    const existing = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
+    assert.equal(existing.existing, true);
+    assert.equal(existing.controller, "existing");
+    assert.equal(existing.url, "http://127.0.0.1:1234");
+    assert.equal(existing.path, path);
+    assert.equal(existing.stage, "design");
+    const architecture = join(path, ".maestro/docs/features/demo/F3-workflow/architecture.md");
+    mkdirSync(join(path, ".maestro/docs/features/demo/F3-workflow"), { recursive: true });
+    writeFileSync(architecture, "# Architecture\n**Status:** Approved\n\n## User-visible\nNo\n\n## Design\nA simple design.\n");
+    execFileSync("git", ["-C", path, "add", "--", architecture]);
+    execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--only", "-m", "architecture: approve demo/F3-workflow", "--", architecture]);
+    const advanced = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
+    assert.equal(advanced.existing, true);
+    assert.equal(advanced.stage, "qa-plan");
+    await assert.rejects(startFeature(p.ctx(), { cwd: path, ref: "F3" }), /run feature start from the main checkout/);
+  } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
+});
+
+test("feature start turns serve failures into warnings and runs the started hook", async () => {
+  const p = makeProject();
+  fixture(p);
+  const originalStart = startDeps.startWork;
+  const originalServe = startDeps.serve;
+  startDeps.startWork = async (_ctx, o) => ({ branch: o.branch, path: p.root, base: "", workspace: null, ports: {}, controller: "started" });
+  startDeps.serve = async () => { throw new Error("serve unavailable"); };
+  let hookRef = "";
+  try {
+    const out = await startFeature(p.ctx(), { cwd: p.root, ref: "F3", hooks: { onStarted: async (ref) => { hookRef = ref.key; return null; } } });
+    assert.equal(out.url, null);
+    assert.equal(out.warning, "serve unavailable");
+    assert.equal(hookRef, "demo/F3-workflow");
+  } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
+});
+
+test("feature start CLI and MCP surfaces accept a ref and return structured result", async () => {
+  const p = makeProject();
+  fixture(p);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-b", "feat/demo-f3-workflow", join(p.root, ".maestro/worktrees/feat-demo-f3-workflow")]);
+  const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
+  try {
+    let stdout = "";
+    const code = await main(["feature", "start", "F3"], { cwd: p.root, env: p.ctx().env, stdout: output((s) => stdout += s), stderr: output(() => {}) });
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(stdout).ref.key, "demo/F3-workflow");
+
+    const child = spawn(process.execPath, [join(process.cwd(), "src/cli/main.ts"), "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
+    const pending = new Map<number, (value: any) => void>();
+    let buffer = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString();
+      for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, i); buffer = buffer.slice(i + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line);
+        pending.get(message.id)?.(message);
+      }
+    });
+    let id = 0;
+    const request = (method: string, params: unknown) => new Promise<any>((resolve) => {
+      const requestId = ++id; pending.set(requestId, resolve);
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: requestId, method, params }) + "\n");
+    });
+    try {
+      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      const result = await request("tools/call", { name: "feature_start", arguments: { ref: "F3" } });
+      assert.equal(result.result.structuredContent.ref.key, "demo/F3-workflow");
+    } finally {
+      await new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.stdin.end(); });
+    }
+  } finally { p.store.close(); }
+});

@@ -1,0 +1,91 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import { createDocsServer } from '../../src/serve/server.ts';
+
+type Reply = { status: number; body: string };
+function listen(server: ReturnType<typeof createDocsServer>): Promise<number> {
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port)));
+}
+function call(port: number, path: string, method = 'GET', body = '', origin = `http://127.0.0.1:${port}`): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port, path, method, headers: method === 'POST' ? { Origin: origin, 'Content-Type': 'application/json' } : {} }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+function close(server: ReturnType<typeof createDocsServer>): Promise<void> {
+  return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+}
+
+test('index and sign-off page render workflow state and accept user verdicts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-signoff-'));
+  const docs = join(root, '.maestro/docs');
+  const folder = join(docs, 'features/shop/F1-cart');
+  mkdirSync(join(docs, 'prd'), { recursive: true });
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(docs, 'prd/2026-01-01-shop.md'), '# Shop\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Cart | 2 |\n');
+  writeFileSync(join(folder, 'architecture.md'), '# Architecture\n**Status:** Draft\n**User-visible:** yes\n');
+  writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Add item | AC1 | manual | y | |\n| S2 | Internal case | AC2 | manual | n | |\n');
+  writeFileSync(join(folder, 'signoff.md'), '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Add item | manual | y | Pass | | |\n| S2 | Internal case | manual | n | Unverified | | |\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
+  execFileSync('git', ['add', '.'], { cwd: root });
+  execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root });
+  const server = createDocsServer({ root, env: {}, signoffUrl: 'https://example.test/signoff' });
+  const port = await listen(server);
+  try {
+    const index = await call(port, '/');
+    assert.equal(index.status, 200);
+    assert.match(index.body, /Shop/);
+    assert.match(index.body, /discover/);
+    assert.match(index.body, /F1/);
+    assert.match(index.body, /ux/);
+
+    const page = await call(port, '/signoff/shop/F1-cart');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /Add item/);
+    assert.doesNotMatch(page.body, /Internal case/);
+    assert.match(page.body, /Works/);
+    assert.match(page.body, /Broken/);
+    assert.match(page.body, /Pass/);
+    assert.match(page.body, /type="submit"/);
+    assert.match(page.body, /https:\/\/example\.test\/signoff/);
+
+    const post = await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' }, notes: { S1: 'Looks good' } }));
+    assert.deepEqual(post, { status: 204, body: '' });
+    const saved = readFileSync(join(folder, 'signoff.md'), 'utf8');
+    assert.match(saved, /\| S1 \| Add item \| manual \| y \| Pass \| Works \| Looks good \|/);
+    assert.match(saved, /\| S2 \| Internal case \| manual \| n \| Unverified \|/);
+
+    const before = saved;
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', 'x'.repeat(65537))).status, 413);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', 'not json')).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S2: 'Works' } }))).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S9: 'Works' } }))).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: {}, notes: { S9: 'unknown scenario' } }))).status, 400);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), before);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: {}, notes: { S1: 'Note only' } }))).status, 204);
+    const noteOnly = readFileSync(join(folder, 'signoff.md'), 'utf8');
+    assert.match(noteOnly, /\| S1 \| Add item \| manual \| y \| Pass \| Works \| Note only \|/);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }), 'http://evil.test')).status, 403);
+    assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), noteOnly);
+  } finally {
+    await close(server);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

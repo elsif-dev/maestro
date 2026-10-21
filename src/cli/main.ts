@@ -34,6 +34,8 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
+import { serve, stopServe, runServe } from "../serve/lifecycle.ts";
+import { expandEnvFile } from "../serve/expand.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
 import { renderChecklist } from "../tasks/view.ts";
@@ -41,6 +43,10 @@ import { UxError } from "../ux/paths.ts";
 import { runUx } from "./ux.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
+import { FeatureError } from "../feature/ref.ts";
+import { startFeature } from "../feature/start.ts";
+import { finishFeature } from "../feature/finish.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
 
@@ -198,6 +204,47 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       return OK;
     }
     switch (cmd) {
+      case "feature": {
+        const sub = pos[0];
+        const roles = Object.keys(loadConfig(cwd).roles);
+        let out: unknown;
+        if (sub === "start" && pos.length === 2) {
+          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          out = await startFeature(ctx, { cwd, ref: pos[1]! });
+        }
+        else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
+        else if (sub === "stage" && pos.length <= 2) out = await featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
+        else if (sub === "check" && pos.length === 2) {
+          out = await featureCheck(cwd, io.env, pos[1]!, roles);
+          json(io, out);
+          return (out as { findings: unknown[] }).findings.length ? ERROR : OK;
+        } else if (sub === "new" && (pos.length === 2 || pos.length === 3)) out = await featureNew(cwd, io.env, pos[1]!, pos[2], new Date().toISOString().slice(0, 10));
+        else if (sub === "approve" && pos.length === 2) out = await featureApprove(cwd, io.env, pos[1]!, roles);
+        else if (sub === "signoff" && pos.length <= 2) {
+          if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
+          out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+        } else if (sub === "finish" && pos.length <= 2) {
+          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          out = await finishFeature(ctx, { cwd, ref: pos[1] });
+        } else throw new UsageError("usage: maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
+        json(io, out);
+        return OK;
+      }
+      case "serve": {
+        if (pos.length) throw new UsageError("usage: maestro serve [--stop]");
+        ctx = buildCtx(cwd, io.env, undefined, io.ports);
+        json(io, v.stop === true ? await stopServe(ctx, { cwd }) : await serve(ctx, { cwd }));
+        return OK;
+      }
+      case "_serve": {
+        if (pos.length !== 2 || !Number.isInteger(Number(pos[1])) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) {
+          throw new UsageError("usage: maestro _serve <root> <port>");
+        }
+        const root = resolve(pos[0]!);
+        const signoff = loadConfig(root).workflow.signoff_url;
+        await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
+        return OK;
+      }
       case "task": {
         const [group, action, ...args] = pos;
         const treeAction = group === "tree" && ["new", "list", "show", "close"].includes(action ?? "");
@@ -683,6 +730,10 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (e instanceof ConfigError) {
       io.stderr.write(e.messages.map((m) => `maestro: ${m}\n`).join(""));
       return USAGE_ERR;
+    }
+    if (e instanceof FeatureError) {
+      io.stderr.write(`maestro: ${e.message}\n`);
+      return ERROR;
     }
     if (e instanceof MuxUnavailable) {
       io.stderr.write(`maestro: multiplexer unavailable: ${e.message}\n`);
