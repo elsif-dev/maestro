@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export class WorktreeError extends Error {
@@ -28,6 +29,21 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
 
 export function headOf(checkout: string, env: Record<string, string>): string {
   return git(checkout, env, "rev-parse", "HEAD");
+}
+
+export function worktreeTree(cwd: string, env: Record<string, string>): { tree: string; head: string } | null {
+  const dir = mkdtempSync(join(tmpdir(), "maestro-tree-"));
+  try {
+    const head = git(cwd, env, "rev-parse", "HEAD");
+    const indexEnv = { ...env, GIT_INDEX_FILE: join(dir, "index") };
+    git(cwd, indexEnv, "read-tree", "HEAD");
+    git(cwd, indexEnv, "add", "-A");
+    return { tree: git(cwd, indexEnv, "write-tree"), head };
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export function isDirty(checkout: string, env: Record<string, string>): boolean {

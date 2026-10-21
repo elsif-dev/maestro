@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
@@ -20,7 +20,7 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
-import { CONFIG, countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
+import { CONFIG, commitInit, countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -34,6 +34,21 @@ test("buildAttempt mints issues scope only for a granted role", () => {
   assert.ok(resolveToken(p.store, granted.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"));
   const denied = buildAttempt(ctx, { ...run, id: "issue-denied" }, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, issues: false } }, "b");
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
+});
+
+test("buildAttempt records the run cwd tree and head", () => {
+  const p = makeProject();
+  commitInit(p.root);
+  writeFileSync(join(p.root, "review.txt"), "uncommitted review contents");
+  const ctx = p.ctx();
+  const run = { id: "review-tree", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  const git = (...args: string[]) => execFileSync("git", ["-C", p.root, ...args], { env: ctx.env, encoding: "utf8" }).trim();
+  assert.equal(a.head, git("rev-parse", "HEAD"));
+  assert.notEqual(a.tree, git("rev-parse", "HEAD^{tree}"));
+  git("add", "-A");
+  assert.equal(a.tree, git("write-tree"));
 });
 
 test("non-detached dispatch returns its open question and concludes after the answer", async () => {

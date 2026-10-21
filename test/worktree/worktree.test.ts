@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, WorktreeError } from "../../src/worktree/worktree.ts";
+import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
 
 function repo() {
@@ -145,4 +145,31 @@ test("isDirty detects untracked files", () => {
   assert.equal(isDirty(root, env), false);
   writeFileSync(join(root, "untracked.txt"), "x");
   assert.equal(isDirty(root, env), true);
+});
+
+test("worktreeTree matches HEAD on a clean checkout", () => {
+  const { root, env, git } = repo();
+  assert.deepEqual(worktreeTree(root, env), { tree: git(root, "rev-parse", "HEAD^{tree}"), head: git(root, "rev-parse", "HEAD") });
+});
+
+test("worktreeTree includes uncommitted contents without changing the real index", () => {
+  const { root, env, git } = repo();
+  writeFileSync(join(root, "initial.txt"), "staged version");
+  git(root, "add", "initial.txt");
+  writeFileSync(join(root, "initial.txt"), "working version");
+  writeFileSync(join(root, "untracked.txt"), "new");
+  const before = git(root, "status", "--porcelain");
+  const headTree = git(root, "rev-parse", "HEAD^{tree}");
+  const snapshot = worktreeTree(root, env);
+  assert.notEqual(snapshot?.tree, headTree);
+  assert.equal(snapshot?.head, git(root, "rev-parse", "HEAD"));
+  assert.equal(git(root, "status", "--porcelain"), before);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "snapshot");
+  assert.equal(git(root, "rev-parse", "HEAD^{tree}"), snapshot?.tree);
+});
+
+test("worktreeTree returns null outside git", () => {
+  const root = mkdtempSync(join(tmpdir(), "maestro-not-git-"));
+  assert.equal(worktreeTree(root, { PATH: process.env.PATH ?? "" }), null);
 });
