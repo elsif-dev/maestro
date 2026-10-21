@@ -28,14 +28,13 @@ test("withCoordination gives completion instructions with the named main session
   assert.match(result, /main-session/);
   assert.match(result, /pr_create/);
   assert.match(result, /pr_watch` until green or no_checks/);
-  assert.match(result, /maestro:pr-merge skill \(`pr_merge`\)/);
-  assert.match(result, /If pr_merge refuses, send the starting session and your user each failing gate's detail/);
+  assert.match(result, /merge_queue_enqueue/);
+  assert.match(result, /If a bounce names a gate you cannot fix yourself .*, send the starting session and your user its detail/);
   assert.match(result, /pr_watch.*until.*merged/);
   assert.match(result, /Done means merged, not green/);
   assert.match(result, /closed.*error.*timeout.*message the starting session and your user, then stop/i);
   assert.match(result, /SendMessage/);
-  assert.match(result, /branch.*PR number.*url.*merge sha.*what landed.*test results/i);
-  assert.match(result, /merge sha from pr_merge's or pr_watch's `merge_sha`/i);
+  assert.match(result, /branch.*PR number.*url.*queue's `merge_sha`.*what landed.*test results/i);
   assert.match(result, /git fetch origin/);
   assert.match(result, /maestro serve --stop/);
   assert.match(result, /remove_worktree/);
@@ -50,8 +49,19 @@ test("withCoordination gives completion instructions with the named main session
 
 test("coordination finish flow keeps cleanup after the gated merge and human fallback", () => {
   const result = coordinationSection("x");
-  assert.ok(result.indexOf("maestro:pr-merge") < result.indexOf("If pr_merge refuses"));
-  assert.ok(result.indexOf("If pr_merge refuses") < result.indexOf("remove_worktree"));
+  assert.match(result, /merge_queue_enqueue/);
+  assert.match(result, /bounced/);
+  assert.ok(result.trimEnd().endsWith("which ends the session."));
+  assert.ok(result.lastIndexOf("remove_worktree") > result.lastIndexOf("Once merged"));
+});
+
+test("coordination section enqueues instead of merging directly", () => {
+  const result = coordinationSection("x");
+  assert.match(result, /merge_queue_enqueue/);
+  assert.match(result, /bounced/);
+  assert.match(result, /Then stay idle/);
+  assert.match(result, /do not commit or push until the queue messages you/);
+  assert.ok(result.trimEnd().endsWith("which ends the session."));
 });
 
 test("withCoordination finds the main-checkout session when reportTo is absent", () => {

@@ -81,6 +81,16 @@ test("pull-request skill reports the merge sha from pr_watch's result, not from 
   assert.doesNotMatch(body, /merge sha from\s*\n?\s*`git fetch origin`/);
 });
 
+test("pull-request skill enqueues after green checks", () => {
+  const body = read("pull-request/SKILL.md");
+  assert.match(body, /merge_queue_enqueue/);
+});
+
+test("pr-merge skill prefers the queue when it is needed", () => {
+  const body = read("pr-merge/SKILL.md");
+  assert.match(body, /merge_queue_enqueue/);
+});
+
 test("f8-finish and p6-merge exit through the pull-request finish flow", () => {
   for (const path of ["feature-start/stages/f8-finish.md", "prd/stages/p6-merge.md"]) {
     const body = read(path);
