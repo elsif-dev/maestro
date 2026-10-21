@@ -116,6 +116,23 @@ test("reviewer requires matching recorded tree and final unqualified approval", 
   assert.equal(gate((await f.run()).gates, "reviewer").ok, true);
 });
 
+test("reviewer accepts sentence punctuation but rejects qualified verdicts", async t => {
+  const f = fixture(t);
+  const cases = [
+    ["**Verdict: approve.**", true],
+    ["Verdict: approve.", true],
+    ["verdict: approve!", true],
+    ["_verdict: approve_", true],
+    ["**Verdict: approve after fixes**", false],
+    ["verdict: approve, pending X", false],
+    ["verdict: changes.", false],
+  ] as const;
+  for (const [index, [result, expected]] of cases.entries()) {
+    reviewer(f.d, result, f.tree, 200 + index);
+    assert.equal(gate((await f.run()).gates, "reviewer").ok, expected, result);
+  }
+});
+
 test("docless configured user-facing PR fails signoff", async t => {
   const f = fixture(t, false); reviewer(f.d, "verdict: approve", f.tree);
   f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"]; f.d.changedPaths = ["plugin/skills/a.md"];

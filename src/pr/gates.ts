@@ -50,9 +50,9 @@ function reviewerVerdict(result: unknown): boolean {
   if (typeof result !== "string") return false;
   let verdict: string | null = null;
   for (const line of result.split(/\r?\n/)) {
-    const match = /^\W*verdict:\s*\W*(approve|changes)\b/i.exec(line);
+    const match = /^[\W_]*verdict:\s*[\W_]*(approve|changes)(?=$|[\W_])/i.exec(line);
     if (!match) continue;
-    const rest = line.slice(match[0].length).replace(/^[*_]+|[*_]+$/g, "").trim();
+    const rest = line.slice(match[0].length).replace(/^[\s*_]+|[\s*_.!]+$/g, "");
     verdict = match[1]!.toLowerCase() === "approve" && rest === "" ? "approve" : "changes";
   }
   return verdict === "approve";
