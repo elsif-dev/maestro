@@ -584,3 +584,30 @@ test("remove closes the workspace only after everything else is cleaned up", asy
   assert.equal(calls, 1);
   assert.deepEqual(snapshot, { pathGone: true, branchDeleted: true, muxStateGone: true, portsReleased: true });
 });
+
+test("startWork reopen opens the workspace and starts a controller for an existing worktree", async () => {
+  const { p } = issueProject();
+  const first = await startWork(p.ctx(), { issue: "#42", branch: "feat/reopen", prompt: "work", mux: "none" });
+  assert.equal(typeof first.controller, "object");
+  await assert.rejects(startWork(p.ctx(), { branch: "feat/reopen", prompt: "work" }), /is used by refs\/heads\/feat\/reopen; pass reopen/);
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }) });
+  const out = await startWork(ctx, { branch: "feat/reopen", prompt: "resume work", reopen: true });
+  assert.equal(out.controller, "started");
+  assert.equal(out.path, first.path);
+  assert.equal(out.reopened, true);
+  assert.deepEqual(fake.calls()[0]?.argv.slice(0, 3), ["worktree", "open", "--path"]);
+  const saved = JSON.parse(p.store.muxState.get("worktree", out.path)!);
+  assert.equal(saved.mux, "herdr");
+  assert.deepEqual(saved.ref, out.workspace);
+  assert.equal(saved.issue, "#42");
+  await until(() => p.calls("claude").length > 0);
+  assert.match(p.calls("claude")[0]?.argv[0] ?? "", /^resume work/);
+});
+
+test("startWork reopen refuses a worktree path holding another branch", async () => {
+  const { p } = project();
+  const path = namedWorktreePath(p.root, "feat/other");
+  git(p.root, "worktree", "add", "-b", "feat/elsewhere", path);
+  await assert.rejects(startWork(p.ctx(), { branch: "feat/other", prompt: "x", reopen: true }), /is used by refs\/heads\/feat\/elsewhere/);
+});

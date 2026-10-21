@@ -9,6 +9,7 @@ import { commitInit, makeProject } from "../helpers/project.ts";
 import { USAGE } from "../../src/cli/args.ts";
 import { main } from "../../src/cli/main.ts";
 import { startDeps, startFeature } from "../../src/feature/start.ts";
+import type { Multiplexer } from "../../src/mux/mux.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n`;
 
@@ -125,4 +126,31 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
       await new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.stdin.end(); });
     }
   } finally { p.store.close(); }
+});
+
+test("feature start CLI uses the configured multiplexer and starts the controller", async () => {
+  const p = makeProject();
+  fixture(p);
+  const originalServe = startDeps.serve;
+  startDeps.serve = async () => ({ url: "http://127.0.0.1:1234", port: 1234, pid: 1, started: true });
+  const opened: string[] = [];
+  const controllers: unknown[] = [];
+  const mux: Multiplexer = {
+    name: "herdr",
+    capabilities: new Set(["worktree"]),
+    host: async () => null, alive: async () => true, close: async () => "closed", label: async () => {},
+    openWorktree: async ({ path }) => { opened.push(path); return { workspace: "w1" }; },
+    startController: async (ref) => { controllers.push(ref); },
+  };
+  const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
+  try {
+    let stdout = "", stderr = "";
+    const code = await main(["feature", "start", "F3"], { cwd: p.root, env: p.ctx().env, mux, stdout: output((s) => stdout += s), stderr: output((s) => stderr += s) });
+    assert.equal(code, 0, stderr);
+    const out = JSON.parse(stdout);
+    assert.equal(out.controller, "started");
+    assert.deepEqual(opened, [out.path]);
+    assert.deepEqual(controllers, [{ workspace: "w1" }]);
+    assert.deepEqual(JSON.parse(p.store.muxState.get("worktree", out.path)!).mux, "herdr");
+  } finally { startDeps.serve = originalServe; p.store.close(); }
 });

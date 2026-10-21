@@ -60,17 +60,40 @@ export async function createWorktree(
   const added = linkExisting(main, { path, branch: o.branch, base, links: [] }, linkPaths);
   const opened = await openWorktree(ctx, added, o.mux ?? ctx.mux.name, o.branch);
   ctx.store.muxState.set("worktree", path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links: added.links, ...(o.issue ? { issue: o.issue } : {}) } satisfies Saved));
-  if (Object.keys(ctx.cfg.services).length === 0 && (o.services?.length ?? 0) === 0) {
-    return { branch: o.branch, path, base, workspace: opened.ref, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." };
+  return withPorts(ctx, { branch: o.branch, path, base, workspace: opened.ref, services: o.services });
+}
+
+async function withPorts(
+  ctx: Ctx,
+  o: { branch: string; path: string; base: string; workspace: unknown | null; services?: string[] },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
+  const { services, ...out } = o;
+  if (Object.keys(ctx.cfg.services).length === 0 && (services?.length ?? 0) === 0) {
+    return { ...out, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." };
   }
-  const assigned = await assignPorts(ctx, { path, branch: o.branch, services: o.services });
-  return { branch: o.branch, path, base, workspace: opened.ref, ports: assigned.ports };
+  const assigned = await assignPorts(ctx, { path: o.path, branch: o.branch, services });
+  return { ...out, ports: assigned.ports };
+}
+
+/** Opens a workspace for an existing named worktree, keeping its recorded links and issue. */
+async function reopenWorktree(
+  ctx: Ctx,
+  o: { branch: string; path: string; mux?: MuxName; services?: string[]; issue?: string },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
+  const raw = ctx.store.muxState.get("worktree", o.path);
+  const saved = raw === undefined ? undefined : JSON.parse(raw) as Saved;
+  const links = saved?.links ?? [];
+  const issue = saved?.issue ?? o.issue;
+  const base = headOf(o.path, ctx.env);
+  const opened = await openWorktree(ctx, { path: o.path, branch: o.branch, base, links }, o.mux ?? ctx.mux.name, o.branch);
+  ctx.store.muxState.set("worktree", o.path, JSON.stringify({ mux: opened.mux, ref: opened.ref, links, ...(issue ? { issue } : {}) } satisfies Saved));
+  return withPorts(ctx, { branch: o.branch, path: o.path, base, workspace: opened.ref, services: o.services });
 }
 
 export async function startWork(
   ctx: Ctx,
-  o: { branch?: string; prompt?: string; issue?: string; issueLabels?: string[]; base?: string; mux?: MuxName; services?: string[]; reportTo?: string },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string }; issue?: Awaited<ReturnType<typeof claimIssue>> }> {
+  o: { branch?: string; prompt?: string; issue?: string; issueLabels?: string[]; base?: string; mux?: MuxName; services?: string[]; reportTo?: string; reopen?: boolean },
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string }; issue?: Awaited<ReturnType<typeof claimIssue>>; reopened?: true }> {
   if (o.reportTo !== undefined && (!o.reportTo.trim() || /[\r\n\0]/.test(o.reportTo) || o.reportTo.length > 300)) {
     throw new UsageError("reportTo must be nonempty, contain no newline or NUL byte, and be at most 300 characters");
   }
@@ -80,10 +103,16 @@ export async function startWork(
   const prompt = o.prompt ?? (ticket && issuePrompt(ticket));
   if (!branch) throw new UsageError("branch is required without an issue");
   if (!prompt || prompt.includes("\0")) throw new UsageError("prompt must be nonempty and contain no NUL byte");
-  const created = await createWorktree(ctx, { branch, base: o.base, mux: o.mux, services: o.services, issue: ticket?.ref });
-  const issue = ticket && tracker ? await claimIssue(tracker, ticket, { branch, labels: o.issueLabels }) : undefined;
+  const path = namedWorktreePath(ctx.cfg.mainCheckout, branch);
+  const own = checkedOutBranch(ctx.cfg.mainCheckout, ctx.env, path) === `refs/heads/${branch}`;
+  if (own && !o.reopen) throw new WorktreeError(`worktree path ${path} is used by refs/heads/${branch}; pass reopen to start a controller in it`);
+  // Reopening skips the claim: the issue was claimed when the worktree was first started.
+  const created = own
+    ? await reopenWorktree(ctx, { branch, path, mux: o.mux, services: o.services, issue: ticket?.ref })
+    : await createWorktree(ctx, { branch, base: o.base, mux: o.mux, services: o.services, issue: ticket?.ref });
+  const issue = !own && ticket && tracker ? await claimIssue(tracker, ticket, { branch, labels: o.issueLabels }) : undefined;
   if (issue && !issue.claimed) process.stderr.write(`maestro: could not claim ${issue.ref}: ${issue.error}\n`);
-  const result = { ...created, ...(issue ? { issue } : {}) };
+  const result = { ...created, ...(issue ? { issue } : {}), ...(own ? { reopened: true as const } : {}) };
   const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
   const env = Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)]));
   if (created.workspace !== null && mux.startController) {

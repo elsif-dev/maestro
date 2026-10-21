@@ -100,6 +100,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       mux: z.enum(["cmux", "herdr", "none"]).optional(),
       services: z.array(z.string()).optional(),
       report_to: z.string().optional().describe("Claude session name of the session that started this work"),
+      reopen: z.boolean().optional().describe("When the branch's worktree already exists, open its workspace and start a controller there instead of failing"),
     }),
   }, (a) => guarded(() => startWork(getCtx(), { ...a, issueLabels: a.issue_labels, reportTo: a.report_to })));
 
