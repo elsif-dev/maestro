@@ -46,9 +46,11 @@ roles:
     floor: free-cloud
   reviewer:
     floor: luna
+    models: [free-cloud, luna, sonnet, sol]
     prompt_append_file: roles/reviewer.md
   dev:
     floor: luna
+    models: [free-cloud, luna, sonnet, sol]
     grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
     prompt_append_file: roles/dev.md
   qa:

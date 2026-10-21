@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
+import { expand } from "./candidates.ts";
 import { findMainCheckout } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
@@ -132,6 +133,7 @@ export function loadConfig(cwd: string): Config {
     return tier;
   });
   const weights = normalizeWeights(final.weights, tiers.map((t) => t.name));
+  const order = new Map(tiers.map((t, i) => [t.name, i]));
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
     const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
@@ -143,6 +145,14 @@ export function loadConfig(cwd: string): Config {
       role.default_tier = r.default_tier;
     } else if (r.weight !== undefined && weights[r.weight] !== undefined) {
       role.pool = weights[r.weight];
+    }
+    if (r.models !== undefined && r.default_tier === undefined) {
+      role.models = r.models;
+      role.candidates = expand(r.models, tiers);
+    } else if (role.pool !== undefined) {
+      const floorRank = role.floor !== undefined ? order.get(role.floor) : undefined;
+      const atOrAboveFloor = floorRank === undefined ? role.pool : role.pool.filter((n) => (order.get(n) ?? -1) >= floorRank);
+      role.candidates = expand(atOrAboveFloor.length > 0 ? atOrAboveFloor : [role.floor!], tiers);
     }
     roles[name] = role;
   }

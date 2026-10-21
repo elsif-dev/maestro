@@ -181,7 +181,34 @@ roles:
 
 Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
 
-The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); pools and the derived default in [`src/config/pools.ts`](../src/config/pools.ts), with role-pool derivation in [`src/config/load.ts`](../src/config/load.ts). Usage counts come from `Store.tierUsage` in [`src/store/store.ts`](../src/store/store.ts). See also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution) and the [tier pools design](superpowers/specs/2026-10-20-maestro-tier-pools-design.md).
+A role can replace its weight pool with an explicit list of acceptable models:
+
+```yaml
+roles:
+  dev:
+    models: [free-cloud, luna, sonnet, sol]
+  reviewer:
+    models: [free-cloud, luna/gpt-6-luna, sonnet]
+```
+
+Each entry is a tier name, which expands to every model of that tier in listed order, or `tier/model`, naming one model on that tier. A model name may itself contain a `/` (`opencode/big-pickle`); an entry only splits at the first `/` when the text before it is a known tier name, so a model-only entry stays whole. `models` replaces the pool outright, and the role's `floor` does not apply to it — the list is already the role's explicit choice — but `default_tier` and an explicit `--tier` still win over it, as with a pool. `config.local.yml` replaces a role's `models` as a whole, like other role fields. This repo's `dev` and `reviewer` set `models: [free-cloud, luna, sonnet, sol]`, keeping their `floor: luna` for `--tier` and fallback checks.
+
+Rotation picks a model, not just a tier: dispatch launches the chosen (tier, model) pair itself, never a tier's first-listed model by default. Candidates split into two classes: *prepaid* — a tier whose `price` is all zero, or whose runtime has `billing.<runtime>.mode: subscription` — and *api*, everything else; api candidates are only considered when no prepaid candidate is usable. Within the active class: once any runtime in `billing` is in subscription mode, candidates are scored by tokens (`tok_input + tok_output + tok_cache_write` over the last 24 hours, cache reads excluded), first choosing the runtime with the lowest load, then the (tier, model) with the lowest load within it (ties go to ladder order, then the tier's model order); an attempt still missing token counts is estimated at its runtime's mean tokens per counted attempt, or the mean across all runtimes, or 0 with no data at all. With no runtime in subscription mode, candidates are scored by attempt count instead, as before. A `reviews: <run_id>` dispatch still prefers a usable candidate on a different runtime before either of these steps runs.
+
+Mark a runtime's subscription in `billing`, usually in the git-ignored `.maestro/config.local.yml`:
+
+```yaml
+billing:
+  claude:
+    mode: subscription
+    plan: Max
+  codex:
+    mode: api
+```
+
+With this, `claude`'s subscription tokens are balanced over 24 hours against `opencode`'s free tiers before anything on `codex` runs, since `codex` stays billed per token. `tier_reason` on each report names the class, the metric and the comparison, for example `rotation (subscription, 24h tokens): luna gpt-6-luna; codex 1.2M vs claude 3.4M, opencode 0.3M; api held back: sol`. Track spend and the rotation's actual split per runtime with `maestro costs --by runtime` (or the MCP `costs` tool with `by: "runtime"`).
+
+The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); pools and the derived default in [`src/config/pools.ts`](../src/config/pools.ts), with role-pool derivation in [`src/config/load.ts`](../src/config/load.ts). Candidate ranking and billing classes are implemented in [`src/routing/rotate.ts`](../src/routing/rotate.ts); usage counts come from `Store.modelUsage` in [`src/store/store.ts`](../src/store/store.ts). See also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution), the [tier pools design](superpowers/specs/2026-10-20-maestro-tier-pools-design.md) and the [model rotation design](superpowers/specs/2026-10-21-maestro-model-rotation-design.md).
 
 ## Claude Code
 

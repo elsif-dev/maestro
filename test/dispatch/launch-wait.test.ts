@@ -446,7 +446,7 @@ test("pooled dispatch reports tier_reason and respects review runtime tags", asy
   const review = (await dispatch(ctx, { role: "reviewer", tags: { reviews: original.run_id }, brief: "review", cwd: p.root, detach: false })) as Report;
   assert.equal(original.runtime, "codex");
   assert.equal(review.runtime, "claude");
-  assert.match(review.tier_reason!, /^pool heavy:/);
+  assert.match(review.tier_reason!, /^rotation heavy:/);
   assert.match(review.tier_reason!, /other runtime than codex/);
 });
 

@@ -85,6 +85,7 @@ export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
 export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string };
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
 export type PortRow = { branch: string; service: string; port: number };
+export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
 
 export class PortConflictError extends Error {
   port: number;
@@ -106,6 +107,8 @@ export interface Store {
   attempts(run: string): Attempt[];
   /** Counts launched attempts per tier at or after the given timestamp. */
   tierUsage(since: number): Map<string, number>;
+  /** Token load and attempt counts per runtime/tier/model at or after the given timestamp. */
+  modelUsage(since: number): ModelUsage[];
   /** Compare-and-set. An `undefined` field in `where` means IS NULL. */
   casAttempt(run: string, n: number, where: Partial<Attempt>, set: Partial<Attempt>): boolean;
   casRun(id: string, where: Partial<Run>, set: Partial<Run>): boolean;

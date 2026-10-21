@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MuxName } from "../mux/mux.ts";
+import { expand, parseEntry } from "./candidates.ts";
 import { normalizeWeights } from "./pools.ts";
 
 /** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
@@ -21,6 +22,7 @@ export type Tier = {
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
 export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
+export type Candidate = { tier: string; model: string };
 export type Role = {
   name: string;
   description: string;
@@ -30,6 +32,8 @@ export type Role = {
   default_tier?: string;
   pool?: string[];
   weight?: Weight;
+  models?: string[];
+  candidates?: Candidate[];
   worktree: boolean;
   prompt: string;
 };
@@ -139,6 +143,7 @@ export const RoleObject = z.strictObject({
   floor: Name.optional(),
   default_tier: Name.optional(),
   weight: z.enum(WEIGHTS).optional(),
+  models: z.array(z.string().min(1)).min(1, MODELS_MSG).optional(),
   prompt: z.string().trim().min(1, "is empty").optional(),
   prompt_file: z.string().min(1).optional(),
   prompt_append: z.string().trim().min(1, "is empty").optional(),
@@ -280,13 +285,29 @@ export const ConfigSchema = z
     for (const [name, r] of Object.entries(c.roles)) {
       ref(["roles", name, "floor"], r.floor);
       ref(["roles", name, "default_tier"], r.default_tier);
+      if (r.models !== undefined) {
+        const tiersForModels = c.tiers.map((t) => ({ name: t.name, models: t.models }));
+        const seen = new Set<string>();
+        r.models.forEach((entry, i) => {
+          const parsed = parseEntry(entry, tiersForModels);
+          if ("error" in parsed) {
+            ctx.addIssue({ code: "custom", path: ["roles", name, "models", i], message: parsed.error });
+            return;
+          }
+          for (const { tier, model } of expand([entry], tiersForModels)) {
+            const key = `${tier}/${model}`;
+            if (seen.has(key)) ctx.addIssue({ code: "custom", path: ["roles", name, "models"], message: `duplicate model ${key}` });
+            seen.add(key);
+          }
+        });
+      }
       if (r.default_tier !== undefined) {
         if (r.floor && order.has(r.floor) && order.has(r.default_tier) && order.get(r.default_tier)! < order.get(r.floor)!) {
           ctx.addIssue({ code: "custom", path: ["roles", name, "default_tier"], message: `${r.default_tier} is below its floor ${r.floor}` });
         }
         continue;
       }
-      if (r.weight === undefined || !r.floor || !order.has(r.floor)) continue;
+      if (r.models !== undefined || r.weight === undefined || !r.floor || !order.has(r.floor)) continue;
       const pool = pools[r.weight];
       if (!pool) continue;
       const floorRank = order.get(r.floor)!;

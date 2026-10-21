@@ -282,6 +282,18 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       const rows = db.prepare("SELECT tier, COUNT(*) AS count FROM attempts WHERE launched_at >= ? GROUP BY tier").all(since) as Array<{ tier: string; count: number }>;
       return new Map(rows.map((row) => [row.tier, Number(row.count)]));
     },
+    modelUsage(since) {
+      const rows = db.prepare(
+        `SELECT runtime, tier, model, COUNT(*) AS attempts,
+           SUM(CASE WHEN tok_input IS NOT NULL OR tok_output IS NOT NULL OR tok_cache_write IS NOT NULL THEN 1 ELSE 0 END) AS counted,
+           SUM(COALESCE(tok_input, 0) + COALESCE(tok_output, 0) + COALESCE(tok_cache_write, 0)) AS tokens
+         FROM attempts WHERE launched_at >= ? GROUP BY runtime, tier, model`,
+      ).all(since) as Array<{ runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number }>;
+      return rows.map((row) => ({
+        runtime: row.runtime, tier: row.tier, model: row.model,
+        attempts: Number(row.attempts), counted: Number(row.counted), tokens: Number(row.tokens),
+      }));
+    },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),
     casRun: (id, where, set) =>

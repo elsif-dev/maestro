@@ -63,6 +63,30 @@ test("tierUsage counts launched attempts by tier since the requested time", () =
   assert.deepEqual(s.tierUsage(100), new Map([["sol", 2], ["sonnet", 1]]));
 });
 
+test("modelUsage sums tokens and counts per runtime, tier and model", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("r1"));
+  s.insertRun(run("r2"));
+  s.insertRun(run("r3"));
+  s.insertRun(run("r4"));
+  s.insertAttempt(attempt("r1", 1, {
+    tier: "sol", runtime: "codex", model: "gpt-6-sol", launched_at: 200,
+    tokens: { input: 100, output: 50, cache_read: 999, cache_write: 10 },
+  }));
+  s.insertAttempt(attempt("r2", 1, { tier: "sol", runtime: "codex", model: "gpt-6-sol", launched_at: 300 }));
+  s.insertAttempt(attempt("r3", 1, {
+    tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", launched_at: 150,
+    tokens: { input: 5, output: 0, cache_read: 0, cache_write: 0 },
+  }));
+  s.insertAttempt(attempt("r4", 1, { tier: "sol", runtime: "codex", model: "gpt-6-sol", launched_at: 50 }));
+
+  const usage = s.modelUsage(100).sort((a, b) => a.tier.localeCompare(b.tier) || a.model.localeCompare(b.model));
+  assert.deepEqual(usage, [
+    { runtime: "opencode", tier: "free-cloud", model: "opencode/big-pickle", attempts: 1, counted: 1, tokens: 5 },
+    { runtime: "codex", tier: "sol", model: "gpt-6-sol", attempts: 2, counted: 1, tokens: 160 },
+  ]);
+});
+
 test("tier_reason round-trips on a run", () => {
   const s = openStore(tmpDb());
   const r = run("r1", { tier_reason: "pool heavy: sol least used (0 vs sonnet 1 in 24h)" });

@@ -1,0 +1,245 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Price, Runtime, Tier } from "../../src/config/schema.ts";
+import type { ModelUsage } from "../../src/store/store.ts";
+import { isFree, rotate, subscriptions } from "../../src/routing/rotate.ts";
+
+const ZERO: Price = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+const PAID: Price = { input: 1, output: 1, cache_read: 1, cache_write: 1 };
+
+const tier = (name: string, runtime: Runtime, models: string[], price?: Price): Tier => ({
+  name,
+  runtime,
+  models,
+  context: 200000,
+  ...(price !== undefined ? { price } : {}),
+});
+
+const usageRow = (
+  runtime: string,
+  t: string,
+  model: string,
+  attempts: number,
+  counted: number,
+  tokens: number,
+): ModelUsage => ({ runtime, tier: t, model, attempts, counted, tokens });
+
+test("subscriptions: picks runtimes with mode subscription, never throws", () => {
+  assert.deepEqual(subscriptions({ claude: { mode: "subscription" }, codex: { mode: "api" } }), new Set(["claude"]));
+  assert.deepEqual(subscriptions(undefined), new Set());
+  assert.deepEqual(subscriptions("x"), new Set());
+  assert.deepEqual(subscriptions({ claude: null }), new Set());
+});
+
+test("isFree: true only when every price field is zero", () => {
+  assert.equal(isFree(tier("free", "opencode", ["m"], ZERO)), true);
+  assert.equal(isFree(tier("paid", "opencode", ["m"], PAID)), false);
+  assert.equal(isFree(tier("noprice", "opencode", ["m"])), false);
+});
+
+test("rotate: a single candidate names itself the only candidate", () => {
+  const t = tier("luna", "codex", ["gpt-6-luna"]);
+  const r = rotate([{ tier: t, model: "gpt-6-luna" }], [], new Set(), [t], "rotation");
+  assert.deepEqual(r.order, [{ tier: t, model: "gpt-6-luna", cls: "prepaid" }]);
+  assert.equal(r.why, "rotation: luna gpt-6-luna (only candidate)");
+});
+
+test("rotate: no subscriptions ranks by 24h attempt count, head is fewest", () => {
+  const freeCloud = tier("free-cloud", "opencode", ["big-pickle", "nemotron"]);
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const tiers = [freeCloud, luna];
+  const cands = [
+    { tier: freeCloud, model: "big-pickle" },
+    { tier: freeCloud, model: "nemotron" },
+    { tier: luna, model: "gpt-6-luna" },
+  ];
+  const usage = [
+    usageRow("opencode", "free-cloud", "big-pickle", 3, 3, 0),
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 0),
+  ];
+  const r = rotate(cands, usage, new Set(), tiers, "rotation");
+  assert.deepEqual([r.order[0]!.tier.name, r.order[0]!.model], ["free-cloud", "nemotron"]);
+  assert.match(r.why, /^rotation \(24h runs\): free-cloud nemotron 0 vs/);
+});
+
+test("rotate: subscription mode orders by runtime token load", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const sonnet = tier("sonnet", "claude", ["sonnet"]);
+  const freeCloud = tier("free-cloud", "opencode", ["big-pickle"], ZERO);
+  const tiers = [freeCloud, luna, sonnet];
+  const cands = [
+    { tier: freeCloud, model: "big-pickle" },
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 1_200_000),
+    usageRow("claude", "sonnet", "sonnet", 1, 1, 3_400_000),
+    usageRow("opencode", "free-cloud", "big-pickle", 1, 1, 300_000),
+  ];
+  const subs = new Set(["claude", "codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.deepEqual(r.order.map((o) => o.tier.runtime), ["opencode", "codex", "claude"]);
+});
+
+test("rotate: prepaid candidates lead, api held back is noted", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"], PAID);
+  const sonnet = tier("sonnet", "claude", ["sonnet"], PAID);
+  const freeCloud = tier("free-cloud", "opencode", ["big-pickle"], ZERO);
+  const tiers = [freeCloud, luna, sonnet];
+  const cands = [
+    { tier: freeCloud, model: "big-pickle" },
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 0),
+    usageRow("claude", "sonnet", "sonnet", 1, 1, 0),
+    usageRow("opencode", "free-cloud", "big-pickle", 1, 1, 0),
+  ];
+  const subs = new Set(["claude"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.deepEqual(r.order.map((o) => o.cls), ["prepaid", "prepaid", "api"]);
+  assert.equal(r.order[2]!.tier.name, "luna");
+  assert.match(r.why, /api held back: luna/);
+});
+
+test("rotate: all-api candidates rank by load with no held-back note", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"], PAID);
+  const sol = tier("sol", "codex", ["sol-model"], PAID);
+  const tiers = [luna, sol];
+  const cands = [
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sol, model: "sol-model" },
+  ];
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 10),
+    usageRow("codex", "sol", "sol-model", 1, 1, 5),
+  ];
+  const subs = new Set(["claude"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.deepEqual(r.order.every((o) => o.cls === "api"), true);
+  assert.equal(r.order[0]!.tier.name, "sol");
+  assert.doesNotMatch(r.why, /held back/);
+});
+
+test("rotate: in-flight attempts count at the runtime's mean", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const sonnet = tier("sonnet", "claude", ["sonnet"]);
+  const tiers = [luna, sonnet];
+  const cands = [
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 5, 1, 1000),
+    usageRow("claude", "sonnet", "sonnet", 1, 1, 3000),
+  ];
+  const subs = new Set(["claude", "codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.equal(r.order[0]!.tier.name, "sonnet");
+});
+
+test("rotate: within one runtime, the lowest-load model leads", () => {
+  const freeCloud = tier("free-cloud", "opencode", ["big-pickle", "nemotron"], ZERO);
+  const luna = tier("luna", "codex", ["gpt-6-luna"], PAID);
+  const tiers = [freeCloud, luna];
+  const cands = [
+    { tier: freeCloud, model: "big-pickle" },
+    { tier: freeCloud, model: "nemotron" },
+    { tier: luna, model: "gpt-6-luna" },
+  ];
+  const usage = [
+    usageRow("opencode", "free-cloud", "big-pickle", 1, 1, 10),
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 100_000),
+  ];
+  const subs = new Set(["codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.deepEqual([r.order[0]!.tier.name, r.order[0]!.model], ["free-cloud", "nemotron"]);
+});
+
+test("rotate: why formats token loads as k and M", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const sonnet = tier("sonnet", "claude", ["sonnet"]);
+  const tiers = [luna, sonnet];
+  const cands = [
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 1, 1, 1500),
+    usageRow("claude", "sonnet", "sonnet", 1, 1, 1_200_000),
+  ];
+  const subs = new Set(["claude", "codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.match(r.why, /1\.5k/);
+  assert.match(r.why, /1\.2M/);
+});
+
+test("rotate: a runtime with only uncounted attempts falls back to the global mean", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const sonnet = tier("sonnet", "claude", ["sonnet"]);
+  const tiers = [luna, sonnet];
+  const cands = [
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  // codex has 3 uncounted attempts and no counted ones, so its mean falls back to the
+  // global mean (900, from claude's one counted attempt): load = 0 + 3*900 = 2700.
+  const usage = [
+    usageRow("codex", "luna", "gpt-6-luna", 3, 0, 0),
+    usageRow("claude", "sonnet", "sonnet", 1, 1, 900),
+  ];
+  const subs = new Set(["claude", "codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.equal(r.order[0]!.tier.name, "sonnet");
+});
+
+test("rotate: empty usage in subscription mode ranks everything at zero load", () => {
+  const luna = tier("luna", "codex", ["gpt-6-luna"]);
+  const sonnet = tier("sonnet", "claude", ["sonnet"]);
+  const tiers = [luna, sonnet];
+  const cands = [
+    { tier: luna, model: "gpt-6-luna" },
+    { tier: sonnet, model: "sonnet" },
+  ];
+  const subs = new Set(["claude", "codex"]);
+  const r = rotate(cands, [], subs, tiers, "rotation");
+  assert.equal(r.order.length, 2);
+  assert.match(r.why, /\(subscription, 24h tokens\)/);
+});
+
+test("rotate: a candidate whose runtime has no usage rows at all loads zero", () => {
+  const freeCloud = tier("free-cloud", "opencode", ["big-pickle"], ZERO);
+  const luna = tier("luna", "codex", ["gpt-6-luna"], PAID);
+  const tiers = [freeCloud, luna];
+  const cands = [
+    { tier: freeCloud, model: "big-pickle" },
+    { tier: luna, model: "gpt-6-luna" },
+  ];
+  const usage = [usageRow("codex", "luna", "gpt-6-luna", 1, 1, 1000)];
+  const subs = new Set(["codex"]);
+  const r = rotate(cands, usage, subs, tiers, "rotation");
+  assert.equal(r.order[0]!.tier.name, "free-cloud");
+});
+
+test("rotate: equal loads break first by ladder order, then by model order", () => {
+  const tierA = tier("tier-a", "opencode", ["m-first", "m-second"], ZERO);
+  const tierB = tier("tier-b", "opencode", ["m-only"], ZERO);
+  const tiers = [tierA, tierB];
+  const cands = [
+    { tier: tierB, model: "m-only" },
+    { tier: tierA, model: "m-second" },
+    { tier: tierA, model: "m-first" },
+  ];
+  const subs = new Set(["claude"]);
+  const r = rotate(cands, [], subs, tiers, "rotation");
+  assert.deepEqual(
+    r.order.map((o) => [o.tier.name, o.model]),
+    [
+      ["tier-a", "m-first"],
+      ["tier-a", "m-second"],
+      ["tier-b", "m-only"],
+    ],
+  );
+});
