@@ -10,6 +10,7 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
@@ -156,6 +157,7 @@ test("parseMux accepts herdr and lists it in errors and usage", () => {
 
 test("USAGE lists pr rerun", () => {
   assert.match(USAGE, /pr rerun <check>/);
+  assert.match(USAGE, /pr merge \[--dry-run\] \[--json\]/);
 });
 
 test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
@@ -334,6 +336,41 @@ test("issue CLI round-trip and usage/errors", async () => {
   const off = await run(["detect"]);
   assert.equal(off.code, 1, off.stderr);
   assert.match(off.stderr, /issue tracking is off/);
+});
+
+test("pr merge --dry-run --json prints the gate result", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
+  t.after(() => p.store.close());
+  const head = commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 1, head: "main", base: "main", title: "test", body: "", state: "open", merged: false, sha: head }] });
+  writePr(p.store, p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: head, rounds: 0, reruns: {} });
+  const out = await maestro(p, ["pr", "merge", "--dry-run", "--json"], { env: { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` } });
+  assert.equal(out.code, 0, out.stderr);
+  assert.ok(Array.isArray(out.json.gates));
+  assert.equal(out.json.merged, false);
+});
+
+test("pr merge prints one line per gate and a final merge status", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
+  t.after(() => p.store.close());
+  const head = commitInit(p.root);
+  const tree = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+  const fake = fakeGh(join(p.root, "ghbin"), { pulls: [{ number: 1, head: "main", base: "main", title: "test", body: "", state: "open", merged: false, sha: head }] });
+  writePr(p.store, p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: head, rounds: 0, reruns: {} });
+  const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const dry = await maestro(p, ["pr", "merge", "--dry-run"], { env });
+  assert.equal(dry.code, 0, dry.stderr);
+  const lines = dry.stdout.trimEnd().split("\n");
+  assert.equal(lines.at(-1), "not merged");
+  assert.deepEqual(lines.slice(0, -1).map(line => line.match(/^(ok|FAIL) ([\w-]+): (.+)$/)?.[2]),
+    ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
+  assert.match(lines.at(-2)!, /^FAIL reviewer:/);
+
+  p.store.insertRun({ id: "review", role: "reviewer", requested_tier: "x", label: "", tags: {}, brief_path: "", checkout: p.root, cwd: p.root, timeout_s: 1, deadline_at: 1, created_at: 1, status: "done", concluded_at: 1, report: { result: "verdict: approve" } });
+  p.store.insertAttempt({ run_id: "review", n: 1, tier: "x", runtime: "codex", model: "x", argv: [], env: {}, mux: "none", log_path: "", tree, ended_at: 1 });
+  const merged = await maestro(p, ["pr", "merge"], { env });
+  assert.equal(merged.code, 0, merged.stderr);
+  assert.equal(merged.stdout.trimEnd().split("\n").at(-1), `merged merge-${head}`);
 });
 
 test("pr create pushes the branch and opens a PR", async () => {

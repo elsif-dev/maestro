@@ -29,7 +29,7 @@ const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
   "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
-  ...Object.values(TOKEN_COLS), "cost_usd", "log_path",
+  ...Object.values(TOKEN_COLS), "cost_usd", "log_path", "tree", "head",
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
 const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by"];
@@ -298,12 +298,14 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       const rows = db.prepare(
         `SELECT runtime, tier, model, COUNT(*) AS attempts,
            SUM(CASE WHEN tok_input IS NOT NULL OR tok_output IS NOT NULL OR tok_cache_write IS NOT NULL THEN 1 ELSE 0 END) AS counted,
-           SUM(COALESCE(tok_input, 0) + COALESCE(tok_output, 0) + COALESCE(tok_cache_write, 0)) AS tokens
+           SUM(COALESCE(tok_input, 0) + COALESCE(tok_output, 0) + COALESCE(tok_cache_write, 0)) AS tokens,
+           MAX(CASE WHEN error_kind = 'rate_limited' THEN ended_at END) AS rate_limited_at
          FROM attempts WHERE launched_at >= ? GROUP BY runtime, tier, model`,
-      ).all(since) as Array<{ runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number }>;
+      ).all(since) as Array<{ runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rate_limited_at: number | null }>;
       return rows.map((row) => ({
         runtime: row.runtime, tier: row.tier, model: row.model,
         attempts: Number(row.attempts), counted: Number(row.counted), tokens: Number(row.tokens),
+        ...(row.rate_limited_at === null ? {} : { rateLimitedAt: Number(row.rate_limited_at) }),
       }));
     },
     casAttempt: (run, n, where, set) =>

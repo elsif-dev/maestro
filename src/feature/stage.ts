@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { planTasks } from './check.ts';
 import { parseDoc, section, tableIn, type Doc, type DocType, type Status } from './doc.ts';
 import { changedSinceApproval, taskCommits } from './history.ts';
-import type { FeatureRef } from './ref.ts';
+import { isIssueRef, type FeatureRef } from './ref.ts';
 import { readSignoff, signoffGate } from './signoff.ts';
 import type { FeatureStage, PrdStage } from './stages.ts';
 
@@ -57,7 +57,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
     const subfeatures = section(prd, 'Sub-features');
     const table = subfeatures && tableIn(prd, subfeatures);
     const issue = table?.header.findIndex((cell) => cell.toLowerCase() === 'issue') ?? -1;
-    const missing = table?.rows.filter((row) => issue < 0 || !row.cells[issue]?.trim()) ?? [];
+    const missing = table?.rows.filter((row) => issue < 0 || !isIssueRef(row.cells[issue]?.trim() ?? '')) ?? [];
     if (missing.length) return stop('backlog', `Sub-features ${missing.map((row) => row.cells[0]).join(', ')} need an Issue.`, missing.map((row) => row.cells[0] ?? ''));
     return stop('merge', 'PRD is approved and every Sub-features row has an Issue.');
   }

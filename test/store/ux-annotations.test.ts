@@ -168,6 +168,7 @@ test("migration id 2026-10-21-ux-annotations is last and earlier ids are unchang
     "2026-10-16-port-assignments",
     "2026-10-16-task-trees",
     "2026-10-20-runs-tier-reason",
+    "2026-10-21-attempts-tree",
   ]);
 
   store.close();

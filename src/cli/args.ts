@@ -6,7 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]]
-  feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
+  feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
@@ -30,6 +30,7 @@ export const USAGE = `usage: maestro <command> [options]
   pr create --title T (--body B | --body-file F) [--base B] [--draft]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
+  pr merge [--dry-run] [--json]
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -104,6 +105,7 @@ const SPECS: Record<string, Spec> = {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
     base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
+    "dry-run": { type: "boolean" }, json: { type: "boolean" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },

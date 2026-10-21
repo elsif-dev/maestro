@@ -23,6 +23,7 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
+import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
@@ -47,7 +48,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
 
@@ -224,6 +225,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+        } else if (sub === "signoff-sheet" && pos.length <= 2) {
+          io.stdout.write(await featureSignoffSheet(cwd, io.env, pos[1]) + "\n");
+          return OK;
+        } else if (sub === "signoff-open" && pos.length <= 2) {
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          out = await featureSignoffOpen(ctx, { cwd, ref: pos[1] });
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
@@ -456,9 +463,16 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "pr": {
-        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun" && pos[0] !== "merge") ||
           (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
+        }
+        if (pos[0] === "merge") {
+          ctx = buildCtx(cwd, io.env);
+          const merged = await prMerge(ctx, { cwd, dryRun: v["dry-run"] === true });
+          if (v.json === true) json(io, merged);
+          else io.stdout.write(`${merged.gates.map(g => `${g.ok ? "ok" : "FAIL"} ${g.name}: ${g.detail}`).join("\n")}\n${merged.merged ? `merged ${merged.merge_sha}` : "not merged"}\n`);
+          return OK;
         }
         if (pos[0] === "rerun") {
           if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");

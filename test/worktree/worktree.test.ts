@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, WorktreeError } from "../../src/worktree/worktree.ts";
+import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
 
 function repo() {
@@ -145,4 +145,74 @@ test("isDirty detects untracked files", () => {
   assert.equal(isDirty(root, env), false);
   writeFileSync(join(root, "untracked.txt"), "x");
   assert.equal(isDirty(root, env), true);
+});
+
+test("worktreeTree matches HEAD on a clean checkout", () => {
+  const { root, env, git } = repo();
+  assert.deepEqual(worktreeTree(root, env), { tree: git(root, "rev-parse", "HEAD^{tree}"), head: git(root, "rev-parse", "HEAD") });
+});
+
+test("worktreeTree includes uncommitted contents without changing the real index", () => {
+  const { root, env, git } = repo();
+  writeFileSync(join(root, "initial.txt"), "staged version");
+  git(root, "add", "initial.txt");
+  writeFileSync(join(root, "initial.txt"), "working version");
+  writeFileSync(join(root, "untracked.txt"), "new");
+  const before = git(root, "status", "--porcelain");
+  const headTree = git(root, "rev-parse", "HEAD^{tree}");
+  const snapshot = worktreeTree(root, env);
+  assert.notEqual(snapshot?.tree, headTree);
+  assert.equal(snapshot?.head, git(root, "rev-parse", "HEAD"));
+  assert.equal(git(root, "status", "--porcelain"), before);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "snapshot");
+  assert.equal(git(root, "rev-parse", "HEAD^{tree}"), snapshot?.tree);
+});
+
+test("worktreeTree returns null outside git", () => {
+  const root = mkdtempSync(join(tmpdir(), "maestro-not-git-"));
+  assert.equal(worktreeTree(root, { PATH: process.env.PATH ?? "" }), null);
+});
+
+test("worktreeTree uses and removes a linked worktree's git index without changing either real index", () => {
+  const { root, base, env, git } = repo();
+  const linked = join(root, "linked");
+  git(root, "worktree", "add", "-qb", "linked", linked, base);
+  writeFileSync(join(root, "main.txt"), "main edit");
+  writeFileSync(join(linked, "linked.txt"), "linked edit");
+  const mainStatus = git(root, "status", "--porcelain");
+  const linkedStatus = git(linked, "status", "--porcelain");
+  const toolsDir = mkdtempSync(join(tmpdir(), "maestro-git-wrapper-"));
+  const binDir = join(toolsDir, "bin");
+  mkdirSync(binDir);
+  const log = join(toolsDir, "git-index-paths.log");
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const wrapper = join(binDir, "git");
+  writeFileSync(wrapper, `#!/bin/sh\nif [ -n "$GIT_INDEX_FILE" ]; then printf '%s\\n' "$GIT_INDEX_FILE" >> "$GIT_INDEX_LOG"; fi\nexec "${realGit}" "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  const snapshot = worktreeTree(linked, { ...env, PATH: `${binDir}:${env.PATH}`, GIT_INDEX_LOG: log });
+  assert.equal(snapshot?.head, git(linked, "rev-parse", "HEAD"));
+  assert.notEqual(snapshot?.tree, git(linked, "rev-parse", "HEAD^{tree}"));
+  const linkedGitDir = git(linked, "rev-parse", "--absolute-git-dir");
+  const indexPaths = readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(indexPaths.length, 3);
+  for (const path of indexPaths) {
+    assert.ok(path.startsWith(`${linkedGitDir}/maestro-tree-index-`), path);
+    assert.equal(existsSync(path), false);
+  }
+  assert.equal(git(root, "status", "--porcelain"), mainStatus);
+  assert.equal(git(linked, "status", "--porcelain"), linkedStatus);
+  git(linked, "add", "-A");
+  assert.equal(snapshot?.tree, git(linked, "write-tree"));
+});
+
+test("worktreeTree excludes ignored files", () => {
+  const { root, env, git } = repo();
+  writeFileSync(join(root, ".gitignore"), "ignored.txt\n");
+  git(root, "add", ".gitignore");
+  git(root, "commit", "-qm", "ignore file");
+  const before = worktreeTree(root, env);
+  writeFileSync(join(root, "ignored.txt"), "ignored");
+  assert.deepEqual(worktreeTree(root, env), before);
+  assert.equal(git(root, "status", "--porcelain"), "");
 });

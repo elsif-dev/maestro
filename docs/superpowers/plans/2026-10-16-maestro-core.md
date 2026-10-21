@@ -305,11 +305,11 @@ interface Store {
 ```ts
 interface Probe { onPath(bin: string): boolean; healthy(url: string, timeoutMs: number): Promise<boolean> }
 function realProbe(env: Record<string,string>): Probe     // 2 s total deadline incl. slow-trickle bodies
-type Placement = {tier: Tier; model: string; fellBack: boolean; reason: null|"unreachable"|"grants"|"context"|"model_unavailable"}
+type Placement = {tier: Tier; model: string; fellBack: boolean; reason: null|"unreachable"|"grants"|"context"|"model_unavailable"|"rate_limited"}
 function resolve(cfg: Config, role: Role, requested?: string): Tier          // throws RoutingError
 function settle(cfg, role, tier: Tier, briefChars: number, probe: Probe): Promise<Placement>
 function after(cfg, role, prev: {tier: Tier; model: string; errorKind: ErrorKind}, briefChars, probe): Promise<Placement | null>
-type ErrorKind = "model_unavailable" | "context_exceeded" | "other"
+type ErrorKind = "model_unavailable" | "context_exceeded" | "rate_limited" | "other"
 ```
 
 - [ ] **Step 1: Write the failing tests** for S1–S4, S10–S16 and S17–S21,

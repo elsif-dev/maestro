@@ -34,15 +34,14 @@ function version(bin: string, env: Record<string, string>): string {
   catch { return "not found"; }
 }
 
-function logTail(root: string, run: string): string {
+function logTail(dir: string, run: string): string {
   if (!/^[A-Za-z0-9-]+$/.test(run)) throw new Error(`invalid run id: ${run}`);
-  const dir = join(root, ".maestro", "runs");
   if (!existsSync(dir)) return "(no log found)";
-  const files = readdirSync(dir).filter(name => name.startsWith(`${run}.`) && name.endsWith(".view.log"))
+  const files = readdirSync(dir).filter(name => name.startsWith(`${run}.`) && (name.endsWith(".view.log") || /^\d+\.jsonl$/.test(name.slice(run.length + 1))))
     .map(name => ({ name, mtime: statSync(join(dir, name)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
   if (!files.length) return "(no log found)";
   const lines = readFileSync(join(dir, files[0]!.name), "utf8").replace(/\n$/, "").split(/\r?\n/);
-  return lines.slice(-40).join("\n");
+  return lines.slice(-40).map(line => line.slice(0, 500)).join("\n");
 }
 
 export function collectDiagnostics(o: DiagnosticsOptions): Diagnostics {
@@ -60,6 +59,9 @@ export function collectDiagnostics(o: DiagnosticsOptions): Diagnostics {
     node: clean(process.version), os: clean(`${platform()} ${release()} ${arch()}`),
     runtimes: { claude: clean(version(o.bins?.claude ?? "claude", o.env)), codex: clean(version(o.bins?.codex ?? "codex", o.env)), opencode: clean(version(o.bins?.opencode ?? "opencode", o.env)) },
     multiplexer: clean(o.cfg?.multiplexer ?? "unknown"),
-    runLogs: (o.runs ?? []).map(run => ({ run: clean(run), tail: clean(logTail(o.projectRoot, run)) })),
+    runLogs: (o.runs ?? []).map(run => ({
+      run: clean(run),
+      tail: clean(logTail(o.cfg ? join(o.cfg.dir, "runs") : join(o.projectRoot, ".maestro", "runs"), run)),
+    })),
   };
 }

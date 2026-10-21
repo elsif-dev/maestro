@@ -74,6 +74,8 @@ export type Attempt = {
   tokens?: Tokens;
   cost_usd?: number;
   log_path: string;
+  tree?: string;
+  head?: string;
 };
 
 export type MessageKind = "question" | "answer" | "note" | "fix-request" | "stop";
@@ -85,7 +87,7 @@ export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
 export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string };
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
 export type PortRow = { branch: string; service: string; port: number };
-export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
+export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
 

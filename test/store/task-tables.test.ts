@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../../src/store/sqlite.ts";
-import { migrations } from "../../src/store/migrations.ts";
+import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Run, Task, TaskTree } from "../../src/store/store.ts";
 
 function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-tasks-")), "db.sqlite"); }
@@ -22,8 +22,8 @@ function task(id: string, tree_id = "tt1", over: Partial<Task> = {}): Task {
 test("migration from previous version keeps runs and adds task_tree as NULL", () => {
   const path = dbPath();
   const db = new DatabaseSync(path);
-  for (const migration of migrations.slice(0, -1)) db.exec(migration.sql);
-  db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
+  for (const migration of migrations.slice(0, LEGACY_ORDER.length)) db.exec(migration.sql);
+  db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length}`);
   db.prepare("INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s, deadline_at, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run("old", "dev", "cheap", "old", "{}", "b", "c", "c", 1, 2, 1, "pending");
   db.close();

@@ -5,7 +5,7 @@ description: Use when someone has a raw product or feature idea to explore creat
 
 # Shaping an idea
 
-Use this skill for `/maestro:idea [raw idea | path to a parked concept]`. Work in the current Claude session, from any checkout. Shape a product concept through conversation; leave technical design and implementation for later work. These conversation techniques are inspired by superpowers' brainstorming skill.
+Use this skill for `/maestro:idea [raw idea | path to a parked concept]`. Work in the current Claude session, from any checkout. Shape a product concept through conversation; leave technical design and implementation for later work.
 
 Send every question through AskUserQuestion, one question per message. Offer concrete options with the recommended option first. Propose ideas before asking, build on the user's choices, and keep the discussion about the product.
 

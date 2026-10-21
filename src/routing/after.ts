@@ -11,7 +11,7 @@ import { type Adapters, type Placement, skipReason } from "./settle.ts";
 export async function after(
   cfg: Config,
   role: Role,
-  prev: { tier: Tier; model: string; errorKind: ErrorKind },
+  prev: { tier: Tier; model: string; errorKind: ErrorKind; tried?: { tier: string; model: string }[] },
   briefChars: number,
   probe: Probe,
   adapters: Adapters = runtimeFor,
@@ -20,7 +20,22 @@ export async function after(
   const at = cfg.tiers.findIndex((t) => t.name === prev.tier.name);
   if (at < 0) return null;
   const current = cfg.tiers[at]!;
-  const reason = prev.errorKind === "model_unavailable" ? "model_unavailable" : "context";
+  const reason = prev.errorKind === "model_unavailable" ? "model_unavailable" : prev.errorKind === "rate_limited" ? "rate_limited" : "context";
+  const tried = new Set((prev.tried ?? []).map((c) => `${c.tier}\0${c.model}`));
+
+  if (prev.errorKind === "rate_limited") {
+    const next = current.models.slice(current.models.indexOf(prev.model) + 1).find((model) => !tried.has(`${current.name}\0${model}`));
+    if (next !== undefined) return { tier: current, model: next, fellBack: true, reason };
+    if (role.candidates !== undefined) {
+      for (const candidate of role.candidates) {
+        if (tried.has(`${candidate.tier}\0${candidate.model}`)) continue;
+        const tier = cfg.tiers.find((t) => t.name === candidate.tier);
+        if (tier && (await skipReason(role, tier, briefChars, probe, adapters)) === null) {
+          return { tier, model: candidate.model, fellBack: true, reason };
+        }
+      }
+    }
+  }
 
   if (prev.errorKind === "model_unavailable") {
     const i = current.models.indexOf(prev.model);
@@ -32,7 +47,8 @@ export async function after(
     // A rung with no more context would exceed it the same way.
     if (prev.errorKind === "context_exceeded" && t.context <= current.context) continue;
     if ((await skipReason(role, t, briefChars, probe, adapters)) === null) {
-      return { tier: t, model: t.models[0]!, fellBack: true, reason };
+      const model = prev.errorKind === "rate_limited" ? t.models.find((m) => !tried.has(`${t.name}\0${m}`)) : t.models[0];
+      if (model !== undefined) return { tier: t, model, fellBack: true, reason };
     }
   }
   return null;

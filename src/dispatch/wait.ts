@@ -173,7 +173,7 @@ function waiter(ctx: Ctx) {
   };
 
   /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
-  const rerun = async (run: Run, a: Attempt, errorKind: "model_unavailable" | "context_exceeded"): Promise<Attempt | null> => {
+  const rerun = async (run: Run, a: Attempt, errorKind: "model_unavailable" | "context_exceeded" | "rate_limited"): Promise<Attempt | null> => {
     const role = Object.hasOwn(cfg.roles, run.role) ? cfg.roles[run.role] : undefined;
     const tier = cfg.tiers.find((t) => t.name === a.tier);
     if (!role || !tier) return null;
@@ -183,7 +183,8 @@ function waiter(ctx: Ctx) {
     } catch {
       return null;
     }
-    const place = await after(cfg, role, { tier, model: a.model, errorKind }, brief.length, ctx.probe);
+    const tried = store.attempts(run.id).map((x) => ({ tier: x.tier, model: x.model }));
+    const place = await after(cfg, role, { tier, model: a.model, errorKind, tried }, brief.length, ctx.probe);
     if (!place) return null;
     return store.tx(() => {
       if (store.getRun(run.id)?.concluded_at !== undefined) return null;
@@ -202,7 +203,7 @@ function waiter(ctx: Ctx) {
     const cur = store.getAttempt(run.id, a.n)!;
     const outcome = outcomeOf(cur, parsed);
     // Stopped, timed-out and killed attempts carry a stop reason, so their outcome is never one of these.
-    if ((outcome === "model_unavailable" || outcome === "context_exceeded") && run.parent_run_id === undefined) {
+    if ((outcome === "model_unavailable" || outcome === "context_exceeded" || outcome === "rate_limited") && run.parent_run_id === undefined) {
       const next = await rerun(run, cur, outcome);
       if (next) {
         await host(run, next);

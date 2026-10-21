@@ -247,6 +247,7 @@ export const migrations: Migration[] = [
     `,
   },
   { id: "2026-10-20-runs-tier-reason", sql: `ALTER TABLE runs ADD COLUMN tier_reason TEXT;` },
+  { id: "2026-10-21-attempts-tree", sql: "ALTER TABLE attempts ADD COLUMN tree TEXT; ALTER TABLE attempts ADD COLUMN head TEXT;" },
   {
     id: "2026-10-21-ux-annotations",
     sql: `
