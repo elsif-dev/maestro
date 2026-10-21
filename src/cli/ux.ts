@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { loadConfig } from "../config/load.ts";
 import { UsageError } from "../dispatch/launch.ts";
 import { openStore } from "../store/sqlite.ts";
 import { address, takeQueued, frameAnnotationTarget } from "../ux/annotations.ts";
@@ -57,7 +58,7 @@ export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): 
     throw e;
   }
   const asJson = v.json === true;
-  const dbPath = join(root, ".maestro", "maestro.db");
+  const dbPath = join(loadConfig(root).dir, "maestro.db");
   const print = (text: string, value: unknown) => {
     if (asJson) io.stdout.write(`${JSON.stringify(value)}\n`);
     else io.stdout.write(`${text}\n`);

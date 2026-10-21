@@ -109,3 +109,22 @@ test('liveOverlayScript resolves the slug with fallbacks and waits for it before
   assert.match(script, /fetch\('\/__maestro\/health'\)/);
   assert.match(script, /slugReady\.then/);
 });
+
+test('liveOverlayScript styles the shadow root with a constructable stylesheet, never inline styles that CSP blocks', () => {
+  const script = liveOverlayScript();
+  assert.doesNotThrow(() => new Function(script));
+  assert.match(script, /new CSSStyleSheet\(\)/);
+  assert.match(script, /\.replaceSync\(/);
+  assert.match(script, /adoptedStyleSheets/);
+  assert.doesNotMatch(script, /createElement\('style'\)/);
+  assert.doesNotMatch(script, /setAttribute\('style'/);
+  assert.doesNotMatch(script, /\.cssText/);
+});
+
+test('liveOverlayScript highlights light-DOM elements with style properties, not a shadow-scoped class', () => {
+  const script = liveOverlayScript();
+  assert.doesNotThrow(() => new Function(script));
+  assert.doesNotMatch(script, /maestro-hover-outline/);
+  assert.match(script, /\.style\.outline\s*=/);
+  assert.match(script, /\.style\.outlineOffset\s*=/);
+});

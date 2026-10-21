@@ -119,8 +119,8 @@ export function liveOverlayScript(): string {
   document.documentElement.appendChild(host);
   const shadow = host.attachShadow({ mode: 'closed' });
 
-  const style = document.createElement('style');
-  style.textContent = [
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync([
     ':host { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; font: 14px system-ui, sans-serif; }',
     '.toolbar, .notebox, .panel { pointer-events: auto; }',
     '.toolbar { position: fixed; right: 1rem; bottom: 1rem; display: flex; gap: .4rem; background: #222; padding: .4rem; border-radius: .4rem; }',
@@ -135,9 +135,8 @@ export function liveOverlayScript(): string {
     '.badge.delivered { background: #3a7bd5; }',
     '.badge.addressed { background: #2e7d32; }',
     '.not-found { color: #b00020; font-size: .85em; }',
-    '.maestro-hover-outline { outline: 2px solid #e4572e !important; }',
-  ].join('\\n');
-  shadow.appendChild(style);
+  ].join('\\n'));
+  shadow.adoptedStyleSheets = [sheet];
 
   const toolbar = document.createElement('div');
   toolbar.className = 'toolbar';
@@ -167,12 +166,27 @@ export function liveOverlayScript(): string {
   let picking = false;
   let regioning = false;
   let hovered = null;
+  let hoveredOutline = null;
+  let hoveredOutlineOffset = null;
   let pendingTarget = null;
   let regionStart = null;
   let panelItems = [];
 
+  function setHover(el) {
+    hovered = el;
+    hoveredOutline = el.style.outline;
+    hoveredOutlineOffset = el.style.outlineOffset;
+    el.style.outline = '2px solid #e4572e';
+    el.style.outlineOffset = '0px';
+  }
+
   function clearHover() {
-    if (hovered) { hovered.classList.remove('maestro-hover-outline'); hovered = null; }
+    if (!hovered) return;
+    hovered.style.outline = hoveredOutline;
+    hovered.style.outlineOffset = hoveredOutlineOffset;
+    hovered = null;
+    hoveredOutline = null;
+    hoveredOutlineOffset = null;
   }
 
   function currentUrl() {
@@ -204,8 +218,7 @@ export function liveOverlayScript(): string {
   document.addEventListener('mouseover', (event) => {
     if (!picking || host.contains(event.target)) return;
     clearHover();
-    hovered = event.target;
-    hovered.classList.add('maestro-hover-outline');
+    setHover(event.target);
   }, true);
 
   window.addEventListener('click', (event) => {
@@ -375,8 +388,7 @@ export function liveOverlayScript(): string {
       if (!item.notFound) { item.notFound = true; renderPanel(); }
       return;
     }
-    hovered = el;
-    hovered.classList.add('maestro-hover-outline');
+    setHover(el);
   }
 
   function updateFromEvent(data) {

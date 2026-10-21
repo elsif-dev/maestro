@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
@@ -20,10 +21,10 @@ after(() => {
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
-function maestro(p: Project, args: string[], o: { env?: Record<string, string> } = {}): Promise<Out> {
+function maestro(p: Project, args: string[], o: { env?: Record<string, string>; cwd?: string } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
     const env = { ...p.ctx().env, ...o.env };
-    const c = spawn(process.execPath, [MAIN, ...args], { cwd: p.root, env, stdio: ["pipe", "pipe", "pipe"] });
+    const c = spawn(process.execPath, [MAIN, ...args], { cwd: o.cwd ?? p.root, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));
@@ -41,6 +42,41 @@ function maestro(p: Project, args: string[], o: { env?: Record<string, string> }
     c.stdin.end();
   });
 }
+
+test("ux annotations from a linked worktree reads the main checkout store", async () => {
+  const p = makeProject();
+  p.store.close();
+  rmSync(join(p.root, ".maestro", "maestro.db"), { force: true });
+  commitInit(p.root);
+  const store = openStore(join(p.root, ".maestro", "maestro.db"));
+  const worktree = join(mkdtempSync(join(tmpdir(), "maestro-ux-worktree-")), "linked");
+  roots.push(dirname(worktree));
+  execFileSync("git", ["-C", p.root, "worktree", "add", "--detach", worktree, "HEAD"]);
+  const checkout = realpathSync(worktree);
+  assert.equal(existsSync(join(worktree, ".maestro", "maestro.db")), false, "fixture starts without a worktree database");
+  enqueue({
+    store,
+    root: p.root,
+    checkout,
+    now: Date.now(),
+    input: {
+      client_id: "linked-worktree-test",
+      slug: "widget-picker",
+      kind: "element",
+      url: "/settings",
+      title: "Settings",
+      viewport: { w: 800, h: 600, dpr: 1, scrollX: 0, scrollY: 0 },
+      target: { selector: "#save", snippet: "Save", box: { x: 0, y: 0, w: 10, h: 10 } },
+      text: "The button is misplaced",
+    },
+  });
+
+  const out = await maestro(p, ["ux", "annotations", "--json"], { cwd: worktree });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.annotations.length, 1);
+  assert.equal(out.json.annotations[0].text.includes("The button is misplaced"), true);
+  assert.equal(existsSync(join(worktree, ".maestro", "maestro.db")), false);
+});
 
 type Msg = { id?: number; method?: string; result?: any; error?: any; params?: any };
 
