@@ -19,7 +19,7 @@ Workflow roles also include `qa` for planning and verification, and `triager`, w
 
 ## Choosing a tier
 
-Omit `tier` by default: the role's weight pool balances runs across runtimes. Pass `tier` only when the plan names a specific tier or model, or to escalate after a weak result. An explicit tier or the role's fixed `default_tier` wins over pool selection. A tier below the role's floor is rejected.
+Omit `tier` by default: the role's weight pool or explicit `models` list rotates runs across tiers, models and runtimes, preferring a free or subscription (prepaid) candidate over one billed per token. Pass `tier` only when the plan names a specific tier or model, or to escalate after a weak result. An explicit tier or the role's fixed `default_tier` wins over rotation. A tier below the role's floor is rejected.
 
 For a review, use `tags: {reviews: "<run_id>"}` so Maestro can prefer a different runtime from the run being reviewed.
 
@@ -43,7 +43,7 @@ wait     {ids: [run_id, ...], for?}                               ->  {reports, 
 
 Each report has `status` (`done`, `error`, ...), `result` (the worker's final message), `tier`, `model`, `tokens`, `cost_usd`, `session_id`, `log` and `tier_reason`.
 
-- `tier_reason` explains why the tier was chosen: an explicit request, the role's default, or the pool choice. It is `null` on older runs.
+- `tier_reason` explains why the tier and model were chosen: an explicit request, the role's default, or the rotation choice (its class, metric and comparison). It is `null` on older runs.
 
 - `status: "error"`: read `result` and the file named by `log` before retrying.
 - `fell_back: true` means the run did not stay on the requested tier. `fell_back_reason` says why (for example the tier's health check failed or a model was unavailable). Compare `requested_tier` with `tier` and `model`. If the lower quality matters for the task, re-dispatch on the tier you want, or fix the cause the reason names.
