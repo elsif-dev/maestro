@@ -25,7 +25,7 @@ import { VERSION } from "../version.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
 export const WAIT_MAX_SEC = 110;
@@ -78,6 +78,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));
   server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note)));
+  server.registerTool("signoff_open", { description: "Open the user sign-off sheet in the worktree workspace.", inputSchema: z.object({ ref: z.string().optional(), cwd: z.string().optional() }) }, (a) => guarded(() => featureSignoffOpen(getCtx(), { cwd: a.cwd ?? cwd, ref: a.ref })));
 
   server.registerTool("create_worktree", {
     description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",

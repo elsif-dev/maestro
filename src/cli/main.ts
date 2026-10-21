@@ -46,7 +46,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
 
@@ -223,6 +223,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+        } else if (sub === "signoff-sheet" && pos.length <= 2) {
+          io.stdout.write(await featureSignoffSheet(cwd, io.env, pos[1]) + "\n");
+          return OK;
+        } else if (sub === "signoff-open" && pos.length <= 2) {
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          out = await featureSignoffOpen(ctx, { cwd, ref: pos[1] });
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
