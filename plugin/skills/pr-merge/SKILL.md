@@ -7,6 +7,10 @@ description: Use when a controller's PR is green and it may merge it itself, onl
 
 Call `pr_merge` (CLI: `maestro pr merge`) for the worktree's PR. The tool evaluates every gate and merges only when they all pass. Never judge, argue with or work around a gate.
 
+## Prefer the queue
+
+When `merge_queue_status` shows other entries, or this branch does not contain `origin/main`, call `merge_queue_enqueue` instead of `pr_merge`. Call `pr_merge` directly only when the branch contains `origin/main` and the queue is empty.
+
 ## Merged
 
 When `merged` is true, end `result: PR #N merged at <merge_sha>` using the tool's `pr` and `merge_sha`.

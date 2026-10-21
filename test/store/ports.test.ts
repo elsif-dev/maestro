@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openStore } from "../../src/store/sqlite.ts";
+import { migrate, openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import { PortConflictError } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -62,8 +62,7 @@ test("release removes only that branch", () => {
 test("migration applies to an existing db", () => {
   const path = dbPath();
   const db = new DatabaseSync(path);
-  for (const migration of migrations.slice(0, -1)) db.exec(migration.sql);
-  db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
+  migrate(db, migrations.slice(0, -1));
   db.close();
   const store = openStore(path);
   assert.deepEqual(store.ports.list(), []);

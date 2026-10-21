@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
+import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -123,8 +123,7 @@ test("worktree round-trips as JSON and casRun compares its serialized value", ()
 test("previous schema migrates a run with no worktree", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (let i = 0; i < migrations.length - 1; i++) db.exec(migrations[i]!.sql);
-  db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
+  migrate(db, migrations.slice(0, -1));
   db.exec(`INSERT INTO runs (id,role,requested_tier,label,tags,brief_path,checkout,cwd,timeout_s,deadline_at,created_at,status)
            VALUES ('old','impl','t','l','{}','b','c','w',1,2,3,'pending')`);
   db.close();

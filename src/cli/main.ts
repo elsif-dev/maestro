@@ -29,6 +29,8 @@ import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -498,6 +500,42 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           cwd, title: v.title, body,
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(v.draft === true ? { draft: true } : {}),
+        }));
+        return OK;
+      }
+      case "queue": {
+        const sub = pos[0];
+        if (pos.length !== 1 || (sub !== "enqueue" && sub !== "status" && sub !== "dequeue" && sub !== "next" && sub !== "update")) {
+          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]");
+        }
+        ctx = buildCtx(cwd, io.env);
+        if (sub === "enqueue") {
+          if (typeof v["report-to"] !== "string") throw new UsageError("maestro queue enqueue needs --report-to S");
+          json(io, await queueEnqueue(ctx, { cwd, reportTo: v["report-to"] }));
+          return OK;
+        }
+        if (sub === "status") {
+          const out = queueStatus(ctx);
+          if (v.json === true) json(io, out);
+          else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          return OK;
+        }
+        if (sub === "dequeue") {
+          const pr = typeof v.pr === "string" ? Number(v.pr) : undefined;
+          json(io, await queueDequeue(ctx, { pr, cwd }));
+          return OK;
+        }
+        if (sub === "next") {
+          if (typeof v.session !== "string") throw new UsageError("maestro queue next needs --session S");
+          json(io, await queueNext(ctx, { session: v.session }));
+          return OK;
+        }
+        if (typeof v.pr !== "string") throw new UsageError("maestro queue update needs --pr N");
+        if (typeof v.state !== "string") throw new UsageError("maestro queue update needs --state S");
+        json(io, await queueUpdate(ctx, {
+          pr: Number(v.pr), state: v.state as QueueState,
+          ...(typeof v["tested-tree"] === "string" ? { tested_tree: v["tested-tree"] } : {}),
+          ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
         }));
         return OK;
       }

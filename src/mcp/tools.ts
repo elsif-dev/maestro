@@ -15,6 +15,7 @@ import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -193,6 +194,35 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Evaluate every merge gate and merge the worktree's PR only when all pass.",
     inputSchema: z.object({ dry_run: z.boolean().optional(), cwd: z.string().optional() }),
   }, (a) => guarded(() => prMerge(getCtx(), { cwd: a.cwd ?? cwd, dryRun: a.dry_run })));
+
+  const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
+
+  server.registerTool("merge_queue_enqueue", {
+    description: "Enqueue the worktree's PR for integration and merge, starting the singleton queue session if it is not already running.",
+    inputSchema: z.object({ report_to: z.string(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => queueEnqueue(getCtx(), { cwd: a.cwd ?? cwd, reportTo: a.report_to })));
+
+  server.registerTool("merge_queue_status", {
+    description: "List the merge queue's entries in FIFO order along with the singleton session's lock.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => queueStatus(getCtx())));
+
+  server.registerTool("merge_queue_dequeue", {
+    description: "Remove a PR from the merge queue and strip its labels.",
+    inputSchema: z.object({ pr: z.number().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => queueDequeue(getCtx(), { pr: a.pr, cwd: a.cwd ?? cwd })));
+
+  server.registerTool("merge_queue_next", {
+    description: "Claim the oldest queued entry as integrating, reconciling labels first when a new queue session calls it.",
+    inputSchema: z.object({ session: z.string() }),
+  }, (a) => guarded(() => queueNext(getCtx(), { session: a.session })));
+
+  server.registerTool("merge_queue_update", {
+    description: "Validate and record a queue entry's state transition, then update its labels.",
+    inputSchema: z.object({
+      pr: z.number(), state: queueState, tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
+    }),
+  }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
