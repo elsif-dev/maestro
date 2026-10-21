@@ -1,0 +1,23 @@
+---
+name: feature-start
+description: Use when starting or continuing a feature issue through design, build, verification and merge.
+---
+
+# Feature workflow
+
+Compare `git rev-parse --git-dir` and `git rev-parse --git-common-dir` to tell the main checkout from a linked worktree. In the main checkout, run `maestro feature start <ref>` and stop. It resolves the feature issue, starts `feat/<prd>-f<n>-<slug>` with `/feature-start <ref>, continuing a hand-off.`, claims the issue and starts the worktree server. Give the returned path and URL to the user.
+
+In a worktree, run `maestro feature stage` and open the matching stage file:
+
+- `design`: `stages/f1-design.md`
+- `ux`: `stages/f2-ux.md`
+- `hld`: `stages/f3-hld.md`
+- `qa-plan`: `stages/f4-qa-plan.md`
+- `plan`: `stages/f5-plan.md`
+- `build`: `stages/f6-build.md`
+- `verify`: `stages/f7-verify.md`
+- `finish`: `stages/f8-finish.md`
+
+For a task issue, follow `stages/task-path.md` through F4–F8; it has automated scenarios only and no user sign-off. Skip UX only when architecture's `User-visible` line says no. After any interruption, re-run `maestro feature stage`. If an approved document changed since approval, return it to Draft and repeat review and approval. Never skip a gate.
+
+Ask every user question through AskUserQuestion, one at a time. The controller never writes code or workflow artifacts itself; dispatch each job through a Maestro role. Each brief names the feature folder, upstream documents with commit SHAs, mode, expected output and checks. Omit `tier` at dispatch so the role's pool chooses the runtime; pass a tier only when the plan names one or to escalate after a weak result. Review worker diffs and reports before proceeding. Use `maestro ports` before starting services in the worktree.

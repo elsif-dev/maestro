@@ -29,6 +29,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
   if (local.multiplexer !== undefined) merged.multiplexer = local.multiplexer;
   if (local.issue_tracker !== undefined) merged.issue_tracker = structuredClone(local.issue_tracker);
   if (local.billing !== undefined) merged.billing = structuredClone(local.billing);
+  if (local.workflow !== undefined) merged.workflow = { ...(merged.workflow ?? {}), ...structuredClone(local.workflow) };
   if (local.weights !== undefined) merged.weights = { ...(merged.weights ?? {}), ...structuredClone(local.weights) };
   if (local.agents !== undefined) merged.agents = structuredClone(local.agents);
 

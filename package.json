@@ -12,7 +12,8 @@
   },
   "files": [
     "dist",
-    "agents"
+    "agents",
+    "workflow"
   ],
   "scripts": {
     "test": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 \"test/**/*.test.ts\"",

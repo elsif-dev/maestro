@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseDoc } from "../../src/feature/doc.ts";
+import { approvalMessage, stageLabel } from "../../src/feature/stages.ts";
+import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffGate, type SignoffRow } from "../../src/feature/signoff.ts";
+
+const qaPlan = parseDoc("qa-plan.md", `# QA plan\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Empty list | AC1 | automated | y | test/list.test.ts shows empty |\n| S2 | Keyboard flow | F3 | manual | n | |\n`);
+
+test("scenarios parses the qa-plan table", () => {
+  const rows = scenarios(qaPlan);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1]!.test, "");
+  assert.deepEqual({ mode: rows[0]!.mode, userFacing: rows[0]!.userFacing, line: rows[0]!.line }, { mode: "automated", userFacing: true, line: 6 });
+});
+
+test("render then read round-trips", () => {
+  const rows: SignoffRow[] = [{ id: "S1", scenario: "Empty list", mode: "automated", userFacing: true, qa: "Pass", user: "Works", note: "looks good" }];
+  const rendered = renderSignoff("# Sign-off: F3 list", "**Feature:** F3 list (#42)", rows);
+  assert.deepEqual(readSignoff(rendered), rows);
+  assert.match(rendered, /^# Sign-off: F3 list\n\*\*Feature:\*\* F3 list \(#42\)\n\n\| Id \| Scenario \| Mode \| User-facing \| QA \| User \| Note \|/);
+});
+
+test("rebuild keeps verdicts by id and adds new rows Unverified", () => {
+  const before = scenarios(qaPlan);
+  const prev = rebuildSignoff(before, []);
+  prev[0]!.qa = "Pass";
+  prev[0]!.user = "Works";
+  prev[0]!.note = "done";
+  const next = rebuildSignoff([before[0]!, { ...before[1]!, id: "S3", scenario: "New flow" }], prev);
+  assert.deepEqual(next.map(({ id, qa, user, note }) => ({ id, qa, user, note })), [
+    { id: "S1", qa: "Pass", user: "Works", note: "done" },
+    { id: "S3", qa: "Unverified", user: "", note: "" },
+  ]);
+});
+
+test("setVerdict rejects an unknown id and a bad verdict", () => {
+  const rows = rebuildSignoff(scenarios(qaPlan), []);
+  assert.throws(() => setVerdict(rows, "S9", "qa", "Pass"), /unknown scenario S9/);
+  assert.throws(() => setVerdict(rows, "S1", "user", "Maybe"), /verdict must be one of Works, Broken/);
+});
+
+test("signoffGate applies QA and user-visible gates", () => {
+  const rows = rebuildSignoff(scenarios(qaPlan), []);
+  rows[0]!.qa = "Fail";
+  rows[0]!.user = "Broken";
+  rows[1]!.user = "Works";
+  assert.deepEqual(signoffGate(rows, true), { ok: false, blocking: ["S1"] });
+  rows[0]!.qa = "Pass";
+  assert.deepEqual(signoffGate(rows, true), { ok: false, blocking: ["S1"] });
+  assert.deepEqual(signoffGate(rows, false), { ok: true, blocking: [] });
+  rows[1]!.qa = "Unverified";
+  assert.deepEqual(signoffGate(rows, false), { ok: true, blocking: [] });
+});
+
+test("stage labels and approval messages use the workflow values", () => {
+  assert.equal(stageLabel("finish"), "stage:verify");
+  assert.equal(stageLabel("done"), "stage:done");
+  assert.equal(approvalMessage("plan", "foo/F3-x"), "plan: approve foo/F3-x");
+});

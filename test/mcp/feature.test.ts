@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { commitInit, makeProject, type Project } from "../helpers/project.ts";
+
+const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
+class Client {
+  child: ChildProcessWithoutNullStreams; n = 0; pending = new Map<number, (v: any) => void>();
+  constructor(p: Project) { this.child = spawn(process.execPath, [ENTRY, p.root], { cwd: p.root, env: { ...process.env, MCP_TEST_ENV: JSON.stringify({ ...p.ctx().env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" }) } }); let b = ""; this.child.stdout.on("data", d => { b += d; for (let i; (i = b.indexOf("\n")) >= 0;) { const m = JSON.parse(b.slice(0, i)); b = b.slice(i + 1); this.pending.get(m.id)?.(m); } }); }
+  req(method: string, params: unknown) { const id = ++this.n; return new Promise<any>(r => { this.pending.set(id, r); this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); }); }
+  async init() { await this.req("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } }); this.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); }
+  call(name: string, args: unknown) { return this.req("tools/call", { name, arguments: args }); }
+  close() { return new Promise<void>(r => { this.child.once("exit", () => r()); this.child.stdin.end(); }); }
+}
+const doc = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F9 | Demo | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F9. Demo\n- Given x When y Then z\n`;
+test("feature MCP tools round-trip and FeatureError is a tool error", async () => {
+  const p = makeProject(); mkdirSync(join(p.root, ".maestro/docs/prd"), { recursive: true }); writeFileSync(join(p.root, ".maestro/docs/prd/2026-10-20-demo.md"), doc); mkdirSync(join(p.root, ".maestro/docs/features/demo/F9-demo"), { recursive: true }); writeFileSync(join(p.root, ".maestro/docs/features/demo/F9-demo/qa-plan.md"), "# QA\n**Status:** Draft\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Works | F9 | automated | n | test |\n## Risk areas\nNone\n"); commitInit(p.root);
+  const c = new Client(p);
+  try { await c.init();
+    for (const [tool, args] of [["feature_resolve", { ref: "F9" }], ["feature_stage", { ref: "F9" }], ["feature_check", { target: ".maestro/docs/prd/2026-10-20-demo.md" }], ["feature_new", { type: "architecture", ref: "F9" }], ["feature_approve", { path: ".maestro/docs/prd/2026-10-20-demo.md" }], ["feature_signoff", { ref: "F9" }]] as const) {
+      const result = await c.call(tool, args); assert.equal(result.result.isError, undefined, tool);
+    }
+    const brokenPath = ".maestro/docs/prd/2026-10-20-broken.md";
+    writeFileSync(join(p.root, brokenPath), "# Broken\n");
+    const broken = await c.call("feature_check", { target: brokenPath });
+    assert.equal(broken.result.isError, undefined);
+    assert.ok(broken.result.structuredContent.findings.length > 0);
+    assert.deepEqual(Object.keys(broken.result.structuredContent), ["findings"]);
+    const bad = await c.call("feature_resolve", { ref: "F88" }); assert.equal(bad.result.isError, true);
+  } finally { await c.close(); p.store.close(); }
+});

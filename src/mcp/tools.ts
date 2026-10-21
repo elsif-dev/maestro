@@ -20,6 +20,10 @@ import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING } from "../tasks/tree.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
+import { FeatureError } from "../feature/ref.ts";
+import { startFeature } from "../feature/start.ts";
+import { finishFeature } from "../feature/finish.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
 export const WAIT_MAX_SEC = 110;
@@ -49,7 +53,7 @@ async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult
   try {
     return ok(await fn());
   } catch (e) {
-    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError) return fail(e.message);
+    if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof FeatureError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError) return fail(e.message);
     throw e;
   }
 }
@@ -63,6 +67,15 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  */
 export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+
+  server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
+  server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref })));
+  server.registerTool("feature_finish", { description: "Merge a completed feature into the main checkout and remove its worktree.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => finishFeature(getCtx(), { cwd, ref: a.ref })));
+  server.registerTool("feature_stage", { description: "Derive the current feature workflow stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureStage(cwd, c.env, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
+  server.registerTool("feature_check", { description: "Check a workflow document or all existing docs for a feature.", inputSchema: z.object({ target: z.string() }) }, (a) => guarded(() => featureCheck(cwd, getCtx().env, a.target, Object.keys(getCtx().cfg.roles))));
+  server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
+  server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));
+  server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note)));
 
   server.registerTool("create_worktree", {
     description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",

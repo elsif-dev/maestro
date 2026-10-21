@@ -7,7 +7,7 @@ import YAML from "yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-test("agents/ ships ten agents per the roster", () => {
+test("agents/ ships eleven agents per the roster", () => {
   const roster = {
     explorer: ["read", "light"],
     analyst: ["docs", "standard"],
@@ -15,6 +15,7 @@ test("agents/ ships ten agents per the roster", () => {
     "ux-designer": ["docs", "standard"],
     architect: ["docs", "heavy"],
     po: ["docs", "standard"],
+    qa: ["docs", "standard"],
     triager: ["read", "light"],
     dev: ["write", "heavy"],
     reviewer: ["read", "heavy"],

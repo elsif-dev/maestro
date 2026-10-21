@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { checkDoc, checkPath, planTasks } from '../../src/feature/check.ts';
+import { parseDoc } from '../../src/feature/doc.ts';
+import { scenarios } from '../../src/feature/signoff.ts';
+
+const dir = new URL('../fixtures/feature/', import.meta.url);
+const load = (name: string) => readFileSync(new URL(name, dir), 'utf8');
+const parse = (name: string, text = load(name)) => parseDoc(name, text);
+
+test('passing PRD, architecture and UX fixtures have no findings', () => {
+  for (const name of ['prd.md', 'architecture.md', 'ux.md']) assert.deepEqual(checkDoc(parse(name), { exists: () => true }), []);
+});
+
+function finding(name: string, source: string, message: string, line: number, ctx?: Parameters<typeof checkDoc>[1]) {
+  assert.deepEqual(checkDoc(parse(name, source), ctx), [{ path: name, line, message }]);
+}
+
+test('PRD reports missing required sections and status at the relevant line', () => {
+  const original = load('prd.md');
+  finding('prd.md', original.replace('## Problem\nProblem statement.\n', ''), 'missing section Problem', 1);
+  finding('prd.md', original.replace('**Status:** Draft\n', ''), 'missing Status', 2);
+});
+
+test('PRD validates table header and feature sections, scenarios and dependencies', () => {
+  const original = load('prd.md');
+  finding('prd.md', original.replace('| Id | Sub-feature | Epic | Serves | Depends on | Issue |', '| Id | Name | Epic | Serves | Depends on | Issue |'), 'Sub-features must be a table with columns Id | Sub-feature | Epic | Serves | Depends on | Issue', 10);
+  finding('prd.md', original.replace('### F1. Example\n', ''), 'F1 has no ### F1 section', 13);
+  finding('prd.md', original.replace('- Given a user When they act Then it works.', '- Given a user, they see output.'), 'F1 has no Given/When/Then', 15);
+  finding('prd.md', original.replace('| F1 | Example | E1 | Users | — | |', '| F1 | Example | E1 | Users | F9 | |'), 'F1 depends on unknown F9', 13);
+  const cycle = original.replace('| F1 | Example | E1 | Users | — | |', '| F1 | Example | E1 | Users | F2 | |').replace('## Out of scope', '### F2. Another\n- Given x When y Then z.\n\n## Out of scope');
+  const cycleWithRow = cycle.replace('| F1 | Example | E1 | Users | F2 | |', '| F1 | Example | E1 | Users | F2 | |\n| F2 | Another | E1 | Users | F1 | |');
+  finding('prd.md', cycleWithRow, 'dependency cycle F1 -> F2 -> F1', 11);
+});
+
+test('architecture requires rejected alternatives and a user-visible field', () => {
+  const original = load('architecture.md');
+  finding('architecture.md', original.replace('Rejected: database.\n', ''), 'decision Storage has no Rejected: line', 6);
+  finding('architecture.md', original.replace('**User-visible:** yes — users interact with this feature.\n', ''), 'missing User-visible', 2);
+});
+
+test('architecture reports a missing Decisions section without throwing', () => {
+  const source = load('architecture.md').replace('## Decisions\n### Storage\nUse files.\nRejected: database.\n', '').replace('## Risks\nNone.', '## Risks\n### Note\nNone.');
+  const doc = parse('architecture.md', source);
+  assert.deepEqual(checkDoc(doc), [{ path: 'architecture.md', line: 1, message: 'missing section Decisions' }]);
+});
+
+test('PRD requires feature headings to use the F<n>. <name> form', () => {
+  const malformed = load('prd.md').replace('### F1. Example', '### F1 anything');
+  finding('prd.md', malformed, 'F1 has no ### F1 section', 13);
+});
+
+test('UX screen entries must name existing mockup files', () => {
+  const original = load('ux.md');
+  finding('ux.md', original.replace('`mockups/list.html`', '`mockups/missing.html`'), 'List screen names missing mockup mockups/missing.html', 7, { exists: () => false });
+});
+
+test('passing QA plan and build plan have no findings; plan tasks parse both field styles', () => {
+  const qa = parse('qa-plan.md');
+  const plan = parse('plan.md');
+  assert.deepEqual(checkDoc(qa), []);
+  assert.deepEqual(checkDoc(plan, { scenarios: scenarios(qa), roles: ['dev'] }), []);
+  assert.deepEqual(planTasks(plan).map(({ n, name, role, tier, wave, dependsOn, files, covers, line }) =>
+    ({ n, name, role, tier, wave, dependsOn, files, covers, line })), [
+    { n: 1, name: 'Write tests', role: 'dev', tier: 'sol', wave: 1, dependsOn: [], files: ['test/item.test.ts'], covers: ['S1', 'S2'], line: 10 },
+    { n: 2, name: 'Create item', role: 'dev', tier: 'sol', wave: 2, dependsOn: [1], files: ['src/item.ts'], covers: ['S1'], line: 18 },
+    { n: 3, name: 'Delete item', role: 'dev', tier: 'sol', wave: 2, dependsOn: [1], files: ['src/delete.ts'], covers: ['S2'], line: 26 },
+  ]);
+});
+
+test('QA plan reports each invalid scenario value at its row and missing risk section', () => {
+  const original = load('qa-plan.md');
+  finding('qa-plan.md', original.replace('S1 | Create item | F1 | automated', 'S1 | Create item | F1 | scripted'), 'scenario S1: Mode must be automated or manual', 8);
+  finding('qa-plan.md', original.replace('automated | y |', 'automated | yes |'), 'scenario S1: User-facing must be y or n', 8);
+  finding('qa-plan.md', original.replace('test/item.test.ts: creates item', ''), 'scenario S1: automated scenario names no Test', 8);
+  finding('qa-plan.md', original.replace('S1 | Create item', 'X1 | Create item'), 'scenario X1: Id must be S<n>', 8);
+  finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item | other |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
+  finding('qa-plan.md', original.replace('Create item | F1 |', 'Create item |  |'), 'scenario S1: Source must be an acceptance criterion or F<n>', 8);
+  finding('qa-plan.md', original.replace(/\| Id \| Scenario[\s\S]+?(?=## Risk areas)/, ''), 'Scenarios must be a table with columns Id | Scenario | Source | Mode | User-facing | Test', 4);
+  const withoutRisks = original.replace('## Risk areas\n', '');
+  finding('qa-plan.md', withoutRisks, 'missing section Risk areas', 1);
+});
+
+test('QA plan accepts AC and feature plus AC sources', () => {
+  const original = load('qa-plan.md');
+  for (const source of ['AC1', 'AC-1', 'F1 AC2']) {
+    assert.deepEqual(checkDoc(parse('qa-plan.md', original.replace('Create item | F1 |', `Create item | ${source} |`))), []);
+  }
+});
+
+test('plan reports missing fields, scenario coverage, wave conflicts and unknown roles', () => {
+  const original = load('plan.md');
+  const ctx = { scenarios: scenarios(parse('qa-plan.md')), roles: ['dev'] };
+  finding('plan.md', original.replace('**Tier:** sol\n**Wave:** 2', '**Wave:** 2'), 'Task 3 missing Tier', 26, ctx);
+  finding('plan.md', original.replace('**Covers:** S1, S2', '**Covers:** S1'), 'Task 1 must cover every automated scenario (missing S2)', 10, ctx);
+  finding('plan.md', original.replace('**Wave:** 2\n**Depends on:** 1', '**Wave:** 1\n**Depends on:** none'), 'Task 1 must be the only task in wave 1', 10, ctx);
+  finding('plan.md', original.replace('**Covers:** S2', '**Covers:** S3'), 'automated scenario S2 is not covered by any task after Task 1', 10, ctx);
+  finding('plan.md', original.replace('**Depends on:** 1\n**Files:** src/delete.ts', '**Depends on:** 2\n**Files:** src/delete.ts'), 'Task 2 and Task 3 share wave 2 but Task 3 depends on Task 2', 26, ctx);
+  finding('plan.md', original.replace('**Files:** src/delete.ts', '**Files:** src/item.ts'), 'Task 2 and Task 3 share wave 2 and both touch src/item.ts', 26, ctx);
+  finding('plan.md', original.replace('- Role: dev', '- Role: intern'), 'Task 2: unknown role intern', 18, ctx);
+});
+
+test('plan treats blank task fields as missing while none is valid for Depends on', () => {
+  const original = load('plan.md');
+  const ctx = { scenarios: scenarios(parse('qa-plan.md')), roles: ['dev'] };
+  finding('plan.md', original.replace('**Role:** dev', '**Role:** '), 'Task 1 missing Role', 10, ctx);
+  const blankWave = original.replace('- Wave: 2', '- Wave: ');
+  finding('plan.md', blankWave, 'Task 2 missing Wave', 18, ctx);
+  assert.ok(Number.isNaN(planTasks(parse('plan.md', blankWave))[1]?.wave));
+  assert.deepEqual(planTasks(parse('plan.md'))[0]?.dependsOn, []);
+});
+
+test('checkPath loads sibling QA plan and reports missing sibling or unknown doc', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-check-'));
+  try {
+    mkdirSync(join(root, 'feature'));
+    writeFileSync(join(root, 'feature/plan.md'), load('plan.md'));
+    assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), [{ path: 'feature/plan.md', line: 1, message: 'missing qa-plan.md' }]);
+    writeFileSync(join(root, 'feature/qa-plan.md'), load('qa-plan.md'));
+    assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), []);
+    assert.deepEqual(checkPath(root, 'feature/unknown.md', ['dev']), [{ path: 'feature/unknown.md', line: 1, message: 'not a workflow doc' }]);
+    writeFileSync(join(root, 'feature/ux.md'), load('ux.md'));
+    assert.deepEqual(checkPath(root, 'feature/ux.md', ['dev']), [{ path: 'feature/ux.md', line: 7, message: 'List screen names missing mockup mockups/list.html' }]);
+    mkdirSync(join(root, 'feature/mockups'));
+    writeFileSync(join(root, 'feature/mockups/list.html'), 'list');
+    assert.deepEqual(checkPath(root, 'feature/ux.md', ['dev']), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
