@@ -32,7 +32,7 @@ const ATTEMPT_COLS = [
   ...Object.values(TOKEN_COLS), "cost_usd", "log_path",
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
-const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by"];
+const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by", "reminded_at"];
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -449,13 +449,13 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         conditions.push(`d.state IN (${f.states.map(() => "?").join(",")})`); args.push(...f.states);
       }
       const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-      return db.prepare(`SELECT d.message_id, d.recipient, d.state, d.delivered_at, d.answered_by, m.id AS msg_id, m.kind, m.run_scope, m.sender, m.recipient AS msg_recipient, m.reply_to, m.body, m.body_path, m.deadline_at, m.created_at FROM deliveries d JOIN messages m ON m.id = d.message_id ${where} ORDER BY m.created_at, m.id`).all(...args).map((raw) => {
+      return db.prepare(`SELECT d.message_id, d.recipient, d.state, d.delivered_at, d.answered_by, d.reminded_at, m.id AS msg_id, m.kind, m.run_scope, m.sender, m.recipient AS msg_recipient, m.reply_to, m.body, m.body_path, m.deadline_at, m.created_at FROM deliveries d JOIN messages m ON m.id = d.message_id ${where} ORDER BY m.created_at, m.id`).all(...args).map((raw) => {
         const row = raw as Row;
         const message: Row = { id: row.msg_id, kind: row.kind, run_scope: row.run_scope, sender: row.sender,
           recipient: row.msg_recipient, reply_to: row.reply_to, body: row.body, body_path: row.body_path,
           deadline_at: row.deadline_at, created_at: row.created_at };
         const delivery: Row = { message_id: row.message_id, recipient: row.recipient, state: row.state,
-          delivered_at: row.delivered_at, answered_by: row.answered_by };
+          delivered_at: row.delivered_at, answered_by: row.answered_by, reminded_at: row.reminded_at ?? undefined };
         return { ...deliveryFromRow(delivery), message: messageFromRow(message) };
       });
     },

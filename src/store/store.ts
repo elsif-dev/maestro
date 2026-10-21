@@ -82,7 +82,7 @@ export type Message = {
   reply_to?: string; body: string; body_path?: string; deadline_at?: number; created_at: number;
 };
 export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
-export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string };
+export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string; reminded_at?: number };
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
 export type PortRow = { branch: string; service: string; port: number };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
