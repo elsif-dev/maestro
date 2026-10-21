@@ -87,6 +87,26 @@ export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_
 export type PortRow = { branch: string; service: string; port: number };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
 
+export type UxAnnotationState = "queued" | "delivered" | "addressed";
+
+export type UxAnnotationRow = {
+  id: string;
+  client_id: string;
+  checkout: string;
+  slug: string;
+  seq: number;
+  state: UxAnnotationState;
+  payload: string;
+  reply: string | null;
+  created_at: number;
+  delivered_at: number | null;
+  addressed_at: number | null;
+  reminded_at: number | null;
+  updated_at: number;
+};
+
+export type UxAnnotationInput = Omit<UxAnnotationRow, "seq">;
+
 export class PortConflictError extends Error {
   port: number;
   constructor(port: number) {
@@ -137,6 +157,14 @@ export interface Store {
     events(f: { treeIds: string[]; afterSeq: number }): TaskEvent[];
     cursor(consumer: string): number;
     setCursor(consumer: string, seq: number): void;
+  };
+  uxAnnotations: {
+    insert(r: UxAnnotationInput): UxAnnotationRow;
+    byClientId(clientId: string): UxAnnotationRow | undefined;
+    get(id: string): UxAnnotationRow | undefined;
+    list(f: { checkout: string; slug?: string; states?: UxAnnotationState[]; updatedAfter?: number }): UxAnnotationRow[];
+    cas(id: string, fromStates: UxAnnotationState[], set: Partial<UxAnnotationRow>): boolean;
+    stampReminded(checkout: string, at: number): number;
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */

@@ -3,7 +3,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -84,6 +84,18 @@ const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
 const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
 const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
+
+function annotationFromRow(row: Row): UxAnnotationRow {
+  const base = fromRow(row, new Set()) as UxAnnotationRow;
+  // Ensure nullable fields are properly typed
+  return {
+    ...base,
+    reply: row.reply === null ? null : base.reply,
+    delivered_at: row.delivered_at === null ? null : base.delivered_at,
+    addressed_at: row.addressed_at === null ? null : base.addressed_at,
+    reminded_at: row.reminded_at === null ? null : base.reminded_at,
+  };
+}
 
 // Any build still running the old index-based user_version scheme sees this and
 // treats the database as fully migrated under that scheme, so it never ALTERs a
@@ -402,6 +414,67 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       setCursor(consumer, seq) {
         db.prepare("INSERT INTO task_cursors (consumer, seq) VALUES (?, ?) ON CONFLICT (consumer) DO UPDATE SET seq = excluded.seq")
           .run(consumer, seq);
+      },
+    },
+    uxAnnotations: {
+      insert(r) {
+        return tx(() => {
+          // Check if client_id already exists
+          const existing = db.prepare("SELECT * FROM ux_annotations WHERE client_id = ?").get(r.client_id);
+          if (existing) {
+            return annotationFromRow(existing);
+          }
+          // Get max seq for this checkout
+          const maxSeqRow = db.prepare("SELECT MAX(seq) AS max_seq FROM ux_annotations WHERE checkout = ?").get(r.checkout) as { max_seq: number | null } | undefined;
+          const seq = (maxSeqRow?.max_seq ?? 0) + 1;
+          const now = r.updated_at;
+          db.prepare(`
+            INSERT INTO ux_annotations (id, client_id, checkout, slug, seq, state, payload, reply, created_at, delivered_at, addressed_at, reminded_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(r.id, r.client_id, r.checkout, r.slug, seq, r.state, r.payload, r.reply ?? null, r.created_at, r.delivered_at ?? null, r.addressed_at ?? null, r.reminded_at ?? null, now);
+          return { ...r, seq, updated_at: now };
+        });
+      },
+      byClientId(clientId) {
+        const row = db.prepare("SELECT * FROM ux_annotations WHERE client_id = ?").get(clientId);
+        return row ? annotationFromRow(row) : undefined;
+      },
+      get(id) {
+        const row = db.prepare("SELECT * FROM ux_annotations WHERE id = ?").get(id);
+        return row ? annotationFromRow(row) : undefined;
+      },
+      list(f) {
+        const conditions: string[] = ["checkout = ?"];
+        const args: Cell[] = [f.checkout];
+        if (f.slug !== undefined) { conditions.push("slug = ?"); args.push(f.slug); }
+        if (f.states !== undefined && f.states.length > 0) {
+          conditions.push(`state IN (${f.states.map(() => "?").join(",")})`);
+          args.push(...f.states);
+        }
+        if (f.updatedAfter !== undefined) { conditions.push("updated_at > ?"); args.push(f.updatedAfter); }
+        const where = `WHERE ${conditions.join(" AND ")}`;
+        return db.prepare(`SELECT * FROM ux_annotations ${where} ORDER BY seq`).all(...args).map(annotationFromRow);
+      },
+      cas(id, fromStates, set) {
+        if (fromStates.length === 0) return false;
+        const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
+        if (Object.keys(defined).length === 0) return false;
+        const setCols = Object.keys(defined);
+        const setArgs = Object.values(defined);
+        const placeholders = fromStates.map(() => "?").join(",");
+        const sql = `UPDATE ux_annotations SET ${setCols.map((c) => `${c} = ?`).join(", ")} WHERE id = ? AND state IN (${placeholders})`;
+        const result = db.prepare(sql).run(...setArgs, id, ...fromStates);
+        return Number(result.changes) > 0;
+      },
+      stampReminded(checkout, at) {
+        return tx(() => {
+          const result = db.prepare(`
+            UPDATE ux_annotations
+            SET reminded_at = ?, updated_at = ?
+            WHERE checkout = ? AND state = 'queued' AND reminded_at IS NULL
+          `).run(at, at, checkout);
+          return Number(result.changes);
+        });
       },
     },
     panes: undefined as unknown as PaneRegistry,

@@ -247,6 +247,27 @@ export const migrations: Migration[] = [
     `,
   },
   { id: "2026-10-20-runs-tier-reason", sql: `ALTER TABLE runs ADD COLUMN tier_reason TEXT;` },
+  {
+    id: "2026-10-21-ux-annotations",
+    sql: `
+    CREATE TABLE ux_annotations (
+      id           TEXT PRIMARY KEY,          -- "a_" + 12 hex
+      client_id    TEXT NOT NULL UNIQUE,
+      checkout     TEXT NOT NULL,             -- realpath git toplevel of the worktree
+      slug         TEXT NOT NULL,
+      seq          INTEGER NOT NULL,          -- per checkout, 1-based, monotonic
+      state        TEXT NOT NULL CHECK (state IN ('queued','delivered','addressed')),
+      payload      TEXT NOT NULL,             -- JSON as posted (validated)
+      reply        TEXT,
+      created_at   INTEGER NOT NULL,
+      delivered_at INTEGER,
+      addressed_at INTEGER,
+      reminded_at  INTEGER,
+      updated_at   INTEGER NOT NULL,
+      UNIQUE (checkout, seq));
+    CREATE INDEX ux_annotations_pending ON ux_annotations (checkout, state, seq);
+    `,
+  },
 ];
 
 /**
