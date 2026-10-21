@@ -37,6 +37,11 @@ test("withCoordination gives completion instructions with the named main session
   assert.match(result, /maestro serve --stop/);
   assert.match(result, /remove_worktree/);
   assert.match(result, /not listed.*tell your user/i);
+  assert.match(
+    result,
+    /Before the PR.*dispatch `qa`.*workflow\.test_command.*pass\/fail totals.*failure/i,
+  );
+  assert.ok(result.indexOf("Before the PR") < result.indexOf("pr_create"));
   assert.equal(result.split("## Coordinate with parallel work").length - 1, 1);
 });
 

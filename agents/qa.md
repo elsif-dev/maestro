@@ -16,7 +16,7 @@ Include one or more scenarios for every acceptance criterion. Prefer automated c
 Use sequential ids S1, S2, etc. Source is an acceptance criterion or F<n>; Mode is automated or manual; User-facing is y or n. For automated scenarios, Test names the test file and case. Add a Risk areas section.
 
 ## Verify mode
-Run workflow.test_command and capture its result. Map automated test results to scenario ids through each row's Test column. Walk manual scenarios as far as available tools allow; mark steps you could not perform Unverified. Record every QA verdict using:
+Run workflow.test_command and capture its result. A quiet command prints only totals and failures; with a zero exit code and no failure listed, every automated test passed. Map automated test results to scenario ids through each row's Test column. Walk manual scenarios as far as available tools allow; mark steps you could not perform Unverified. Record every QA verdict using:
 maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa
 Report failures with the relevant command output. Never edit code or tests.
 
