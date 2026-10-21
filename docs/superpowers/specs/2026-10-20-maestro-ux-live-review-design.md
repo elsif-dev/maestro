@@ -1,8 +1,5 @@
 # Maestro UX live review: design
 
-See also `2026-10-21-maestro-ux-live-proxy-design.md`, which adds a `--live`
-path that annotates the running app directly instead of mockups.
-
 Status: design approved in conversation 2026-10-20; awaiting written-spec
 review. Builds on the BMad feature workflow
 (`2026-10-20-maestro-bmad-feature-workflow-design.md`, on

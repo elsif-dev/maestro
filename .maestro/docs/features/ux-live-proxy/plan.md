@@ -1,7 +1,5 @@
 # UX Live Proxy Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Reverse-proxy the worktree's running app and inject an annotation overlay into it. Stream each annotation to the controller through a durable, acknowledged queue.
 
 **Architecture:**
@@ -12,7 +10,7 @@
 
 **Tech Stack:** Node ≥24.16, erasable TypeScript, `node:http`, `node:net`, `node:zlib`, `node:sqlite` via the existing store, zod, `node:test`.
 
-**Spec:** `docs/superpowers/specs/2026-10-21-maestro-ux-live-proxy-design.md`
+**Spec:** `.maestro/docs/features/ux-live-proxy/design.md`
 
 ## Global Constraints
 
@@ -331,13 +329,12 @@
 - [ ] **Step 4:** Run the files. Expected: PASS.
 - [ ] **Step 5: Commit** with the message `ux: annotations, address and follow`.
 
-### Task 10: Skill, role briefs, spec pointer
+### Task 10: Skill and role briefs
 
 **Files:**
 - Modify:
   - `plugin/skills/ux-review/SKILL.md`: add a Live review section per spec §7, including the CSP note.
   - `agents/dev.md` and `agents/ux-designer.md`: one paragraph on live annotations (a real DOM element and route; if the selector fails, find the element by snippet and route).
-  - `docs/superpowers/specs/2026-10-20-maestro-ux-live-review-design.md`: a one-line pointer.
 - Test: `test/skills.test.ts` (extend)
 
 - [ ] **Step 1: Write the failing tests.**

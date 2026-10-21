@@ -4,8 +4,8 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { openStore } from "../../src/store/sqlite.ts";
-import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
+import { migrate, openStore } from "../../src/store/sqlite.ts";
+import { migrations } from "../../src/store/migrations.ts";
 import { PortConflictError } from "../../src/store/store.ts";
 
 function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-ports-")), "db.sqlite"); }
@@ -63,8 +63,7 @@ test("release removes only that branch", () => {
 test("migration applies to an existing db", () => {
   const path = dbPath();
   const db = new DatabaseSync(path);
-  for (const migration of migrations.slice(0, LEGACY_ORDER.length)) db.exec(migration.sql);
-  db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length}`);
+  migrate(db, migrations.slice(0, -1));
   db.close();
   const store = openStore(path);
   assert.deepEqual(store.ports.list(), []);

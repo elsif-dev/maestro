@@ -1,9 +1,8 @@
 # Maestro UX live proxy: design
 
-Status: design approved in conversation 2026-10-21; awaiting written-spec review.
-Builds on `2026-10-20-maestro-ux-live-review-design.md` (mockup review),
-`2026-10-19-maestro-inbox-design.md` and feat/inbox-nudge
-(`2026-10-21-inbox-nudge-design.md`).
+Status: approved 2026-10-21; implemented in PR #20 (the inbox-nudge clause follows in #22).
+Builds on `docs/superpowers/specs/2026-10-20-maestro-ux-live-review-design.md` (mockup review),
+`docs/superpowers/specs/2026-10-19-maestro-inbox-design.md` and feat/inbox-nudge (PR #15).
 
 ## Goal
 
@@ -236,7 +235,6 @@ ux annotation #12 queued on /settings/profile: "Save button is misaligned" (call
 
 **Agent briefs.** The `ux-designer` and `dev` role briefs say that a live annotation names a real DOM element and route, and that the selector may be fragile. Agents should locate the element by snippet and route when the selector fails.
 
-**Spec update.** `2026-10-20-maestro-ux-live-review-design.md` gains a short pointer to this spec.
 
 ## Error handling
 
