@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { uxPaths } from "./paths.ts";
+import { assertSafeUxDir, uxPaths } from "./paths.ts";
 
 export type Finding = { path: string; line: number; message: string };
 
@@ -8,9 +8,30 @@ const REQUIRED_SECTIONS = ["Flows", "Screens and states", "Accessibility", "Chan
 /** Matches a `mockups/<path>` reference in `ux.md` prose, with or without backticks; `<path>` may be nested. Shared with `src/serve/server.ts`'s screen listing so both read the same grammar. */
 export const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm))`?/g;
 
+/** True when `file`'s path, joined onto `mockupsDir` component by component, passes through a symlink anywhere. A missing component is not a symlink; existsSync's "does not exist" finding covers that case instead. */
+function hasSymlinkComponent(mockupsDir: string, file: string): boolean {
+  let current = mockupsDir;
+  for (const part of file.split("/")) {
+    current = join(current, part);
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function check(root: string, slug: string, o: { settling: boolean }): Finding[] {
+  assertSafeUxDir(root, slug);
   const paths = uxPaths(root, slug);
   const path = relative(root, paths.ux);
+  if (lstatSync(paths.ux).isSymbolicLink()) {
+    return [{ path, line: 1, message: "ux.md is a symlink" }];
+  }
+  if (existsSync(paths.mockups) && lstatSync(paths.mockups).isSymbolicLink()) {
+    return [{ path, line: 1, message: "mockups/ is a symlink" }];
+  }
   const findings: Finding[] = [];
   const lines = readFileSync(paths.ux, "utf8").split("\n");
 
@@ -49,6 +70,10 @@ export function check(root: string, slug: string, o: { settling: boolean }): Fin
         const file = m[1]!;
         if (file.split("/").some((seg) => seg === "." || seg === "..")) {
           findings.push({ path, line: i + 1, message: `bad mockup path: mockups/${file}` });
+          continue;
+        }
+        if (hasSymlinkComponent(paths.mockups, file)) {
+          findings.push({ path, line: i + 1, message: `mockup is a symlink: mockups/${file}` });
           continue;
         }
         if (!existsSync(join(paths.mockups, file))) findings.push({ path, line: i + 1, message: `mockups/${file} does not exist` });

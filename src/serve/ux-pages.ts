@@ -6,10 +6,18 @@ function encodePath(path: string): string {
   return path.split('/').map(encodeURIComponent).join('/');
 }
 
-export function uxIndexPage(slug: string, screens: { file: string; label: string }[], rounds: Round[], references: string[]): string {
+export function uxIndexPage(slug: string, screens: { file: string; label: string }[], rounds: Round[], references: string[], versions: number[]): string {
   const base = `/ux/${encodeURIComponent(slug)}`;
   const screenItems = screens.map((s) => `<li><a href="${base}/${encodePath(s.file)}">${escapeHtml(s.label)}</a></li>`).join('');
+  const versionSet = new Set(versions);
   const roundItems = rounds.map((round) => {
+    // A revert round never has its own versions/v<n> snapshot (it just
+    // replaces mockups/ from an existing one), so it's listed as a plain
+    // event, never as a `v<n>` link. A snapshot round whose versions/v<n>
+    // directory doesn't exist (removed, or a symlink — never trusted here)
+    // is listed without a Compare link too, since there's nothing to compare.
+    if (round.kind === 'revert') return `<li>round ${round.round}: revert to v${round.from}</li>`;
+    if (!versionSet.has(round.round)) return `<li>v${round.round}: ${escapeHtml(round.summary)}</li>`;
     const first = screens[0];
     const compare = first ? ` <a href="${base}/compare?file=${encodeURIComponent(first.file)}&a=v${round.round}&b=current">Compare</a>` : '';
     return `<li>v${round.round}: ${escapeHtml(round.summary)}${compare}</li>`;

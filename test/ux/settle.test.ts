@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -80,4 +80,38 @@ test("a failing check throws and leaves Status Draft", () => {
   const { root, paths, env } = setup(withoutAccessibility);
   assert.throws(() => settle(root, "s", { env }), UxError);
   assert.ok(readFileSync(paths.ux, "utf8").includes("**Status:** Draft"));
+});
+
+test("settle refuses when ux.md is a symlink, before rewriting or committing anything", () => {
+  const { root, paths, env } = setup(COMPLETE);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "other.md"), "not the real ux.md");
+  const headBefore = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
+  rmSync(paths.ux);
+  symlinkSync(join(outside, "other.md"), paths.ux);
+
+  assert.throws(() => settle(root, "s", { env }), UxError);
+
+  const headAfter = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
+  assert.equal(headAfter, headBefore);
+  assert.equal(readFileSync(join(outside, "other.md"), "utf8"), "not the real ux.md");
+  assert.deepEqual(readdirSync(outside).sort(), ["other.md"]);
+});
+
+test("settle refuses when mockups/ is a symlink, before rewriting or committing anything", () => {
+  const { root, paths, env } = setup(COMPLETE);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "a.html"), "<html>evil</html>");
+  const headBefore = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
+  rmSync(paths.mockups, { recursive: true, force: true });
+  symlinkSync(outside, paths.mockups);
+
+  assert.throws(() => settle(root, "s", { env }), UxError);
+
+  const headAfter = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
+  assert.equal(headAfter, headBefore);
+  assert.equal(readFileSync(paths.ux, "utf8"), COMPLETE);
+  assert.deepEqual(readdirSync(outside).sort(), ["a.html"]);
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -55,4 +55,14 @@ test("init second call is idempotent and leaves edits unchanged", () => {
   const result = init(root, "my-slug", { sourceSha: "def456" });
   assert.equal(result.created, false);
   assert.equal(readFileSync(paths.ux, "utf8"), "# edited\nsomeone changed this\n");
+});
+
+test("init refuses when .maestro/docs/ux is symlinked and creates nothing outside", () => {
+  const root = tempRoot();
+  const outside = tempRoot();
+  writeFileSync(join(outside, "sentinel.txt"), "keep");
+  mkdirSync(join(root, ".maestro", "docs"), { recursive: true });
+  symlinkSync(outside, join(root, ".maestro", "docs", "ux"));
+  assert.throws(() => init(root, "my-slug", { sourceSha: "abc" }), UxError);
+  assert.deepEqual(readdirSync(outside).sort(), ["sentinel.txt"]);
 });

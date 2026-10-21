@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { uxPaths } from "./paths.ts";
+import { assertSafeUxDir, uxPaths } from "./paths.ts";
 
 function template(slug: string, sourceSha: string): string {
   return `# ${slug}
@@ -23,6 +23,7 @@ none
 }
 
 export function init(root: string, slug: string, o: { sourceSha: string }): { dir: string; created: boolean } {
+  assertSafeUxDir(root, slug);
   const paths = uxPaths(root, slug);
   mkdirSync(join(paths.mockups, "assets"), { recursive: true });
   mkdirSync(paths.versions, { recursive: true });

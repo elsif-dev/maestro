@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer, resolveDocsPath } from '../../src/serve/server.ts';
+import { init } from '../../src/ux/init.ts';
+import { revert, snapshot } from '../../src/ux/versions.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
@@ -252,4 +254,55 @@ test('a symlinked .maestro or .maestro/docs refuses a /ux file route', async () 
     }
   }
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+test('a revert round is listed as an event with no link; only rounds with a real version link to Compare', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-ux-revert-'));
+  const slug = 'revert-flow';
+  init(root, slug, { sourceSha: 'abc123' });
+  const review = join(root, '.maestro/docs/ux', slug);
+  writeFileSync(join(review, 'ux.md'), uxMd(slug, '- Home: mockups/home.html'));
+  writeFileSync(join(review, 'mockups/home.html'), '<html><body><h1>Home v0</h1></body></html>');
+
+  let now = Date.parse('2026-03-01T00:00:00.000Z');
+  snapshot(root, slug, { summary: 'v0', now: () => now }); // round 0, versions/v0
+
+  writeFileSync(join(review, 'mockups/home.html'), '<html><body><h1>Home v1</h1></body></html>');
+  now += 1000;
+  snapshot(root, slug, { summary: 'v1', now: () => now }); // round 1, versions/v1
+
+  now += 1000;
+  // revert(..., 0) first takes a safety snapshot (round 2, versions/v2,
+  // summary "before revert to v0"), then appends its own round (3) with no
+  // versions/v3 of its own.
+  revert(root, slug, 0, { now: () => now });
+
+  const server = createDocsServer({ root, env: {} });
+  const port = await listen(server);
+  try {
+    const index = await get(port, '/ux/revert-flow/');
+    assert.equal(index.status, 200, index.body);
+
+    assert.match(index.body, /<li>v0: v0 <a href="\/ux\/revert-flow\/compare\?file=home\.html&a=v0&b=current">Compare<\/a><\/li>/);
+    assert.match(index.body, /<li>v1: v1 <a href="\/ux\/revert-flow\/compare\?file=home\.html&a=v1&b=current">Compare<\/a><\/li>/);
+    assert.match(index.body, /<li>v2: before revert to v0 <a href="\/ux\/revert-flow\/compare\?file=home\.html&a=v2&b=current">Compare<\/a><\/li>/);
+    assert.match(index.body, /<li>round 3: revert to v0<\/li>/);
+    // the revert round is never rendered as a v<n> link or label
+    assert.doesNotMatch(index.body, />v3[:<]/);
+    assert.doesNotMatch(index.body, /a=v3&/);
+
+    const compareLinks = [...index.body.matchAll(/href="(\/ux\/revert-flow\/compare\?[^"]+)"/g)].map((m) => m[1]!.replaceAll('&amp;', '&'));
+    assert.equal(compareLinks.length, 3);
+    for (const link of compareLinks) {
+      const response = await get(port, link);
+      assert.equal(response.status, 200, link);
+    }
+
+    // the mockup itself still shows all three real versions in its bar, never the revert round number
+    const current = await get(port, '/ux/revert-flow/home.html');
+    assert.match(current.body, /const versions = \[0,1,2\];/);
+  } finally {
+    await close(server);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

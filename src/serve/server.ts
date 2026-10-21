@@ -32,6 +32,21 @@ function isSymlinkPath(path: string): boolean {
   try { return lstatSync(path).isSymbolicLink(); } catch (error) { if (isMissingPath(error)) return false; throw error; }
 }
 
+/**
+ * The version numbers that actually have a versions/v<n> snapshot on disk —
+ * from the directory listing itself, not from rounds.jsonl, so a revert
+ * round (which never creates its own snapshot) or a round whose snapshot
+ * was later removed never gets treated as a real version. A symlinked
+ * versions/ dir is treated the same as a missing one.
+ */
+function existingVersions(versionsDir: string): number[] {
+  if (!existsSync(versionsDir) || isSymlinkPath(versionsDir)) return [];
+  return readdirSync(versionsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name))
+    .map((entry) => Number(entry.name.slice(1)))
+    .sort((x, y) => x - y);
+}
+
 /** The `at` of the last well-formed line in a feedback.jsonl, or null if there isn't one. A trailing unterminated line (no final newline yet) is never "last" here — only complete lines are considered. */
 function lastFeedbackAt(path: string): string | null {
   let raw: string;
@@ -476,16 +491,13 @@ export function createDocsServer(o: ServerOpts): Server {
         const references = existsSync(paths.reference) && !isSymlinkPath(paths.reference)
           ? readdirSync(paths.reference, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : [];
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
-        res.end(overlay(uxIndexPage(target.slug, screens, rounds, references)));
+        res.end(overlay(uxIndexPage(target.slug, screens, rounds, references, existingVersions(paths.versions))));
         return;
       }
       if (target?.kind === 'ux-file') {
         if (target.extension === '.html') {
           const paths = uxPaths(o.root, target.slug);
-          // A symlinked versions/ dir is treated as absent, same as a missing one.
-          const versions = existsSync(paths.versions) && !isSymlinkPath(paths.versions)
-            ? readdirSync(paths.versions, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name)).map((entry) => Number(entry.name.slice(1))).sort((x, y) => x - y)
-            : [];
+          const versions = existingVersions(paths.versions);
           const body = overlay(readFileSync(target.path, 'utf8'), { ux: { slug: target.slug, version: target.version, versions } });
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
