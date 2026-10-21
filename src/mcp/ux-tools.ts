@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import type { Ctx } from "../dispatch/launch.ts";
 import { check } from "../ux/check.ts";
-import { newestAt, pending, wait } from "../ux/feedback.ts";
+import { wait } from "../ux/feedback.ts";
 import { init } from "../ux/init.ts";
 import { UxError } from "../ux/paths.ts";
 import { settle } from "../ux/settle.ts";
@@ -30,11 +30,6 @@ function gitHead(root: string, env: Record<string, string>): string {
   return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
 }
 
-/** The greatest `at` among feedback pending right now, or null when nothing is pending. */
-function feedbackThroughFor(root: string, slug: string): string | null {
-  return newestAt(pending(root, slug).entries);
-}
-
 /** Register the ux review tools (init, snapshot, revert, versions, wait, check, settle) on the controller server. */
 export function registerUxTools(
   server: McpServer,
@@ -52,13 +47,12 @@ export function registerUxTools(
   }));
 
   server.registerTool("ux_snapshot", {
-    description: "Copy mockups/ into a new version and record a round. Without feedback_through, consumes all feedback pending right now.",
+    description: "Copy mockups/ into a new version and record a round. Without feedback_through, the cursor stays where it was.",
     inputSchema: z.object({ slug: z.string(), summary: z.string(), feedback_through: z.string().nullable().optional() }),
   }, (a) => guarded(() => {
     const c = getCtx();
     const root = gitRoot(cwd, c.env);
-    const feedbackThrough = a.feedback_through !== undefined ? a.feedback_through : feedbackThroughFor(root, a.slug);
-    return snapshot(root, a.slug, { summary: a.summary, feedbackThrough, now: c.now });
+    return snapshot(root, a.slug, { summary: a.summary, feedbackThrough: a.feedback_through, now: c.now });
   }));
 
   server.registerTool("ux_revert", {

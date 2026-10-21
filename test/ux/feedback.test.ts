@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { pending, wait } from "../../src/ux/feedback.ts";
+import { newestAt, pending, wait } from "../../src/ux/feedback.ts";
 import { init } from "../../src/ux/init.ts";
 import { uxPaths } from "../../src/ux/paths.ts";
 import { snapshot } from "../../src/ux/versions.ts";
@@ -21,6 +21,22 @@ function setup() {
 }
 
 const now = () => 1000;
+
+test("newestAt picks the greatest `at`, not the last entry in the array", () => {
+  // The skill tells the controller to compute the batch's greatest `at` itself
+  // and pass it as feedback_through, since the CLI and MCP tools no longer
+  // default it; this is the helper that does the computation.
+  const entries = [
+    { at: "2026-01-01T00:00:02.000Z", page: "a", text: "later, written first" },
+    { at: "2026-01-01T00:00:00.000Z", page: "a", text: "earliest" },
+    { at: "2026-01-01T00:00:01.000Z", page: "a", text: "written last" },
+  ];
+  assert.equal(newestAt(entries), "2026-01-01T00:00:02.000Z");
+});
+
+test("newestAt returns null for an empty batch", () => {
+  assert.equal(newestAt([]), null);
+});
 
 test("pending with no feedback file returns empty", () => {
   const { root } = setup();

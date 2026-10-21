@@ -160,6 +160,30 @@ test("feedback_through carries forward and readRounds skips garbage", () => {
   assert.equal(rounds[1]?.feedback_through, "2026-01-01T00:00:00.000Z");
 });
 
+test("feedback_through cursor is monotonic: a chat-only round (null) keeps the previous cursor", () => {
+  const { root, paths } = setup();
+  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
+  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: null, now });
+  assert.equal(r.feedback_through, "2026-01-01T00:00:05.000Z");
+  void paths;
+});
+
+test("feedback_through cursor is monotonic: an older given value keeps the previous cursor", () => {
+  const { root, paths } = setup();
+  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
+  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: "2026-01-01T00:00:01.000Z", now });
+  assert.equal(r.feedback_through, "2026-01-01T00:00:05.000Z");
+  void paths;
+});
+
+test("feedback_through cursor is monotonic: a newer given value advances the cursor", () => {
+  const { root, paths } = setup();
+  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
+  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: "2026-01-01T00:00:09.000Z", now });
+  assert.equal(r.feedback_through, "2026-01-01T00:00:09.000Z");
+  void paths;
+});
+
 test("readRounds skips a null line and a line with the wrong shape", () => {
   const { root, paths } = setup();
   const badLines = ["null", JSON.stringify({ round: "x", at: "t", kind: "snapshot", summary: "s", feedback_through: null })].join("\n");

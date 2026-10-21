@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { UsageError } from "../dispatch/launch.ts";
 import { check, type Finding } from "../ux/check.ts";
-import { newestAt, pending, wait as waitFeedback } from "../ux/feedback.ts";
+import { wait as waitFeedback } from "../ux/feedback.ts";
 import { init } from "../ux/init.ts";
 import { settle } from "../ux/settle.ts";
 import { readRounds, revert, snapshot, type Round } from "../ux/versions.ts";
@@ -26,11 +26,6 @@ function gitRoot(cwd: string, env: Record<string, string>): string {
 
 function gitHead(root: string, env: Record<string, string>): string {
   return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
-}
-
-/** The greatest `at` among feedback pending right now, or null when nothing is pending. */
-function feedbackThroughFor(root: string, slug: string): string | null {
-  return newestAt(pending(root, slug).entries);
 }
 
 function printFindings(io: IO, findings: Finding[]): void {
@@ -74,9 +69,10 @@ export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): 
       return OK;
     }
     case "snapshot": {
-      if (rest.length) throw new UsageError("usage: maestro ux snapshot <slug> --summary T [--json]");
+      if (rest.length) throw new UsageError("usage: maestro ux snapshot <slug> --summary T [--feedback-through ISO] [--json]");
       if (typeof v.summary !== "string" || v.summary === "") throw new UsageError("ux snapshot needs --summary T");
-      const feedbackThrough = feedbackThroughFor(root, slug);
+      if (v["feedback-through"] !== undefined && typeof v["feedback-through"] !== "string") throw new UsageError("ux snapshot needs --feedback-through ISO");
+      const feedbackThrough = v["feedback-through"] as string | undefined;
       const round = snapshot(root, slug, { summary: v.summary, feedbackThrough, now: Date.now });
       print(`v${round.round}: ${round.summary}`, round);
       return OK;

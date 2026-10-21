@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
+import { pending as pendingFeedback } from "../../src/ux/feedback.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -102,13 +103,34 @@ test("ux_init then ux_snapshot then ux_versions round-trip", async () => {
   }
 });
 
-test("ux_snapshot's feedback_through is the greatest `at` among pending entries", async () => {
+test("ux_snapshot without feedback_through carries the cursor forward instead of consuming pending entries", async () => {
   const p = makeProject();
   commitInit(p.root);
   const c = new Client(p);
   try {
     await c.init();
-    const initRes = await c.call("ux_init", { slug: "mcp-out-of-order" });
+    const initRes = await c.call("ux_init", { slug: "mcp-carry-forward" });
+    const dir = initRes.structuredContent.dir as string;
+    writeFileSync(join(dir, "feedback.jsonl"), `${JSON.stringify({ at: "2026-01-01T00:00:00.000Z", page: "a", text: "move button" })}\n`);
+
+    const snap = await c.call("ux_snapshot", { slug: "mcp-carry-forward", summary: "v0" });
+    assert.equal(snap.structuredContent.feedback_through, null);
+
+    const result = pendingFeedback(p.root, "mcp-carry-forward");
+    assert.equal(result.entries.length, 1);
+    assert.equal(result.entries[0].text, "move button");
+  } finally {
+    await c.close();
+  }
+});
+
+test("ux_snapshot with an explicit feedback_through consumes entries up to that cursor", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const initRes = await c.call("ux_init", { slug: "mcp-explicit-through" });
     const dir = initRes.structuredContent.dir as string;
     writeFileSync(
       join(dir, "feedback.jsonl"),
@@ -118,8 +140,9 @@ test("ux_snapshot's feedback_through is the greatest `at` among pending entries"
         { at: "2026-01-01T00:00:01.000Z", page: "a", text: "written last" },
       ].map((e) => JSON.stringify(e)).join("\n") + "\n",
     );
-    const snap = await c.call("ux_snapshot", { slug: "mcp-out-of-order", summary: "v0" });
+    const snap = await c.call("ux_snapshot", { slug: "mcp-explicit-through", summary: "v0", feedback_through: "2026-01-01T00:00:02.000Z" });
     assert.equal(snap.structuredContent.feedback_through, "2026-01-01T00:00:02.000Z");
+    assert.deepEqual(pendingFeedback(p.root, "mcp-explicit-through").entries, []);
   } finally {
     await c.close();
   }

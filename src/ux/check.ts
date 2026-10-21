@@ -5,7 +5,8 @@ import { uxPaths } from "./paths.ts";
 export type Finding = { path: string; line: number; message: string };
 
 const REQUIRED_SECTIONS = ["Flows", "Screens and states", "Accessibility", "Changes from current app", "Revisions"];
-const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm))`?/g;
+/** Matches a `mockups/<path>` reference in `ux.md` prose, with or without backticks; `<path>` may be nested. Shared with `src/serve/server.ts`'s screen listing so both read the same grammar. */
+export const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm))`?/g;
 
 export function check(root: string, slug: string, o: { settling: boolean }): Finding[] {
   const paths = uxPaths(root, slug);

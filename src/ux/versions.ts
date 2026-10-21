@@ -94,11 +94,19 @@ function nextRound(rounds: Round[]): number {
   return rounds.length === 0 ? 0 : Math.max(...rounds.map((r) => r.round)) + 1;
 }
 
+/** The feedback cursor only ever moves forward: a missing or older given value keeps the previous round's cursor. */
+function laterCursor(previous: string | null, given: string | null | undefined): string | null {
+  if (given === undefined || given === null) return previous;
+  if (previous === null || given > previous) return given;
+  return previous;
+}
+
 export function snapshot(root: string, slug: string, o: { summary: string; feedbackThrough?: string | null; now: () => number }): Round {
   const rounds = readRounds(root, slug);
   const n = nextRound(rounds);
   copyMockupsToVersion(root, slug, n);
-  const feedback_through = o.feedbackThrough !== undefined ? o.feedbackThrough : rounds.length > 0 ? rounds[rounds.length - 1]!.feedback_through : null;
+  const previous = rounds.length > 0 ? rounds[rounds.length - 1]!.feedback_through : null;
+  const feedback_through = laterCursor(previous, o.feedbackThrough);
   const round: Round = { round: n, at: new Date(o.now()).toISOString(), kind: "snapshot", summary: o.summary, feedback_through };
   appendRound(root, slug, round);
   return round;
