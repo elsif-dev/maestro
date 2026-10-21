@@ -2,8 +2,8 @@
 
 Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Codex and OpenCode, with a cost-tier ladder. This repo is built with Maestro itself.
 
-- Spec: `docs/superpowers/specs/2026-10-16-maestro-core-design.md`
-- Plan: `docs/superpowers/plans/2026-10-16-maestro-core.md`
+- Canonical docs: `.maestro/docs/` (PRDs, UX reviews and feature stage docs) and `docs/setup.md` (how to install, configure and use Maestro).
+- History: `docs/superpowers/` holds the specs and plans from before the Maestro workflow (start with `specs/2026-10-16-maestro-core-design.md`). Read them for background; do not add to them.
 
 ## Rules
 
@@ -14,9 +14,20 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - `src/runtimes/opencode-plugin/` may read `process.env` as an out-of-process OpenCode entry point.
 - Tests never call a real model CLI or a real cmux session. Run them with `npm test`; agents run the full suite with `npm run test:quiet` (totals and failure details only) and target single files while iterating.
 - Work test first.
+- Find the root cause before fixing a bug or failing test; do not patch symptoms.
+- Verify before claiming done: run the tests or command and read the output; report what actually ran.
 - Never pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions` or `danger-full-access`.
 - Always use the `maestro` MCP tools when one exists for the job, instead of manual Bash: `start_work`, `create_worktree` and `remove_worktree` rather than `git worktree`; `dispatch`, `wait`, `answer`, `resume`, `stop` and `status` rather than the `maestro` CLI; `issue_*` rather than `gh issue`; `ports` rather than picking ports by hand. Fall back to the CLI or Bash only when no MCP tool covers it or the MCP server is unavailable.
 - Migrations in `src/store/migrations.ts` are append-only `{ id, sql }` entries; never edit, reorder, remove or reuse an id.
+
+## How work flows here
+
+- Ideas: `/maestro:idea` shapes a concept, then `/maestro:prd` turns it into an approved PRD and feature backlog under `.maestro/docs/prd/`.
+- Features and tasks: `/maestro:feature-start` runs the issue through its stages (design, ux, hld, qa-plan, plan, build, verify, finish); stage docs live under `.maestro/docs/`.
+- UI changes: `/maestro:ux-review` for live mockups before the PRD or design.
+- Pull requests: `/maestro:pull-request` opens and fixes the PR; `/maestro:signoff` records user verdicts when a feature needs them; `/maestro:pr-merge` merges through the gates.
+- Bugs: file with `/maestro:report-bug` (bugs in Maestro itself) or the `issue_*` tools; the `triager` role dedupes, links and audits them.
+- The superpowers plugin is disabled for this repo in `.claude/settings.json`; do not invoke superpowers skills here.
 
 ## Dispatching work
 
