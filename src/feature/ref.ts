@@ -32,6 +32,10 @@ export function isIssueRef(ref: string): boolean {
   return /^(?:#\d+|T\d+|https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+)$/i.test(ref);
 }
 
+export function issueLabel(issue: string): string {
+  return /^\d+$/.test(issue) ? `#${issue}` : issue;
+}
+
 type Prd = { prd: string; path: string };
 
 export function slugify(name: string, fallback: string): string {
