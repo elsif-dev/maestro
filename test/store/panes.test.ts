@@ -23,12 +23,29 @@ test("pane claims reuse concluded runs and release deletes the registration", as
   assert.deepEqual(first, live);
   store.casRun("old", { concluded_at: undefined }, { concluded_at: 10, status: "done" });
   store.insertRun(run("new"));
-  const second = await store.panes.claim("cmux", "new", 1, async () => [live], async () => { creates++; throw Error(); });
+  const second = await store.panes.claim("cmux", "new", 1, async () => [live], async () => { creates++; throw Error(); },
+    async (pane) => pane);
   assert.deepEqual(second, live);
   assert.equal(creates, 1);
   store.panes.release("cmux", live.ref);
   const made = await store.panes.claim("cmux", "new", 1, async () => [], async (screen) => ({ ref: 2, screen, createdAt: 4 }));
   assert.equal(made.ref, 2);
+  store.close();
+});
+
+test("a concluded live pane counts toward capacity when reuse is unavailable", async () => {
+  const store = openStore(dbPath());
+  store.insertRun(run("old", 10));
+  store.insertRun(run("new"));
+  const old = { ref: "old-pane", screen: "workers", createdAt: 1 };
+  await store.panes.claim("herdr", "old", 1, async () => [], async () => old);
+  const live = [old, ...Array.from({ length: 3 }, (_, i) => ({ ref: `other-${i}`, screen: "workers", createdAt: i + 2 }))];
+  let creates = 0;
+  const pane = await store.panes.claim("herdr", "new", 1, async () => live,
+    async (screen) => { creates++; return { ref: "new-pane", screen, createdAt: 5 }; });
+  assert.equal(creates, 1);
+  assert.equal(pane.screen, "workers-2");
+  assert.deepEqual(store.paneRows("herdr").find((row) => row.run_id === "old")?.ref, old.ref);
   store.close();
 });
 
