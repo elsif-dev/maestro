@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { realProbe } from "../../src/routing/probe.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 async function serve(handler: Parameters<typeof createServer>[1]) {
   const server = createServer(handler);
@@ -15,7 +15,7 @@ async function serve(handler: Parameters<typeof createServer>[1]) {
 }
 
 test("onPath finds executables on env.PATH only", () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-path-"));
+  const dir = tempDir("maestro-path-");
   writeFileSync(join(dir, "fakebin"), "#!/bin/sh\n");
   chmodSync(join(dir, "fakebin"), 0o755);
   writeFileSync(join(dir, "notexec"), "x");
@@ -28,7 +28,7 @@ test("onPath finds executables on env.PATH only", () => {
 });
 
 test("S14: a tier without a health URL is reachable only when its binary is on PATH", () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-path-only-"));
+  const dir = tempDir("maestro-path-only-");
   writeFileSync(join(dir, "worker"), "#!/bin/sh\n");
   chmodSync(join(dir, "worker"), 0o755);
   const p = realProbe({ PATH: dir });

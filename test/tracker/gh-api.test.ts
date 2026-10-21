@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ghApi, ghJson } from "../../src/tracker/gh-api.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
-  const dir = mkdtempSync(join(tmpdir(), "gh-api-"));
+  const dir = tempDir("gh-api-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = fakeGh(dir, init);
   return { fake, options: { bin: fake.bin, env: { PATH: process.env.PATH ?? "" } } };
@@ -40,7 +40,7 @@ test("404 is TrackerError not_found", async t => {
 });
 
 test("a missing gh binary is a TrackerError, not a TrackerUnavailable", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "gh-api-missing-"));
+  const dir = tempDir("gh-api-missing-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   await assert.rejects(
     ghApi({ bin: join(dir, "no-such-gh"), env: { PATH: process.env.PATH ?? "" } }, ["user"]),

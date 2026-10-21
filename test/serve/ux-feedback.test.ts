@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { pending } from '../../src/ux/feedback.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 type Reply = { status: number; body: string };
 
@@ -42,7 +42,7 @@ function get(port: number, path: string): Promise<{ status: number; body: string
 }
 
 function setupRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-ux-feedback-'));
+  const root = tempDir('maestro-ux-feedback-');
   const docs = join(root, '.maestro/docs');
   const review = join(docs, 'ux/cart-flow');
   mkdirSync(join(review, 'mockups'), { recursive: true });

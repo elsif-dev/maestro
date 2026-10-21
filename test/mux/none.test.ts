@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { noneMux } from "../../src/mux/none.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { until } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-none-"));
+  const dir = tempDir("maestro-none-");
   const store = openStore(join(dir, "maestro.db"));
   store.insertRun({
     id: "r1", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
