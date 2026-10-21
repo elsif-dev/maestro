@@ -1,12 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tempDir } from "../helpers/tmp.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { QueueEntry } from "../../src/store/store.ts";
 
-function tmpDb(): string { return join(mkdtempSync(join(tmpdir(), "maestro-merge-queue-")), "db.sqlite"); }
+function tmpDb(): string { return join(tempDir("maestro-merge-queue-"), "db.sqlite"); }
 
 function entry(pr: number, enqueued_at: number): Omit<QueueEntry, "id"> {
   return { pr, branch: `b${pr}`, worktree: `/w/${pr}`, report_to: "controller", enqueued_at, state: "queued", updated_at: enqueued_at };

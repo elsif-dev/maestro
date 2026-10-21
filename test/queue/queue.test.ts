@@ -1,14 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tempDir } from "../helpers/tmp.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Store } from "../../src/store/store.ts";
 import { QueueError, claimNext, dequeueEntry, enqueueEntry, resetActive, transition } from "../../src/queue/queue.ts";
 
 function tmpStore(): Store {
-  return openStore(join(mkdtempSync(join(tmpdir(), "maestro-queue-")), "db.sqlite"));
+  return openStore(join(tempDir("maestro-queue-"), "db.sqlite"));
 }
 
 function req(pr: number, overrides: Partial<{ branch: string; worktree: string; report_to: string }> = {}) {
