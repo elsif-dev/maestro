@@ -44,6 +44,9 @@ export const USAGE = `usage: maestro <command> [options]
   ux snapshot <slug> --summary T [--feedback-through ISO] [--json]
   ux revert <slug> <n> [--json]
   ux wait <slug> [--timeout SEC] [--json]
+  ux annotations [<slug>] [--json]
+  ux address <id> --reply T [--json]
+  ux follow <slug>
   config check
   mcp [--worker]`;
 
@@ -84,7 +87,7 @@ const SPECS: Record<string, Spec> = {
     by: { type: "string" },
     json: { type: "boolean" },
   },
-  ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" } },
+  ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
   config: {},
   mcp: { worker: { type: "boolean" } },
   inbox: { run: { type: "string" }, all: { type: "boolean" } },

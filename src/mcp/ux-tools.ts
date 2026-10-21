@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { z } from "zod";
 import type { Ctx } from "../dispatch/launch.ts";
 import { check } from "../ux/check.ts";
@@ -8,6 +9,8 @@ import { init } from "../ux/init.ts";
 import { UxError } from "../ux/paths.ts";
 import { settle } from "../ux/settle.ts";
 import { readRounds, revert, snapshot } from "../ux/versions.ts";
+import { takeQueued, address, frameAnnotationTarget } from "../ux/annotations.ts";
+import { frame } from "../inbox/framing.ts";
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
@@ -20,7 +23,7 @@ const WAIT_MAX_SEC = 600;
 
 function gitRoot(cwd: string, env: Record<string, string>): string {
   try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return realpathSync(execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
   } catch {
     throw new UxError("not in a git repository");
   }
@@ -99,5 +102,30 @@ export function registerUxTools(
     const c = getCtx();
     const root = gitRoot(cwd, c.env);
     return settle(root, a.slug, { env: c.env });
+  }));
+
+  server.registerTool("ux_annotations", {
+    description: "Take queued annotations for this checkout (and optional slug), mark them delivered, and return framed text/snippet for each. Returns empty array if none.",
+    inputSchema: z.object({ slug: z.string().optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    const root = gitRoot(cwd, c.env);
+    const annotations = takeQueued({ store: c.store, checkout: root, slug: a.slug, now: c.now() });
+    return {
+      annotations: annotations.map((ann) => ({
+        ...ann,
+        text: frame({ id: ann.id, kind: "ux-annotation", from: "reviewer", body: ann.text }),
+        target: frameAnnotationTarget(ann.id, ann.target),
+      })),
+    };
+  }));
+
+  server.registerTool("ux_address", {
+    description: "Mark an annotation as addressed with a reply. Returns the updated annotation.",
+    inputSchema: z.object({ id: z.string(), reply: z.string().max(4096) }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    const root = gitRoot(cwd, c.env);
+    return address({ store: c.store, checkout: root, id: a.id, reply: a.reply, now: c.now() });
   }));
 }

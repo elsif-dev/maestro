@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { z } from "zod";
 import type { Store, UxAnnotationRow, UxAnnotationState } from "../store/store.ts";
+import { frame } from "../inbox/framing.ts";
 import { pendingCount } from "./annotations-count.ts";
 import { assertSafeUxDir, UxError, uxPaths } from "./paths.ts";
 import { followLine, follow } from "./follow.ts";
@@ -47,13 +48,21 @@ export type Annotation = {
   created_at: number;
 };
 
-function toAnnotation(row: UxAnnotationRow): Annotation {
+export function toAnnotation(row: UxAnnotationRow): Annotation {
   const input = JSON.parse(row.payload) as AnnotationInput;
   return {
     id: row.id, seq: row.seq, state: row.state, slug: row.slug, url: input.url,
     kind: input.kind, title: input.title, viewport: input.viewport, target: input.target,
     text: input.text, reply: row.reply, created_at: row.created_at,
   };
+}
+
+export function frameAnnotationTarget(id: string, target: Annotation["target"]): Annotation["target"] {
+  if ("selector" in target) return { ...target, snippet: frame({ id, kind: "ux-annotation", from: "reviewer", body: target.snippet }) };
+  return { ...target, elements: target.elements.map((element) => ({
+    ...element,
+    snippet: frame({ id, kind: "ux-annotation", from: "reviewer", body: element.snippet }),
+  })) };
 }
 
 export function enqueue(o: { store: Store; root: string; checkout: string; input: AnnotationInput; now: number; log?: (line: string) => void }): Annotation {
