@@ -8,12 +8,13 @@ Never edit another worktree or act on another session's behalf beyond messaging.
 export function coordinationSection(reportTo?: string): string {
   const target = reportTo ?? "the session whose cwd is the main checkout, found with ListAgents";
   return `${COORDINATION_SECTION}\n\n## When you finish
-When work is reviewed and green and ready to merge, already merged, or abandoned, send the main controller one message with SendMessage.
-The main controller is ${target}.
-Include the branch, head sha, what landed, test and typecheck results, merge state (ready to merge or already merged), and explicitly ask it to merge the work and/or remove the worktree and branch.
-Never remove your own worktree; closing its workspace would end your session, so the main session does cleanup.
-Do not merge into main yourself unless your user asks you to.
-If that session is not listed by ListAgents, tell your user instead.`;
+The starting session is ${target}.
+When the work is reviewed and green, open a PR with the maestro:pull-request skill (\`pr_create\`).
+Watch it with \`pr_watch {until: "merged"}\` and a long \`timeout_min\`, fixing red checks per the skill's triage. Done means merged, not green.
+If the PR is closed, the watch errors or times out, or you abandon the work: message the starting session and your user, then stop.
+Once merged, send the starting session one SendMessage with the branch, PR number and url, merge sha, what landed, and test results.
+If that session is not listed by ListAgents, tell your user instead.
+As the very last action: \`git fetch origin\`, stop the worktree server if one is running (\`maestro serve --stop\`), and call \`remove_worktree\` on your own branch. It closes the workspace and ends the session.`;
 }
 
 export function withCoordination(prompt: string, options: { reportTo?: string } = {}): string {

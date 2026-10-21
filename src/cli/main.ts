@@ -210,7 +210,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         let out: unknown;
         if (sub === "start" && pos.length === 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
-          out = await startFeature(ctx, { cwd, ref: pos[1]! });
+          out = await startFeature(ctx, { cwd, ref: pos[1]!, ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}) });
         }
         else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
         else if (sub === "stage" && pos.length <= 2) out = await featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
@@ -226,7 +226,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
-        } else throw new UsageError("usage: maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
+        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
         json(io, out);
         return OK;
       }
@@ -492,6 +492,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           logDir: runsDir(pollCtx.cfg),
           logPrefix: v["log-prefix"],
           rerunAfter,
+          untilMerged: v["until-merged"] === true,
           now: pollCtx.now,
           sleep: (ms) => sleep(ms),
           emit: (line) => json(io, line),

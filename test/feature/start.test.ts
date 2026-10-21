@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { commitInit, makeProject } from "../helpers/project.ts";
+import { USAGE } from "../../src/cli/args.ts";
 import { main } from "../../src/cli/main.ts";
 import { startDeps, startFeature } from "../../src/feature/start.ts";
 
@@ -53,6 +54,23 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
   } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
 });
 
+test("feature start passes report_to through to startWork", async () => {
+  const p = makeProject();
+  fixture(p);
+  const originalStart = startDeps.startWork;
+  const originalServe = startDeps.serve;
+  let seenReportTo: string | undefined;
+  startDeps.startWork = async (_ctx, o) => {
+    seenReportTo = o.reportTo;
+    return { branch: o.branch, path: p.root, base: "", workspace: null, ports: {}, controller: "started" };
+  };
+  startDeps.serve = async () => ({ url: "http://127.0.0.1:1234", port: 1234, pid: 1, started: true });
+  try {
+    await startFeature(p.ctx(), { cwd: p.root, ref: "F3", reportTo: "main-session" });
+    assert.equal(seenReportTo, "main-session");
+  } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
+});
+
 test("feature start turns serve failures into warnings and runs the started hook", async () => {
   const p = makeProject();
   fixture(p);
@@ -76,9 +94,10 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
   const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
   try {
     let stdout = "";
-    const code = await main(["feature", "start", "F3"], { cwd: p.root, env: p.ctx().env, stdout: output((s) => stdout += s), stderr: output(() => {}) });
+    const code = await main(["feature", "start", "F3", "--report-to", "main-session"], { cwd: p.root, env: p.ctx().env, stdout: output((s) => stdout += s), stderr: output(() => {}) });
     assert.equal(code, 0);
     assert.equal(JSON.parse(stdout).ref.key, "demo/F3-workflow");
+    assert.match(USAGE, /feature start REF.*\[--report-to NAME\]/);
 
     const child = spawn(process.execPath, [join(process.cwd(), "src/cli/main.ts"), "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
     const pending = new Map<number, (value: any) => void>();
@@ -100,7 +119,7 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
     try {
       await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-      const result = await request("tools/call", { name: "feature_start", arguments: { ref: "F3" } });
+      const result = await request("tools/call", { name: "feature_start", arguments: { ref: "F3", report_to: "main-session" } });
       assert.equal(result.result.structuredContent.ref.key, "demo/F3-workflow");
     } finally {
       await new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.stdin.end(); });

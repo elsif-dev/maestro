@@ -12,6 +12,9 @@ import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeE
 
 export { namedWorktreePath } from "./worktree.ts";
 
+/** Ignored paths `remove_worktree` tolerates: known-generated output, not user data. */
+export const GENERATED_IGNORED = ["dist/", ".superpowers/sdd/"];
+
 type Saved = { mux: MuxName; ref: unknown | null; links: string[]; issue?: string };
 
 function checkedOutBranch(main: string, env: Record<string, string>, path: string): string | undefined {
@@ -99,6 +102,56 @@ export async function startWork(
   return { ...result, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
+function isAncestor(main: string, env: Record<string, string>, ancestor: string, descendant: string): boolean {
+  try {
+    git(main, env, "merge-base", "--is-ancestor", ancestor, descendant);
+    return true;
+  } catch (e) {
+    if (e instanceof WorktreeError && e.status === 1) return false;
+    throw e;
+  }
+}
+
+/** True when every commit unique to `branch` has an equivalent patch already in `target` (rebase merges). */
+function isMergedByCherry(main: string, env: Record<string, string>, target: string, branch: string): boolean {
+  try {
+    const lines = git(main, env, "cherry", target, branch).split("\n").filter(Boolean);
+    return lines.length > 0 && !lines.some((line) => line.startsWith("+"));
+  } catch {
+    return false;
+  }
+}
+
+/** True when a synthetic squash of `branch` onto its merge-base with `target` has an equivalent patch in `target` (squash merges). */
+function isSquashMerged(main: string, env: Record<string, string>, target: string, branch: string): boolean {
+  try {
+    const mergeBase = git(main, env, "merge-base", target, branch);
+    const tree = git(main, env, "rev-parse", `${branch}^{tree}`);
+    const synthetic = git(main, env, "-c", "user.name=maestro", "-c", "user.email=maestro@maestro.local", "commit-tree", tree, "-p", mergeBase, "-m", "squash");
+    const lines = git(main, env, "cherry", target, synthetic).split("\n").filter(Boolean);
+    return lines.some((line) => line.startsWith("-"));
+  } catch {
+    return false;
+  }
+}
+
+/** The main checkout's own current branch, plus its upstream when one is configured. */
+function mergeTargets(main: string, env: Record<string, string>): string[] {
+  const head = git(main, env, "rev-parse", "--abbrev-ref", "HEAD");
+  const targets = [head];
+  try {
+    targets.push(git(main, env, "rev-parse", "--abbrev-ref", `${head}@{upstream}`));
+  } catch {
+    // No upstream configured for the main checkout's branch.
+  }
+  return targets;
+}
+
+function isMerged(main: string, env: Record<string, string>, branch: string): boolean {
+  return mergeTargets(main, env).some((target) =>
+    isAncestor(main, env, branch, target) || isMergedByCherry(main, env, target, branch) || isSquashMerged(main, env, target, branch));
+}
+
 export async function removeNamedWorktree(
   ctx: Ctx,
   o: { branch: string },
@@ -118,8 +171,11 @@ export async function removeNamedWorktree(
   const validLinks = links.filter((p) => isOriginalLink(main, path, p));
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
   const dirty = git(path, ctx.env, "status", "--porcelain", "--ignored", "--untracked-files=all")
-    .split("\n").filter(Boolean).map((line) => line.slice(3))
-    .filter((entry) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`));
+    .split("\n").filter(Boolean)
+    .map((line) => ({ code: line.slice(0, 2), entry: line.slice(3) }))
+    .filter(({ entry }) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`))
+    .filter(({ code, entry }) => !(code === "!!" && GENERATED_IGNORED.some((prefix) => entry.startsWith(prefix))))
+    .map(({ entry }) => entry);
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
   if (saved?.ref != null) {
@@ -140,7 +196,12 @@ export async function removeNamedWorktree(
     branch_deleted = true;
   } catch (e) {
     if (!(e instanceof WorktreeError)) throw e;
-    reason = e.message.split("\n")[0];
+    if (isMerged(main, ctx.env, o.branch)) {
+      git(main, ctx.env, "branch", "-D", o.branch);
+      branch_deleted = true;
+    } else {
+      reason = e.message.split("\n")[0];
+    }
   }
   let issue_released: boolean | undefined;
   if (saved?.issue) {

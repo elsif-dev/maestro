@@ -124,6 +124,72 @@ test("merged and closed end the loop", async t => {
   assert.equal(closed.verdict, "closed");
 });
 
+test("untilMerged treats green as non-terminal, polling until merged", async t => {
+  const { fake, client } = fixture(t, {
+    pulls: [{ number: 24, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head24" }],
+    checks: {
+      head24: [[{ name: "ci", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "t1" }]],
+    },
+  });
+  const clock = fakeClock();
+  const emitted: Record<string, unknown>[] = [];
+  let flipped = false;
+  const sleep = async (ms: number) => {
+    await clock.sleep(ms);
+    if (!flipped && emitted.some((e) => e.type === "tick")) {
+      flipped = true;
+      fake.set({ pulls: [{ number: 24, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: true, sha: "head24" }] });
+    }
+  };
+  const report = await poll({
+    client, pr: 24, head: "head24", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run24", untilMerged: true,
+    now: clock.now, sleep, emit: (line) => emitted.push(line as Record<string, unknown>),
+  });
+  assert.equal(report.verdict, "merged");
+  assert.ok(emitted.some((e) => e.type === "tick"), "a green tick was emitted before merging");
+});
+
+test("untilMerged treats no_checks as non-terminal, polling until merged", async t => {
+  const { fake, client } = fixture(t, {
+    pulls: [{ number: 26, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head26" }],
+  });
+  const clock = fakeClock();
+  const emitted: Record<string, unknown>[] = [];
+  let flipped = false;
+  const sleep = async (ms: number) => {
+    await clock.sleep(ms);
+    if (!flipped && emitted.some((e) => e.type === "tick")) {
+      flipped = true;
+      fake.set({ pulls: [{ number: 26, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: true, sha: "head26" }] });
+    }
+  };
+  const report = await poll({
+    client, pr: 26, head: "head26", intervalMs: 10, appearMs: 0, untilMerged: true,
+    logDir: logDirFixture(t), logPrefix: "run26",
+    now: clock.now, sleep, emit: (line) => emitted.push(line as Record<string, unknown>),
+  });
+  assert.equal(report.verdict, "merged");
+  assert.ok(emitted.some((e) => e.type === "tick"), "a no_checks tick was emitted before merging");
+});
+
+test("untilMerged still returns red immediately", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 25, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head25" }],
+    checks: {
+      head25: [[{ name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: "u", started_at: "t1" }]],
+    },
+    refs: { main: "basesha25" },
+  });
+  const clock = fakeClock();
+  const report = await poll({
+    client, pr: 25, head: "head25", intervalMs: 10, appearMs: 1000,
+    logDir: logDirFixture(t), logPrefix: "run25", untilMerged: true,
+    now: clock.now, sleep: clock.sleep, emit: () => {},
+  });
+  assert.equal(report.verdict, "red");
+});
+
 test("head moved", async t => {
   const { client } = fixture(t, {
     pulls: [{ number: 6, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "newsha" }],

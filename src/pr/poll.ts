@@ -46,6 +46,7 @@ export async function poll(o: {
   logDir: string;
   logPrefix: string;
   rerunAfter?: Record<string, number>;
+  untilMerged?: boolean;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   emit: (line: object) => void;
@@ -111,6 +112,11 @@ export async function poll(o: {
           reportChecks.push(entry);
         }
         return await terminal("red", pull, reportChecks, pendingNames);
+      }
+
+      if (o.untilMerged && (verdict === "green" || verdict === "no_checks")) {
+        await o.sleep(o.intervalMs);
+        continue;
       }
 
       return await terminal(verdict, pull, [], []);

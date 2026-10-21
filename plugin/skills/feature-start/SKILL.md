@@ -5,7 +5,7 @@ description: Use when starting or continuing a feature issue through design, bui
 
 # Feature workflow
 
-Compare `git rev-parse --git-dir` and `git rev-parse --git-common-dir` to tell the main checkout from a linked worktree. In the main checkout, run `maestro feature start <ref>` and stop. It resolves the feature issue, starts `feat/<prd>-f<n>-<slug>` with `/feature-start <ref>, continuing a hand-off.`, claims the issue and starts the worktree server. Give the returned path and URL to the user.
+Compare `git rev-parse --git-dir` and `git rev-parse --git-common-dir` to tell the main checkout from a linked worktree. In the main checkout, run `maestro feature start <ref> --report-to <your session name>` (or the `feature_start` MCP tool with `report_to`), using your own session name (`ListAgents` prints "This session is <name>"), and stop. It resolves the feature issue, starts `feat/<prd>-f<n>-<slug>` with `/feature-start <ref>, continuing a hand-off.`, claims the issue and starts the worktree server. Give the returned path and URL to the user.
 
 In a worktree, run `maestro feature stage` and open the matching stage file:
 

@@ -5,7 +5,7 @@ description: Use when turning a new idea into an approved PRD and linked feature
 
 # PRD workflow
 
-Check `git rev-parse --git-dir` against `git rev-parse --git-common-dir`: differing paths mean this is a linked worktree. In the main checkout, choose a short PRD slug. Call `start_work` with branch `prd/<slug>` and a prompt beginning exactly `/prd <slug>, continuing a hand-off.` followed by the user's idea text. Run `maestro serve` in the returned worktree path, pass its address to the user, and stop here. The new controller continues there.
+Check `git rev-parse --git-dir` against `git rev-parse --git-common-dir`: differing paths mean this is a linked worktree. In the main checkout, choose a short PRD slug. Call `start_work` with branch `prd/<slug>`, a prompt beginning exactly `/prd <slug>, continuing a hand-off.` followed by the user's idea text, and `report_to` set to your own session name (`ListAgents` prints "This session is <name>"). Run `maestro serve` in the returned worktree path, pass its address to the user, and stop here. The new controller continues there.
 
 In a worktree, run `maestro feature stage` and open the matching stage file:
 

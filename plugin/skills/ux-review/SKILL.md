@@ -11,7 +11,7 @@ Check `git rev-parse --git-dir` against `git rev-parse --git-common-dir`: differ
 
 ## Hand-off (main checkout)
 
-Validate the slug (kebab-case, at most five words). Run `git show-ref --verify refs/heads/prd/<slug>`; if that branch exists, refuse this slug, propose another, and repeat the check. Call `start_work` with branch `prd/<slug>` and a prompt beginning exactly `/maestro:ux-review <slug>, continuing a hand-off.` followed by the focus text. Report the result as `maestro:idea` does: if `controller` is `"started"`, tell the user the review session is running in its workspace; if it has a `command`, give the user that command to run. Then stop.
+Validate the slug (kebab-case, at most five words). Run `git show-ref --verify refs/heads/prd/<slug>`; if that branch exists, refuse this slug, propose another, and repeat the check. Call `start_work` with branch `prd/<slug>`, a prompt beginning exactly `/maestro:ux-review <slug>, continuing a hand-off.` followed by the focus text, and `report_to` set to your own session name (`ListAgents` prints "This session is <name>"). Report the result as `maestro:idea` does: if `controller` is `"started"`, tell the user the review session is running in its workspace; if it has a `command`, give the user that command to run. Then stop.
 
 ## In the worktree
 
@@ -56,4 +56,4 @@ In U1, if `.maestro/config.yml` defines a service for the app and the session ha
 
 ## PRD hand-off
 
-After settle, continue with `/prd <slug>` in the same session; its P1 stage picks up the Approved design from `.maestro/docs/ux/<slug>/ux.md`.
+After settle, continue with `/prd <slug>` in the same session; its P1 stage picks up the Approved design from `.maestro/docs/ux/<slug>/ux.md`. The PRD's P6 stage owns the PR, merge and worktree cleanup for this session; nothing here does that work itself.

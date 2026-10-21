@@ -75,6 +75,33 @@ test("wait returns a green verdict report", async () => {
   assert.equal(row.cost, 0);
 });
 
+test("until merged keeps polling past green and only stops once merged", async () => {
+  const { p, gh, ctx, head } = fixture();
+  gh.set({
+    checks: { [head]: [[{ name: "ci", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "t" }]] },
+  });
+  const { run_id } = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 1, until: "merged" });
+  const briefPath = ctx.store.getRun(run_id)!.brief_path;
+  assert.ok(JSON.parse(readFileSync(briefPath, "utf8")).argv.includes("--until-merged"));
+  await until(() => p.ctx().store.getAttempt(run_id, 1)?.pid);
+  gh.set({ pulls: [{ number: 1, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: true, sha: head }] });
+  const report = (await wait(ctx, [run_id])).reports[0] as Report;
+  assert.equal(report.status, "done");
+  const parsed = JSON.parse(report.result);
+  assert.equal(parsed.verdict, "merged");
+});
+
+test("the default until (checks) omits --until-merged", async () => {
+  const { p, gh, ctx, head } = fixture();
+  gh.set({
+    checks: { [head]: [[{ name: "ci", status: "completed", conclusion: "success", details_url: null, html_url: "u", started_at: "t" }]] },
+  });
+  const { run_id } = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 1 });
+  const briefPath = ctx.store.getRun(run_id)!.brief_path;
+  assert.equal(JSON.parse(readFileSync(briefPath, "utf8")).argv.includes("--until-merged"), false);
+  await wait(ctx, [run_id]);
+});
+
 test("wait returns red with a saved log", async () => {
   const { p, gh, ctx, head } = fixture();
   gh.set({

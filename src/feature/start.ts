@@ -26,7 +26,7 @@ function git(cwd: string, env: Record<string, string>, ...args: string[]): strin
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hooks?: StartHooks }): Promise<StartResult> {
+export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hooks?: StartHooks; reportTo?: string }): Promise<StartResult> {
   const root = realpathSync(git(o.cwd, ctx.env, "rev-parse", "--show-toplevel"));
   const main = realpathSync(findMainCheckout(root));
   if (root !== main) throw new UsageError("run feature start from the main checkout");
@@ -44,7 +44,7 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     return { ref, path, controller: "existing", url, existing: true, stage };
   }
 
-  const options = { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.` };
+  const options = { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.`, ...(o.reportTo ? { reportTo: o.reportTo } : {}) };
   let claimWarning: string | undefined;
   let started: Awaited<ReturnType<typeof startWork>>;
   try {
