@@ -24,13 +24,22 @@ test("create then findOpen returns the same PR", async t => {
   assert.equal(found?.base, "main");
 });
 
-test("get reports merged", async t => {
+test("get reports merged with its merge sha", async t => {
   const { client } = fixture(t, {
-    pulls: [{ number: 5, head: "feat", base: "main", title: "t", body: "b", state: "closed", merged: true, sha: "abc" }],
+    pulls: [{ number: 5, head: "feat", base: "main", title: "t", body: "b", state: "closed", merged: true, sha: "abc", mergeSha: "deadbeef" }],
   });
   const pull = await client.get(5);
   assert.equal(pull.merged, true);
   assert.equal(pull.state, "closed");
+  assert.equal(pull.mergeSha, "deadbeef");
+});
+
+test("get reports a null merge sha when unset", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 6, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc" }],
+  });
+  const pull = await client.get(6);
+  assert.equal(pull.mergeSha, null);
 });
 
 test("checks advances the scripted snapshot", async t => {

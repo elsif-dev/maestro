@@ -32,6 +32,7 @@ test("withCoordination gives completion instructions with the named main session
   assert.match(result, /closed.*error.*timeout.*message the starting session and your user, then stop/i);
   assert.match(result, /SendMessage/);
   assert.match(result, /branch.*PR number.*url.*merge sha.*what landed.*test results/i);
+  assert.match(result, /merge sha.*from.*pr_watch.*merge_sha/i);
   assert.match(result, /git fetch origin/);
   assert.match(result, /maestro serve --stop/);
   assert.match(result, /remove_worktree/);

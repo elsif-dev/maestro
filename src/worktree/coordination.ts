@@ -11,8 +11,8 @@ export function coordinationSection(reportTo?: string): string {
 The starting session is ${target}.
 When the work is reviewed and green, open a PR with the maestro:pull-request skill (\`pr_create\`).
 Watch it with \`pr_watch {until: "merged"}\` and a long \`timeout_min\`, fixing red checks per the skill's triage. Done means merged, not green.
-If the PR is closed, the watch errors or times out, or you abandon the work: message the starting session and your user, then stop.
-Once merged, send the starting session one SendMessage with the branch, PR number and url, merge sha, what landed, and test results.
+If the PR is closed, the watch has an error or hits its timeout, or you abandon the work: message the starting session and your user, then stop.
+Once merged, send ${target} one SendMessage with the branch, PR number and url, the merge sha from pr_watch's \`merge_sha\`, what landed, and test results.
 If that session is not listed by ListAgents, tell your user instead.
 As the very last action: \`git fetch origin\`, stop the worktree server if one is running (\`maestro serve --stop\`), and call \`remove_worktree\` on your own branch. It closes the workspace and ends the session.`;
 }

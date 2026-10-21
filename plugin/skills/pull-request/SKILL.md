@@ -19,7 +19,7 @@ then call `pr_create {title, body, base?, draft?}`. It returns
 Call `pr_watch {interval_s?, appear_s?, timeout_min?}` to start a watch run,
 returning `{run_id, round, max_rounds, rerun_cap}`, then `wait` on `run_id`
 until it concludes. The report's `result` is the verdict: `{verdict, pr, url,
-head, checks, pending, review_decision}`.
+head, checks, pending, review_decision, merge_sha}`.
 
 ### Watch until merged
 
@@ -35,8 +35,8 @@ triage and fix rounds below apply unchanged.
 
 - `green` → end `result: PR #N green at <sha>`.
 - `no_checks` → end `result: PR #N open; no checks configured`.
-- `merged` → end `result: PR #N merged at <sha>`, the merge sha from
-  `git fetch origin` plus the PR.
+- `merged` → end `result: PR #N merged at <merge_sha>`, using the report's
+  `merge_sha`.
 - `closed`, `error`, run `timeout` → needs input.
 - `head_moved` → `pr_watch` again once; a second move in a row → needs input.
 - `red` → triage each failed check in `checks`.

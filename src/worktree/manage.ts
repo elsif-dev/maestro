@@ -112,32 +112,37 @@ function isAncestor(main: string, env: Record<string, string>, ancestor: string,
   }
 }
 
-/** True when every commit unique to `branch` has an equivalent patch already in `target` (rebase merges). */
-function isMergedByCherry(main: string, env: Record<string, string>, target: string, branch: string): boolean {
+/**
+ * True when merging `branch` into `target` would add nothing: the merge resolves cleanly
+ * and its resulting tree is identical to `target`'s current tree. Unlike matching patches
+ * by content (`git cherry`), this is blind to history elsewhere — a change that was applied
+ * and later reverted on `target` still shows up as a real diff to merge, so it is correctly
+ * not "merged". A conflicting merge also counts as not merged.
+ */
+function isMergedByMergeTree(main: string, env: Record<string, string>, target: string, branch: string): boolean {
   try {
-    const lines = git(main, env, "cherry", target, branch).split("\n").filter(Boolean);
-    return lines.length > 0 && !lines.some((line) => line.startsWith("+"));
+    const tree = git(main, env, "merge-tree", "--write-tree", target, branch).split("\n")[0];
+    return tree === git(main, env, "rev-parse", `${target}^{tree}`);
   } catch {
     return false;
   }
 }
 
-/** True when a synthetic squash of `branch` onto its merge-base with `target` has an equivalent patch in `target` (squash merges). */
-function isSquashMerged(main: string, env: Record<string, string>, target: string, branch: string): boolean {
-  try {
-    const mergeBase = git(main, env, "merge-base", target, branch);
-    const tree = git(main, env, "rev-parse", `${branch}^{tree}`);
-    const synthetic = git(main, env, "-c", "user.name=maestro", "-c", "user.email=maestro@maestro.local", "commit-tree", tree, "-p", mergeBase, "-m", "squash");
-    const lines = git(main, env, "cherry", target, synthetic).split("\n").filter(Boolean);
-    return lines.some((line) => line.startsWith("-"));
-  } catch {
-    return false;
-  }
-}
-
-/** The main checkout's own current branch, plus its upstream when one is configured. */
+/**
+ * The main checkout's own current branch and its upstream when one is configured; or, when
+ * its HEAD is detached, `origin/HEAD` (when it resolves) plus HEAD's own commit.
+ */
 function mergeTargets(main: string, env: Record<string, string>): string[] {
   const head = git(main, env, "rev-parse", "--abbrev-ref", "HEAD");
+  if (head === "HEAD") {
+    const targets = [headOf(main, env)];
+    try {
+      targets.push(git(main, env, "rev-parse", "--abbrev-ref", "origin/HEAD"));
+    } catch {
+      // origin/HEAD does not resolve either.
+    }
+    return targets;
+  }
   const targets = [head];
   try {
     targets.push(git(main, env, "rev-parse", "--abbrev-ref", `${head}@{upstream}`));
@@ -149,7 +154,7 @@ function mergeTargets(main: string, env: Record<string, string>): string[] {
 
 function isMerged(main: string, env: Record<string, string>, branch: string): boolean {
   return mergeTargets(main, env).some((target) =>
-    isAncestor(main, env, branch, target) || isMergedByCherry(main, env, target, branch) || isSquashMerged(main, env, target, branch));
+    isAncestor(main, env, branch, target) || isMergedByMergeTree(main, env, target, branch));
 }
 
 export async function removeNamedWorktree(

@@ -105,7 +105,7 @@ test("red lists still-pending checks", async t => {
 test("merged and closed end the loop", async t => {
   const { client } = fixture(t, {
     pulls: [
-      { number: 4, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: true, sha: "head4" },
+      { number: 4, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: true, sha: "head4", mergeSha: "deadbeef" },
       { number: 5, head: "feat", base: "main", title: "t", body: "b", state: "closed", merged: false, sha: "head5" },
     ],
   });
@@ -116,12 +116,14 @@ test("merged and closed end the loop", async t => {
     now: clock.now, sleep: clock.sleep, emit: () => {},
   });
   assert.equal(merged.verdict, "merged");
+  assert.equal(merged.merge_sha, "deadbeef");
   const closed = await poll({
     client, pr: 5, head: "head5", intervalMs: 10, appearMs: 1000,
     logDir: logDirFixture(t), logPrefix: "run5",
     now: clock.now, sleep: clock.sleep, emit: () => {},
   });
   assert.equal(closed.verdict, "closed");
+  assert.equal(closed.merge_sha, undefined);
 });
 
 test("untilMerged treats green as non-terminal, polling until merged", async t => {

@@ -450,6 +450,78 @@ test("remove deletes a branch squash-merged into origin/main while local main is
   assert.equal(git(p.root, "rev-parse", "main"), localMainBefore, "local main's working tree and ref are untouched");
 });
 
+test("remove deletes a branch rebase-merged onto main at a different sha", async () => {
+  const { p } = project();
+  const main = git(p.root, "rev-parse", "--abbrev-ref", "HEAD");
+  const out = await createWorktree(p.ctx(), { branch: "feat/rebase" });
+  writeFileSync(join(out.path, "feature.txt"), "feature change\n");
+  git(out.path, "add", "feature.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feature change");
+
+  // Advance main with an unrelated commit so a rebase would land the feature commit at a new sha.
+  writeFileSync(join(p.root, "unrelated.txt"), "unrelated\n");
+  git(p.root, "add", "unrelated.txt");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unrelated");
+
+  // Simulate a GitHub "rebase and merge": replay feat/rebase's commit directly onto main.
+  git(p.root, "checkout", "-q", "-b", "tmp-rebase", main);
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", "feat/rebase");
+  git(p.root, "checkout", "-q", main);
+  git(p.root, "merge", "-q", "--ff-only", "tmp-rebase");
+  git(p.root, "branch", "-D", "tmp-rebase");
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/rebase" });
+  assert.equal(result.branch_deleted, true);
+  assert.equal(result.reason, undefined);
+});
+
+test("remove keeps a branch whose change was squash-applied to main and then reverted", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/revert" });
+  writeFileSync(join(out.path, "feature.txt"), "feature change\n");
+  git(out.path, "add", "feature.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feature change");
+
+  // Squash-apply feat/revert's diff onto main, then revert it: main's tree ends up
+  // identical to before the branch existed, so merging the branch again is not a no-op.
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", "-n", "feat/revert");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "squash merge feat/revert");
+  const squashSha = git(p.root, "rev-parse", "HEAD");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "revert", "--no-edit", squashSha);
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/revert" });
+  assert.equal(result.branch_deleted, false);
+  assert.match(result.reason ?? "", /not fully merged/i);
+});
+
+test("merge targets fall back to origin/HEAD when the main checkout's HEAD is detached", async () => {
+  const { p } = project();
+  git(p.root, "branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  execFileSync("git", ["-C", originDir, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  git(p.root, "remote", "add", "origin", originDir);
+  git(p.root, "push", "-q", "origin", "main");
+  git(p.root, "remote", "set-head", "origin", "-a");
+
+  const out = await createWorktree(p.ctx(), { branch: "feat/detached" });
+  writeFileSync(join(out.path, "a.txt"), "a");
+  git(out.path, "add", "a.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a");
+
+  // Fast-forward origin's main directly to feat/detached's commit (simulating a remote
+  // merge the local main checkout never pulled), then fetch so origin/HEAD resolves to it.
+  git(p.root, "push", "-q", "origin", "feat/detached:refs/heads/main");
+  const oldMain = git(p.root, "rev-parse", "main");
+  git(p.root, "fetch", "-q", "origin");
+  git(p.root, "checkout", "-q", "--detach", oldMain);
+  assert.equal(git(p.root, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/detached" });
+  assert.equal(result.branch_deleted, true);
+  assert.equal(result.reason, undefined);
+});
+
 test("remove keeps an unmerged branch and reports git's refusal", async () => {
   const { p } = project();
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });

@@ -84,11 +84,12 @@ test("until merged keeps polling past green and only stops once merged", async (
   const briefPath = ctx.store.getRun(run_id)!.brief_path;
   assert.ok(JSON.parse(readFileSync(briefPath, "utf8")).argv.includes("--until-merged"));
   await until(() => p.ctx().store.getAttempt(run_id, 1)?.pid);
-  gh.set({ pulls: [{ number: 1, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: true, sha: head }] });
+  gh.set({ pulls: [{ number: 1, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: true, sha: head, mergeSha: "deadbeef" }] });
   const report = (await wait(ctx, [run_id])).reports[0] as Report;
   assert.equal(report.status, "done");
   const parsed = JSON.parse(report.result);
   assert.equal(parsed.verdict, "merged");
+  assert.equal(parsed.merge_sha, "deadbeef");
 });
 
 test("the default until (checks) omits --until-merged", async () => {

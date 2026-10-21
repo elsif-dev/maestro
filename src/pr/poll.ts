@@ -14,6 +14,7 @@ export type VerdictReport = {
   pending: string[];
   review_decision: string | null;
   message?: string;
+  merge_sha?: string;
 };
 
 const MAX_BACKOFF_MS = 300_000;
@@ -54,9 +55,9 @@ export async function poll(o: {
   const start = o.now();
   let backoff = o.intervalMs;
 
-  async function terminal(verdict: Verdict, pr: { url: string }, checks: VerdictReport["checks"], pending: string[]): Promise<VerdictReport> {
+  async function terminal(verdict: Verdict, pr: { url: string; mergeSha?: string | null }, checks: VerdictReport["checks"], pending: string[]): Promise<VerdictReport> {
     const review_decision = await o.client.reviewDecision(o.pr);
-    return { verdict, pr: o.pr, url: pr.url, head: o.head, checks, pending, review_decision };
+    return { verdict, pr: o.pr, url: pr.url, head: o.head, checks, pending, review_decision, ...(verdict === "merged" && pr.mergeSha ? { merge_sha: pr.mergeSha } : {}) };
   }
 
   for (;;) {
