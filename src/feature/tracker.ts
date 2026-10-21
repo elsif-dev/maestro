@@ -59,7 +59,7 @@ function taskRef(root: string, ticket: Ticket): FeatureRef {
 export async function resolveIssueRef(tracker: IssueTracker, root: string, ref: string): Promise<FeatureRef> {
   const task = /^T([1-9]\d*)$/i.exec(ref);
   const ticket = await tracker.get(task ? `#${task[1]}` : ref);
-  if (task) return taskRef(root, ticket);
+  if (task || ticket.kind === 'task') return taskRef(root, ticket);
   const marker = ticket.body.match(/\bPRD:\s+(\.maestro\/docs\/prd\/[^\s@]+\.md)@[0-9a-f]+\s+(F\d+)\b/i);
   if (!marker) throw new FeatureError('not_found', `${ticket.ref} has no PRD marker`);
   const prd = listPrds(root).find(item => item.path === join(root, marker[1]!));
