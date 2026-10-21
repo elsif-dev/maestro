@@ -37,7 +37,7 @@ export type Role = {
   worktree: boolean;
   prompt: string;
 };
-export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number };
+export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number; user_facing_paths: string[] };
 export type Access = Role["access"];
 export type Config = {
   version: 1;
@@ -217,7 +217,8 @@ const PrConfigSchema = z.strictObject({
   max_passes: PrNumber.default(3),
   interval_s: PrNumber.default(30),
   appear_s: PrNumber.default(600),
-}).default({ max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600 });
+  user_facing_paths: z.array(z.string().min(1)).default([]),
+}).default({ max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [] });
 const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
 
 export const ConfigSchema = z

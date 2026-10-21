@@ -39,14 +39,23 @@ test("S5: loads with defaults and preserves tier order", () => {
 
 test("pr config defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE)).pr, {
-    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [],
   });
 });
 
 test("pr config accepts overrides and keeps other defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
-    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600,
+    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [],
   });
+});
+
+test("pr config loads user-facing path globs", () => {
+  assert.deepEqual(loadConfig(repoWith(BASE + 'pr: {user_facing_paths: ["plugin/skills/**"]}\n')).pr.user_facing_paths, ["plugin/skills/**"]);
+});
+
+test("pr config rejects non-string and empty user-facing paths", () => {
+  assert.ok(errors(BASE + "pr: {user_facing_paths: [42]}\n").some((e) => e.includes("pr.user_facing_paths[0]")));
+  assert.ok(errors(BASE + 'pr: {user_facing_paths: [""]}\n').some((e) => e.includes("pr.user_facing_paths[0]")));
 });
 
 test("pr config rejects zero with a field-specific error", () => {
