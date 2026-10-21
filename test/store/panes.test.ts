@@ -59,7 +59,8 @@ test("claims allocate four panes per screen and discard registered panes no long
   }
   store.insertRun(run("stale"));
   await store.panes.claim("cmux", "stale", 1, async () => [], async (screen) => ({ ref: "stale-ref", screen, createdAt: 9 }));
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  const claimedAt = store.paneRows("cmux").find((row) => row.ref === "stale-ref")!.claimed_at;
+  while (Date.now() <= claimedAt) await new Promise((resolve) => setTimeout(resolve, 1));
   await store.panes.claim("cmux", "r4", 2, async () => [], async (screen) => ({ ref: "replacement", screen, createdAt: 10 }));
   assert.equal(store.paneRows("cmux").some((row) => row.ref === "stale-ref"), false);
   store.close();
@@ -67,26 +68,35 @@ test("claims allocate four panes per screen and discard registered panes no long
 
 test("six concurrent processes reserve no more than four panes per screen", async () => {
   const path = dbPath();
+  const muxDir = mkdtempSync(join(tmpdir(), "maestro-panes-mux-"));
   const storeUrl = new URL("../../src/store/sqlite.ts", import.meta.url).href;
   const script = `
     import { openStore } from ${JSON.stringify(storeUrl)};
+    import { readdir, readFile, rename, writeFile } from "node:fs/promises";
     const s = openStore(process.argv[1]);
     const id = process.argv[2];
+    const muxDir = process.argv[3];
     s.insertRun({id, role:"w", requested_tier:"t", label:id, tags:{}, brief_path:"b", checkout:"c", cwd:"w", timeout_s:1, deadline_at:2, created_at:1, status:"running"});
-    const pane = await s.panes.claim("cmux", id, 1, async () => [], async (screen) => {
+    const pane = await s.panes.claim("cmux", id, 1, async () =>
+      Promise.all((await readdir(muxDir)).filter((name) => name.endsWith(".json"))
+        .map(async (name) => JSON.parse(await readFile(muxDir + "/" + name, "utf8")))), async (screen) => {
       await new Promise((resolve) => setTimeout(resolve, 100));
-      return {ref:id,screen,createdAt:Date.now()};
+      const created = {ref:id,screen,createdAt:Date.now()};
+      await writeFile(muxDir + "/" + id + ".tmp", JSON.stringify(created));
+      await rename(muxDir + "/" + id + ".tmp", muxDir + "/" + id + ".json");
+      return created;
     });
     process.stdout.write(JSON.stringify(pane)); s.close();
   `;
   const results = await Promise.all(Array.from({ length: 6 }, (_, i) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", script, path, `r${i}`]);
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script, path, `r${i}`, muxDir]);
     let out = "", err = "";
     child.stdout.on("data", (d) => out += d); child.stderr.on("data", (d) => err += d);
     child.on("close", (code) => resolve({ code, out, err }));
   })));
   for (const result of results) assert.equal(result.code, 0, result.err);
   const panes = results.map((result) => JSON.parse(result.out));
+  assert.equal((await (await import("node:fs/promises")).readdir(muxDir)).filter((name) => name.endsWith(".json")).length, 6);
   assert.equal(new Set(panes.map((pane) => pane.ref)).size, 6);
   assert.deepEqual(panes.map((pane) => pane.screen).sort(), ["workers", "workers", "workers", "workers", "workers-2", "workers-2"]);
 });
