@@ -33,9 +33,9 @@ export async function queueEnqueue(
   const worktree = worktreeOf(o.cwd, ctx.env);
   const state = readPr(ctx.store, worktree);
   if (!state) throw new UsageError("no PR for this worktree; run pr_create first");
-  const { entry, created, position } = enqueueEntry(ctx.store, ctx.now(), {
+  const { entry, created, position } = withQueueErrors(() => enqueueEntry(ctx.store, ctx.now(), {
     pr: state.number, branch: state.branch, worktree, report_to: o.reportTo,
-  });
+  }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
   const queue = await ensureQueueSession(ctx);
@@ -72,7 +72,11 @@ export async function queueNext(
   const warnings: string[] = [];
   let reconciled: string[] | undefined;
   if (isNewSession) {
-    resetActive(ctx.store, ctx.now());
+    try { resetActive(ctx.store, ctx.now()); }
+    catch (e) {
+      if (!(e instanceof QueueError)) throw e;
+      warnings.push(`reset: ${e.message}`);
+    }
     try {
       const client = clientFor(ctx, ctx.cfg.mainCheckout, o.bin);
       const labelled = await client.labelledPrs();
