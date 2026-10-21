@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
@@ -440,7 +439,7 @@ test("a real `_run` on herdr spawns the worker and concludes done even with an i
 });
 
 test("a never_started result surfaces the runner's own last words from its view.log", () => {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-never-started-"));
+  const dir = makeProject().runsDir;
   const run = {
     id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
     timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
