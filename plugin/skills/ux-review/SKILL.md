@@ -1,6 +1,6 @@
 ---
 name: ux-review
-description: Use when a user wants to see and iterate live mockups of an app's current or changed UI before writing a PRD.
+description: Use when a user wants to see and iterate live mockups of an app's current or changed UI before writing a PRD, or to annotate the app's own running UI with `--live`.
 ---
 
 # Live UX review
@@ -11,7 +11,7 @@ Check `git rev-parse --git-dir` against `git rev-parse --git-common-dir`: differ
 
 ## Hand-off (main checkout)
 
-Validate the slug (kebab-case, at most five words). Run `git show-ref --verify refs/heads/prd/<slug>`; if that branch exists, refuse this slug, propose another, and repeat the check. Call `start_work` with branch `prd/<slug>`, a prompt beginning exactly `/maestro:ux-review <slug>, continuing a hand-off.` followed by the focus text, and `report_to` set to your own session name (`ListAgents` prints "This session is <name>"). Report the result as `maestro:idea` does: if `controller` is `"started"`, tell the user the review session is running in its workspace; if it has a `command`, give the user that command to run. Then stop.
+Validate the slug (kebab-case, at most five words). Run `git show-ref --verify refs/heads/prd/<slug>`; if that branch exists, refuse this slug, propose another, and repeat the check. Call `start_work` with branch `prd/<slug>`, a prompt beginning exactly `/maestro:ux-review <slug>, continuing a hand-off.` followed by `--live [service|url]` when the user asked for it, then the focus text, and `report_to` set to your own session name (`ListAgents` prints "This session is <name>"). Report the result as `maestro:idea` does: if `controller` is `"started"`, tell the user the review session is running in its workspace; if it has a `command`, give the user that command to run. Then stop.
 
 ## In the worktree
 
@@ -57,3 +57,21 @@ In U1, if `.maestro/config.yml` defines a service for the app and the session ha
 ## PRD hand-off
 
 After settle, continue with `/prd <slug>` in the same session; its P1 stage picks up the Approved design from `.maestro/docs/ux/<slug>/ux.md`. The PRD's P6 stage owns the PR, merge and worktree cleanup for this session; nothing here does that work itself.
+
+## Live review
+
+Use this flow for `/maestro:ux-review <slug> --live [service|url]`. Instead of mockups, the user annotates the app's own running UI through a reverse proxy, and annotations reach you while you work.
+
+1. Call `ux_init` if the slug folder doesn't exist yet.
+2. Start the app on its assigned port (the `ports` skill), then run `maestro serve --proxy <service|url> --slug <slug>`.
+3. Give the user the proxy URL `http://127.0.0.1:<MAESTRO_PROXY_PORT>/` (the port is `MAESTRO_PROXY_PORT` from `.env.worktree`; never hard-code it).
+4. Start `maestro ux follow <slug>` under Claude Code's Monitor tool, so each printed line wakes this session. Where the harness has no Monitor-style tool, call `ux_annotations` between tasks instead; nothing is lost, because annotations stay queued until that call returns them.
+5. On each wake, call `ux_annotations`. Triage every annotation:
+   - **Code or style changes** go to `dev`, with the annotation's url, selector, snippet, box, viewport and text verbatim, and `tier` omitted. The app hot-reloads through the proxy.
+   - **Design questions** go to `ux-designer`.
+   - **Anything else** is answered directly.
+6. After each fix lands, call `ux_address` with a one-line reply; the overlay shows it.
+7. Explain the CSP note once: in review mode only, the proxy adds a nonce to the app's `script-src` and `'self'` to its `connect-src` so the overlay can run under the app's own policy; the app itself and its builds are unchanged.
+8. When the user is done, stop the follower and run `maestro serve --stop`.
+
+Ask every user question through AskUserQuestion, one at a time, recommended option first.

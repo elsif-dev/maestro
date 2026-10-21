@@ -13,6 +13,8 @@ Follow existing conventions and explain unusual choices in code only when needed
 Run the project's relevant tests, then its required full test command.
 Check that each covered scenario is met and report any gap.
 
+A live annotation names a real DOM element and route on the running app. Its selector can go stale between the annotation and your fix; if it no longer matches, locate the element by its snippet and route instead.
+
 Never commit changes; leave them for the controller to review.
 Do not add workflow metadata to source comments.
 Do not silently expand scope beyond the assigned task.

@@ -81,6 +81,30 @@ test("pull-request skill reports the merge sha from pr_watch's result, not from 
   assert.doesNotMatch(body, /merge sha from\s*\n?\s*`git fetch origin`/);
 });
 
+test("ux-review skill documents --live, maestro serve --proxy, ux follow under Monitor, ux_annotations, ux_address and the CSP note", () => {
+  const body = read("ux-review/SKILL.md");
+  assert.match(body, /--live/);
+  assert.match(body, /maestro serve --proxy/);
+  assert.match(body, /maestro serve --stop/);
+  assert.match(body, /ux follow <slug>/);
+  assert.match(body, /Monitor/);
+  assert.match(body, /ux_annotations/);
+  assert.match(body, /ux_address/);
+  assert.match(body, /CSP/);
+  assert.match(body, /nonce/);
+  assert.match(body, /connect-src/);
+  assert.match(body, /AskUserQuestion/);
+});
+
+test("dev and ux-designer briefs mention live annotations", () => {
+  for (const path of ["../../agents/dev.md", "../../agents/ux-designer.md"]) {
+    const body = readFileSync(new URL(path, root), "utf8");
+    assert.match(body, /live annotation/i, path);
+    assert.match(body, /selector/, path);
+    assert.match(body, /snippet/, path);
+  }
+});
+
 test("f8-finish and p6-merge exit through the pull-request finish flow", () => {
   for (const path of ["feature-start/stages/f8-finish.md", "prd/stages/p6-merge.md"]) {
     const body = read(path);
