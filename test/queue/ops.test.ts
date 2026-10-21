@@ -135,3 +135,28 @@ test("status returns ordered entries and the lock", async t => {
   assert.equal(status.entries[0]!.pr, 1);
   assert.ok(status.lock !== null);
 });
+
+function losingCas(f: ReturnType<typeof fixture>) {
+  const store = { ...f.p.store, mergeQueue: { ...f.p.store.mergeQueue, cas: () => false } };
+  return { ...f.ctx, store };
+}
+
+function seedEntry(f: ReturnType<typeof fixture>, state: "bounced" | "integrating"): void {
+  f.p.store.mergeQueue.insert({ pr: 1, branch: "main", worktree: f.p.root, report_to: "controller", enqueued_at: 1, state, updated_at: 1 });
+}
+
+test("enqueue maps a lost re-enqueue race to a usage error", async t => {
+  const f = fixture(t);
+  seedPr(f, 1);
+  seedEntry(f, "bounced");
+  await assert.rejects(queueEnqueue(losingCas(f), { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin }), UsageError);
+});
+
+test("next from a new session warns when resetting a stale entry loses a race", async t => {
+  const f = fixture(t);
+  seedPr(f, 1);
+  seedEntry(f, "integrating");
+  const result = await queueNext(losingCas(f), { session: "queue-session", bin: f.fake.bin });
+  assert.equal(result.entry, null);
+  assert.ok(result.warnings.some(w => w.startsWith("reset: ")), result.warnings.join("\n"));
+});
