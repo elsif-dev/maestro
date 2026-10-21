@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 export class WorktreeError extends Error {
   override name = "WorktreeError";
@@ -32,18 +32,25 @@ export function headOf(checkout: string, env: Record<string, string>): string {
 }
 
 export function worktreeTree(cwd: string, env: Record<string, string>): { tree: string; head: string } | null {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-tree-"));
+  let indexPath: string | undefined;
+  let snapshot: { tree: string; head: string } | null = null;
   try {
+    const name = `maestro-tree-index-${process.pid}-${randomBytes(8).toString("hex")}`;
+    indexPath = resolve(cwd, git(cwd, env, "rev-parse", "--git-path", name));
     const head = git(cwd, env, "rev-parse", "HEAD");
-    const indexEnv = { ...env, GIT_INDEX_FILE: join(dir, "index") };
+    const indexEnv = { ...env, GIT_INDEX_FILE: indexPath };
     git(cwd, indexEnv, "read-tree", "HEAD");
     git(cwd, indexEnv, "add", "-A");
-    return { tree: git(cwd, indexEnv, "write-tree"), head };
+    snapshot = { tree: git(cwd, indexEnv, "write-tree"), head };
   } catch {
-    return null;
+    snapshot = null;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (indexPath !== undefined) {
+      try { rmSync(indexPath, { force: true }); }
+      catch {}
+    }
   }
+  return snapshot;
 }
 
 export function isDirty(checkout: string, env: Record<string, string>): boolean {
