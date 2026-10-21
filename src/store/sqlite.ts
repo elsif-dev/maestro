@@ -3,7 +3,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -33,6 +33,8 @@ const ATTEMPT_COLS = [
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
 const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by"];
+const QUEUE_COLS = ["id", "pr", "branch", "worktree", "report_to", "enqueued_at", "state", "tested_tree", "reason", "updated_at"];
+const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -84,6 +86,8 @@ const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
 const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
 const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
+const queueEntryFromRow = (row: Row): QueueEntry => fromRow(row, new Set()) as unknown as QueueEntry;
+const queueLockFromRow = (row: Row): QueueLock => fromRow(row, new Set()) as unknown as QueueLock;
 
 // Any build still running the old index-based user_version scheme sees this and
 // treats the database as fully migrated under that scheme, so it never ALTERs a
@@ -403,6 +407,38 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         db.prepare("INSERT INTO task_cursors (consumer, seq) VALUES (?, ?) ON CONFLICT (consumer) DO UPDATE SET seq = excluded.seq")
           .run(consumer, seq);
       },
+    },
+    mergeQueue: {
+      insert(e) {
+        insert("merge_queue", QUEUE_COLS, toCells(e, new Set(), false));
+        const id = Number((db.prepare("SELECT last_insert_rowid() AS id").get() as { id: number | bigint }).id);
+        return { ...e, id };
+      },
+      get(id) {
+        const row = db.prepare("SELECT * FROM merge_queue WHERE id = ?").get(id);
+        return row ? queueEntryFromRow(row) : undefined;
+      },
+      open(pr) {
+        const row = db.prepare(`SELECT * FROM merge_queue WHERE pr = ? AND ${QUEUE_NON_TERMINAL}`).get(pr);
+        return row ? queueEntryFromRow(row) : undefined;
+      },
+      list(f) {
+        const where = f.all ? "" : `WHERE ${QUEUE_NON_TERMINAL}`;
+        return db.prepare(`SELECT * FROM merge_queue ${where} ORDER BY enqueued_at, id`).all().map(queueEntryFromRow);
+      },
+      cas: (id, where, set) => cas("merge_queue", QUEUE_COLS, [["id", id]],
+        toCells(where, new Set(), false), skipUndefined(set, new Set())),
+      lock() {
+        const row = db.prepare("SELECT session, workspace, heartbeat_at FROM merge_queue_lock WHERE id = 1").get();
+        return row ? queueLockFromRow(row) : undefined;
+      },
+      setLock(l) {
+        db.prepare(
+          "INSERT INTO merge_queue_lock (id, session, workspace, heartbeat_at) VALUES (1, ?, ?, ?)" +
+          " ON CONFLICT (id) DO UPDATE SET session = excluded.session, workspace = excluded.workspace, heartbeat_at = excluded.heartbeat_at",
+        ).run(l.session ?? null, l.workspace ?? null, l.heartbeat_at);
+      },
+      clearLock() { db.prepare("DELETE FROM merge_queue_lock WHERE id = 1").run(); },
     },
     panes: undefined as unknown as PaneRegistry,
     paneRows(mux) {
