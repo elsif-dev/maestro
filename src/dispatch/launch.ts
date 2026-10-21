@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Config, Role, Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import { frame } from "../inbox/framing.ts";
@@ -14,7 +15,6 @@ import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
-import { BIN_FILE } from "../cli/context.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { concludeRun } from "./conclude.ts";
@@ -96,6 +96,9 @@ function checkoutOf(cwd: string, env: Record<string, string>): string {
     return cwd;
   }
 }
+
+/** The package bin (src/cli/bin.ts or dist/cli/bin.js); its `_inbox-pending` skips the full CLI. */
+const BIN_FILE = fileURLToPath(new URL(`../cli/bin${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url));
 
 /**
  * Attempt `n` of `run` at `place`, not yet hosted (no `launched_at`). Builds the
