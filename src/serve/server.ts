@@ -1,14 +1,18 @@
 import { createServer, type Server } from 'node:http';
-import { appendFileSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
+import { uxComparePage, uxIndexPage } from './ux-pages.ts';
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
 import { featureRoot } from '../feature/surface.ts';
 import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
+import { MOCKUP_RE } from '../ux/check.ts';
+import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
+import { readRounds } from '../ux/versions.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number };
 
@@ -24,29 +28,106 @@ function isMissingPath(error: unknown): boolean {
     (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR');
 }
 
+function isSymlinkPath(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink(); } catch (error) { if (isMissingPath(error)) return false; throw error; }
+}
+
+/** The `at` of the last well-formed line in a feedback.jsonl, or null if there isn't one. A trailing unterminated line (no final newline yet) is never "last" here — only complete lines are considered. */
+function lastFeedbackAt(path: string): string | null {
+  let raw: string;
+  try { raw = readFileSync(path, 'utf8'); } catch (error) { if (isMissingPath(error)) return null; throw error; }
+  const lines = raw.split('\n');
+  lines.pop();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (line.trim() === '') continue;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).at === 'string') return (parsed as Record<string, unknown>).at as string;
+    } catch { /* malformed lines are skipped, same as pending() */ }
+  }
+  return null;
+}
+
+function withinRealpath(base: string, candidate: string): string | null {
+  try {
+    const realBase = realpathSync(base);
+    const realCandidate = realpathSync(candidate);
+    const rel = relative(realBase, realCandidate);
+    return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : realCandidate;
+  } catch (error) {
+    if (isMissingPath(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether any component from `base` down through `parts` is a symlink.
+ * Unlike a realpath comparison, this rejects a redirect to anywhere —
+ * including another, otherwise-valid folder under the same docs root —
+ * not just a redirect outside it. A missing component can't be a symlink;
+ * the caller's own existence/realpath checks handle that case as 404.
+ */
+function hasSymlinkComponent(base: string, parts: string[]): boolean {
+  let current = base;
+  for (const part of parts) {
+    current = join(current, part);
+    try {
+      if (lstatSync(current).isSymbolicLink()) return true;
+    } catch (error) {
+      if (isMissingPath(error)) return false;
+      throw error;
+    }
+  }
+  return false;
+}
+
 export function resolveDocsPath(root: string, urlPath: string): string | null {
   let decoded: string;
   try { decoded = decodeURIComponent(urlPath); } catch { return null; }
   if (decoded.includes('\0') || decoded.includes('\\') || /%(?:2e|2f|5c|00)/i.test(decoded)) return null;
   const parts = decoded.split('/');
   if (parts[0] !== '' || parts.slice(1).some((part) => part === '..' || part === '.' || part === '')) return null;
+  const docs = join(root, '.maestro', 'docs');
   let within: string;
+  // `base` is the specific folder a /ux request is scoped to: the review's
+  // mockups, a versions/v<n> snapshot, or reference. Its containment is
+  // checked below against `docs` and, separately, no component on the way
+  // down to it may be a symlink — so a /ux request can never be redirected,
+  // via any symlink anywhere in that chain, to another review's or
+  // feature's files elsewhere under .maestro/docs/.
+  let base = docs;
   if (parts[1] === 'docs' && parts.length > 2) within = parts.slice(2).join('/');
   else if (parts[1] === 'mockups' && parts.length > 4 && /^[FT]\d+-/.test(parts[3] ?? ''))
     within = join('features', parts[2]!, parts[3]!, 'mockups', ...parts.slice(4));
+  else if (parts[1] === 'ux' && parts.length > 3) {
+    let slug: string;
+    try { slug = validSlug(parts[2]!); } catch { return null; }
+    // assertSafeUxDir walks root -> .maestro -> docs -> ux -> <slug>, so a
+    // symlinked .maestro or .maestro/docs (above where hasSymlinkComponent
+    // below starts walking) is caught too, not just a redirect within docs.
+    try { assertSafeUxDir(root, slug); } catch { return null; }
+    const rest = parts.slice(3);
+    let scoped: string[];
+    if (rest[0] === 'reference') {
+      if (rest.length < 2) return null;
+      within = join('ux', slug, 'reference', ...rest.slice(1));
+      scoped = ['ux', slug, 'reference'];
+    } else if (rest[0] !== undefined && /^v\d+$/.test(rest[0])) {
+      if (rest.length < 2) return null;
+      within = join('ux', slug, 'versions', rest[0], ...rest.slice(1));
+      scoped = ['ux', slug, 'versions', rest[0]];
+    } else {
+      within = join('ux', slug, 'mockups', ...rest);
+      scoped = ['ux', slug, 'mockups'];
+    }
+    if (hasSymlinkComponent(docs, scoped)) return null;
+    base = join(docs, ...scoped);
+  }
   else return null;
   if (isAbsolute(within)) return null;
-  const docs = join(root, '.maestro', 'docs');
   const candidate = resolve(docs, within);
-  try {
-    const realDocs = realpathSync(docs);
-    const realCandidate = realpathSync(candidate);
-    const rel = relative(realDocs, realCandidate);
-    return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) ? null : realCandidate;
-  } catch (error) {
-    if (isMissingPath(error)) return null;
-    throw error;
-  }
+  return withinRealpath(base, candidate);
 }
 
 function mockupTitles(ux: string): Map<string, string> {
@@ -61,6 +142,27 @@ function mockupTitles(ux: string): Map<string, string> {
     }
   }
   return titles;
+}
+
+function uxScreens(ux: string): { file: string; label: string }[] {
+  const lines = ux.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === '## Screens and states');
+  if (start === -1) return [];
+  const screens: { file: string; label: string }[] = [];
+  const seen = new Set<string>();
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^#{1,6}\s/.test(line)) break;
+    MOCKUP_RE.lastIndex = 0;
+    const match = MOCKUP_RE.exec(line);
+    if (!match) continue;
+    const file = match[1]!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const label = line.slice(0, match.index).replace(/^[\s*>-]+/, '').replace(/[`:\-–]\s*$/, '').trim();
+    screens.push({ file, label: label || file });
+  }
+  return screens;
 }
 
 function featureRouteRef(root: string, featurePath: string): FeatureRef | undefined {
@@ -105,7 +207,28 @@ function readRequestJson(req: import('node:http').IncomingMessage, res: import('
 type ServedPage =
   | { kind: 'mockup-index'; path: string; feature: string }
   | { kind: 'mockup'; path: string; extension: string }
-  | { kind: 'doc'; path: string };
+  | { kind: 'doc'; path: string }
+  | { kind: 'ux-index'; slug: string }
+  | { kind: 'ux-file'; path: string; extension: string; slug: string; version: 'current' | `v${number}` | 'reference' }
+  | { kind: 'ux-compare'; slug: string; file: string; a: string; b: string };
+
+function resolveUxFile(root: string, urlPath: string): ServedPage | null {
+  const match = urlPath.match(/^\/ux\/([^/]+)\/(.+)$/);
+  if (!match) return null;
+  let slug: string;
+  try { slug = validSlug(decodeURIComponent(match[1]!)); } catch { return null; }
+  const path = resolveDocsPath(root, urlPath);
+  if (!path || !statSync(path).isFile()) return null;
+  const extension = extname(path).toLowerCase();
+  if (extension !== '.html' && !contentTypes[extension]) return null;
+  let rest: string[];
+  try { rest = decodeURIComponent(match[2]!).split('/'); } catch { return null; }
+  const version: 'current' | `v${number}` | 'reference' =
+    rest[0] === 'reference' ? 'reference'
+    : rest[0] !== undefined && /^v\d+$/.test(rest[0]) ? (rest[0] as `v${number}`)
+    : 'current';
+  return { kind: 'ux-file', path, extension, slug, version };
+}
 
 function resolveServedPage(root: string, urlPath: string): ServedPage | null {
   const index = urlPath.match(/^\/mockups\/([^/]+\/[^/]+)\/$/);
@@ -123,6 +246,16 @@ function resolveServedPage(root: string, urlPath: string): ServedPage | null {
     const path = resolveDocsPath(root, urlPath);
     return path && statSync(path).isFile() ? { kind: 'doc', path } : null;
   }
+  const uxIndex = urlPath.match(/^\/ux\/([^/]+)\/$/);
+  if (uxIndex) {
+    let slug: string;
+    try { slug = validSlug(decodeURIComponent(uxIndex[1]!)); } catch { return null; }
+    try { assertSafeUxDir(root, slug); } catch { return null; }
+    const paths = uxPaths(root, slug);
+    if (!existsSync(paths.ux) || isSymlinkPath(paths.ux)) return null;
+    return { kind: 'ux-index', slug };
+  }
+  if (/^\/ux\/[^/]+\/.+/.test(urlPath)) return resolveUxFile(root, urlPath);
   return null;
 }
 
@@ -187,11 +320,37 @@ export function createDocsServer(o: ServerOpts): Server {
         if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
         readRequestJson(req, res, (value) => {
           if (!value || typeof value !== 'object' || !('page' in value) || !('text' in value) || typeof value.page !== 'string' || typeof value.text !== 'string' || value.text.length === 0 || Buffer.byteLength(value.text) > 8 * 1024) { res.writeHead(400).end(); return; }
+          const payload = value as Record<string, unknown>;
+          if ('selector' in payload && payload.selector !== undefined && (typeof payload.selector !== 'string' || payload.selector.length > 500)) { res.writeHead(400).end(); return; }
+          if ('snippet' in payload && payload.snippet !== undefined && typeof payload.snippet !== 'string') { res.writeHead(400).end(); return; }
+          if ('version' in payload && payload.version !== undefined && (typeof payload.version !== 'string' || (payload.version !== 'current' && !/^v\d+$/.test(payload.version)))) { res.writeHead(400).end(); return; }
           const target = resolveServedPage(o.root, value.page);
-          if (!target) { res.writeHead(400).end(); return; }
-          const record = JSON.stringify({ at: new Date((o.now ?? Date.now)()).toISOString(), page: value.page, text: value.text });
-          const folder = target.kind === 'mockup' ? join(docs, 'features', ...decodeURIComponent(value.page).split('/').slice(2, 4)) : dirname(target.path);
-          try { appendFileSync(join(folder, 'feedback.jsonl'), record + '\n'); }
+          if (!target || (target.kind !== 'mockup' && target.kind !== 'doc' && target.kind !== 'ux-file')) { res.writeHead(400).end(); return; }
+          if (target.kind === 'ux-file') { try { assertSafeUxDir(o.root, target.slug); } catch { res.writeHead(400).end(); return; } }
+          const folder = target.kind === 'mockup' ? join(docs, 'features', ...decodeURIComponent(value.page).split('/').slice(2, 4))
+            : target.kind === 'ux-file' ? uxPaths(o.root, target.slug).dir
+            : dirname(target.path);
+          const feedbackPath = join(folder, 'feedback.jsonl');
+          // A symlinked feedback.jsonl is never followed for an append — that
+          // could otherwise write through to an arbitrary file outside the
+          // review (or feature) folder.
+          if (isSymlinkPath(feedbackPath)) { res.writeHead(400).end(); return; }
+          const now = new Date((o.now ?? Date.now)()).toISOString();
+          // `at` must strictly increase within one feedback.jsonl: pending()
+          // (src/ux/feedback.ts) selects entries by `at > cursor`, and `now`
+          // is only ms-precise, so two submissions landing in the same
+          // millisecond around a round boundary could otherwise tie with —
+          // and so hide — one of them.
+          const at = (() => {
+            const previous = lastFeedbackAt(feedbackPath);
+            return previous !== null && now <= previous ? new Date(Date.parse(previous) + 1).toISOString() : now;
+          })();
+          const entry: Record<string, unknown> = { at, page: value.page, text: value.text };
+          if (typeof payload.selector === 'string') entry.selector = payload.selector;
+          if (typeof payload.snippet === 'string') entry.snippet = payload.snippet.slice(0, 200);
+          if (typeof payload.version === 'string') entry.version = payload.version;
+          const record = JSON.stringify(entry);
+          try { appendFileSync(feedbackPath, record + '\n'); }
           catch { res.writeHead(500).end(); return; }
           res.writeHead(204).end();
         });
@@ -238,8 +397,30 @@ export function createDocsServer(o: ServerOpts): Server {
           if (ref.kind === 'feature') links.push(`<a href="/signoff/${featurePath.split('/').map(encodeURIComponent).join('/')}">Sign-off</a>`);
           return `<li><strong>${escapeHtml(ref.kind === 'prd' ? ref.title : `${ref.id} ${ref.title}`)}</strong> <span>${escapeHtml(stage)}</span> ${links.join(' · ')}</li>`;
         }).join('');
+        const uxDir = join(docs, 'ux');
+        const uxSlugs = existsSync(uxDir) ? readdirSync(uxDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
+        const uxEntries = uxSlugs.map((slug) => `<li><a href="/ux/${encodeURIComponent(slug)}/">${escapeHtml(slug)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(page('Maestro docs', `<h1>Maestro docs</h1><ul>${entries}</ul>`));
+        res.end(page('Maestro docs', `<h1>Maestro docs</h1><ul>${entries}</ul>${uxEntries ? `<h2>UX reviews</h2><ul>${uxEntries}</ul>` : ''}`));
+        return;
+      }
+      const uxCompareMatch = urlPath.match(/^\/ux\/([^/]+)\/compare$/);
+      if (uxCompareMatch) {
+        let slug: string;
+        try { slug = validSlug(decodeURIComponent(uxCompareMatch[1]!)); } catch { res.writeHead(404).end(); return; }
+        try { assertSafeUxDir(o.root, slug); } catch { res.writeHead(404).end(); return; }
+        const query = new URL(req.url ?? '', 'http://ignored').searchParams;
+        const file = query.get('file');
+        const a = query.get('a');
+        const b = query.get('b');
+        const uxPaths_ = uxPaths(o.root, slug);
+        const validToken = (token: string | null): boolean => token === 'current' || token === 'reference' || (!!token && /^v\d+$/.test(token) && existsSync(join(uxPaths_.versions, token)));
+        // `file` may name a nested mockup (e.g. settings/profile.html); each
+        // segment is checked individually so a traversal attempt still 404s.
+        const validFile = (value: string): boolean => value.length > 0 && value.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..' && !seg.includes('\\') && !seg.includes('\0'));
+        if (!file || !validFile(file) || !validToken(a) || !validToken(b)) { res.writeHead(404).end(); return; }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+        res.end(uxComparePage(slug, file, a!, b!));
         return;
       }
       if (req.method === 'GET' && signoffMatch) {
@@ -282,6 +463,37 @@ export function createDocsServer(o: ServerOpts): Server {
         const body = overlay(page(basename(target.path), renderMarkdown(readFileSync(target.path, 'utf8'))));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(body);
+        return;
+      }
+      if (target?.kind === 'ux-index') {
+        const paths = uxPaths(o.root, target.slug);
+        const ux = readFileSync(paths.ux, 'utf8');
+        const screens = uxScreens(ux);
+        // rounds.jsonl is supplementary metadata; a symlinked file is refused
+        // (never followed) rather than failing the whole index page.
+        const rounds = isSymlinkPath(paths.rounds) ? [] : readRounds(o.root, target.slug);
+        // A symlinked reference/ dir is treated as absent, same as a missing one.
+        const references = existsSync(paths.reference) && !isSymlinkPath(paths.reference)
+          ? readdirSync(paths.reference, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : [];
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+        res.end(overlay(uxIndexPage(target.slug, screens, rounds, references)));
+        return;
+      }
+      if (target?.kind === 'ux-file') {
+        if (target.extension === '.html') {
+          const paths = uxPaths(o.root, target.slug);
+          // A symlinked versions/ dir is treated as absent, same as a missing one.
+          const versions = existsSync(paths.versions) && !isSymlinkPath(paths.versions)
+            ? readdirSync(paths.versions, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name)).map((entry) => Number(entry.name.slice(1))).sort((x, y) => x - y)
+            : [];
+          const body = overlay(readFileSync(target.path, 'utf8'), { ux: { slug: target.slug, version: target.version, versions } });
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+          res.end(body);
+        } else {
+          const body = readFileSync(target.path);
+          res.writeHead(200, { 'Content-Type': contentTypes[target.extension]! });
+          res.end(body);
+        }
         return;
       }
       res.writeHead(404).end();
