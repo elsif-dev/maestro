@@ -25,6 +25,8 @@ test("this repo's .maestro/config.yml loads with the built-in agents", () => {
   assert.deepEqual(cfg.tiers.map((t) => t.name), ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus"]);
   assert.deepEqual(cfg.roles.dev!.pool, ["sonnet", "sol"]);
   assert.equal(cfg.roles.dev!.floor, "luna");
+  assert.deepEqual(cfg.roles.dev!.candidates?.[0], { tier: "free-cloud", model: "opencode/big-pickle" });
+  assert.deepEqual(cfg.roles.reviewer!.candidates?.[0], { tier: "free-cloud", model: "opencode/big-pickle" });
   assert.equal(cfg.roles.dev!.grants.network, true);
   assert.equal(cfg.roles.qa!.grants.network, true);
   assert.deepEqual(cfg.roles.reviewer!.pool, ["sonnet", "sol"]);

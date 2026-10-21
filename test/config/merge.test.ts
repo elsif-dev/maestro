@@ -87,6 +87,12 @@ test("local single-name weight overrides a committed pool", () => {
   assert.deepEqual(cfg.weights.heavy, ["opus"]);
 });
 
+test("local roles.<r>.models replaces the committed list entirely", () => {
+  const committed = BASE.replace("    default_tier: sonnet\n", "").replace("    prompt: You explore.", "    models: [free, sonnet]\n    prompt: You explore.");
+  const cfg = loadConfig(repoWith(committed, "roles: {explorer: {models: [opus]}}\n"));
+  assert.deepEqual(cfg.roles.explorer?.candidates, [{ tier: "opus", model: "claude-opus-5-5" }]);
+});
+
 test("agents replace", () => {
   const merged = mergeConfig({ ...base(), agents: ["explorer", "dev"] }, { agents: ["reviewer"] }).merged;
   assert.deepEqual(merged.agents, ["reviewer"]);

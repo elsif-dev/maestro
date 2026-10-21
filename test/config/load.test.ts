@@ -344,6 +344,84 @@ test("merged-result errors are attributed to the local file", () => {
 });
 
 
+test("models: empty list is rejected", () => {
+  assert.ok(errors(BASE.replace("    prompt: You explore.", "    models: []\n    prompt: You explore.")).includes(
+    "config.yml: roles.explorer.models: must list at least one model",
+  ));
+});
+
+test("models: unknown tier is reported at its index", () => {
+  assert.ok(errors(BASE.replace("    prompt: You explore.", "    models: [nope]\n    prompt: You explore.")).includes(
+    "config.yml: roles.explorer.models[0]: unknown tier nope",
+  ));
+});
+
+test("models: duplicate expanded (tier, model) pair is rejected", () => {
+  const cfg = BASE.replace("    prompt: You explore.", "    models: [sonnet, sonnet/claude-sonnet-5]\n    prompt: You explore.");
+  assert.ok(errors(cfg).includes("config.yml: roles.explorer.models: duplicate model sonnet/claude-sonnet-5"));
+});
+
+test("models: a valid list loads as role.candidates, equal to expand(...), and leaves pool unset", () => {
+  const cfg = loadConfig(
+    repoWith(BASE.replace("  explorer:", "  custom:").replace("    default_tier: sonnet\n", "").replace("    prompt: You explore.", "    models: [free, sonnet]\n    prompt: You explore.")),
+  );
+  assert.deepEqual(cfg.roles.custom?.candidates, [
+    { tier: "free", model: "local/x" },
+    { tier: "sonnet", model: "claude-sonnet-5" },
+  ]);
+  assert.equal(cfg.roles.custom?.pool, undefined);
+});
+
+test("models: a role with default_tier has no candidates", () => {
+  const cfg = loadConfig(repoWith(BASE.replace("    prompt: You explore.", "    models: [free]\n    prompt: You explore.")));
+  assert.equal(cfg.roles.explorer?.default_tier, "sonnet");
+  assert.equal(cfg.roles.explorer?.candidates, undefined);
+});
+
+test("models: floor does not apply to an explicit models list", () => {
+  const cfg = loadConfig(
+    repoWith(
+      BASE
+        .replace("  explorer:", "  custom:")
+        .replace("    floor: free\n", "")
+        .replace("    default_tier: sonnet\n", "    floor: sonnet\n")
+        .replace("    prompt: You explore.", "    models: [free, sonnet]\n    prompt: You explore."),
+    ),
+  );
+  assert.deepEqual(cfg.roles.custom?.candidates, [
+    { tier: "free", model: "local/x" },
+    { tier: "sonnet", model: "claude-sonnet-5" },
+  ]);
+});
+
+test("models: a weight pool entirely below the floor is not an error when the role has an explicit models list", () => {
+  const cfg = loadConfig(
+    repoWith(
+      BASE
+        .replace("  explorer:", "  custom:")
+        .replace("floor: free", "floor: opus")
+        .replace("    default_tier: sonnet\n", "    weight: light\n")
+        .replace("    prompt: You explore.", "    models: [sonnet]\n    prompt: You explore.") +
+        "weights: {light: [free]}\n",
+    ),
+  );
+  assert.deepEqual(cfg.roles.custom?.candidates, [{ tier: "sonnet", model: "claude-sonnet-5" }]);
+});
+
+test("models: weight pool without models expands to candidates at or above the floor, in pool order", () => {
+  const cfg = loadConfig(
+    repoWith(
+      BASE.replace("floor: free", "floor: sonnet").replace("    default_tier: sonnet\n", "    weight: heavy\n") +
+        "weights: {heavy: [free, sonnet, opus]}\n",
+    ),
+  );
+  assert.deepEqual(cfg.roles.explorer?.candidates, [
+    { tier: "sonnet", model: "claude-sonnet-5" },
+    { tier: "opus", model: "claude-opus-5-5" },
+  ]);
+});
+
+
 test("services and ports default", () => {
   const cfg = loadConfig(repoWith(BASE));
   assert.deepEqual(cfg.services, {});
