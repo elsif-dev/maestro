@@ -60,6 +60,17 @@ test("cas honours where and leaves the row unchanged on mismatch", () => {
   store.close();
 });
 
+test("cas writes NULL for an explicit null field", () => {
+  const store = openStore(tmpDb());
+  const created = store.mergeQueue.insert(entry(1, 100));
+  store.mergeQueue.cas(created.id, {}, { reason: "conflict", tested_tree: "tree-abc" });
+  assert.equal(store.mergeQueue.get(created.id)?.reason, "conflict");
+  store.mergeQueue.cas(created.id, {}, { reason: null, tested_tree: null });
+  assert.equal(store.mergeQueue.get(created.id)?.reason, undefined);
+  assert.equal(store.mergeQueue.get(created.id)?.tested_tree, undefined);
+  store.close();
+});
+
 test("setLock, lock and clearLock round-trip, including a null session", () => {
   const store = openStore(tmpDb());
   assert.equal(store.mergeQueue.lock(), undefined);

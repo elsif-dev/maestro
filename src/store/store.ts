@@ -150,7 +150,9 @@ export interface Store {
     open(pr: number): QueueEntry | undefined;
     /** ORDER BY enqueued_at, id; non-terminal only unless f.all. */
     list(f: { all?: boolean }): QueueEntry[];
-    cas(id: number, where: Partial<QueueEntry>, set: Partial<QueueEntry>): boolean;
+    cas(id: number, where: Partial<QueueEntry>, set: Partial<Omit<QueueEntry, "tested_tree" | "reason">> & {
+      tested_tree?: string | null; reason?: string | null;
+    }): boolean;
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;
     clearLock(): void;
