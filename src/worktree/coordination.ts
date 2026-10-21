@@ -15,7 +15,7 @@ Watch it with \`pr_watch {until: "merged"}\` and a long \`timeout_min\`, fixing 
 If the PR is closed, the watch has an error or hits its timeout, or you abandon the work: message the starting session and your user, then stop.
 Once merged, send ${target} one SendMessage with the branch, PR number and url, the merge sha from pr_watch's \`merge_sha\`, what landed, and test results.
 If that session is not listed by ListAgents, tell your user instead.
-As the very last action: \`git fetch origin\`, stop the worktree server if one is running (\`maestro serve --stop\`), and call \`remove_worktree\` on your own branch. It closes the workspace and ends the session.`;
+As the very last action: \`git fetch origin\`, stop the worktree server if one is running (\`maestro serve --stop\`), and call \`remove_worktree\` on your own branch. It removes the worktree and branch first, then closes the workspace, which ends the session.`;
 }
 
 export function withCoordination(prompt: string, options: { reportTo?: string } = {}): string {

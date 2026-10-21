@@ -551,3 +551,36 @@ test("remove continues when closing the workspace throws", async () => {
   assert.equal(result.removed, true);
   assert.equal(existsSync(out.path), false);
 });
+
+test("remove closes the workspace only after everything else is cleaned up", async () => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  const mux = herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin });
+  const ctx = p.ctx({ mux, ports: freePorts });
+  const out = await createWorktree(ctx, { branch: "feat/x", services: ["web"] });
+  assert.ok(out.ports?.web);
+  assert.equal(ctx.store.ports.list("feat/x").length, 1);
+  const branchExists = () => {
+    try { git(p.root, "show-ref", "--verify", "--quiet", "refs/heads/feat/x"); return true; }
+    catch { return false; }
+  };
+  let calls = 0;
+  let snapshot: { pathGone: boolean; branchDeleted: boolean; muxStateGone: boolean; portsReleased: boolean } | undefined;
+  ctx.mux = {
+    ...mux,
+    async closeWorktree() {
+      calls++;
+      snapshot = {
+        pathGone: !existsSync(out.path),
+        branchDeleted: !branchExists(),
+        muxStateGone: ctx.store.muxState.get("worktree", out.path) === undefined,
+        portsReleased: ctx.store.ports.list("feat/x").length === 0,
+      };
+      throw new Error("caller workspace is gone");
+    },
+  };
+  const result = await removeNamedWorktree(ctx, { branch: "feat/x" });
+  assert.equal(result.removed, true);
+  assert.equal(calls, 1);
+  assert.deepEqual(snapshot, { pathGone: true, branchDeleted: true, muxStateGone: true, portsReleased: true });
+});

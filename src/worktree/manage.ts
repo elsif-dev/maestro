@@ -183,14 +183,6 @@ export async function removeNamedWorktree(
     .map(({ entry }) => entry);
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
-  if (saved?.ref != null) {
-    try {
-      await resolveMux(ctx, saved.mux).closeWorktree?.(saved.ref);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      process.stderr.write(`maestro: could not close the workspace of ${o.branch}: ${message.split("\n")[0]}\n`);
-    }
-  }
   removeWorktree(main, { path, branch: o.branch, base: "", links: validLinks }, ctx.env);
   ctx.store.ports.release(o.branch);
   ctx.store.muxState.delete("worktree", path);
@@ -219,6 +211,15 @@ export async function removeNamedWorktree(
       issue_released = false;
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`maestro: could not release ${saved.issue}: ${message.split("\n")[0]}\n`);
+    }
+  }
+  // Runs last: closing the caller's own workspace ends the caller, so nothing after this would run.
+  if (saved?.ref != null) {
+    try {
+      await resolveMux(ctx, saved.mux).closeWorktree?.(saved.ref);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      process.stderr.write(`maestro: could not close the workspace of ${o.branch}: ${message.split("\n")[0]}\n`);
     }
   }
   return { branch: o.branch, path, removed: true, branch_deleted, ...(reason ? { reason } : {}), ...(saved?.issue ? { issue_released } : {}) };
