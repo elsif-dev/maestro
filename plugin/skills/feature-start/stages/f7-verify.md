@@ -12,7 +12,7 @@ Run the project's `workflow.test_command`, `maestro feature check <ref>` and `ma
 
 ## Gate
 
-AskUserQuestion: “Do the user-facing scenarios work for you?” Options: “Works (Recommended)”; “Broken, with notes”. User verdicts belong on `/signoff/<feature>`.
+Run the maestro:signoff skill for every user-facing scenario.
 
 ## On changes
 

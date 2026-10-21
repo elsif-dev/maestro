@@ -41,6 +41,10 @@ triage and fix rounds below apply unchanged.
 - `head_moved` → `pr_watch` again once; a second move in a row → needs input.
 - `red` → triage each failed check in `checks`.
 
+## Merge
+
+After `green` or `no_checks`, use the `maestro:pr-merge` skill to call `pr_merge`. Use Watch until merged only after `pr_merge` refuses: report every failing gate and follow that skill's human-merge watch.
+
 ## Triage
 
 For each failed check:
@@ -99,8 +103,9 @@ needs input, not failed.
 ## Rules
 
 - Never force-push.
-- Never edit PR state by hand (labels, reviewers, merge) — only through
-  `pr_create`, `pr_watch` and `pr_rerun`.
+- Never edit PR state by hand (labels, reviewers) — only through
+  `pr_create`, `pr_watch` and `pr_rerun`. Merge only through `pr_merge`
+  (`maestro:pr-merge`).
 - Never print a whole log into context; grep the saved log for the failing
   lines instead.
 - Every invocation ends on exactly one line: `result:`, `needs input:` or
