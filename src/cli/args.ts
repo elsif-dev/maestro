@@ -46,6 +46,7 @@ export const USAGE = `usage: maestro <command> [options]
   ux revert <slug> <n> [--json]
   ux wait <slug> [--timeout SEC] [--json]
   config check
+  configure check [--json] [--hook]
   mcp [--worker]`;
 
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
@@ -87,6 +88,7 @@ const SPECS: Record<string, Spec> = {
   },
   ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" } },
   config: {},
+  configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
   mcp: { worker: { type: "boolean" } },
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
