@@ -9,6 +9,8 @@ Compare `git rev-parse --git-dir` and `git rev-parse --git-common-dir` to tell t
 
 In a worktree, run `maestro feature stage` and open the matching stage file:
 
+After `maestro serve` (or `feature_start`), browse rendered docs at `<serve url>/docs/`; append `?raw` for the Markdown source.
+
 - `design`: `stages/f1-design.md`
 - `ux`: `stages/f2-ux.md`
 - `hld`: `stages/f3-hld.md`

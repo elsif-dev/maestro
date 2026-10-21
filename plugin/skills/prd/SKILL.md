@@ -9,6 +9,8 @@ Check `git rev-parse --git-dir` against `git rev-parse --git-common-dir`: differ
 
 In a worktree, run `maestro feature stage` and open the matching stage file:
 
+Browse rendered docs at `<serve url>/docs/` after `maestro serve`; append `?raw` for the Markdown source.
+
 - `discover`: `stages/p1-discover.md`
 - `draft`: `stages/p2-draft.md`
 - `review`: `stages/p3-review.md`, then `stages/p4-approve.md` for the user gate

@@ -33,6 +33,7 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
   try {
     const out = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
     assert.equal(out.ref.branch, "feat/demo-f3-workflow");
+    assert.equal(out.docs_url, "http://127.0.0.1:1234/docs/");
     assert.equal(prompt, "/feature-start F3, continuing a hand-off.");
 
     const path = join(p.root, ".maestro/worktrees/feat-demo-f3-workflow");
@@ -42,6 +43,7 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
     assert.equal(existing.controller, "existing");
     assert.equal(existing.hint, "if no controller is running there, start one with maestro start feat/demo-f3-workflow --reopen");
     assert.equal(existing.url, "http://127.0.0.1:1234");
+    assert.equal(existing.docs_url, "http://127.0.0.1:1234/docs/");
     assert.equal(existing.path, path);
     assert.equal(existing.stage, "design");
     const architecture = join(path, ".maestro/docs/features/demo/F3-workflow/architecture.md");
