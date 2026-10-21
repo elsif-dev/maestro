@@ -94,6 +94,56 @@ Set `worktree: true` on a `docs` or `write` role to isolate its run. Override th
 
 Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
 
+## Pull requests
+
+`maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
+
+```sh
+maestro pr merge --dry-run
+maestro pr merge --json
+```
+
+The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fields, plus `merge_sha` after a successful merge. Each gate has `name`, `ok` and `detail`. Without `--json`, the CLI prints one line per gate and then `merged <sha>` or `not merged`. A PR must have been created from this worktree with `pr_create`; otherwise the command reports that no PR is recorded.
+
+| Gate | Passes when |
+| --- | --- |
+| `pr-open` | The PR is open, not a draft, and its head matches the worktree's local `HEAD`. |
+| `mergeable` | GitHub reports `mergeable: true` and a mergeable state other than `dirty` or `blocked`. |
+| `checks` | The checks verdict is `green` or `no_checks`. |
+| `review-threads` | Every PR review thread is resolved. |
+| `blocking-issues` | The linked issue has no open blocker. With no linked issue or tracker, this gate passes. |
+| `docs-approved` | For feature work, all required feature docs are approved and unchanged since approval. |
+| `qa` | For feature work, every automated scenario in `signoff.md` has QA verdict `Pass`. |
+| `reviewer` | The latest concluded reviewer attempt in this worktree approved the exact Git tree at the PR head. |
+| `signoff` | For user-facing or mixed PRs, every user-facing row in `signoff.md` has user verdict `Works`. |
+| `merge` | GitHub accepts the merge request for the gated PR head; this gate appears only when GitHub rejects or errors on the merge request. |
+
+`docs-approved` and `qa` do not apply when there are no feature docs. The result still includes them with `ok: true` and `detail: "n/a: no feature docs"`. Errors evaluating a gate fail that gate. A refusal reports all gate details; fix the underlying work and run the merge command again. If it still refuses, leave the PR for a human to merge and watch with `pr_watch {until: "merged"}`. A green watch alone does not mean the PR is merged.
+
+### PR classification and user sign-off
+
+`kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A docless user-facing PR cannot pass that gate because it has no feature sign-off to check.
+
+Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
+
+```yaml
+pr:
+  user_facing_paths:
+    - plugin/skills/**
+```
+
+For feature work, open the sign-off sheet with `maestro feature signoff-open [REF]`; without a usable mux tab, the command returns the sheet and a command to run. `maestro feature signoff-sheet [REF]` prints user-facing scenarios with their source criterion and QA verdict. The corresponding MCP tool is `signoff_open` (optional `ref`).
+
+The reviewer must finish with a verdict line:
+
+```text
+verdict: approve
+```
+
+Use `verdict: changes` when any finding must be fixed first. Approval applies only to the exact tree reviewed; a later edit or merge from main requires a new reviewer approval.
+
+The controller finish flow is: watch checks until `green` or `no_checks`, run `pr_merge`, and, if it refuses, report the failing gate details and wait for a human merge with `pr_watch {until: "merged"}`. Completion means merged, not merely green. The behavior described here is implemented in `src/pr/merge.ts`, `src/pr/gates.ts`, `src/feature/surface.ts`, `src/config/schema.ts` and `src/worktree/coordination.ts`.
+
 ## Feature workflow
 
 Two skills shipped in the plugin run a gated, idea-to-merge workflow: `/prd <idea>` for a new idea and `/feature-start <ref>` for one feature or task issue. The `start` skill routes to them; each hands off from the main checkout to its own worktree and controller session. In the worktree the controller runs `maestro feature stage` and follows the matching stage file under `plugin/skills/prd/stages/` or `plugin/skills/feature-start/stages/`. There is no coded stage engine: the skills hold the conversation and the gates, workers write the artifacts, and `maestro feature` owns the mechanics.
