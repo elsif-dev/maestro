@@ -1,0 +1,101 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Ctx } from "../dispatch/launch.ts";
+import { runsDir } from "../dispatch/launch.ts";
+import { shQuote } from "../mux/herdr.ts";
+import { MuxUnavailable } from "../mux/mux.ts";
+import type { QueueLock } from "../store/store.ts";
+import { resetActive } from "./queue.ts";
+
+/** How long a lock's heartbeat is trusted when the mux cannot answer `alive`. */
+export const STALE_MS = 15 * 60_000;
+
+const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+/** The merge-queue session prompt, read fresh so edits to the file need no rebuild. */
+export function queuePrompt(): string {
+  return readFileSync(join(PACKAGE_ROOT, "agents", "merge-queue.md"), "utf8");
+}
+
+async function aliveFor(ctx: Ctx, lock: QueueLock | undefined): Promise<boolean> {
+  if (lock === undefined) return false;
+  if (lock.workspace !== undefined) {
+    let ref: unknown;
+    try { ref = JSON.parse(lock.workspace); } catch { ref = lock.workspace; }
+    try {
+      return await ctx.mux.alive(ref);
+    } catch (e) {
+      if (!(e instanceof MuxUnavailable)) throw e;
+    }
+  } else if (lock.session === undefined) {
+    // No workspace and no session: nobody has claimed this lock yet (a manual
+    // fallback that was never run, or started). Its heartbeat proves only that
+    // we ourselves claimed it, not that a session exists, so it is not alive.
+    return false;
+  }
+  return ctx.now() - lock.heartbeat_at < STALE_MS;
+}
+
+function locksEqual(a: QueueLock | undefined, b: QueueLock | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.session === b.session && a.workspace === b.workspace && a.heartbeat_at === b.heartbeat_at;
+}
+
+/** Whether the locked queue session is still running. */
+export async function queueAlive(ctx: Ctx): Promise<boolean> {
+  return aliveFor(ctx, ctx.store.mergeQueue.lock());
+}
+
+/** Updates the lock's heartbeat, and its session name when given. */
+export function heartbeat(ctx: Ctx, session?: string): void {
+  const lock = ctx.store.mergeQueue.lock();
+  ctx.store.mergeQueue.setLock({
+    session: session ?? lock?.session,
+    workspace: lock?.workspace,
+    heartbeat_at: ctx.now(),
+  });
+}
+
+function manualCommand(ctx: Ctx): string {
+  const dir = runsDir(ctx.cfg);
+  mkdirSync(dir, { recursive: true });
+  const promptFile = join(dir, "merge-queue.prompt.md");
+  writeFileSync(promptFile, queuePrompt(), { mode: 0o600 });
+  return `cd ${shQuote(ctx.cfg.mainCheckout)} && claude "$(cat ${shQuote(promptFile)})"`;
+}
+
+/**
+ * Starts the singleton merge-queue session when it is not already running,
+ * claiming the lock inside one transaction first so concurrent callers start
+ * at most one session.
+ */
+export async function ensureQueueSession(
+  ctx: Ctx,
+): Promise<{ status: "running"; session?: string } | { status: "started" } | { status: "manual"; command: string }> {
+  const prior = ctx.store.mergeQueue.lock();
+  if (await aliveFor(ctx, prior)) return { status: "running", session: prior?.session };
+  const now = ctx.now();
+  const claimed = ctx.store.tx(() => {
+    const current = ctx.store.mergeQueue.lock();
+    if (!locksEqual(current, prior)) return false;
+    ctx.store.mergeQueue.setLock({ heartbeat_at: now });
+    return true;
+  });
+  if (!claimed) {
+    const lock = ctx.store.mergeQueue.lock();
+    return { status: "running", session: lock?.session };
+  }
+  resetActive(ctx.store, now);
+  if (!ctx.mux.openWorktree || !ctx.mux.startController) {
+    return { status: "manual", command: manualCommand(ctx) };
+  }
+  try {
+    const ref = await ctx.mux.openWorktree({ path: ctx.cfg.mainCheckout, label: "merge-queue", mainCheckout: ctx.cfg.mainCheckout });
+    await ctx.mux.startController(ref, { cwd: ctx.cfg.mainCheckout, argv: ["claude", queuePrompt()], env: {} });
+    ctx.store.mergeQueue.setLock({ heartbeat_at: now, workspace: JSON.stringify(ref) });
+    return { status: "started" };
+  } catch {
+    return { status: "manual", command: manualCommand(ctx) };
+  }
+}
