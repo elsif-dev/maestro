@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `ux-designer` in `mode: draft`; omit `tier`. Brief it with feature folder, PRD F-section and commit, architecture.md and commit, flows, accessibility needs, and expected ux.md plus `mockups/*.html`. The controller does not edit either artifact.
+Dispatch `ux-designer` in `mode: draft`; omit `tier`. Brief it with feature folder, PRD F-section and commit, architecture.md and commit, flows, accessibility needs, and expected ux.md plus `mockups/*.html`. When the PRD header has a `**Design:**` line, also name that design folder in the brief so `ux-designer` copies its relevant settled mockups into the feature's `mockups/` as its starting point instead of drawing from scratch. The controller does not edit either artifact.
 
 ## Check
 

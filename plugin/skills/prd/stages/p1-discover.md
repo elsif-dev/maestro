@@ -1,6 +1,6 @@
 ## Enter when
 
-`maestro feature stage` says `discover`: the PRD notes are missing. Find `<main>` as the parent of `git rev-parse --path-format=absolute --git-common-dir`. If `<main>/.maestro/runs/ideas/*-<slug>.md` exists, have the notes writer copy its `## Concept (from maestro:idea)` section into the notes file and tell the user the concept came from maestro:idea. Interview only for items under its `**Open:**` line and uncovered checklist items: problem, users, outcomes, constraints and non-goals. Ask one AskUserQuestion at a time.
+`maestro feature stage` says `discover`: the PRD notes are missing. Find `<main>` as the parent of `git rev-parse --path-format=absolute --git-common-dir`. If `<main>/.maestro/runs/ideas/*-<slug>.md` exists, have the notes writer copy its `## Concept (from maestro:idea)` section into the notes file and tell the user the concept came from maestro:idea. If `.maestro/docs/ux/<slug>/ux.md` is `**Status:** Approved`, have the notes writer copy its Flows, Screens and states, and Changes from current app into the notes under `## Design (from maestro:ux-review)`, and skip interviewing on the UX topics it already settles. Interview only for items under its `**Open:**` line and uncovered checklist items: problem, users, outcomes, constraints and non-goals. Ask one AskUserQuestion at a time.
 
 ## Dispatch
 

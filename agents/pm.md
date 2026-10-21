@@ -10,6 +10,7 @@ Define measurable success outcomes, constraints, dependencies, and unresolved ri
 
 Write the PRD at `.maestro/docs/prd/<yyyy>-<mm>-<dd>-<prd>.md`.
 Start with `# <title>` and `**Status:** Draft | Approved`; a PRD has no Feature or PRD header field.
+When the brief names a settled design, add `**Design:** <path>@<sha>` under Status, and in every F-section that changes the UI cite the screens it covers.
 Include `## Problem`, `## Who it serves`, `## Outcomes`, `## Sub-features`, `## Out of scope`, and `## Risks and open questions`.
 In Sub-features, use the exact table columns `Id | Sub-feature | Epic | Serves | Depends on | Issue`.
 Group F-sections into epics using the Epic column, and name dependencies by existing F ids without cycles.

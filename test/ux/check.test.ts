@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { check } from "../../src/ux/check.ts";
+import { UxError, uxPaths } from "../../src/ux/paths.ts";
+
+const roots: string[] = [];
+after(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+
+function setup(uxMd: string) {
+  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  roots.push(root);
+  const paths = uxPaths(root, "s");
+  mkdirSync(join(paths.mockups, "assets"), { recursive: true });
+  writeFileSync(join(paths.mockups, "a.html"), "<html></html>");
+  writeFileSync(paths.ux, uxMd);
+  return { root, paths };
+}
+
+const COMPLETE = `# s
+**Status:** Draft
+**Review:** s
+**Source:** abc; reference screenshots: no
+
+## Flows
+
+some flow
+
+## Screens and states
+
+- Home — mockups/a.html
+
+## Accessibility
+
+notes
+
+## Changes from current app
+
+- added a button
+
+## Revisions
+
+v0: current app
+`;
+
+test("a complete doc has no findings", () => {
+  const { root } = setup(COMPLETE);
+  assert.deepEqual(check(root, "s", { settling: false }), []);
+});
+
+test("backtick-wrapped mockups/<file> references also resolve correctly", () => {
+  const withBackticks = COMPLETE.replace("- Home — mockups/a.html", "- Home — `mockups/a.html`");
+  const { root } = setup(withBackticks);
+  assert.deepEqual(check(root, "s", { settling: false }), []);
+});
+
+test("a missing section is a finding at line 1", () => {
+  const withoutAccessibility = COMPLETE.replace("## Accessibility\n\nnotes\n\n", "");
+  const { root } = setup(withoutAccessibility);
+  const findings = check(root, "s", { settling: false });
+  assert.ok(findings.some((f) => f.line === 1 && /Accessibility/.test(f.message)));
+});
+
+test("a mockup named but missing is a finding on its line", () => {
+  const withGone = COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Lost — mockups/gone.html");
+  const { root } = setup(withGone);
+  const findings = check(root, "s", { settling: false });
+  const lineOfGone = withGone.split("\n").findIndex((l) => l.includes("gone.html")) + 1;
+  assert.ok(findings.some((f) => f.line === lineOfGone && f.message.includes("gone.html")));
+  // The bug this guards against: resolving "mockups/<file>" against the mockups/
+  // dir again would look for mockups/mockups/gone.html instead of mockups/gone.html.
+  assert.ok(!findings.some((f) => f.message.includes("mockups/mockups")));
+});
+
+test("a mockup path with .. is a finding and is never treated as existing", () => {
+  const { root, paths } = setup(COMPLETE);
+  // A file placed just outside mockups/ (a sibling of it) that `mockups/../escape.html`
+  // would resolve to, if path traversal were allowed through unchecked.
+  writeFileSync(join(paths.dir, "escape.html"), "<html>escaped</html>");
+  const withEscape = COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Escape — mockups/../escape.html");
+  const rootForEscape = root; // same root, rewritten ux.md below
+  writeFileSync(paths.ux, withEscape);
+  const findings = check(rootForEscape, "s", { settling: false });
+  const lineOfEscape = withEscape.split("\n").findIndex((l) => l.includes("../escape.html")) + 1;
+  assert.ok(findings.some((f) => f.line === lineOfEscape && f.message.includes("bad mockup path")));
+});
+
+test("settling with Changes from current app left as none is a finding", () => {
+  const withNone = COMPLETE.replace("- added a button", "none");
+  const { root } = setup(withNone);
+  const findings = check(root, "s", { settling: true });
+  assert.equal(findings.length, 1);
+});
+
+test("Changes from current app left as none is fine when not settling", () => {
+  const withNone = COMPLETE.replace("- added a button", "none");
+  const { root } = setup(withNone);
+  assert.deepEqual(check(root, "s", { settling: false }), []);
+});
+
+test("a symlinked ux.md is a finding at line 1, not read through", () => {
+  const { root, paths } = setup(COMPLETE);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "other.md"), "not the real ux.md");
+  rmSync(paths.ux);
+  symlinkSync(join(outside, "other.md"), paths.ux);
+  const findings = check(root, "s", { settling: false });
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0]?.line, 1);
+  assert.equal(findings[0]?.message, "ux.md is a symlink");
+});
+
+test("a referenced mockup that is a symlink is a finding, not treated as existing", () => {
+  const { root, paths } = setup(COMPLETE);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "evil.html"), "<html>evil</html>");
+  rmSync(join(paths.mockups, "a.html"));
+  symlinkSync(join(outside, "evil.html"), join(paths.mockups, "a.html"));
+  const findings = check(root, "s", { settling: false });
+  assert.ok(findings.some((f) => f.message === "mockup is a symlink: mockups/a.html"));
+  assert.ok(!findings.some((f) => f.message.includes("does not exist")));
+});
+
+test("a referenced mockup under a symlinked subdirectory is a finding", () => {
+  const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/sub/a.html"));
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "a.html"), "<html>evil</html>");
+  symlinkSync(outside, join(paths.mockups, "sub"));
+  const findings = check(root, "s", { settling: false });
+  assert.ok(findings.some((f) => f.message === "mockup is a symlink: mockups/sub/a.html"));
+});
+
+test("a symlinked mockups/ dir is a single finding at line 1, not read through", () => {
+  const { root, paths } = setup(COMPLETE);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "a.html"), "<html>evil</html>");
+  rmSync(paths.mockups, { recursive: true, force: true });
+  symlinkSync(outside, paths.mockups);
+  const findings = check(root, "s", { settling: false });
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0]?.line, 1);
+  assert.equal(findings[0]?.message, "mockups/ is a symlink");
+});
+
+test("check refuses when .maestro/docs/ux is symlinked to outside", () => {
+  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  roots.push(root);
+  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "sentinel.txt"), "keep");
+  mkdirSync(join(root, ".maestro", "docs"), { recursive: true });
+  symlinkSync(outside, join(root, ".maestro", "docs", "ux"));
+  assert.throws(() => check(root, "s", { settling: false }), UxError);
+});
