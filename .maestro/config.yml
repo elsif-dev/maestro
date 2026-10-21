@@ -4,6 +4,7 @@ multiplexer: herdr
 docs_paths: ["docs/**"]
 worktree_links: [node_modules]
 default_timeout_min: 60
+workflow: {test_command: npm run test:quiet}   # totals and failure details only; npm test stays verbose for humans
 weights: {light: [free-cloud, luna], standard: [free-cloud, luna, sonnet], heavy: [sonnet, sol]}
 
 # Cheapest first. Prices are USD per million tokens.

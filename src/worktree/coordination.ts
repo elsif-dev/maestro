@@ -9,6 +9,7 @@ export function coordinationSection(reportTo?: string): string {
   const target = reportTo ?? "the session whose cwd is the main checkout, found with ListAgents";
   return `${COORDINATION_SECTION}\n\n## When you finish
 The starting session is ${target}.
+Before the PR, have the full suite run once by a light run instead of reading its log yourself: dispatch \`qa\` on the config's cheapest cloud tier, briefed to run the project's \`workflow.test_command\` once to completion (allow several minutes), edit nothing, and report pass/fail totals plus every failure's details. Send failures to \`dev\`, then repeat the check.
 When the work is reviewed and green, open a PR with the maestro:pull-request skill (\`pr_create\`).
 Watch it with \`pr_watch {until: "merged"}\` and a long \`timeout_min\`, fixing red checks per the skill's triage. Done means merged, not green.
 If the PR is closed, the watch has an error or hits its timeout, or you abandon the work: message the starting session and your user, then stop.

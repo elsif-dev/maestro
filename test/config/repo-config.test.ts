@@ -36,6 +36,9 @@ test("this repo's .maestro/config.yml loads with the built-in agents", () => {
   assert.match(cfg.roles.dev!.prompt, /Amelia/);
   assert.match(cfg.roles.dev!.prompt, /erasable TypeScript/);
   assert.deepEqual(cfg.worktree_links, ["node_modules"]);
+  assert.equal(cfg.workflow.test_command, "npm run test:quiet");
+  assert.match(cfg.roles.dev!.prompt, /npm run test:quiet/);
+  assert.match(cfg.roles.reviewer!.prompt, /npm run test:quiet/);
   for (const role of Object.values(cfg.roles)) assert.equal(role.worktree, false);
 });
 
