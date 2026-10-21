@@ -1,0 +1,401 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { openStore } from "../../src/store/sqlite.ts";
+import type { Store, MessageKind, DeliveryState } from "../../src/store/store.ts";
+import { send, askQuestion, readInbox } from "../../src/inbox/inbox.ts";
+import { commitInit, makeProject, type Project } from "../helpers/project.ts";
+import { runInboxPending, type NudgeIo } from "../../src/inbox/nudge-cli.ts";
+
+const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "bin.ts");
+
+function tmpDir(): string {
+  return mkdtempSync(join(tmpdir(), "maestro-inbox-pending-"));
+}
+
+function tmpGitRepo(): { root: string; store: Store } {
+  const root = tmpDir();
+  execFileSync("git", ["init", "-q", root]);
+  // Add a file before committing
+  writeFileSync(join(root, "README.md"), "# Test\n");
+  commitInit(root);
+  mkdirSync(join(root, ".maestro", "runs"), { recursive: true });
+  const dbPath = join(root, ".maestro", "maestro.db");
+  const store = openStore(dbPath);
+  return { root, store };
+}
+
+function makeWorkerStore(store: Store, runId: string, checkout: string): Store {
+  store.insertRun({
+    id: runId,
+    role: "impl",
+    requested_tier: "luna",
+    label: "l",
+    tags: {},
+    brief_path: "b",
+    checkout,
+    cwd: "w",
+    timeout_s: 60,
+    deadline_at: 2000,
+    created_at: 1,
+    status: "running",
+  });
+  return store;
+}
+
+function makeControllerStore(store: Store, runs: Array<{ id: string; checkout: string }>): Store {
+  for (const r of runs) {
+    store.insertRun({
+      id: r.id,
+      role: "impl",
+      requested_tier: "luna",
+      label: "l",
+      tags: {},
+      brief_path: "b",
+      checkout: r.checkout,
+      cwd: "w",
+      timeout_s: 60,
+      deadline_at: 2000,
+      created_at: 1,
+      status: "running",
+    });
+  }
+  return store;
+}
+
+function controllerWho() {
+  return { kind: "controller" as const };
+}
+
+function workerWho(runId: string) {
+  return { kind: "worker" as const, runId };
+}
+
+function makeIo(stdin: string, cwd: string, env: Record<string, string> = {}): NudgeIo {
+  let stdinConsumed = false;
+  // Don't inherit process.env to avoid MAESTRO_RUN_TOKEN from parent
+  const cleanEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k !== "MAESTRO_RUN_TOKEN" && v !== undefined) {
+      cleanEnv[k] = v;
+    }
+  }
+  return {
+    stdin: {
+      async *[Symbol.asyncIterator]() {
+        if (!stdinConsumed) {
+          stdinConsumed = true;
+          yield stdin;
+        }
+      },
+    },
+    stdout: {
+      write(s: string) {
+        return s.length;
+      },
+    },
+    env: { ...cleanEnv, ...env },
+    cwd,
+    now: () => Date.now(),
+  };
+}
+
+// Test runInboxPending directly with in-memory IO
+test("prints PostToolUse additionalContext JSON for a worker", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "note", "hello", 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "r1"],
+    io
+  );
+
+  assert.equal(code, 0);
+  const parsed = JSON.parse(stdout);
+  assert.deepEqual(parsed, {
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      additionalContext: "Maestro: 1 unread message from your controller (1 note). Call the maestro `inbox` tool now.",
+    },
+  });
+  store.close();
+});
+
+test("Stop prints decision block for an unread fix-request", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "fix-request", "fix it", 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "Stop", "--run", "r1"],
+    io
+  );
+
+  assert.equal(code, 0);
+  const parsed = JSON.parse(stdout);
+  assert.deepEqual(parsed, {
+    decision: "block",
+    reason: "Maestro: 1 unread message from your controller (1 fix-request). Call the maestro `inbox` tool now. Do this before you finish.",
+  });
+  store.close();
+});
+
+test("Stop is silent when stop_hook_active", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "fix-request", "fix it", 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root, stop_hook_active: true }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "Stop", "--run", "r1"],
+    io
+  );
+
+  assert.equal(code, 0);
+  assert.equal(stdout, "");
+  store.close();
+});
+
+test("--format text prints the bare line", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "note", "hello", 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "r1", "--format", "text"],
+    io
+  );
+
+  assert.equal(code, 0);
+  assert.equal(
+    stdout.trim(),
+    "Maestro: 1 unread message from your controller (1 note). Call the maestro `inbox` tool now."
+  );
+  store.close();
+});
+
+test("--controller is silent when MAESTRO_RUN_TOKEN is set", async () => {
+  const { root, store } = tmpGitRepo();
+  makeControllerStore(store, [{ id: "r1", checkout: root }]);
+  askQuestion(store, workerWho("r1"), "q1", undefined, 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root, { MAESTRO_RUN_TOKEN: "token123" });
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--controller"],
+    io
+  );
+
+  assert.equal(code, 0);
+  assert.equal(stdout, "");
+  store.close();
+});
+
+test("--controller scopes to the payload cwd toplevel", async () => {
+  const { root, store } = tmpGitRepo();
+  // Create a subdirectory for the "cwd" in the payload
+  const subDir = join(root, "subdir");
+  mkdirSync(subDir);
+  makeControllerStore(store, [
+    { id: "r1", checkout: root },
+    { id: "r2", checkout: join(root, "other") },
+  ]);
+  askQuestion(store, workerWho("r1"), "q1", undefined, 100, "/tmp");
+  askQuestion(store, workerWho("r2"), "q2", undefined, 100, "/tmp");
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: subDir }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+  io.now = () => 200;
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--controller"],
+    io
+  );
+
+  assert.equal(code, 0);
+  const parsed = JSON.parse(stdout);
+  assert.ok(parsed.hookSpecificOutput.additionalContext.includes("1 question from r1"));
+  assert.ok(!parsed.hookSpecificOutput.additionalContext.includes("r2"));
+  store.close();
+});
+
+test("silent in a non-git dir and in a repo without .maestro, and creates no DB", async () => {
+  const nonGitDir = tmpDir();
+  // No git init (tmpDir already creates the directory)
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: nonGitDir }), nonGitDir);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "x"],
+    io
+  );
+
+  assert.equal(code, 0);
+  assert.equal(stdout, "");
+  // Verify no DB was created
+  assert.equal(existsSync(join(nonGitDir, ".maestro", "maestro.db")), false);
+
+  // Now test in a git repo but without .maestro
+  const gitDir = tmpDir();
+  execFileSync("git", ["init", "-q", gitDir]);
+  writeFileSync(join(gitDir, "README.md"), "# Test\n");
+  commitInit(gitDir);
+  // No .maestro directory
+
+  let stdout2 = "";
+  const io2 = makeIo(JSON.stringify({ cwd: gitDir }), gitDir);
+  io2.stdout.write = (s: string) => {
+    stdout2 += s;
+    return s.length;
+  };
+
+  const code2 = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "x"],
+    io2
+  );
+
+  assert.equal(code2, 0);
+  assert.equal(stdout2, "");
+  assert.equal(existsSync(join(gitDir, ".maestro", "maestro.db")), false);
+});
+
+test("silent on garbage stdin and unknown args", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "note", "hello", 100, "/tmp");
+
+  // Garbage stdin with unknown run - should be silent
+  let stdout = "";
+  const io1 = makeIo("not json at all", root);
+  io1.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+
+  const code1 = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "x"],
+    io1
+  );
+  assert.equal(code1, 0);
+  // Should be silent because run "x" doesn't exist
+  assert.equal(stdout, "");
+
+  // Unknown args - bad event - should be silent
+  let stdout2 = "";
+  const io2 = makeIo(JSON.stringify({ cwd: root }), root);
+  io2.stdout.write = (s: string) => {
+    stdout2 += s;
+    return s.length;
+  };
+
+  const code2 = await runInboxPending(
+    ["--event", "BadEvent", "--run", "r1"],
+    io2
+  );
+  assert.equal(code2, 0);
+  assert.equal(stdout2, "");
+
+  store.close();
+});
+
+test("silent when the store throws SQLITE_BUSY", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  send(store, controllerWho(), "r1", "note", "hello", 100, "/tmp");
+  store.close();
+
+  // Create an openStore that throws SQLITE_BUSY
+  const busyOpenStore = () => {
+    const err = new Error("database is locked") as Error & { code?: string };
+    err.code = "SQLITE_BUSY";
+    throw err;
+  };
+
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root);
+  io.stdout.write = (s: string) => {
+    stdout += s;
+    return s.length;
+  };
+  io.openStore = busyOpenStore;
+
+  const code = await runInboxPending(
+    ["--event", "PostToolUse", "--run", "r1"],
+    io
+  );
+
+  assert.equal(code, 0);
+  assert.equal(stdout, "");
+});
+
+test("bin.ts runs _inbox-pending without loading main.ts", async () => {
+  const nonGitDir = tmpDir();
+
+  const child = spawn(process.execPath, [BIN, "_inbox-pending", "--event", "PostToolUse", "--run", "x"], {
+    cwd: nonGitDir,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, NODE_OPTIONS: "--no-warnings" },
+  });
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  child.stdin.end("{}");
+
+  await new Promise<void>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => {
+      assert.equal(code, 0);
+      assert.equal(stdout, "");
+      assert.equal(stderr, "");
+      resolve();
+    });
+  });
+});
