@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
@@ -9,7 +9,7 @@ import { status } from "../../src/dispatch/status.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { frame } from "../../src/inbox/framing.ts";
-import { fixture, makeProject, until } from "../helpers/project.ts";
+import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
 
 const downProbe = { onPath: () => false, healthy: async () => false };
 
@@ -164,19 +164,69 @@ test("Important 4: a resume whose hosting fails concludes the resumed run and na
   assert.deepEqual(status(failingCtx, { active: true }).map((r) => r.run_id), []);
 });
 
-test("minor: resuming a run whose worker never started reports 'never started', not 'still running'", async () => {
-  const p = makeProject();
-  const ctx = p.ctx();
+/** Builds a never_started run with a brief file on disk, optionally concluded. */
+function neverStartedRun(p: Project, opts: { concluded: boolean; tags?: Record<string, string> }) {
   const id = "20260101T000000-explorer-ffffff";
+  const brief_path = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief_path, "original brief");
   p.store.insertRun({
-    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: join(p.runsDir, `${id}.brief.md`),
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: opts.tags ?? {}, brief_path,
     checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() - 1000, created_at: Date.now() - 2000, status: "never_started",
+    ...(opts.concluded ? { concluded_at: Date.now() - 500 } : {}),
   });
   p.store.insertAttempt({
     run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", argv: [], env: {},
     mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`), launched_at: Date.now() - 2000,
     stop_requested_at: Date.now() - 1000, stop_reason: "never started",
   });
-  await assert.rejects(() => resume(ctx, { runId: id, brief: "x", detach: true }), /never started/);
-  await assert.rejects(() => resume(ctx, { runId: id, brief: "x", detach: true }), (e: Error) => !/still running/.test(e.message));
+  return id;
+}
+
+test("resuming a never_started run (already concluded) creates a child run with the parent's tier, model and tags", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = neverStartedRun(p, { concluded: true, tags: { reviews: "some-id", k: "v" } });
+  const r = (await resume(ctx, { runId: id, brief: "continue please", detach: false })) as Report;
+  assert.equal(r.status, "done");
+  const child = p.store.getRun(r.run_id)!;
+  assert.equal(child.parent_run_id, id);
+  assert.deepEqual(child.tags, { reviews: "some-id", k: "v" });
+  assert.equal(r.tier, "free-cloud");
+  assert.equal(r.model, "opencode/big-pickle");
+  const brief = readFileSync(child.brief_path, "utf8");
+  assert.match(brief, /original brief/);
+  assert.match(brief, /continue please/);
+  const call = p.calls("opencode").at(-1)!;
+  assert.equal(call.argv.includes("-s"), false);
+});
+
+test("resuming a never_started run that is not yet concluded waits for it, then resumes", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = neverStartedRun(p, { concluded: false });
+  const r = (await resume(ctx, { runId: id, brief: "continue", detach: false })) as Report;
+  assert.equal(r.status, "done");
+  assert.equal(p.store.getRun(id)!.concluded_at !== undefined, true);
+  assert.equal(p.store.getRun(r.run_id)!.parent_run_id, id);
+});
+
+test("resuming a never_started run with an empty brief gives exactly the original brief", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = neverStartedRun(p, { concluded: true });
+  const r = (await resume(ctx, { runId: id, brief: "", detach: false })) as Report;
+  const child = p.store.getRun(r.run_id)!;
+  assert.equal(readFileSync(child.brief_path, "utf8"), "original brief");
+});
+
+test("resuming a never_started run whose brief file is missing throws, naming the missing path", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const id = neverStartedRun(p, { concluded: true });
+  const brief_path = p.store.getRun(id)!.brief_path;
+  rmSync(brief_path);
+  await assert.rejects(
+    () => resume(ctx, { runId: id, brief: "x", detach: true }),
+    (e: Error) => { assert.match(e.message, /never started/); assert.match(e.message, new RegExp(brief_path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))); return true; },
+  );
 });

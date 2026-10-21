@@ -290,7 +290,9 @@ it, the next `wait` hosts it, exactly once.
 
 - creates a new run with `parent_run_id` set;
 - uses the parent's last session id, tier, runtime and model;
-- skips floor, context and reachability checks.
+- skips floor, context and reachability checks;
+- when the parent's last attempt never started, resumes with no session: the
+  child's brief is the parent's original brief, then the resume's own brief.
 
 Escalation across review rounds is the controller's policy, not
 Maestro's.
