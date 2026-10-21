@@ -158,6 +158,14 @@ test("after: other errors give null", async () => {
   assert.equal(await after(cfg(), role(), { tier: LADDER[1]!, model: "big-pickle", errorKind: "other" }, 1, probe(), adapters()), null);
 });
 
+test("after: rate limits try untried models, then any untried role candidate", async () => {
+  const n = await after(cfg(), role(), { tier: LADDER[1]!, model: "big-pickle", errorKind: "rate_limited", tried: [{ tier: "free-cloud", model: "big-pickle" }] }, 1, probe(), adapters());
+  assert.deepEqual([n?.tier.name, n?.model, n?.reason], ["free-cloud", "nemotron", "rate_limited"]);
+  const pool = role({ candidates: [{ tier: "free-local", model: "local/q" }, { tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" }] });
+  const candidate = await after(cfg(), pool, { tier: LADDER[1]!, model: "nemotron", errorKind: "rate_limited", tried: [{ tier: "free-cloud", model: "nemotron" }] }, 1, probe(), adapters());
+  assert.deepEqual([candidate?.tier.name, candidate?.model], ["free-local", "local/q"]);
+});
+
 // S20
 test("after: context_exceeded skips the tier's other models and finds the first rung that fits", async () => {
   const c = cfg([

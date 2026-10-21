@@ -297,6 +297,27 @@ test("S17/S23: model unavailable on the first model reruns on the tier's next mo
   assert.deepEqual((await wait(ctx, [id])).reports[0], r);
 });
 
+test("rate-limited OpenCode attempt falls back and remains clear in the report", async () => {
+  const p = makeProject();
+  const limited = '{"type":"step_start","timestamp":1792612223261,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1792612223313,"sessionID":"ses_x","error":{"type":"provider.quota","message":"Rate limit exceeded. Please try again later.","status":429,"response":{"body":"{\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"FreeUsageLimitError\\",\\"message\\":\\"Rate limit exceeded. Please try again later.\\"}}"}}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: limited, status: 1 } } });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }));
+  const r = p.store.getRun(id)!.report as Report;
+  assert.equal(r.fell_back, true);
+  assert.equal(r.fell_back_reason, "rate_limited");
+  assert.equal(r.attempts[0]?.outcome, "rate_limited");
+});
+
+test("rate-limited top-tier attempt with no remaining model ends as a rate_limited error", async () => {
+  const p = makeProject();
+  p.bin("claude", { stdout: JSON.stringify({ type: "result", is_error: true, result: "Claude AI usage limit reached|1760000000" }), status: 1 });
+  const r = await dispatch(p.ctx(), { role: "top", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.attempts.length, 1);
+  assert.equal(r.attempts[0]?.outcome, "rate_limited");
+});
+
 test("S18/S21: last model unavailable climbs to the next usable rung, skipping unreachable ones", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });

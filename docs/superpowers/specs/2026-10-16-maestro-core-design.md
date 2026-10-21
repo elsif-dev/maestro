@@ -216,7 +216,7 @@ later.
     `exit_code`
   - `stop_requested_at`, `stop_reason`
   - `session_id`, `error_kind` (`model_unavailable | context_exceeded |
-    other`), `fallback_reason`
+    rate_limited | other`), `fallback_reason`
   - `tok_input`, `tok_output`, `tok_cache_read`, `tok_cache_write`,
     `cost_usd`
   - `log_path`
@@ -274,6 +274,7 @@ The top rung failing any of these is an error (exit 2).
 |---|---|
 | `model_unavailable` | The tier's next model, else the next usable rung |
 | `context_exceeded` | The first rung above that fits, skipping the tier's other models |
+| `rate_limited` | The next untried model or candidate, then the next usable rung |
 
 Unreachable rungs are skipped. At the top of the ladder the run ends in
 error.
@@ -290,7 +291,9 @@ it, the next `wait` hosts it, exactly once.
 
 - creates a new run with `parent_run_id` set;
 - uses the parent's last session id, tier, runtime and model;
-- skips floor, context and reachability checks.
+- skips floor, context and reachability checks;
+- when the parent's last attempt never started, resumes with no session: the
+  child's brief is the parent's original brief, then the resume's own brief.
 
 Escalation across review rounds is the controller's policy, not
 Maestro's.

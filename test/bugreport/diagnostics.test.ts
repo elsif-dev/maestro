@@ -33,3 +33,16 @@ test("project root uses git top-level and falls back to cwd", () => {
   execFileSync("git", ["init", "-q", root]);
   assert.equal(projectRootFor(nested), root);
 });
+
+test("diagnostics use the newest JSONL log from cfg.dir and cap long lines", () => {
+  const root = mkdtempSync(join(tmpdir(), "maestro-diagnostics-cfg-"));
+  const runs = join(root, "runs"); mkdirSync(runs, { recursive: true });
+  writeFileSync(join(runs, "abc.1.view.log"), "old view");
+  writeFileSync(join(runs, "abc.2.jsonl"), `${"hello ".repeat(100)}\nlatest`);
+  utimesSync(join(runs, "abc.1.view.log"), 1, 1);
+  utimesSync(join(runs, "abc.2.jsonl"), 2, 2);
+  const bins = { claude: "missing", codex: "missing", opencode: "missing" };
+  const d = collectDiagnostics({ env: {}, cwd: root, projectRoot: "/wrong", cfg: { dir: root } as never, runs: ["abc"], bins });
+  assert.equal(d.runLogs[0]?.tail.split("\n")[0]?.length, 500);
+  assert.match(d.runLogs[0]?.tail, /latest$/);
+});

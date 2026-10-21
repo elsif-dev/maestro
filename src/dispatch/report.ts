@@ -3,7 +3,7 @@ import type { Parsed } from "../runtimes/runtime.ts";
 import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
 import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
 
-export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "stopped" | "timeout" | "never_started";
+export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "rate_limited" | "stopped" | "timeout" | "never_started";
 export type FinalStatus = Exclude<RunStatus, "pending" | "running">;
 
 export type AttemptSummary = { n: number; tier: string; model: string; outcome: Outcome; reason: string | null };
@@ -91,12 +91,12 @@ export function outcomeOf(a: Attempt, parsed: Parsed): Outcome {
     return brokenStop(a.stop_reason) ? "error" : "stopped";
   }
   if (a.exit_code === 0 && !parsed.isError) return "done";
-  if (parsed.errorKind === "model_unavailable" || parsed.errorKind === "context_exceeded") return parsed.errorKind;
+  if (parsed.errorKind === "model_unavailable" || parsed.errorKind === "context_exceeded" || parsed.errorKind === "rate_limited") return parsed.errorKind;
   return "error";
 }
 
 export function statusOf(o: Outcome): FinalStatus {
-  return o === "model_unavailable" || o === "context_exceeded" ? "error" : o;
+  return o === "model_unavailable" || o === "context_exceeded" || o === "rate_limited" ? "error" : o;
 }
 
 function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {

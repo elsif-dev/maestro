@@ -78,10 +78,9 @@ test("reports a manual start command with the concept path", () => {
   assert.ok(skill.includes("give the user that command to run and the concept path"));
 });
 
-test("credits superpowers brainstorming", () => {
+test("is self-contained without superpowers", () => {
   const skill = readSkill();
-  assert.match(skill, /superpowers/i);
-  assert.match(skill, /brainstorming/i);
+  assert.doesNotMatch(skill, /superpowers/i);
 });
 
 test("runs dir is gitignored", () => {

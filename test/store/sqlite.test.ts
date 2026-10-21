@@ -95,6 +95,14 @@ test("modelUsage sums tokens and counts per runtime, tier and model", () => {
   ]);
 });
 
+test("modelUsage exposes the latest rate-limited attempt time", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("r1")); s.insertRun(run("r2"));
+  s.insertAttempt(attempt("r1", 1, { launched_at: 200, ended_at: 250, error_kind: "rate_limited" }));
+  s.insertAttempt(attempt("r2", 1, { launched_at: 300, ended_at: 350, error_kind: "other" }));
+  assert.equal(s.modelUsage(100)[0]?.rateLimitedAt, 250);
+});
+
 test("tier_reason round-trips on a run", () => {
   const s = openStore(tmpDb());
   const r = run("r1", { tier_reason: "pool heavy: sol least used (0 vs sonnet 1 in 24h)" });

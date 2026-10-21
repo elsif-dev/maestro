@@ -25,22 +25,44 @@ export type ResumeOpts = {
  * Continues a run's last session as a new run (`parent_run_id` set) on the
  * same tier, runtime and model. Floor, context and reachability are not
  * checked, and a resume is never rerun on another model.
+ *
+ * When the parent's last attempt never started, there is no session to
+ * resume: the child starts fresh, and its brief is the message digest, the
+ * parent's original brief (read from `parent.brief_path`), then this
+ * resume's own brief when it is not blank.
  */
 export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string } | Report | QuestionPending> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   let parent = store.getRun(o.runId);
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
-  const last = store.attempts(parent.id).at(-1);
+  let last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
-  if (last.exit_code === undefined) {
-    throw new UsageError(last.stop_reason === NEVER_STARTED ? `run ${parent.id} never started` : `run ${parent.id} is still running`);
+  const neverStarted = last.stop_reason === NEVER_STARTED;
+  if (last.exit_code === undefined && !neverStarted) {
+    throw new UsageError(`run ${parent.id} is still running`);
   }
-  let session = last.session_id;
-  if (session === undefined && existsSync(last.log_path)) {
-    session = runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8")).sessionId;
+  if (neverStarted && parent.concluded_at === undefined) {
+    // A never_started attempt's exit_code stays unset forever; only a waiter's
+    // conclusion settles that no one else will act on it before this resume does.
+    await wait(ctx, [parent.id], 0, { tasks: false });
+    parent = store.getRun(parent.id)!;
+    last = store.attempts(parent.id).at(-1)!;
+    // Rebinding its tasks needs the parent's release, which only its conclusion records.
+    if (parent.concluded_at === undefined) throw new UsageError(`run ${parent.id} is still being concluded; retry shortly`);
   }
-  if (session === undefined) throw new UsageError(`run ${parent.id} has no session to resume`);
+  let session: string | undefined;
+  let originalBrief: string | undefined;
+  if (neverStarted) {
+    if (!existsSync(parent.brief_path)) throw new UsageError(`run ${parent.id} never started and its brief ${parent.brief_path} is missing`);
+    originalBrief = readFileSync(parent.brief_path, "utf8");
+  } else {
+    session = last.session_id;
+    if (session === undefined && existsSync(last.log_path)) {
+      session = runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8")).sessionId;
+    }
+    if (session === undefined) throw new UsageError(`run ${parent.id} has no session to resume`);
+  }
   const role = Object.hasOwn(cfg.roles, parent.role) ? cfg.roles[parent.role] : undefined;
   if (!role) throw new UsageError(`role ${parent.role} of run ${parent.id} is no longer configured`);
   const tier = cfg.tiers.find((t) => t.name === last.tier);
@@ -99,7 +121,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     for (const delivery of deliveries) {
       store.casDelivery(delivery.message_id, parent.id, ["sent"], { state: "delivered", delivered_at: now });
     }
-    const brief = `${digest}${o.brief}`;
+    const brief = neverStarted ? `${digest}${originalBrief}${o.brief.trim() ? `\n\n${o.brief}` : ""}` : `${digest}${o.brief}`;
     const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, muxName);
     writeFileSync(run.brief_path, brief);
     store.insertRun(run);

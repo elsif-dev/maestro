@@ -90,7 +90,7 @@ export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; updated_at: number };
 export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number };
-export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
+export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export class PortConflictError extends Error {
   port: number;
