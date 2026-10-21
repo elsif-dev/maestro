@@ -63,3 +63,10 @@ test('resolveLink returning null leaves the link as plain text', () => {
   const resolveLink = () => null;
   assert.equal(renderMarkdown('[a](../escape.md)', { resolveLink }), '<p>a</p>');
 });
+
+test('resolveLink is never called for mailto: or other non-http(s) schemes', () => {
+  let called = false;
+  const resolveLink = (href: string) => { called = true; return href; };
+  assert.equal(renderMarkdown('[a](mailto:x@example.com)', { resolveLink }), '<p>a</p>');
+  assert.equal(called, false);
+});

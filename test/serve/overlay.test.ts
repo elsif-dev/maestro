@@ -16,6 +16,7 @@ test('reloadScope maps /ux/ paths to their folder, everything else to null', () 
   assert.equal(reloadScope('/docs/'), '*.md');
   assert.equal(reloadScope('/docs'), '*.md');
   assert.equal(reloadScope('/mockups/demo/F1-x/checkout.html'), null);
+  assert.equal(reloadScope('/docs-repo/docs/guide.md'), 'docs-repo:docs/guide.md');
 });
 
 test('shouldReload reloads only within scope, or always when scope is null, or any .md for "*.md"', () => {
@@ -26,6 +27,14 @@ test('shouldReload reloads only within scope, or always when scope is null, or a
   assert.equal(shouldReload('guide.md', 'other.md'), false);
   assert.equal(shouldReload('*.md', 'prd/x.md'), true);
   assert.equal(shouldReload('*.md', 'feedback.jsonl'), false);
+});
+
+test('shouldReload scopes docs-repo events to their own page, and "*.md" still catches them, but ux/mockup scoping still ignores them', () => {
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs-repo:docs/guide.md'), true);
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs-repo:docs/other.md'), false);
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs/guide.md'), false);
+  assert.equal(shouldReload('*.md', 'docs-repo:docs/guide.md'), true);
+  assert.equal(shouldReload('ux/s/mockups/', 'docs-repo:docs/guide.md'), false);
 });
 
 test('overlay(html) without options is unchanged from today', () => {

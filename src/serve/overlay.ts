@@ -40,6 +40,8 @@ export function reloadScope(pathname: string): string | null {
   if (pathname === '/docs' || pathname === '/docs/') return '*.md';
   const doc = pathname.match(/^\/docs\/(.+\.md)$/);
   if (doc) { try { return decodeURIComponent(doc[1]!); } catch { return doc[1]!; } }
+  const repoDoc = pathname.match(/^\/docs-repo\/(.+\.md)$/);
+  if (repoDoc) { try { return `docs-repo:${decodeURIComponent(repoDoc[1]!)}`; } catch { return `docs-repo:${repoDoc[1]!}`; } }
   return null;
 }
 

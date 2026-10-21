@@ -88,23 +88,58 @@ export function buildDocsIndex(docsRoot: string): DocsIndex {
   };
 }
 
-/** The `<dir>` of every `docsPaths` entry of the plain form `<dir>/**`, excluding `.maestro/docs` (already served under `/docs`). An entry with any other wildcard (e.g. `**\/*.md`) doesn't count. */
+function hasUnsafeComponent(parts: string[]): boolean {
+  return parts.length === 0 || parts.some((part) => part === '' || part === '.' || part === '..' || part.startsWith('.'));
+}
+
+/**
+ * The `<dir>` of every `docsPaths` entry of the plain form `<dir>/**`,
+ * excluding `.maestro/docs` (already served under `/docs`). An entry with
+ * any other wildcard (e.g. `**\/*.md`) doesn't count, and neither does one
+ * whose `<dir>` is absolute or has a `.`/`..`/empty/dot-prefixed component —
+ * this is purely syntactic; `safeRepoDocsRoots` additionally checks the
+ * filesystem.
+ */
 export function repoDocsRoots(docsPaths: string[]): string[] {
   const dirs: string[] = [];
   for (const entry of docsPaths) {
     const match = entry.match(/^([^*]+)\/\*\*$/);
     if (!match) continue;
     const dir = match[1]!.replace(/\/+$/, '');
-    if (dir === '.maestro/docs') continue;
+    if (dir === '.maestro/docs' || dir.startsWith('/') || hasUnsafeComponent(dir.split('/'))) continue;
     dirs.push(dir);
   }
   return dirs;
 }
 
+/** Whether every component of `dir`, walked from `repoRoot` with `lstat`, is symlink-free, and `dir`'s realpath is still contained in `repoRoot`'s. */
+function rootIsSafe(repoRoot: string, dir: string): boolean {
+  let current = repoRoot;
+  for (const part of dir.split('/')) {
+    current = join(current, part);
+    try { if (lstatSync(current).isSymbolicLink()) return false; }
+    catch (error) { if (isMissingPath(error)) return false; throw error; }
+  }
+  try {
+    const realRoot = realpathSync(repoRoot);
+    const realCandidate = realpathSync(current);
+    const rel = relative(realRoot, realCandidate);
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch (error) {
+    if (isMissingPath(error)) return false;
+    throw error;
+  }
+}
+
+/** `repoDocsRoots` filtered to roots that are also safe on disk right now (no symlink component, realpath contained in `repoRoot`). Shared by `scanRepoDocs` and `resolveRepoDocPath` so both apply the same root guard. */
+export function safeRepoDocsRoots(repoRoot: string, docsPaths: string[]): string[] {
+  return repoDocsRoots(docsPaths).filter((dir) => rootIsSafe(repoRoot, dir));
+}
+
 export function scanRepoDocs(repoRoot: string, docsPaths: string[]): RepoDocRow[] {
   const seen = new Set<string>();
   const rows: RepoDocRow[] = [];
-  for (const dir of repoDocsRoots(docsPaths)) {
+  for (const dir of safeRepoDocsRoots(repoRoot, docsPaths)) {
     const abs = join(repoRoot, ...dir.split('/'));
     const found: string[] = [];
     walk(abs, abs, found);
@@ -133,8 +168,8 @@ export function resolveRepoDocPath(repoRoot: string, docsPaths: string[], within
   if (decoded.includes('\0') || decoded.includes('\\') || /%(?:2e|2f|5c|00)/i.test(within)) return null;
   if (!decoded.endsWith('.md')) return null;
   const parts = decoded.split('/');
-  if (parts.some((part) => part === '' || part === '.' || part === '..' || part.startsWith('.'))) return null;
-  const dirs = repoDocsRoots(docsPaths);
+  if (hasUnsafeComponent(parts)) return null;
+  const dirs = safeRepoDocsRoots(repoRoot, docsPaths);
   if (!dirs.some((dir) => decoded === dir || decoded.startsWith(`${dir}/`))) return null;
 
   let current = repoRoot;

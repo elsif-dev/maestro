@@ -53,3 +53,16 @@ test('resolveRelativeLink refuses links that escape the root', () => {
   assert.equal(resolveRelativeLink('', '../secret.md'), null);
   assert.equal(resolveRelativeLink('prd', ''), null);
 });
+
+test('resolveRelativeLink keeps a ?query separate from the path, not percent-encoded', () => {
+  assert.equal(resolveRelativeLink('prd', 'guide.md?raw'), 'prd/guide.md?raw');
+  assert.equal(resolveRelativeLink('prd', 'guide.md?raw#top'), 'prd/guide.md?raw#top');
+  assert.equal(resolveRelativeLink('', './a b.md?x=1'), 'a%20b.md?x=1');
+});
+
+test('resolveRelativeLink with allowedRoots only rewrites a link inside one of those roots', () => {
+  const roots = ['docs', 'notes'];
+  assert.equal(resolveRelativeLink('docs/guide', './x.md', roots), 'docs/guide/x.md');
+  assert.equal(resolveRelativeLink('docs/guide', '../../notes/y.md', roots), 'notes/y.md');
+  assert.equal(resolveRelativeLink('docs/guide', '../../other/z.md', roots), null);
+});

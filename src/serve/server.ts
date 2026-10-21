@@ -5,7 +5,7 @@ import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
 import { uxComparePage, uxIndexPage } from './ux-pages.ts';
-import { buildDocsIndex, resolveRepoDocPath, scanRepoDocs, type DocRow, type DocsIndex, type RepoDocRow } from './docs-index.ts';
+import { buildDocsIndex, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs, type DocRow, type DocsIndex, type RepoDocRow } from './docs-index.ts';
 import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type DocsBase, type SiblingEntry } from './docs-nav.ts';
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
@@ -114,7 +114,16 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
   // via any symlink anywhere in that chain, to another review's or
   // feature's files elsewhere under .maestro/docs/.
   let base = docs;
-  if (parts[1] === 'docs' && parts.length > 2) within = parts.slice(2).join('/');
+  if (parts[1] === 'docs' && parts.length > 2) {
+    const rest = parts.slice(2);
+    // Every /docs/ lookup (a rendered doc, its raw view, or an internal
+    // qa-plan/signoff/ux.md/mockups-dir read) refuses a dotfile or
+    // dot-directory component and a symlink anywhere on the way down —
+    // the latter can't be caught by withinRealpath alone, since a symlink
+    // may redirect to another, otherwise-valid folder still under docs/.
+    if (rest.some((part) => part.startsWith('.')) || hasSymlinkComponent(docs, rest)) return null;
+    within = rest.join('/');
+  }
   else if (parts[1] === 'mockups' && parts.length > 4 && /^[FT]\d+-/.test(parts[3] ?? ''))
     within = join('features', parts[2]!, parts[3]!, 'mockups', ...parts.slice(4));
   else if (parts[1] === 'ux' && parts.length > 3) {
@@ -308,8 +317,17 @@ export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
   const streams = new Set<import('node:http').ServerResponse>();
   let watcher: FSWatcher | undefined;
+  let repoWatchers: FSWatcher[] | undefined;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   const changedPaths = new Set<string>();
+  const scheduleFlush = () => {
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      for (const path of changedPaths) for (const stream of streams) stream.write(`data: ${path}\n\n`);
+      changedPaths.clear();
+      debounce = undefined;
+    }, 100);
+  };
   const server = createServer((req, res) => {
     try {
       const address = server.address();
@@ -413,14 +431,25 @@ export function createDocsServer(o: ServerOpts): Server {
             if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
             const changed = String(filename);
             changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
-            if (debounce) clearTimeout(debounce);
-            debounce = setTimeout(() => {
-              for (const path of changedPaths) for (const stream of streams) stream.write(`data: ${path}\n\n`);
-              changedPaths.clear();
-              debounce = undefined;
-            }, 100);
+            scheduleFlush();
           });
           watcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
+        }
+        if (!repoWatchers && o.docsPaths) {
+          repoWatchers = safeRepoDocsRoots(o.root, o.docsPaths).flatMap((dir) => {
+            const abs = join(o.root, ...dir.split('/'));
+            try {
+              const repoWatcher = watch(abs, { recursive: true }, (_event, filename) => {
+                if (!filename) return;
+                const changed = String(filename);
+                const relFromRoot = (isAbsolute(changed) ? relative(abs, changed) : changed).split(sep).join('/');
+                changedPaths.add(`docs-repo:${dir}/${relFromRoot}`);
+                scheduleFlush();
+              });
+              repoWatcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
+              return [repoWatcher];
+            } catch { return []; }
+          });
         }
         return;
       }
@@ -462,7 +491,7 @@ export function createDocsServer(o: ServerOpts): Server {
       if (docsRepoMatch) {
         const docsPaths = o.docsPaths ?? [];
         const path = docsPaths.length ? resolveRepoDocPath(o.root, docsPaths, docsRepoMatch[1]!) : null;
-        if (!path) { res.writeHead(404).end(); return; }
+        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
         const relPath = relative(o.root, path).split(sep).join('/');
         if (query.has('raw')) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -470,9 +499,10 @@ export function createDocsServer(o: ServerOpts): Server {
           return;
         }
         const allRepo = scanRepoDocs(o.root, docsPaths).map((row) => row.relPath);
+        const repoRoots = safeRepoDocsRoots(o.root, docsPaths);
         const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
         const rendered = renderMarkdown(readFileSync(path, 'utf8'), {
-          resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href); return resolved ? `/docs-repo/${resolved}` : null; },
+          resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href, repoRoots); return resolved ? `/docs-repo/${resolved}` : null; },
         });
         const nav = renderDocsNav(breadcrumb('docs-repo', relPath), siblings('docs-repo', allRepo, relPath), `${docUrl('docs-repo', relPath)}?raw`);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -590,6 +620,8 @@ export function createDocsServer(o: ServerOpts): Server {
   server.close = ((callback?: (error?: Error) => void) => {
     watcher?.close();
     watcher = undefined;
+    for (const repoWatcher of repoWatchers ?? []) repoWatcher.close();
+    repoWatchers = undefined;
     if (debounce) clearTimeout(debounce);
     for (const stream of streams) stream.end();
     streams.clear();

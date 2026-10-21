@@ -123,3 +123,77 @@ test('/docs-repo is empty when docsPaths is not configured', async () => {
     assert.equal((await get('/docs-repo/docs/guide.md')).status, 404);
   });
 });
+
+test('/docs/ refuses a dotfile, a dot-directory component, a symlinked component, and a directory named *.md, on both rendered and ?raw views', async () => {
+  const { root, docs } = setup();
+  mkdirSync(join(docs, '.hidden'), { recursive: true });
+  writeFileSync(join(docs, '.hidden.md'), '# Hidden\n');
+  writeFileSync(join(docs, '.hidden/secret.md'), '# Secret\n');
+  mkdirSync(join(root, 'outside'), { recursive: true });
+  writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
+  symlinkSync(join(root, 'outside'), join(docs, 'linked'));
+  mkdirSync(join(docs, 'dir.md'), { recursive: true });
+
+  await withServer({ root, env: {} }, async (get) => {
+    for (const path of [
+      '/docs/.hidden.md', '/docs/.hidden.md?raw',
+      '/docs/.hidden/secret.md', '/docs/.hidden/secret.md?raw',
+      '/docs/linked/leak.md', '/docs/linked/leak.md?raw',
+      '/docs/dir.md', '/docs/dir.md?raw',
+    ]) {
+      assert.equal((await get(path)).status, 404, path);
+    }
+  });
+});
+
+test('/docs-repo only rewrites a link whose resolved target is inside an allowed repo-doc root', async () => {
+  const { root } = setup();
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, 'notes-outside'), { recursive: true });
+  writeFileSync(join(root, 'docs/guide.md'), '# Guide\n\n[ok](./sibling.md) [outside](../notes-outside/x.md)\n');
+  writeFileSync(join(root, 'docs/sibling.md'), '# Sibling\n');
+  writeFileSync(join(root, 'notes-outside/x.md'), '# X\n');
+  await withServer({ root, env: {}, docsPaths: ['docs/**'] }, async (get) => {
+    const page = await get('/docs-repo/docs/guide.md');
+    assert.match(page.body, /href="\/docs-repo\/docs\/sibling\.md"/);
+    assert.doesNotMatch(page.body, /href="[^"]*notes-outside/);
+    assert.match(page.body, /<\/a> outside<\/p>/);
+  });
+});
+
+test('/docs-repo requires a regular file: a directory named *.md 404s rather than erroring', async () => {
+  const { root } = setup();
+  mkdirSync(join(root, 'docs/dir.md'), { recursive: true });
+  writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
+  await withServer({ root, env: {}, docsPaths: ['docs/**'] }, async (get) => {
+    assert.equal((await get('/docs-repo/docs/dir.md')).status, 404);
+    assert.equal((await get('/docs-repo/docs/guide.md')).status, 200);
+  });
+});
+
+test('/events also streams changes under a configured repo-doc root, prefixed docs-repo:', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
+  const server = createDocsServer({ root, env: {}, docsPaths: ['docs/**'] });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const eventRequest = request({ hostname: '127.0.0.1', port, path: '/events', signal: AbortSignal.timeout(2000) });
+    const event = new Promise<string>((resolve, reject) => {
+      eventRequest.on('response', (res) => {
+        res.on('data', (chunk: Buffer) => {
+          if (chunk.toString().includes('data: ')) { eventRequest.destroy(); resolve(chunk.toString()); }
+        });
+      });
+      eventRequest.on('error', (error) => error.name === 'AbortError' ? reject(error) : undefined);
+    });
+    eventRequest.end();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    writeFileSync(join(root, 'docs/new.md'), '# New\n');
+    const eventData = await event;
+    assert.match(eventData, /data: docs-repo:docs\/new\.md\n\n/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildDocsIndex, repoDocsRoots, resolveRepoDocPath, scanRepoDocs } from '../../src/serve/docs-index.ts';
+import { buildDocsIndex, repoDocsRoots, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs } from '../../src/serve/docs-index.ts';
 
 function setupDocs(): string {
   const root = mkdtempSync(join(tmpdir(), 'maestro-docs-index-'));
@@ -54,6 +54,23 @@ test('repoDocsRoots keeps only plain <dir>/** entries and skips .maestro/docs/**
   assert.deepEqual(repoDocsRoots(['docs/**', '**/*.md', '.maestro/docs/**', 'notes/**']), ['docs', 'notes']);
 });
 
+test('repoDocsRoots rejects traversal, absolute, empty and dot-prefixed roots', () => {
+  assert.deepEqual(repoDocsRoots([
+    '../private/**', '/etc/**', './docs/**', '.git/**', 'docs/../../secret/**', 'ok/**',
+  ]), ['ok']);
+});
+
+test('safeRepoDocsRoots rejects a root that is itself a symlink, or escapes the repo via realpath', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-root-safety-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
+  mkdirSync(join(root, 'outside'), { recursive: true });
+  writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
+  symlinkSync(join(root, 'outside'), join(root, 'linked'));
+
+  assert.deepEqual(safeRepoDocsRoots(root, ['docs/**', 'linked/**', 'missing/**']), ['docs']);
+});
+
 test('scanRepoDocs scans configured roots and flags docs/superpowers/** as historical', () => {
   const root = mkdtempSync(join(tmpdir(), 'maestro-repo-docs-'));
   mkdirSync(join(root, 'docs/superpowers/specs'), { recursive: true });
@@ -65,6 +82,14 @@ test('scanRepoDocs scans configured roots and flags docs/superpowers/** as histo
   assert.equal(guide.historical, false);
   const plan = rows.find((r) => r.relPath === 'docs/superpowers/specs/plan.md')!;
   assert.equal(plan.historical, true);
+});
+
+test('scanRepoDocs never lists titles reached through a symlinked root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-docs-symlink-'));
+  mkdirSync(join(root, 'outside'), { recursive: true });
+  writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
+  symlinkSync(join(root, 'outside'), join(root, 'linked'));
+  assert.deepEqual(scanRepoDocs(root, ['linked/**']), []);
 });
 
 test('resolveRepoDocPath refuses traversal, encoded traversal, symlink escape, dotfiles and non-.md', () => {
@@ -85,4 +110,20 @@ test('resolveRepoDocPath refuses traversal, encoded traversal, symlink escape, d
   assert.equal(resolveRepoDocPath(root, docsPaths, 'docs/.hidden.md'), null);
   assert.equal(resolveRepoDocPath(root, docsPaths, 'docs/guide.txt'), null);
   assert.equal(resolveRepoDocPath(root, docsPaths, 'other/guide.md'), null);
+});
+
+test('resolveRepoDocPath refuses a file reached through a symlinked root, even with a clean relative path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-path-symlink-'));
+  mkdirSync(join(root, 'outside'), { recursive: true });
+  writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
+  symlinkSync(join(root, 'outside'), join(root, 'linked'));
+  assert.equal(resolveRepoDocPath(root, ['linked/**'], 'linked/leak.md'), null);
+});
+
+test('resolveRepoDocPath refuses a configured root given with traversal or as an absolute path', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-path-badroot-'));
+  mkdirSync(join(root, 'secret'), { recursive: true });
+  writeFileSync(join(root, 'secret/x.md'), '# Secret\n');
+  assert.equal(resolveRepoDocPath(root, ['../secret/**'], '../secret/x.md'), null);
+  assert.equal(resolveRepoDocPath(root, [`${root}/secret/**`], `${root}/secret/x.md`), null);
 });
