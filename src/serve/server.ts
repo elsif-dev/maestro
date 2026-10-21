@@ -121,7 +121,9 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
     // dot-directory component and a symlink anywhere on the way down —
     // the latter can't be caught by withinRealpath alone, since a symlink
     // may redirect to another, otherwise-valid folder still under docs/.
-    if (rest.some((part) => part.startsWith('.')) || hasSymlinkComponent(docs, rest)) return null;
+    // The walk starts at `root`, not `docs`, so a symlinked `.maestro` or
+    // `.maestro/docs` is caught too — consistent with assertSafeUxDir.
+    if (rest.some((part) => part.startsWith('.')) || hasSymlinkComponent(root, ['.maestro', 'docs', ...rest])) return null;
     within = rest.join('/');
   }
   else if (parts[1] === 'mockups' && parts.length > 4 && /^[FT]\d+-/.test(parts[3] ?? ''))
@@ -317,7 +319,7 @@ export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
   const streams = new Set<import('node:http').ServerResponse>();
   let watcher: FSWatcher | undefined;
-  let repoWatchers: FSWatcher[] | undefined;
+  const repoWatchers = new Map<string, FSWatcher>();
   let debounce: ReturnType<typeof setTimeout> | undefined;
   const changedPaths = new Set<string>();
   const scheduleFlush = () => {
@@ -426,17 +428,36 @@ export function createDocsServer(o: ServerOpts): Server {
         res.write(': connected\n\n');
         streams.add(res);
         res.on('close', () => streams.delete(res));
+        // Each watcher is installed independently: a missing .maestro/docs
+        // (watch() can throw synchronously, depending on platform) must
+        // never stop the repo-doc watchers below from being attempted, and
+        // the SSE stream itself stays open either way — it just won't carry
+        // events for a root that failed to watch, until the next /events
+        // connection retries it.
         if (!watcher) {
-          watcher = watch(docs, { recursive: true }, (_event, filename) => {
-            if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
-            const changed = String(filename);
-            changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
-            scheduleFlush();
-          });
-          watcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
+          try {
+            const mainWatcher = watch(docs, { recursive: true }, (_event, filename) => {
+              if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
+              const changed = String(filename);
+              changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
+              scheduleFlush();
+            });
+            mainWatcher.on('error', () => {
+              mainWatcher.close();
+              if (watcher === mainWatcher) watcher = undefined;
+              for (const stream of streams) stream.end();
+              streams.clear();
+            });
+            watcher = mainWatcher;
+          } catch { /* .maestro/docs doesn't exist yet; the next /events connection retries it */ }
         }
-        if (!repoWatchers && o.docsPaths) {
-          repoWatchers = safeRepoDocsRoots(o.root, o.docsPaths).flatMap((dir) => {
+        if (o.docsPaths) {
+          // Tracked per-root (not as one combined list) so a root whose
+          // watcher later errors is individually dropped from the map and
+          // reinstalled on the next /events connection — the other,
+          // still-healthy roots are left alone.
+          for (const dir of safeRepoDocsRoots(o.root, o.docsPaths)) {
+            if (repoWatchers.has(dir)) continue;
             const abs = join(o.root, ...dir.split('/'));
             try {
               const repoWatcher = watch(abs, { recursive: true }, (_event, filename) => {
@@ -446,10 +467,15 @@ export function createDocsServer(o: ServerOpts): Server {
                 changedPaths.add(`docs-repo:${dir}/${relFromRoot}`);
                 scheduleFlush();
               });
-              repoWatcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
-              return [repoWatcher];
-            } catch { return []; }
-          });
+              repoWatcher.on('error', () => {
+                repoWatcher.close();
+                if (repoWatchers.get(dir) === repoWatcher) repoWatchers.delete(dir);
+                for (const stream of streams) stream.end();
+                streams.clear();
+              });
+              repoWatchers.set(dir, repoWatcher);
+            } catch { /* this root doesn't exist (yet); the next /events connection retries it */ }
+          }
         }
         return;
       }
@@ -481,7 +507,7 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       if (urlPath === '/docs') { res.writeHead(302, { Location: '/docs/' }).end(); return; }
       if (urlPath === '/docs/') {
-        const index = buildDocsIndex(docs);
+        const index = buildDocsIndex(o.root);
         const repoRows = o.docsPaths ? scanRepoDocs(o.root, o.docsPaths) : [];
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(overlay(renderDocsIndexPage(index, repoRows)));
@@ -571,7 +597,7 @@ export function createDocsServer(o: ServerOpts): Server {
           return;
         }
         const relPath = relative(docs, target.path).split(sep).join('/');
-        const index = buildDocsIndex(docs);
+        const index = buildDocsIndex(o.root);
         const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
         const rendered = renderMarkdown(source, {
           resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href); return resolved ? `/docs/${resolved}` : null; },
@@ -620,8 +646,8 @@ export function createDocsServer(o: ServerOpts): Server {
   server.close = ((callback?: (error?: Error) => void) => {
     watcher?.close();
     watcher = undefined;
-    for (const repoWatcher of repoWatchers ?? []) repoWatcher.close();
-    repoWatchers = undefined;
+    for (const repoWatcher of repoWatchers.values()) repoWatcher.close();
+    repoWatchers.clear();
     if (debounce) clearTimeout(debounce);
     for (const stream of streams) stream.end();
     streams.clear();

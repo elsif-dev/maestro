@@ -28,8 +28,7 @@ function setupDocs(): string {
 
 test('buildDocsIndex groups prd, feature, ux and other docs, skipping dotfiles and symlinks', () => {
   const root = setupDocs();
-  const docs = join(root, '.maestro/docs');
-  const index = buildDocsIndex(docs);
+  const index = buildDocsIndex(root);
   assert.equal(index.prds.length, 1);
   assert.equal(index.prds[0]!.title, 'Shop');
   assert.equal(index.prds[0]!.status, 'Approved');
@@ -48,6 +47,21 @@ test('buildDocsIndex groups prd, feature, ux and other docs, skipping dotfiles a
   assert.ok(!index.all.includes('.dotfile.md'));
   assert.ok(!index.all.some((p) => p.startsWith('.hidden/')));
   assert.ok(!index.all.some((p) => p.includes('linked')));
+});
+
+test('buildDocsIndex returns an empty index when .maestro or .maestro/docs is itself a symlink', () => {
+  const root1 = mkdtempSync(join(tmpdir(), 'maestro-docs-index-symlink-'));
+  mkdirSync(join(root1, 'outside/.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(root1, 'outside/.maestro/docs/prd/2026-01-01-shop.md'), '# Shop\n');
+  symlinkSync(join(root1, 'outside/.maestro'), join(root1, '.maestro'));
+  assert.deepEqual(buildDocsIndex(root1), { prds: [], features: [], ux: [], other: [], all: [] });
+
+  const root2 = mkdtempSync(join(tmpdir(), 'maestro-docs-index-symlink2-'));
+  mkdirSync(join(root2, '.maestro'), { recursive: true });
+  mkdirSync(join(root2, 'outside-docs/prd'), { recursive: true });
+  writeFileSync(join(root2, 'outside-docs/prd/2026-01-01-shop.md'), '# Shop\n');
+  symlinkSync(join(root2, 'outside-docs'), join(root2, '.maestro/docs'));
+  assert.deepEqual(buildDocsIndex(root2), { prds: [], features: [], ux: [], other: [], all: [] });
 });
 
 test('repoDocsRoots keeps only plain <dir>/** entries and skips .maestro/docs/**', () => {

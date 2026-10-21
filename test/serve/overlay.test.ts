@@ -35,6 +35,8 @@ test('shouldReload scopes docs-repo events to their own page, and "*.md" still c
   assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs/guide.md'), false);
   assert.equal(shouldReload('*.md', 'docs-repo:docs/guide.md'), true);
   assert.equal(shouldReload('ux/s/mockups/', 'docs-repo:docs/guide.md'), false);
+  assert.equal(shouldReload(null, 'docs-repo:docs/guide.md'), false);
+  assert.equal(shouldReload(null, 'guide.md'), true);
 });
 
 test('overlay(html) without options is unchanged from today', () => {

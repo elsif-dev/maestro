@@ -45,9 +45,17 @@ export function reloadScope(pathname: string): string | null {
   return null;
 }
 
-/** `scope` is `null` to reload on every event, `'*.md'` to reload only on a changed `.md` path (the docs index), a trailing-`/`  prefix to reload within a folder (the `/ux/` convention), or an exact path to reload only when that one file changes (a single doc page). */
+/**
+ * `scope` is `null` to reload on every event except a `docs-repo:` one
+ * (every page other than the `/docs/` index or a `/docs-repo/` page itself
+ * — mockups, ux pages, signoff — has nothing to do with repo docs), `'*.md'`
+ * to reload on any changed `.md` path including a `docs-repo:` one (the
+ * docs index), a trailing-`/` prefix to reload within a folder (the `/ux/`
+ * convention — never matches a `docs-repo:` event), or an exact path to
+ * reload only when that one file changes (a single doc or repo-doc page).
+ */
 export function shouldReload(scope: string | null, changed: string): boolean {
-  if (scope === null) return true;
+  if (scope === null) return !changed.startsWith('docs-repo:');
   if (scope === '*.md') return changed.endsWith('.md');
   return scope.endsWith('/') ? changed.startsWith(scope) : changed === scope;
 }

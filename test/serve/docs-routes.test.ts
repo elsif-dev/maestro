@@ -161,6 +161,28 @@ test('/docs-repo only rewrites a link whose resolved target is inside an allowed
   });
 });
 
+test('/docs/ refuses to follow a symlinked .maestro or .maestro/docs, consistent with assertSafeUxDir', async () => {
+  const root1 = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-symlink-'));
+  mkdirSync(join(root1, 'outside/.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(root1, 'outside/.maestro/docs/prd/2026-01-01-shop.md'), '# Shop\n');
+  symlinkSync(join(root1, 'outside/.maestro'), join(root1, '.maestro'));
+  await withServer({ root: root1, env: {} }, async (get) => {
+    const index = await get('/docs/');
+    assert.equal(index.status, 200);
+    assert.doesNotMatch(index.body, /Shop/);
+    assert.equal((await get('/docs/prd/2026-01-01-shop.md')).status, 404);
+  });
+
+  const root2 = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-symlink2-'));
+  mkdirSync(join(root2, '.maestro'), { recursive: true });
+  mkdirSync(join(root2, 'outside-docs/prd'), { recursive: true });
+  writeFileSync(join(root2, 'outside-docs/prd/2026-01-01-shop.md'), '# Shop\n');
+  symlinkSync(join(root2, 'outside-docs'), join(root2, '.maestro/docs'));
+  await withServer({ root: root2, env: {} }, async (get) => {
+    assert.equal((await get('/docs/prd/2026-01-01-shop.md')).status, 404);
+  });
+});
+
 test('/docs-repo requires a regular file: a directory named *.md 404s rather than erroring', async () => {
   const { root } = setup();
   mkdirSync(join(root, 'docs/dir.md'), { recursive: true });
@@ -169,6 +191,42 @@ test('/docs-repo requires a regular file: a directory named *.md 404s rather tha
     assert.equal((await get('/docs-repo/docs/dir.md')).status, 404);
     assert.equal((await get('/docs-repo/docs/guide.md')).status, 200);
   });
+});
+
+test('/events stays open and still streams repo-doc changes when .maestro/docs is missing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-nodocs-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
+  const server = createDocsServer({ root, env: {}, docsPaths: ['docs/**'] });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    let closed = false;
+    let response: import('node:http').IncomingMessage | undefined;
+    const eventRequest = request({ hostname: '127.0.0.1', port, path: '/events', signal: AbortSignal.timeout(2000) });
+    const connected = new Promise<number>((resolve, reject) => {
+      eventRequest.on('response', (res) => {
+        response = res;
+        res.on('close', () => { closed = true; });
+        resolve(res.statusCode ?? 0);
+      });
+      eventRequest.on('error', (error) => error.name === 'AbortError' ? reject(error) : undefined);
+    });
+    eventRequest.end();
+    assert.equal(await connected, 200);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(closed, false);
+
+    const event = new Promise<string>((resolve) => {
+      response!.on('data', (chunk: Buffer) => {
+        if (chunk.toString().includes('data: ')) { eventRequest.destroy(); resolve(chunk.toString()); }
+      });
+    });
+    writeFileSync(join(root, 'docs/new.md'), '# New\n');
+    assert.match(await event, /data: docs-repo:docs\/new\.md\n\n/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test('/events also streams changes under a configured repo-doc root, prefixed docs-repo:', async () => {

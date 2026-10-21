@@ -52,7 +52,22 @@ function orderDocs(docs: DocRow[]): DocRow[] {
   });
 }
 
-export function buildDocsIndex(docsRoot: string): DocsIndex {
+/** Whether every component from `root` down through `.maestro/docs` is symlink-free — consistent with `assertSafeUxDir`'s walk, so a symlinked `.maestro` or `.maestro/docs` can't redirect the whole index (or a doc route) out of the worktree. */
+function docsRootIsSafe(root: string): boolean {
+  let current = root;
+  for (const part of ['.maestro', 'docs']) {
+    current = join(current, part);
+    try { if (lstatSync(current).isSymbolicLink()) return false; }
+    catch (error) { if (isMissingPath(error)) return false; throw error; }
+  }
+  return true;
+}
+
+const EMPTY_DOCS_INDEX: DocsIndex = { prds: [], features: [], ux: [], other: [], all: [] };
+
+export function buildDocsIndex(root: string): DocsIndex {
+  if (!docsRootIsSafe(root)) return EMPTY_DOCS_INDEX;
+  const docsRoot = join(root, '.maestro', 'docs');
   const all: string[] = [];
   walk(docsRoot, docsRoot, all);
   all.sort();
