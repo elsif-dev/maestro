@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { openStore } from "../../src/store/sqlite.ts";
-import { AnnotationInput, enqueue, followLine, follow, takeQueued } from "../../src/ux/annotations.ts";
+import { AnnotationInput, enqueue, takeQueued } from "../../src/ux/annotations.ts";
+import { followLine, follow } from "../../src/ux/follow.ts";
 import { UxError } from "../../src/ux/paths.ts";
 
 const stores: Array<{ store: ReturnType<typeof openStore>; root: string }> = [];

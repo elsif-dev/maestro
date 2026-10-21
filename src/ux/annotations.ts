@@ -5,7 +5,6 @@ import type { Store, UxAnnotationRow, UxAnnotationState } from "../store/store.t
 import { frame } from "../inbox/framing.ts";
 import { pendingCount } from "./annotations-count.ts";
 import { assertSafeUxDir, UxError, uxPaths } from "./paths.ts";
-import { followLine, follow } from "./follow.ts";
 
 const boxSchema = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() });
 const elementTargetSchema = z.object({ selector: z.string(), snippet: z.string().max(200), box: boxSchema });
@@ -132,4 +131,3 @@ export function changedSince(o: { store: Store; checkout: string; after: number 
 }
 
 export { pendingCount };
-export { followLine, follow } from "./follow.ts";
