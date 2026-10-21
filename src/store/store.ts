@@ -74,6 +74,8 @@ export type Attempt = {
   tokens?: Tokens;
   cost_usd?: number;
   log_path: string;
+  tree?: string;
+  head?: string;
 };
 
 export type MessageKind = "question" | "answer" | "note" | "fix-request" | "stop";

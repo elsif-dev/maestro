@@ -51,6 +51,16 @@ test("openWorktree passes path, cwd, label and --no-focus as argv", async () => 
   assert.ok(Object.keys(x.fake.calls()[0]!.env).every(k => !k.startsWith("HERDR_")));
 });
 
+test("openTab creates an unfocused tab in the worktree workspace and runs its root pane", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorktree!({ path: x.dir, mainCheckout: x.dir, label: "linked" });
+  const command = "'maestro' feature signoff-sheet 'F1'; exec \"\${SHELL:-sh}\"";
+  const opened = await x.mux.openTab!({ cwd: x.dir, label: "signoff: F1", command, env: x.env, workspace: ref });
+  const calls = x.fake.calls().slice(-2).map(c => c.argv);
+  assert.deepEqual(calls[0], ["tab", "create", "--workspace", (ref as { workspace: string }).workspace, "--label", "signoff: F1", "--cwd", x.dir, "--no-focus"]);
+  assert.deepEqual(calls[1], ["pane", "run", (opened as { pane: string }).pane, command]);
+});
+
 test("startController uses the recorded root terminal even when a split is listed first", async () => {
   const x = setup();
   const linked = join(x.dir, "linked");

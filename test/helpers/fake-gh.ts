@@ -10,6 +10,8 @@ export type FakeGhIssue = {
 export type FakeGhPull = {
   number: number; head: string; base: string; title: string; body: string;
   state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null; mergeSha?: string | null;
+  draft?: boolean; mergeable?: boolean | null; mergeable_state?: string;
+  threads?: { resolved: boolean; path?: string }[];
 };
 export type FakeGhCheckRun = {
   name: string; status: string; conclusion: string | null; details_url: string | null; html_url: string; started_at?: string | null;
@@ -77,6 +79,12 @@ function route(s) {
     const pull = (s.pulls || []).find(p => p.number === Number(field('number')));
     return ok({ data: { repository: { pullRequest: { reviewDecision: pull ? (pull.review_decision ?? null) : null } } } });
   }
+  if (path === 'graphql' && method === 'GET' && (field('query') || '').includes('reviewThreads')) {
+    const pull = (s.pulls || []).find(p => p.number === Number(field('number'))); if (!pull) return notFound();
+    const threads = pull.threads || [], start = Number(field('cursor') || 0), end = Math.min(start + 2, threads.length);
+    const nodes = threads.slice(start, end).map((t, i) => ({ isResolved: t.resolved, path: t.path ?? null, comments: { nodes: [{ url: 'https://github.com/' + field('owner') + '/' + field('name') + '/pull/' + pull.number + '#discussion_r' + (start + i + 1) }] } }));
+    return ok({ data: { repository: { pullRequest: { reviewThreads: { nodes, pageInfo: { hasNextPage: end < threads.length, endCursor: end < threads.length ? String(end) : null } } } } } });
+  }
   if (path === 'graphql' && method === 'GET' && (field('query') || '').includes('repository')) return ok({ data: { repository: { owner: { __typename: s.owner }, issueTypes: s.issueTypes === null ? null : { nodes: s.issueTypes } } } });
   const repo = /^repos\/([^/]+)\/([^/]+)(?=\/|\?|$)/.exec(path || '');
   const root = repo ? 'repos/' + repo[1] + '/' + repo[2] : '';
@@ -99,10 +107,10 @@ function route(s) {
   }
   const status = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/status$/.exec(path || '');
   if (status && method === 'GET') return ok({ statuses: (s.statuses && s.statuses[status[1]]) || [] });
-  const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
+  const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, draft: p.draft ?? false, mergeable: p.mergeable === undefined ? true : p.mergeable, mergeable_state: p.mergeable_state ?? 'clean', head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
   if (path === root + '/pulls' && method === 'POST') {
     const b = body(), number = s.nextNumber++;
-    const pull = { number, head: b.head, base: b.base, title: b.title, body: b.body || '', state: 'open', merged: false, sha: 'sha-' + number, review_decision: null };
+    const pull = { number, head: b.head, base: b.base, title: b.title, body: b.body || '', state: 'open', merged: false, sha: 'sha-' + number, review_decision: null, draft: b.draft ?? false };
     s.pulls = s.pulls || []; s.pulls.push(pull);
     return ok(pullJson(pull));
   }
@@ -118,6 +126,16 @@ function route(s) {
     const pull = (s.pulls || []).find(p => p.number === Number(pullMatch[1])); if (!pull) return notFound();
     if (method === 'GET') return ok(pullJson(pull));
     if (method === 'PATCH') { const b = body(); if (b.title !== undefined) pull.title = b.title; if (b.body !== undefined) pull.body = b.body; return ok(pullJson(pull)); }
+  }
+  const mergeMatch = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/merge$/.exec(path || '');
+  if (mergeMatch && method === 'PUT') {
+    const pull = (s.pulls || []).find(p => p.number === Number(mergeMatch[1])); if (!pull) return notFound();
+    const b = body();
+    if (b.sha !== pull.sha) return fail(1, 'gh: Head branch was modified (HTTP 409)');
+    if (pull.mergeable === false) return fail(1, 'gh: Pull Request is not mergeable (HTTP 405)');
+    if (b.merge_method !== 'merge') return fail(1, 'gh: Invalid merge method (HTTP 422)');
+    pull.state = 'closed'; pull.merged = true; pull.mergeSha = 'merge-' + pull.sha;
+    return ok({ sha: pull.mergeSha, merged: true });
   }
   const jobLog = /^repos\/[^/]+\/[^/]+\/actions\/jobs\/(\d+)\/logs$/.exec(path || '');
   if (jobLog && method === 'GET') {

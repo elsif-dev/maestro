@@ -42,6 +42,59 @@ test("get reports a null merge sha when unset", async t => {
   assert.equal(pull.mergeSha, null);
 });
 
+test("get maps draft and mergeability fields", async t => {
+  const { client, fake } = fixture(t, {
+    pulls: [{ number: 7, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc", draft: true, mergeable: false, mergeable_state: "dirty" }],
+  });
+  const pull = await client.get(7);
+  assert.equal(pull.draft, true);
+  assert.equal(pull.mergeable, false);
+  assert.equal(pull.mergeableState, "dirty");
+  fake.set({ pulls: [{ ...fake.state().pulls![0]!, mergeable: null, mergeable_state: "unknown" }] });
+  assert.equal((await client.get(7)).mergeable, null);
+});
+
+test("reviewThreads fetches all pages and maps unresolved threads", async t => {
+  const { client, fake } = fixture(t, {
+    pulls: [{ number: 8, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc", threads: [
+      { resolved: true, path: "a.ts" }, { resolved: false, path: "b.ts" }, { resolved: true },
+    ] }],
+  });
+  assert.deepEqual(await client.reviewThreads(8), [
+    { resolved: true, path: "a.ts", url: "https://github.com/o/r/pull/8#discussion_r1" },
+    { resolved: false, path: "b.ts", url: "https://github.com/o/r/pull/8#discussion_r2" },
+    { resolved: true, path: null, url: "https://github.com/o/r/pull/8#discussion_r3" },
+  ]);
+  const calls = fake.calls().filter(c => c.argv.includes("graphql") && c.argv.some(a => a.includes("reviewThreads")));
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1]!.argv.includes("cursor=2"));
+});
+
+test("merge sends method and gated sha, then reports the merged PR", async t => {
+  const { client, fake } = fixture(t, {
+    pulls: [{ number: 9, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc" }],
+  });
+  assert.deepEqual(await client.merge(9, { sha: "abc", method: "merge" }), { sha: "merge-abc" });
+  const pull = await client.get(9);
+  assert.equal(pull.merged, true);
+  assert.equal(pull.state, "closed");
+  assert.equal(pull.mergeSha, "merge-abc");
+  const call = fake.calls().find(c => c.argv.includes("repos/o/r/pulls/9/merge"));
+  assert.ok(call?.argv.includes("PUT"));
+  assert.ok(call?.argv.includes("--input"));
+  assert.deepEqual(JSON.parse(call!.stdin), { merge_method: "merge", sha: "abc" });
+});
+
+test("merge rejects a stale head and an unmergeable PR", async t => {
+  const { client, fake } = fixture(t, {
+    pulls: [{ number: 10, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc" }],
+  });
+  await assert.rejects(client.merge(10, { sha: "old", method: "merge" }), /409/);
+  fake.set({ pulls: [{ ...fake.state().pulls![0]!, mergeable: false }] });
+  await assert.rejects(client.merge(10, { sha: "abc", method: "merge" }), /405/);
+  assert.equal((await client.get(10)).merged, false);
+});
+
 test("checks advances the scripted snapshot", async t => {
   const { client } = fixture(t, {
     checks: {

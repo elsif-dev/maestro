@@ -109,8 +109,8 @@ test("a conflicting known migration fails with a clear error naming both ids, an
 test("legacy bootstrap: fully migrated old-scheme db", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (const m of migrations) db.exec(m.sql);
-  db.exec(`PRAGMA user_version = ${migrations.length}`);
+  for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
+  db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length}`);
   db.close();
 
   const store = openStore(p);
@@ -118,7 +118,7 @@ test("legacy bootstrap: fully migrated old-scheme db", () => {
   store.close();
 
   const raw = new DatabaseSync(p);
-  assert.deepEqual(appliedIds(raw), [...LEGACY_ORDER].sort());
+  assert.deepEqual(appliedIds(raw), migrations.map((m) => m.id).sort());
   assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
   raw.close();
 });
@@ -143,7 +143,7 @@ test("legacy bootstrap: partially migrated old-scheme db applies the rest", () =
 test("legacy bootstrap: user_version beyond known legacy ids records a legacy-index placeholder", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (const m of migrations) db.exec(m.sql);
+  for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   // Simulates an old-scheme branch build that applied one more migration of its
   // own (index 9) than this build knows about.
   db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
@@ -155,7 +155,7 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
   store.close();
 
   const raw = new DatabaseSync(p);
-  assert.deepEqual(appliedIds(raw), [...LEGACY_ORDER, "legacy-index-9"].sort());
+  assert.deepEqual(appliedIds(raw), [...migrations.map((m) => m.id), "legacy-index-9"].sort());
   assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
   raw.close();
 });
@@ -163,7 +163,7 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
 test("a later migration colliding with an unrecorded legacy index fails naming both ids and leaves schema_migrations unchanged", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (const m of migrations) db.exec(m.sql);
+  for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
   db.exec("PRAGMA user_version = 10");
   db.close();

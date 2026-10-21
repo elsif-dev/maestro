@@ -16,5 +16,5 @@ If useful, run read-only tests or checks and report their result.
 Never create, edit, or delete files.
 Do not approve a change with unresolved blocking findings.
 Ask through Maestro's ask tool if a required review decision is blocked.
-End with a short report and a verdict: approve or approve after fixes.
+End with a short report, then exactly one final line: verdict: approve, or verdict: changes when any finding must be fixed first.
 Name any findings that must be fixed before approval.

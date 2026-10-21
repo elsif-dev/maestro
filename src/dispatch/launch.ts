@@ -20,7 +20,7 @@ import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
 import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
-import { addWorktree, headOf } from "../worktree/worktree.ts";
+import { addWorktree, headOf, worktreeTree } from "../worktree/worktree.ts";
 import type { Worktree } from "../worktree/worktree.ts";
 import type { WorktreeState } from "../worktree/state.ts";
 
@@ -149,6 +149,11 @@ export function buildAttempt(
     log_path,
   };
   if (fallbackReason !== undefined) a.fallback_reason = fallbackReason;
+  const snapshot = worktreeTree(run.cwd, ctx.env);
+  if (snapshot !== null) {
+    a.tree = snapshot.tree;
+    a.head = snapshot.head;
+  }
   return a;
 }
 

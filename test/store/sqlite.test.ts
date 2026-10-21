@@ -45,6 +45,14 @@ test("run and attempt round-trip JSON columns", () => {
   assert.equal(s.getAttempt("r1", 9), undefined);
 });
 
+test("attempt tree and head round-trip through sqlite", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("reviewed"));
+  const a = attempt("reviewed", 1, { tree: "a".repeat(40), head: "b".repeat(40) });
+  s.insertAttempt(a);
+  assert.deepEqual(s.getAttempt("reviewed", 1), a);
+});
+
 test("tierUsage counts launched attempts by tier since the requested time", () => {
   const s = openStore(tmpDb());
   s.insertRun(run("r1"));
