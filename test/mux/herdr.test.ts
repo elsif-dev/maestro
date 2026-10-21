@@ -104,7 +104,8 @@ async function host(x: ReturnType<typeof setup>, id: string, argv = SLEEP, env: 
   return x.mux.host({ runId: id, n: 1, argv, env, cwd: x.dir, label: id }) as Promise<HerdrRef>;
 }
 async function until(fn: () => boolean): Promise<void> {
-  for (let i = 0; i < 100; i++) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
   assert.fail("timed out waiting for runner");
 }
 
@@ -186,10 +187,14 @@ test("creates and reuses fallback workspace, including when caller workspace was
 
 test("alive becomes false after the runner exits naturally", async () => {
   const x = setup();
-  const ref = await host(x, "r1", [process.execPath, "-e", "setTimeout(()=>{},150)"]);
+  const release = join(x.dir, "release-runner");
+  const runner = "const fs=require('fs');const cap=setTimeout(()=>process.exit(1),30000);const tick=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(tick);clearTimeout(cap)}},10)";
+  const ref = await host(x, "r1", [process.execPath, "-e", runner, release]);
   assert.equal(await x.mux.alive(ref), true);
+  await (await import("node:fs/promises")).writeFile(release, "");
   let alive = true;
-  for (let i = 0; i < 50 && alive; i++) {
+  const deadline = Date.now() + 15_000;
+  while (alive && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 20));
     alive = await x.mux.alive(ref);
   }

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
+import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -71,6 +72,8 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  */
 export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+
+  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
 
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
   server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));
