@@ -261,7 +261,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     requested: o.tier,
     ...(reviewAttempt ? { reviewsRuntime: reviewAttempt.runtime } : {}),
     ...(reviewId !== undefined && reviewRun === undefined ? { reviewsMissing: reviewId } : {}),
-    usage: store.tierUsage(ctx.now() - USAGE_WINDOW_MS),
+    usage: store.modelUsage(ctx.now() - USAGE_WINDOW_MS),
     briefChars: o.brief.length,
     probe: ctx.probe,
   });

@@ -5,6 +5,8 @@ import type { Probe } from "../../src/routing/probe.ts";
 import { RoutingError } from "../../src/routing/resolve.ts";
 import type { Adapters } from "../../src/routing/settle.ts";
 import { pick } from "../../src/routing/pick.ts";
+import { expand } from "../../src/config/candidates.ts";
+import type { ModelUsage } from "../../src/store/store.ts";
 
 const tier = (name: string, runtime: Runtime, models: string[], context = 200000, health?: string): Tier => ({
   name,
@@ -33,18 +35,32 @@ const LADDER = [
   tier("opus", "claude", ["opus-a", "opus-b"]),
 ];
 
-const cfg = (tiers = LADDER): Config => ({
+const cfg = (over: Partial<Config> = {}): Config => ({
   version: 1,
   multiplexer: "none",
   docs_paths: [],
   env_passthrough: [],
   default_timeout_min: 60,
-  tiers,
+  tiers: LADDER,
   weights: {},
   roles: {},
   mainCheckout: "/x",
   dir: "/x/.maestro",
+  ...over,
 });
+
+const tiersShape = LADDER.map((t) => ({ name: t.name, models: t.models }));
+/** Build a role's `candidates` from `models`-style entries, as `load.ts` would. */
+const withCandidates = (entries: string[], over: Partial<Role> = {}): Role =>
+  role({ ...over, models: entries, candidates: expand(entries, tiersShape) });
+const ladderOrder = new Map(LADDER.map((t, i) => [t.name, i]));
+/** Build a role's `candidates` from a weight pool (no `models`), applying the floor as `load.ts` would. */
+const withPool = (pool: string[], over: Partial<Role> = {}): Role => {
+  const floor = over.floor;
+  const floorRank = floor !== undefined ? ladderOrder.get(floor) : undefined;
+  const atOrAboveFloor = floorRank === undefined ? pool : pool.filter((n) => (ladderOrder.get(n) ?? -1) >= floorRank);
+  return role({ ...over, pool, candidates: expand(atOrAboveFloor.length > 0 ? atOrAboveFloor : [floor!], tiersShape) });
+};
 
 type FakeOpts = { missing?: string[]; unhealthy?: boolean };
 const probe = (o: FakeOpts = {}): Probe => ({
@@ -59,59 +75,67 @@ const adapters = (cannot: Runtime[] = []): Adapters => (name) => ({
 
 const base = { briefChars: 1, probe: probe(), adapters: adapters() };
 
+const usageOf = (entries: Partial<ModelUsage>[]): ModelUsage[] =>
+  entries.map((e) => ({ runtime: "", tier: "", model: "", attempts: 0, counted: 0, tokens: 0, ...e }));
+
 test("pick: explicit tier wins, floor still raises it", async () => {
-  const r = role({ floor: "luna", default_tier: "opus", weight: "heavy", pool: ["sonnet", "sol"] });
-  const p = await pick(cfg(), r, { ...base, requested: "free-local", usage: new Map() });
+  const r = withPool(["sonnet", "sol"], { floor: "luna", default_tier: "opus", weight: "heavy" });
+  const p = await pick(cfg(), r, { ...base, requested: "free-local", usage: [] });
   assert.equal(p.tier.name, "luna");
   assert.equal(p.requested, "luna");
   assert.equal(p.why, "requested");
 });
 
 test("pick: role default wins over pool", async () => {
-  const r = role({ default_tier: "sonnet", weight: "heavy", pool: ["sonnet", "sol"] });
-  const p = await pick(cfg(), r, { ...base, usage: new Map() });
+  const r = withPool(["sonnet", "sol"], { default_tier: "sonnet", weight: "heavy" });
+  const p = await pick(cfg(), r, { ...base, usage: [] });
   assert.equal(p.tier.name, "sonnet");
   assert.equal(p.requested, "sonnet");
   assert.equal(p.why, "role default");
 });
 
 test("pick: least used pool member wins", async () => {
-  const r = role({ weight: "heavy", pool: ["sonnet", "sol"] });
-  const usage = new Map([["sol", 9], ["sonnet", 2]]);
+  const r = withPool(["sonnet", "sol"], { weight: "heavy" });
+  const usage = usageOf([
+    { runtime: "codex", tier: "sol", model: "sol", attempts: 9 },
+    { runtime: "claude", tier: "sonnet", model: "sonnet", attempts: 2 },
+  ]);
   const p = await pick(cfg(), r, { ...base, usage });
   assert.deepEqual([p.tier.name, p.fellBack, p.why], [
     "sonnet",
     false,
-    "pool heavy: sonnet least used (2 vs sol 9 in 24h)",
+    "rotation heavy (24h runs): sonnet sonnet 2 vs sol sol 9",
   ]);
   assert.equal(p.requested, "sonnet");
 });
 
 test("pick: ties go to the cheaper tier", async () => {
-  const r = role({ weight: "heavy", pool: ["sonnet", "sol"] });
-  const p = await pick(cfg(), r, { ...base, usage: new Map() });
+  const r = withPool(["sonnet", "sol"], { weight: "heavy" });
+  const p = await pick(cfg(), r, { ...base, usage: [] });
   assert.equal(p.tier.name, "sonnet"); // ladder order: sonnet before sol
 });
 
 test("pick: members below the floor are dropped", async () => {
-  const r = role({ floor: "luna", weight: "heavy", pool: ["free-cloud", "sonnet"] });
-  const usage = new Map([["free-cloud", 0], ["sonnet", 5]]);
+  const r = withPool(["free-cloud", "sonnet"], { floor: "luna", weight: "heavy" });
+  const usage = usageOf([
+    { runtime: "claude", tier: "sonnet", model: "sonnet", attempts: 5 },
+  ]);
   const p = await pick(cfg(), r, { ...base, usage });
   assert.equal(p.tier.name, "sonnet");
 });
 
 test("pick: pool entirely below floor uses the floor tier", async () => {
-  const r = role({ floor: "sonnet", weight: "light", pool: ["free-local", "free-cloud"] });
-  const p = await pick(cfg(), r, { ...base, usage: new Map() });
+  const r = withPool(["free-local", "free-cloud"], { floor: "sonnet", weight: "light" });
+  const p = await pick(cfg(), r, { ...base, usage: [] });
   assert.deepEqual([p.tier.name, p.fellBack], ["sonnet", false]);
 });
 
 test("pick: unusable member skipped without fellBack, why notes the skip", async () => {
-  const r = role({ weight: "light", pool: ["free-cloud", "luna"] });
-  const usage = new Map([["free-cloud", 0], ["luna", 9]]);
+  const r = withPool(["free-cloud", "luna"], { weight: "light" });
+  const usage = usageOf([{ runtime: "codex", tier: "luna", model: "luna", attempts: 9 }]);
   const p = await pick(cfg(), r, { ...base, probe: probe({ missing: ["opencode"] }), usage });
   assert.deepEqual([p.tier.name, p.fellBack], ["luna", false]);
-  assert.equal(p.why, "pool light: luna least used (9 vs free-cloud 0 in 24h); skipped free-cloud (unreachable)");
+  assert.equal(p.why, "rotation light: luna luna (only candidate); skipped free-cloud (unreachable)");
 });
 
 test("pick: skipReason is memoised per candidate, not re-probed", async () => {
@@ -123,61 +147,102 @@ test("pick: skipReason is memoised per candidate, not re-probed", async () => {
       return true;
     },
   };
-  const r = role({ weight: "light", pool: ["free-local", "luna"] });
+  const r = withPool(["free-local", "luna"], { weight: "light" });
   const p = await pick(cfg(), r, {
     ...base,
     probe: countingProbe,
-    usage: new Map(),
+    usage: [],
     reviewsRuntime: "claude",
   });
   assert.equal(p.tier.name, "free-local");
   assert.equal(healthyCalls, 1);
 });
 
-test("pick: unknown floor tier reports the unknown tier", async () => {
-  const r = role({ weight: "light", floor: "nope", pool: ["free-cloud", "luna"] });
-  await assert.rejects(
-    pick(cfg(), r, { ...base, usage: new Map() }),
-    (e: Error) => e instanceof RoutingError && /unknown tier nope/.test(e.message),
-  );
-});
-
 test("pick: all pool members unusable falls back via settle", async () => {
-  const r = role({ weight: "light", pool: ["free-local", "free-cloud"] });
-  const p = await pick(cfg(), r, { ...base, probe: probe({ missing: ["opencode"] }), usage: new Map() });
+  const r = withPool(["free-local", "free-cloud"], { weight: "light" });
+  const p = await pick(cfg(), r, { ...base, probe: probe({ missing: ["opencode"] }), usage: [] });
   assert.deepEqual([p.tier.name, p.fellBack, p.reason], ["luna", true, "unreachable"]);
   assert.equal(p.requested, "free-local");
-  assert.match(p.why, /^pool light: /);
+  assert.match(p.why, /^rotation light \(24h runs\): /);
 });
 
 test("pick: review prefers another runtime", async () => {
-  const r = role({ weight: "heavy", pool: ["sonnet", "sol"] });
-  const usage = new Map([["sol", 0], ["sonnet", 5]]);
+  const r = withPool(["sonnet", "sol"], { weight: "heavy" });
+  const usage = usageOf([
+    { runtime: "codex", tier: "sol", model: "sol", attempts: 0 },
+    { runtime: "claude", tier: "sonnet", model: "sonnet", attempts: 5 },
+  ]);
   const p = await pick(cfg(), r, { ...base, usage, reviewsRuntime: "codex" });
   assert.equal(p.tier.name, "sonnet");
   assert.ok(p.why.endsWith("; other runtime than codex"), p.why);
 });
 
 test("pick: review preference ignored when no other runtime is usable", async () => {
-  const r = role({ weight: "heavy", pool: ["sonnet", "sol"] });
+  const r = withPool(["sonnet", "sol"], { weight: "heavy" });
   const p = await pick(cfg(), r, {
     ...base,
     probe: probe({ missing: ["claude"] }),
-    usage: new Map(),
+    usage: [],
     reviewsRuntime: "codex",
   });
   assert.equal(p.tier.name, "sol");
 });
 
 test("pick: reviewsMissing is noted in why", async () => {
-  const r = role({ weight: "heavy", pool: ["sonnet", "sol"] });
-  const p = await pick(cfg(), r, { ...base, usage: new Map(), reviewsMissing: "run123" });
+  const r = withPool(["sonnet", "sol"], { weight: "heavy" });
+  const p = await pick(cfg(), r, { ...base, usage: [], reviewsMissing: "run123" });
   assert.ok(p.why.endsWith("; review target run123 not found"), p.why);
 });
 
 test("pick: no pool and no default throws pass --tier", async () => {
   await assert.rejects(
-    pick(cfg(), role(), { ...base, usage: new Map() }),
+    pick(cfg(), role(), { ...base, usage: [] }),
     (e: Error) => e instanceof RoutingError && /pass --tier/.test(e.message),
   );
+});
+
+test("pick: rotates models within one tier", async () => {
+  const r = withCandidates(["free-cloud"]);
+  const usage = usageOf([
+    { runtime: "opencode", tier: "free-cloud", model: "big-pickle", attempts: 2 },
+  ]);
+  const p = await pick(cfg(), r, { ...base, usage });
+  assert.equal(p.model, "nemotron");
+  assert.equal(p.tier.name, "free-cloud");
+});
+
+test("pick: subscription billing prefers prepaid over api", async () => {
+  const r = withCandidates(["luna", "sonnet"]);
+  const c = cfg({ billing: { claude: { mode: "subscription" } } });
+  const p = await pick(c, r, { ...base, usage: [] });
+  assert.equal(p.tier.name, "sonnet");
+});
+
+test("pick: review prefers another runtime before class", async () => {
+  const r = withCandidates(["luna", "sonnet"]);
+  const c = cfg({ billing: { codex: { mode: "subscription" } } });
+  const p = await pick(c, r, { ...base, usage: [], reviewsRuntime: "codex" });
+  assert.equal(p.tier.name, "sonnet");
+  assert.ok(p.why.includes("other runtime than codex"), p.why);
+});
+
+test("pick: default_tier ignores candidates", async () => {
+  const r = withCandidates(["sol"], { default_tier: "sonnet" });
+  const p = await pick(cfg(), r, { ...base, usage: [] });
+  assert.equal(p.tier.name, "sonnet");
+  assert.equal(p.why, "role default");
+});
+
+test("pick: requested tier ignores candidates", async () => {
+  const r = withCandidates(["sol"]);
+  const p = await pick(cfg(), r, { ...base, requested: "sonnet", usage: [] });
+  assert.equal(p.tier.name, "sonnet");
+  assert.equal(p.why, "requested");
+});
+
+test("pick: malformed billing behaves as no subscription", async () => {
+  const r = withCandidates(["luna", "sonnet"]);
+  const c = cfg({ billing: "oops" });
+  const p = await pick(c, r, { ...base, usage: [] });
+  assert.ok(p.why.includes("(24h runs)"), p.why);
 });
