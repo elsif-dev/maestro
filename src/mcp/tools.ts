@@ -11,6 +11,7 @@ import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
+import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -184,6 +185,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap.",
     inputSchema: z.object({ check: z.string(), cwd: z.string().optional() }),
   }, (a) => guarded(() => prRerun(getCtx(), { cwd: a.cwd ?? cwd, check: a.check })));
+
+  server.registerTool("pr_merge", {
+    description: "Evaluate every merge gate and merge the worktree's PR only when all pass.",
+    inputSchema: z.object({ dry_run: z.boolean().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prMerge(getCtx(), { cwd: a.cwd ?? cwd, dryRun: a.dry_run })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

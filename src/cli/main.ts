@@ -22,6 +22,7 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
+import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
@@ -438,9 +439,16 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "pr": {
-        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun" && pos[0] !== "merge") ||
           (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
+        }
+        if (pos[0] === "merge") {
+          ctx = buildCtx(cwd, io.env);
+          const merged = await prMerge(ctx, { cwd, dryRun: v["dry-run"] === true });
+          if (v.json === true) json(io, merged);
+          else io.stdout.write(`${merged.gates.map(g => `${g.ok ? "ok" : "FAIL"} ${g.name}: ${g.detail}`).join("\n")}\n${merged.merged ? `merged ${merged.merge_sha}` : "not merged"}\n`);
+          return OK;
         }
         if (pos[0] === "rerun") {
           if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");
