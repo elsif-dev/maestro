@@ -1,0 +1,3 @@
+{"hooks":{
+  "SessionStart":[{"hooks":[{"type":"command","command":"maestro configure check --hook 2>/dev/null || true","timeout":5}]}]
+}}
