@@ -38,3 +38,9 @@ test("prompt names merge_queue_next with session", () => {
   assert.match(prompt, /merge_queue_next\s*\{session\}/);
   assert.match(prompt, /ListAgents/);
 });
+
+test("skill and prompt continue the queue after a failed entry", () => {
+  assert.match(skill, /merged, bounced or failed entry, call `merge_queue_next` again/);
+  assert.match(skill, /`failed` with the error as `reason`, and you message `report_to`/);
+  assert.match(prompt, /merged, bounced or failed entry/);
+});
