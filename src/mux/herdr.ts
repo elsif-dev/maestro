@@ -197,8 +197,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
-          () => listLive(session, ws), screen => create(session, ws, screen, h),
-          live => create(session, ws, live.screen, h));
+          () => listLive(session, ws), screen => create(session, ws, screen, h));
         return pane.ref;
       } catch (error) {
         if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);

@@ -214,10 +214,23 @@ test("a concluded run with a live pane starts the next runner in a new pane", as
   assert.notEqual(next.terminal, old.terminal);
   assert.notEqual(next.pane, old.pane);
   const rows = x.store.paneRows(`herdr:default:${old.workspace}`);
+  assert.deepEqual(rows.find(r => r.run_id === "r1")?.ref, old);
   assert.deepEqual(rows.find(r => r.run_id === "r2")?.ref, next);
   assert.equal(await x.mux.alive(old), true);
   assert.equal(await x.mux.alive(next), true);
   await x.mux.close(old); await x.mux.close(next);
+});
+
+test("#30: a concluded run's live pane on a full screen does not push it past four panes", async () => {
+  const x = setup();
+  const full = [await host(x, "r1"), await host(x, "r2"), await host(x, "r3"), await host(x, "r4")];
+  assert.ok(full.every(ref => ref.tab === full[0]!.tab));
+  assert.equal(x.store.casRun("r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" }), true);
+  const next = await host(x, "r5");
+  assert.equal(x.fake.state().panes.filter(p => p.tab === full[0]!.tab).length, 4);
+  assert.notEqual(next.tab, full[0]!.tab);
+  assert.equal(await x.mux.alive(full[0]!), true);
+  for (const ref of [...full, next]) await x.mux.close(ref);
 });
 
 test("launch script quotes every word, has mode 0600, deletes itself and hides env values", async () => {
