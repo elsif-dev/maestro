@@ -43,6 +43,22 @@ test("UX prompt describes mockups and resumed feedback", () => {
   }
 });
 
+test("UX prompt describes the ux-review modes", () => {
+  const text = prompt("ux-designer");
+  assert.ok(text.includes(".maestro/docs/ux/"), "missing .maestro/docs/ux/");
+  for (const mode of ["mode: extrapolate", "mode: revise", "mode: finalize"]) {
+    assert.ok(text.includes(mode), `missing ${mode}`);
+  }
+  assert.match(text, /tokens\.css/);
+  assert.match(text, /selector/);
+  assert.match(text, /Changes from current app/);
+});
+
+test("PM prompt carries the settled design into the PRD", () => {
+  const text = prompt("pm");
+  assert.match(text, /\*\*Design:\*\*/);
+});
+
 test("PO prompt reviews feature slicing without writing story docs", () => {
   const text = prompt("po");
   assert.match(text, /wholly deliverable/);

@@ -22,6 +22,8 @@ Move through these phases. Let the user revise an earlier answer when a later ph
 
 If the argument is a path to a parked concept, read that file, summarize it, and ask whether to hand off now, keep exploring from Diverge, or revise it. Keep its path for every later update; do not create a second concept file. A request to hand off still requires explicit approval of the concept shown in this session.
 
+When the idea is design-led work on an existing UI, offer `/maestro:ux-review <slug>` as an alternative to starting the PRD directly, so the user can watch and revise mockups before the interview.
+
 After approval, ask whether to start the PRD now, park the concept, or keep exploring. If the user keeps exploring, return to the relevant phase and seek approval again. Parking writes the concept as Draft and stops; hand-off writes it as Approved.
 
 ## The concept file

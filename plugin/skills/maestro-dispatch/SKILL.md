@@ -7,7 +7,7 @@ description: Use when a task can be handed to a cheaper coding-agent worker (imp
 
 Maestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `maestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
 
-To open or land a pull request for a finished branch, use `pull-request` instead of dispatching these tools ad hoc.
+To open or land a pull request for a finished branch, use `pull-request` instead of dispatching these tools ad hoc. For design-led work on an existing UI, use `maestro:ux-review` instead of dispatching `ux-designer` directly.
 
 ## When to dispatch
 
