@@ -242,10 +242,15 @@ function route(s) {
   }
   if (path === 'search/issues' && method === 'GET') {
     const q = field('q') || ''; s.lastSearch = q;
-    const state = /\bstate:(open|closed)\b/i.exec(q)?.[1];
-    const label = /\blabel:"([^"]+)"/i.exec(q)?.[1];
+    const isPr = /\bis:pr\b/i.test(q);
+    const state = /\bstate:(open|closed)\b/i.exec(q)?.[1] || (/\bis:open\b/i.test(q) ? 'open' : /\bis:closed\b/i.test(q) ? 'closed' : undefined);
+    const label = /\blabel:"([^"]+)"/i.exec(q)?.[1] || /\blabel:(\S+)/i.exec(q)?.[1];
     const type = /\btype:"([^"]+)"/i.exec(q)?.[1];
-    const words = q.replace(/\b(?:repo|org|user|state|label|type):(?:"[^"]+"|\S+)/gi, '').replace(/\bis:issue\b/gi, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (isPr) {
+      const items = (s.pulls || []).filter(p => (!state || p.state === state) && (!label || (p.labels || []).some(l => same(l, label)))).slice(0, Number(field('per_page') || 10)).map(p => ({ number: p.number }));
+      return ok({ items });
+    }
+    const words = q.replace(/\b(?:repo|org|user|state|label|type):(?:"[^"]+"|\S+)/gi, '').replace(/\bis:\w+\b/gi, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     const items = s.issues.filter(i => (!state || i.state === state) && (!label || i.labels.some(l => same(l,label))) && (!type || (i.type && same(i.type,type))) && words.every(w => (i.title + ' ' + i.body).toLowerCase().includes(w))).slice(0, Number(field('per_page') || 10)).map(json);
     return ok({ items });
   }

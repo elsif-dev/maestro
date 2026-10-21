@@ -31,6 +31,7 @@ export const USAGE = `usage: maestro <command> [options]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
   pr merge [--dry-run] [--json]
+  queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -103,6 +104,10 @@ const SPECS: Record<string, Spec> = {
     base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
     "dry-run": { type: "boolean" }, json: { type: "boolean" },
+  },
+  queue: {
+    "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
+    state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },

@@ -164,5 +164,13 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
       const result = await call([`${base}/issues/${n}/labels`]) as { name: string }[];
       return result.map(label => label.name);
     },
+    async labelledPrs(): Promise<number[]> {
+      const result = await call([
+        "--method", "GET", "search/issues",
+        "-f", `q=repo:${o.repo} is:pr is:open label:merge-queue`,
+        "-F", "per_page=100",
+      ]) as { items: { number: number }[] };
+      return result.items.map(item => item.number);
+    },
   };
 }

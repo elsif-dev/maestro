@@ -153,6 +153,17 @@ test("addLabels and removeLabel round-trip through labels", async t => {
   assert.deepEqual(await client.labels(12), ["merge-queue"]);
 });
 
+test("labelledPrs finds open PRs with the merge-queue label", async t => {
+  const { client } = fixture(t, {
+    pulls: [
+      { number: 20, head: "feat-a", base: "main", title: "a", body: "", state: "open", merged: false, sha: "a", labels: ["merge-queue"] },
+      { number: 21, head: "feat-b", base: "main", title: "b", body: "", state: "open", merged: false, sha: "b", labels: [] },
+      { number: 22, head: "feat-c", base: "main", title: "c", body: "", state: "closed", merged: true, sha: "c", labels: ["merge-queue"] },
+    ],
+  });
+  assert.deepEqual(await client.labelledPrs(), [20]);
+});
+
 test("ensureLabel tolerates an existing label", async t => {
   const { client, fake } = fixture(t, { labels: [{ name: "merge-queue", color: "0e8a16", description: "queued" }] });
   await client.ensureLabel("merge-queue", "0e8a16", "queued");
