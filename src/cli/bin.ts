@@ -6,7 +6,9 @@ const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [str
 const args = process.argv.slice(2);
 if (args[0] === "_inbox-pending") {
   const { runInboxPending } = await import("../inbox/nudge-cli.ts");
-  process.exitCode = await runInboxPending(args.slice(1), { stdout: process.stdout, stdin: process.stdin, env, cwd: process.cwd() });
+  // Hooks pipe their JSON in; a terminal would wait forever, so it reads as empty.
+  const stdin = process.stdin.isTTY ? (async function* () {})() : process.stdin;
+  process.exitCode = await runInboxPending(args.slice(1), { stdout: process.stdout, stdin, env, cwd: process.cwd() });
 } else {
   const { main } = await import("./main.ts");
   process.exitCode = await main(args, { stdout: process.stdout, stderr: process.stderr, env, cwd: process.cwd() });

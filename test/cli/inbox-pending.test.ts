@@ -1,20 +1,25 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { openStore } from "../../src/store/sqlite.ts";
-import type { Store, MessageKind, DeliveryState } from "../../src/store/store.ts";
-import { send, askQuestion, readInbox } from "../../src/inbox/inbox.ts";
-import { commitInit, makeProject, type Project } from "../helpers/project.ts";
+import type { Store } from "../../src/store/store.ts";
+import { send, askQuestion } from "../../src/inbox/inbox.ts";
+import { commitInit } from "../helpers/project.ts";
 import { runInboxPending, type NudgeIo } from "../../src/inbox/nudge-cli.ts";
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "bin.ts");
 
+const made: string[] = [];
+process.on("exit", () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+
 function tmpDir(): string {
-  return mkdtempSync(join(tmpdir(), "maestro-inbox-pending-"));
+  const d = mkdtempSync(join(tmpdir(), "maestro-inbox-pending-"));
+  made.push(d);
+  return d;
 }
 
 function tmpGitRepo(): { root: string; store: Store } {
