@@ -20,4 +20,4 @@ Send code fixes through Maestro `dev`, then one `reviewer` per fix task, and rep
 
 ## Exit
 
-There is no extra `maestro feature approve <folder>/signoff.md` step. On explicit merge approval run `maestro feature finish <ref>`; confirm the merge, worktree removal, closed issue and `stage:done` result.
+There is no extra `maestro feature approve <folder>/signoff.md` step. On explicit merge approval, follow the `maestro:pull-request` finish flow: `pr_create` with body `Closes <issue>`, then `pr_watch {until: "merged"}`, fixing red checks per the skill's triage. After the merge, close the issue with `issue_update` (state closed, label `stage:done`) and `issue_comment` the merge sha. Send the starting session one `SendMessage` with the branch, PR number and url, merge sha, what landed, and test results. As the last action, `git fetch origin`, stop the worktree server if one is running, and call `remove_worktree` on your own branch. `maestro feature finish` stays available only for repos with no GitHub remote.

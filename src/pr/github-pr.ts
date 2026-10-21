@@ -8,6 +8,7 @@ export type Pull = {
   url: string;
   state: "open" | "closed";
   merged: boolean;
+  mergeSha: string | null;
   head: string;
   branch: string;
   base: string;
@@ -20,6 +21,7 @@ type GhPull = {
   html_url: string;
   state: "open" | "closed";
   merged: boolean;
+  merge_commit_sha: string | null;
   head: { sha: string; ref: string };
   base: { ref: string };
   title: string;
@@ -32,6 +34,7 @@ function toPull(json: GhPull): Pull {
     url: json.html_url,
     state: json.state,
     merged: json.merged,
+    mergeSha: json.merge_commit_sha ?? null,
     head: json.head.sha,
     branch: json.head.ref,
     base: json.base.ref,

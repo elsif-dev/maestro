@@ -12,6 +12,9 @@ import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeE
 
 export { namedWorktreePath } from "./worktree.ts";
 
+/** Ignored paths `remove_worktree` tolerates: known-generated output, not user data. */
+export const GENERATED_IGNORED = ["dist/", ".superpowers/sdd/"];
+
 type Saved = { mux: MuxName; ref: unknown | null; links: string[]; issue?: string };
 
 function checkedOutBranch(main: string, env: Record<string, string>, path: string): string | undefined {
@@ -99,6 +102,61 @@ export async function startWork(
   return { ...result, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
+function isAncestor(main: string, env: Record<string, string>, ancestor: string, descendant: string): boolean {
+  try {
+    git(main, env, "merge-base", "--is-ancestor", ancestor, descendant);
+    return true;
+  } catch (e) {
+    if (e instanceof WorktreeError && e.status === 1) return false;
+    throw e;
+  }
+}
+
+/**
+ * True when merging `branch` into `target` would add nothing: the merge resolves cleanly
+ * and its resulting tree is identical to `target`'s current tree. Unlike matching patches
+ * by content (`git cherry`), this is blind to history elsewhere — a change that was applied
+ * and later reverted on `target` still shows up as a real diff to merge, so it is correctly
+ * not "merged". A conflicting merge also counts as not merged.
+ */
+function isMergedByMergeTree(main: string, env: Record<string, string>, target: string, branch: string): boolean {
+  try {
+    const tree = git(main, env, "merge-tree", "--write-tree", target, branch).split("\n")[0];
+    return tree === git(main, env, "rev-parse", `${target}^{tree}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The main checkout's own current branch and its upstream when one is configured; or, when
+ * its HEAD is detached, `origin/HEAD` (when it resolves) plus HEAD's own commit.
+ */
+function mergeTargets(main: string, env: Record<string, string>): string[] {
+  const head = git(main, env, "rev-parse", "--abbrev-ref", "HEAD");
+  if (head === "HEAD") {
+    const targets = [headOf(main, env)];
+    try {
+      targets.push(git(main, env, "rev-parse", "--abbrev-ref", "origin/HEAD"));
+    } catch {
+      // origin/HEAD does not resolve either.
+    }
+    return targets;
+  }
+  const targets = [head];
+  try {
+    targets.push(git(main, env, "rev-parse", "--abbrev-ref", `${head}@{upstream}`));
+  } catch {
+    // No upstream configured for the main checkout's branch.
+  }
+  return targets;
+}
+
+function isMerged(main: string, env: Record<string, string>, branch: string): boolean {
+  return mergeTargets(main, env).some((target) =>
+    isAncestor(main, env, branch, target) || isMergedByMergeTree(main, env, target, branch));
+}
+
 export async function removeNamedWorktree(
   ctx: Ctx,
   o: { branch: string },
@@ -118,8 +176,11 @@ export async function removeNamedWorktree(
   const validLinks = links.filter((p) => isOriginalLink(main, path, p));
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
   const dirty = git(path, ctx.env, "status", "--porcelain", "--ignored", "--untracked-files=all")
-    .split("\n").filter(Boolean).map((line) => line.slice(3))
-    .filter((entry) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`));
+    .split("\n").filter(Boolean)
+    .map((line) => ({ code: line.slice(0, 2), entry: line.slice(3) }))
+    .filter(({ entry }) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`))
+    .filter(({ code, entry }) => !(code === "!!" && GENERATED_IGNORED.some((prefix) => entry.startsWith(prefix))))
+    .map(({ entry }) => entry);
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
   if (saved?.ref != null) {
@@ -140,7 +201,12 @@ export async function removeNamedWorktree(
     branch_deleted = true;
   } catch (e) {
     if (!(e instanceof WorktreeError)) throw e;
-    reason = e.message.split("\n")[0];
+    if (isMerged(main, ctx.env, o.branch)) {
+      git(main, ctx.env, "branch", "-D", o.branch);
+      branch_deleted = true;
+    } else {
+      reason = e.message.split("\n")[0];
+    }
   }
   let issue_released: boolean | undefined;
   if (saved?.issue) {

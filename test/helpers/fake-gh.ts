@@ -9,7 +9,7 @@ export type FakeGhIssue = {
 };
 export type FakeGhPull = {
   number: number; head: string; base: string; title: string; body: string;
-  state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null;
+  state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null; mergeSha?: string | null;
 };
 export type FakeGhCheckRun = {
   name: string; status: string; conclusion: string | null; details_url: string | null; html_url: string; started_at?: string | null;
@@ -99,7 +99,7 @@ function route(s) {
   }
   const status = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/status$/.exec(path || '');
   if (status && method === 'GET') return ok({ statuses: (s.statuses && s.statuses[status[1]]) || [] });
-  const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
+  const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
   if (path === root + '/pulls' && method === 'POST') {
     const b = body(), number = s.nextNumber++;
     const pull = { number, head: b.head, base: b.base, title: b.title, body: b.body || '', state: 'open', merged: false, sha: 'sha-' + number, review_decision: null };

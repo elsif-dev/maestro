@@ -18,7 +18,7 @@ test("withCoordination appends the complete section when the prompt only mention
   const prompt = "Task\n\n## Coordinate with parallel work\nAlready customized";
   const result = withCoordination(prompt, { reportTo: "main-session" });
   assert.ok(result.startsWith(`${prompt}\n\n${COORDINATION_SECTION}\n\n## When you finish\n`));
-  assert.match(result, /The main controller is main-session/);
+  assert.match(result, /send main-session one SendMessage/);
   assert.equal(result.split(COORDINATION_SECTION).length - 1, 1);
 });
 
@@ -26,12 +26,17 @@ test("withCoordination gives completion instructions with the named main session
   const result = withCoordination("Task", { reportTo: "main-session" });
   assert.match(result, /## When you finish/);
   assert.match(result, /main-session/);
+  assert.match(result, /pr_create/);
+  assert.match(result, /pr_watch.*until.*merged/);
+  assert.match(result, /Done means merged, not green/);
+  assert.match(result, /closed.*error.*timeout.*message the starting session and your user, then stop/i);
   assert.match(result, /SendMessage/);
-  assert.match(result, /branch.*head sha.*test.*typecheck.*merge state/i);
-  assert.match(result, /remove the worktree and branch/);
-  assert.match(result, /Never remove your own worktree/);
-  assert.match(result, /Do not merge into main yourself unless your user asks/);
-  assert.match(result, /not listed by ListAgents.*tell your user/);
+  assert.match(result, /branch.*PR number.*url.*merge sha.*what landed.*test results/i);
+  assert.match(result, /merge sha.*from.*pr_watch.*merge_sha/i);
+  assert.match(result, /git fetch origin/);
+  assert.match(result, /maestro serve --stop/);
+  assert.match(result, /remove_worktree/);
+  assert.match(result, /not listed.*tell your user/i);
   assert.equal(result.split("## Coordinate with parallel work").length - 1, 1);
 });
 

@@ -20,4 +20,4 @@ Return the PRD to Draft, resume `pm`, and repeat review, `maestro feature approv
 
 ## Exit
 
-There is no new `maestro feature approve <prd-path>` when unchanged. On explicit approval run `maestro feature finish` to merge locally with a merge commit and remove the worktree. Confirm its result before reporting completion.
+There is no new `maestro feature approve <prd-path>` when unchanged. On explicit approval, follow the `maestro:pull-request` finish flow: `pr_create`, then `pr_watch {until: "merged"}`, fixing red checks per the skill's triage. There is no issue to close. Send the starting session one `SendMessage` with the branch, PR number and url, merge sha, what landed, and test results. As the last action, `git fetch origin`, stop the worktree server if one is running, and call `remove_worktree` on your own branch. `maestro feature finish` stays available only for repos with no GitHub remote.

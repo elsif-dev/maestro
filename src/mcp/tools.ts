@@ -71,7 +71,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
-  server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref })));
+  server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));
   server.registerTool("feature_finish", { description: "Merge a completed feature into the main checkout and remove its worktree.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => finishFeature(getCtx(), { cwd, ref: a.ref })));
   server.registerTool("feature_stage", { description: "Derive the current feature workflow stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureStage(cwd, c.env, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_check", { description: "Check a workflow document or all existing docs for a feature.", inputSchema: z.object({ target: z.string() }) }, (a) => guarded(() => featureCheck(cwd, getCtx().env, a.target, Object.keys(getCtx().cfg.roles))));
@@ -109,7 +109,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
 
   server.registerTool("remove_worktree", {
-    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged. Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
+    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 
@@ -162,18 +162,20 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
 
   server.registerTool("pr_watch", {
-    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch; refuses past the configured max_rounds.",
+    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch; refuses past the configured max_rounds. With until: \"merged\", keeps polling through green and no_checks verdicts until the PR actually merges (or closes, red, head_moved, error, or the timeout).",
     inputSchema: z.object({
       interval_s: z.number().positive().optional(),
       appear_s: z.number().positive().optional(),
       timeout_min: z.number().positive().optional(),
       cwd: z.string().optional(),
+      until: z.enum(["checks", "merged"]).optional(),
     }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof startWatch>[1] = { cwd: a.cwd ?? cwd };
     if (a.interval_s !== undefined) o.intervalS = a.interval_s;
     if (a.appear_s !== undefined) o.appearS = a.appear_s;
     if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
+    if (a.until !== undefined) o.until = a.until;
     return startWatch(getCtx(), o);
   }));
 

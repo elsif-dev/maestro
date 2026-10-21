@@ -64,6 +64,28 @@ test("skill CLI commands and MCP tool names exist in the checked-in interfaces",
 });
 
 test("feature subcommands must occur in the feature usage entry", () => {
-  const withoutFeatureStart = USAGE.replace("feature start REF |", "feature resolve REF |");
+  const withoutFeatureStart = USAGE.replace(/feature start REF(?: \[[^\]]+\])? \|/, "feature resolve REF |");
   assert.deepEqual(commandErrors(withoutFeatureStart, "`maestro feature start F1`", "fixture.md"), ["fixture.md: unknown maestro feature start"]);
+});
+
+test("BMad hand-offs pass report_to", () => {
+  assert.match(read("prd/SKILL.md"), /report_to/);
+  assert.match(read("ux-review/SKILL.md"), /report_to/);
+  assert.match(read("feature-start/SKILL.md"), /--report-to|report_to/);
+});
+
+test("pull-request skill reports the merge sha from pr_watch's result, not from git fetch", () => {
+  const body = read("pull-request/SKILL.md");
+  assert.match(body, /\{verdict, pr, url,?\s*\n?\s*head, checks, pending, review_decision, merge_sha\}/);
+  assert.match(body, /merged.*<merge_sha>/);
+  assert.doesNotMatch(body, /merge sha from\s*\n?\s*`git fetch origin`/);
+});
+
+test("f8-finish and p6-merge exit through the pull-request finish flow", () => {
+  for (const path of ["feature-start/stages/f8-finish.md", "prd/stages/p6-merge.md"]) {
+    const body = read(path);
+    assert.match(body, /pr_watch.*until.*merged/, path);
+    assert.match(body, /remove_worktree/, path);
+  }
+  assert.match(read("feature-start/stages/f8-finish.md"), /issue_update/);
 });

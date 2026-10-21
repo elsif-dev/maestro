@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
-import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
+import { createWorktree, GENERATED_IGNORED, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -366,14 +366,42 @@ test("remove refuses a replaced link even when its saved state is missing", asyn
   assert.equal(existsSync(join(link, "mine.txt")), true);
 });
 
-test("remove refuses ignored build output outside Maestro links", async () => {
+test("GENERATED_IGNORED names the generated paths remove tolerates", () => {
+  assert.deepEqual(GENERATED_IGNORED, ["dist/", ".superpowers/sdd/"]);
+});
+
+test("remove succeeds despite ignored generated build output and scratch files", async () => {
   const { p } = project();
-  writeFileSync(join(p.root, ".gitignore"), "dist/\n");
+  writeFileSync(join(p.root, ".gitignore"), "dist/\n.superpowers/\n");
   git(p.root, "add", ".gitignore");
-  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore build output");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore generated paths");
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });
   mkdirSync(join(out.path, "dist"));
   writeFileSync(join(out.path, "dist", "out.js"), "keep");
+  mkdirSync(join(out.path, ".superpowers", "sdd"), { recursive: true });
+  writeFileSync(join(out.path, ".superpowers", "sdd", "scratch.md"), "keep");
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/x" });
+  assert.equal(result.removed, true);
+  assert.equal(existsSync(out.path), false);
+});
+
+test("remove still refuses other ignored paths outside GENERATED_IGNORED", async () => {
+  const { p } = project();
+  writeFileSync(join(p.root, ".gitignore"), "secret.local\n");
+  git(p.root, "add", ".gitignore");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore a secret file");
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  writeFileSync(join(out.path, "secret.local"), "keep");
+  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
+    e instanceof UsageError && /secret\.local/.test(e.message));
+  assert.equal(existsSync(join(out.path, "secret.local")), true);
+});
+
+test("remove still refuses untracked files under a generated path that is not actually ignored", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  mkdirSync(join(out.path, "dist"));
+  writeFileSync(join(out.path, "dist", "out.js"), "untracked, not ignored");
   await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
     e instanceof UsageError && /dist/.test(e.message));
   assert.equal(existsSync(join(out.path, "dist", "out.js")), true);
@@ -387,6 +415,111 @@ test("remove ignores recorded links and deletes a clean merged branch", async ()
   assert.deepEqual(result, { branch: "feat/x", path: out.path, removed: true, branch_deleted: true });
   assert.equal(existsSync(out.path), false);
   assert.throws(() => git(p.root, "show-ref", "--verify", "refs/heads/feat/x"));
+});
+
+test("remove deletes a branch squash-merged into origin/main while local main is behind", async () => {
+  const { p } = project();
+  git(p.root, "branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  git(p.root, "remote", "add", "origin", originDir);
+  git(p.root, "push", "-q", "-u", "origin", "main");
+
+  const out = await createWorktree(p.ctx(), { branch: "feat/squash" });
+  writeFileSync(join(out.path, "a.txt"), "a");
+  git(out.path, "add", "a.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a");
+  writeFileSync(join(out.path, "b.txt"), "b");
+  git(out.path, "add", "b.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b");
+
+  // Simulate a GitHub squash merge landing directly on origin's main, without the local
+  // main checkout ever pulling it.
+  const mergeBase = git(p.root, "merge-base", "main", "feat/squash");
+  const tree = git(p.root, "rev-parse", "feat/squash^{tree}");
+  const squashCommit = git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-p", mergeBase, "-m", "squash merge feat/squash");
+  git(p.root, "push", "-q", "origin", `${squashCommit}:refs/heads/main`);
+  const localMainBefore = git(p.root, "rev-parse", "main");
+  git(p.root, "fetch", "-q", "origin");
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/squash" });
+  assert.equal(result.branch_deleted, true);
+  assert.equal(result.reason, undefined);
+  assert.equal(existsSync(out.path), false);
+  assert.throws(() => git(p.root, "show-ref", "--verify", "refs/heads/feat/squash"));
+  assert.equal(git(p.root, "rev-parse", "main"), localMainBefore, "local main's working tree and ref are untouched");
+});
+
+test("remove deletes a branch rebase-merged onto main at a different sha", async () => {
+  const { p } = project();
+  const main = git(p.root, "rev-parse", "--abbrev-ref", "HEAD");
+  const out = await createWorktree(p.ctx(), { branch: "feat/rebase" });
+  writeFileSync(join(out.path, "feature.txt"), "feature change\n");
+  git(out.path, "add", "feature.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feature change");
+
+  // Advance main with an unrelated commit so a rebase would land the feature commit at a new sha.
+  writeFileSync(join(p.root, "unrelated.txt"), "unrelated\n");
+  git(p.root, "add", "unrelated.txt");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "unrelated");
+
+  // Simulate a GitHub "rebase and merge": replay feat/rebase's commit directly onto main.
+  git(p.root, "checkout", "-q", "-b", "tmp-rebase", main);
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", "feat/rebase");
+  git(p.root, "checkout", "-q", main);
+  git(p.root, "merge", "-q", "--ff-only", "tmp-rebase");
+  git(p.root, "branch", "-D", "tmp-rebase");
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/rebase" });
+  assert.equal(result.branch_deleted, true);
+  assert.equal(result.reason, undefined);
+});
+
+test("remove keeps a branch whose change was squash-applied to main and then reverted", async () => {
+  const { p } = project();
+  const out = await createWorktree(p.ctx(), { branch: "feat/revert" });
+  writeFileSync(join(out.path, "feature.txt"), "feature change\n");
+  git(out.path, "add", "feature.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "feature change");
+
+  // Squash-apply feat/revert's diff onto main, then revert it: main's tree ends up
+  // identical to before the branch existed, so merging the branch again is not a no-op.
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", "-n", "feat/revert");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "squash merge feat/revert");
+  const squashSha = git(p.root, "rev-parse", "HEAD");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "revert", "--no-edit", squashSha);
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/revert" });
+  assert.equal(result.branch_deleted, false);
+  assert.match(result.reason ?? "", /not fully merged/i);
+});
+
+test("merge targets fall back to origin/HEAD when the main checkout's HEAD is detached", async () => {
+  const { p } = project();
+  git(p.root, "branch", "-M", "main");
+  const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  execFileSync("git", ["-C", originDir, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  git(p.root, "remote", "add", "origin", originDir);
+  git(p.root, "push", "-q", "origin", "main");
+  git(p.root, "remote", "set-head", "origin", "-a");
+
+  const out = await createWorktree(p.ctx(), { branch: "feat/detached" });
+  writeFileSync(join(out.path, "a.txt"), "a");
+  git(out.path, "add", "a.txt");
+  git(out.path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a");
+
+  // Fast-forward origin's main directly to feat/detached's commit (simulating a remote
+  // merge the local main checkout never pulled), then fetch so origin/HEAD resolves to it.
+  git(p.root, "push", "-q", "origin", "feat/detached:refs/heads/main");
+  const oldMain = git(p.root, "rev-parse", "main");
+  git(p.root, "fetch", "-q", "origin");
+  git(p.root, "checkout", "-q", "--detach", oldMain);
+  assert.equal(git(p.root, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD");
+
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/detached" });
+  assert.equal(result.branch_deleted, true);
+  assert.equal(result.reason, undefined);
 });
 
 test("remove keeps an unmerged branch and reports git's refusal", async () => {
