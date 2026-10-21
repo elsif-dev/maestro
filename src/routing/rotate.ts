@@ -1,0 +1,132 @@
+import type { Tier } from "../config/schema.ts";
+import type { ModelUsage } from "../store/store.ts";
+
+export type Ranked = { tier: Tier; model: string; cls: "prepaid" | "api" };
+export type Ranking = { order: Ranked[]; why: string };
+
+/** Runtimes whose billing entry has mode subscription. Never throws on malformed billing. */
+export function subscriptions(billing: unknown): Set<string> {
+  const subs = new Set<string>();
+  if (typeof billing !== "object" || billing === null) return subs;
+  for (const [runtime, entry] of Object.entries(billing as Record<string, unknown>)) {
+    if (typeof entry === "object" && entry !== null && (entry as Record<string, unknown>).mode === "subscription") {
+      subs.add(runtime);
+    }
+  }
+  return subs;
+}
+
+export function isFree(t: Tier): boolean {
+  if (t.price === undefined) return false;
+  return Object.values(t.price).every((v) => v === 0);
+}
+
+function fmt(n: number): string {
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1e6).toFixed(1)}M`;
+}
+
+function findUsage(usage: ModelUsage[], tier: Tier, model: string): ModelUsage | undefined {
+  return usage.find((u) => u.runtime === tier.runtime && u.tier === tier.name && u.model === model);
+}
+
+function classOf(tier: Tier, subs: Set<string>): "prepaid" | "api" {
+  return isFree(tier) || subs.has(tier.runtime) ? "prepaid" : "api";
+}
+
+/** Order usable candidates best first and explain the head. `cands` are already filtered for usability and review runtime. */
+export function rotate(
+  cands: { tier: Tier; model: string }[],
+  usage: ModelUsage[],
+  subs: Set<string>,
+  tiers: Tier[],
+  label: string,
+): Ranking {
+  const ladderIndex = new Map(tiers.map((t, i) => [t.name, i]));
+  const modelIndex = (tier: Tier, model: string) => tier.models.indexOf(model);
+
+  if (cands.length === 1) {
+    const c = cands[0]!;
+    return { order: [{ ...c, cls: classOf(c.tier, subs) }], why: `${label}: ${c.tier.name} ${c.model} (only candidate)` };
+  }
+
+  if (subs.size === 0) {
+    const ranked = cands
+      .map((c) => ({ ...c, cls: "prepaid" as const, n: findUsage(usage, c.tier, c.model)?.attempts ?? 0 }))
+      .sort((a, b) => {
+        if (a.n !== b.n) return a.n - b.n;
+        const la = ladderIndex.get(a.tier.name)!;
+        const lb = ladderIndex.get(b.tier.name)!;
+        if (la !== lb) return la - lb;
+        return modelIndex(a.tier, a.model) - modelIndex(b.tier, b.model);
+      });
+    const parts = ranked.map((r) => `${r.tier.name} ${r.model} ${r.n}`);
+    const why = `${label} (24h runs): ${parts[0]} vs ${parts.slice(1).join(", ")}`;
+    return { order: ranked.map(({ tier, model, cls }) => ({ tier, model, cls })), why };
+  }
+
+  const totals = new Map<string, { tokens: number; counted: number }>();
+  let allTokens = 0;
+  let allCounted = 0;
+  for (const u of usage) {
+    const t = totals.get(u.runtime) ?? { tokens: 0, counted: 0 };
+    t.tokens += u.tokens;
+    t.counted += u.counted;
+    totals.set(u.runtime, t);
+    allTokens += u.tokens;
+    allCounted += u.counted;
+  }
+  const est = (runtime: string): number => {
+    const t = totals.get(runtime);
+    if (t !== undefined && t.counted > 0) return t.tokens / t.counted;
+    if (allCounted > 0) return allTokens / allCounted;
+    return 0;
+  };
+
+  const runtimeLoad = new Map<string, number>();
+  for (const u of usage) {
+    const load = u.tokens + (u.attempts - u.counted) * est(u.runtime);
+    runtimeLoad.set(u.runtime, (runtimeLoad.get(u.runtime) ?? 0) + load);
+  }
+  const loadOf = (runtime: string) => runtimeLoad.get(runtime) ?? 0;
+
+  const classed = cands.map((c) => {
+    const cls = classOf(c.tier, subs);
+    const u = findUsage(usage, c.tier, c.model);
+    const modelLoad = u !== undefined ? u.tokens + (u.attempts - u.counted) * est(c.tier.runtime) : 0;
+    return { tier: c.tier, model: c.model, cls, modelLoad, runtimeLoad: loadOf(c.tier.runtime) };
+  });
+
+  const sortFn = (a: (typeof classed)[number], b: (typeof classed)[number]) => {
+    if (a.runtimeLoad !== b.runtimeLoad) return a.runtimeLoad - b.runtimeLoad;
+    if (a.modelLoad !== b.modelLoad) return a.modelLoad - b.modelLoad;
+    const la = ladderIndex.get(a.tier.name)!;
+    const lb = ladderIndex.get(b.tier.name)!;
+    if (la !== lb) return la - lb;
+    return modelIndex(a.tier, a.model) - modelIndex(b.tier, b.model);
+  };
+
+  const prepaid = classed.filter((c) => c.cls === "prepaid").sort(sortFn);
+  const api = classed.filter((c) => c.cls === "api").sort(sortFn);
+  const ordered = [...prepaid, ...api];
+  const head = ordered[0]!;
+  const headClass = head.cls === "prepaid" ? prepaid : api;
+
+  const seenRuntimes = new Set<string>();
+  const runtimeParts: string[] = [];
+  for (const c of headClass) {
+    if (seenRuntimes.has(c.tier.runtime)) continue;
+    seenRuntimes.add(c.tier.runtime);
+    runtimeParts.push(`${c.tier.runtime} ${fmt(loadOf(c.tier.runtime))}`);
+  }
+  const runtimeWhy = runtimeParts.length > 1
+    ? `${runtimeParts[0]} vs ${runtimeParts.slice(1).join(", ")}`
+    : runtimeParts[0]!;
+  const heldBack = api.length > 0 && head.cls === "prepaid"
+    ? `; api held back: ${[...new Set(api.map((c) => c.tier.name))].join(", ")}`
+    : "";
+  const why = `${label} (subscription, 24h tokens): ${head.tier.name} ${head.model}; ${runtimeWhy}${heldBack}`;
+
+  return { order: ordered.map(({ tier, model, cls }) => ({ tier, model, cls })), why };
+}
