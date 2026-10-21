@@ -18,6 +18,7 @@ export type StartResult = {
   existing: boolean;
   stage?: string;
   warning?: string;
+  hint?: string;
 };
 
 export const startDeps = { startWork, serve };
@@ -41,7 +42,8 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     const stage = deriveStage(path, ref, info.base, ctx.env).stage;
     let url: string | null = null;
     try { url = (await startDeps.serve(ctx, { cwd: path })).url; } catch { /* Leave url null if serve fails. */ }
-    return { ref, path, controller: "existing", url, existing: true, stage };
+    const hint = `if no controller is running there, start one with maestro start ${ref.branch} --reopen`;
+    return { ref, path, controller: "existing", url, existing: true, stage, hint };
   }
 
   const options = { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.`, ...(o.reportTo ? { reportTo: o.reportTo } : {}) };

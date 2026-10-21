@@ -40,6 +40,7 @@ test("feature start builds the exact kickoff, recognizes existing worktrees, and
     const existing = await startFeature(p.ctx(), { cwd: p.root, ref: "F3" });
     assert.equal(existing.existing, true);
     assert.equal(existing.controller, "existing");
+    assert.equal(existing.hint, "if no controller is running there, start one with maestro start feat/demo-f3-workflow --reopen");
     assert.equal(existing.url, "http://127.0.0.1:1234");
     assert.equal(existing.path, path);
     assert.equal(existing.stage, "design");
