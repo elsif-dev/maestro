@@ -55,7 +55,7 @@ CREATE UNIQUE INDEX merge_queue_active ON merge_queue(pr)
   WHERE state NOT IN ('merged', 'failed', 'dequeued');
 CREATE TABLE merge_queue_lock (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  session TEXT NOT NULL,
+  session TEXT,
   workspace TEXT,
   heartbeat_at INTEGER NOT NULL
 );
@@ -93,7 +93,7 @@ On start, the queue session reconciles: it removes labels from PRs that have no 
 
 | Tool | Caller | Behaviour |
 |---|---|---|
-| `merge_queue_enqueue {cwd?, report_to}` | Controller | Reads the PR from the worktree's `pr` state (usage error if none). Inserts the entry, or re-queues a `bounced` one. Adds the `merge-queue` label. Ensures the queue session is alive, starting it if not, and messages it. Returns position and entry. |
+| `merge_queue_enqueue {cwd?, report_to}` | Controller | Reads the PR from the worktree's `pr` state (usage error if none). Inserts the entry, or re-queues a `bounced` one. Adds the `merge-queue` label. Ensures the queue session is alive, starting it if not. Returns position, entry and, when the session was already running, `notify` (its session name), which the controller messages with `SendMessage`, since the MCP server cannot send cross-session messages. |
 | `merge_queue_status` | Anyone | Ordered entries with state, reason, `tested_tree` and the lock holder. |
 | `merge_queue_dequeue {pr?, cwd?}` | Owner | Marks the entry `dequeued` and removes the labels. |
 | `merge_queue_next` | Queue session | Heartbeats, claims the oldest `queued` entry as `integrating` and adds on-deck. Returns it, or `null` when the queue is empty or another entry is active. |
@@ -103,7 +103,7 @@ On start, the queue session reconciles: it removes labels from PRs that have no 
 
 - `merge_queue_enqueue` reads `merge_queue_lock`. The session counts as alive when the multiplexer's `alive(workspace)` returns true. Under `none` mux, it counts as alive when `heartbeat_at` is within 15 minutes.
 - If the session isn't alive, enqueue opens a workspace labelled `merge-queue` at the main checkout and starts `claude` with the merge-queue prompt, then writes the lock.
-- If the session is alive, enqueue sends it a message naming the new entry.
+- If the session is alive, enqueue returns its name as `notify` and the controller messages it. The lock's `session` stays null until the session passes its own `ListAgents` name to `merge_queue_next`.
 - When the mux cannot start a controller, enqueue returns the command to run, like `start_work` does.
 
 ### Agent prompt and skill
