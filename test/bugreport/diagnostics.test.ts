@@ -34,7 +34,7 @@ test("project root uses git top-level and falls back to cwd", () => {
 });
 
 test("diagnostics use the newest JSONL log from cfg.dir and cap long lines", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-diagnostics-cfg-"));
+  const root = tempDir("maestro-diagnostics-cfg-");
   const runs = join(root, "runs"); mkdirSync(runs, { recursive: true });
   writeFileSync(join(runs, "abc.1.view.log"), "old view");
   writeFileSync(join(runs, "abc.2.jsonl"), `${"hello ".repeat(100)}\nlatest`);
