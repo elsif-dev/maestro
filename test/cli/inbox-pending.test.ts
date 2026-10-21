@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -398,4 +398,37 @@ test("bin.ts runs _inbox-pending without loading main.ts", async () => {
       resolve();
     });
   });
+});
+test("_inbox-pending loads neither main.ts nor zod, yaml or the MCP SDK", () => {
+  const record = `import { registerHooks } from "node:module"; const seen = []; registerHooks({ resolve(s, c, next) { const r = next(s, c); seen.push(r.url); return r; } }); process.on("exit", () => process.stderr.write(JSON.stringify(seen)));`;
+  const { root, store } = tmpGitRepo();
+  store.close();
+  const result = spawnSyncUrls(root, record);
+  assert.ok(result.some((u) => u.endsWith("/nudge-cli.ts")), "the hook path ran");
+  for (const heavy of ["/cli/main.ts", "/zod/", "/yaml/", "@modelcontextprotocol"]) {
+    assert.equal(result.find((u) => u.includes(heavy)), undefined, `${heavy} loaded`);
+  }
+});
+
+function spawnSyncUrls(cwd: string, record: string): string[] {
+  const r = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(record)}`, BIN, "_inbox-pending", "--event", "PostToolUse", "--run", "x"], {
+    cwd, input: "{}", encoding: "utf8",
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
+  return JSON.parse(r.stderr) as string[];
+}
+
+test("silent without exactly one of --run and --controller", async () => {
+  const { root, store } = tmpGitRepo();
+  makeWorkerStore(store, "r1", root);
+  askQuestion(store, workerWho("r1"), "q", undefined, 100, "/tmp");
+  store.close();
+  for (const args of [["--event", "PostToolUse"], ["--event", "PostToolUse", "--run", "r1", "--controller"]]) {
+    let stdout = "";
+    const io = makeIo(JSON.stringify({ cwd: root }), root);
+    io.stdout.write = (s: string) => { stdout += s; return s.length; };
+    assert.equal(await runInboxPending(args, io), 0);
+    assert.equal(stdout, "", args.join(" "));
+  }
 });
