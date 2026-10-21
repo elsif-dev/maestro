@@ -1,0 +1,4 @@
+{"hooks":{
+  "PostToolUse":[{"hooks":[{"type":"command","command":"maestro _inbox-pending --controller --event PostToolUse 2>/dev/null || true","timeout":10}]}],
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"maestro _inbox-pending --controller --event UserPromptSubmit 2>/dev/null || true","timeout":10}]}]
+}}
