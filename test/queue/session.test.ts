@@ -5,11 +5,20 @@ import { MuxUnavailable } from "../../src/mux/mux.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { ensureQueueSession, heartbeat, STALE_MS } from "../../src/queue/session.ts";
 
-type FakeMux = Multiplexer & { opens: unknown[]; starts: Array<{ ref: unknown; cwd: string; argv: string[] }> };
+type FakeMux = Multiplexer & {
+  opens: unknown[];
+  starts: Array<{ ref: unknown; cwd: string; argv: string[] }>;
+  closes: unknown[];
+};
 
-function fakeMux(o: { alive?: (ref: unknown) => Promise<boolean>; controller?: boolean } = {}): FakeMux {
+function fakeMux(o: {
+  alive?: (ref: unknown) => Promise<boolean>;
+  controller?: boolean;
+  startController?: (ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }) => Promise<void>;
+} = {}): FakeMux {
   const opens: unknown[] = [];
   const starts: Array<{ ref: unknown; cwd: string; argv: string[] }> = [];
+  const closes: unknown[] = [];
   const base = {
     name: "none" as const,
     capabilities: new Set<never>(),
@@ -17,8 +26,10 @@ function fakeMux(o: { alive?: (ref: unknown) => Promise<boolean>; controller?: b
     alive: o.alive ?? (async () => true),
     async close(): Promise<"closed" | "gone"> { return "closed"; },
     async label(): Promise<void> {},
+    async closeWorktree(ref: unknown): Promise<"closed" | "gone"> { closes.push(ref); return "closed"; },
     opens,
     starts,
+    closes,
   };
   if (o.controller === false) return base as unknown as FakeMux;
   return {
@@ -28,9 +39,9 @@ function fakeMux(o: { alive?: (ref: unknown) => Promise<boolean>; controller?: b
       opens.push(ref);
       return ref;
     },
-    async startController(ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }): Promise<void> {
+    startController: o.startController ?? (async (ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }) => {
       starts.push({ ref, cwd: opts.cwd, argv: opts.argv });
-    },
+    }),
   } as unknown as FakeMux;
 }
 
@@ -153,5 +164,43 @@ test("a manual lock becomes running once heartbeat records a session", async () 
   heartbeat(ctx, "controller-5");
   const result = await ensureQueueSession(ctx);
   assert.deepEqual(result, { status: "running", session: "controller-5" });
+});
+
+test("concurrent claims at the same millisecond start once", async () => {
+  const project = makeProject();
+  const now = () => 1_000;
+  let aliveCalls = 0;
+  let releaseGate: () => void;
+  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  const mux = fakeMux({
+    alive: async () => {
+      aliveCalls += 1;
+      if (aliveCalls === 2) releaseGate();
+      await gate;
+      return false;
+    },
+  });
+  // A lock that is already dead with no claimant: no workspace to invalidate and no
+  // session, at the exact millisecond `now()` still reports. A claim that only sets
+  // heartbeat_at to the same value a second caller already saw is, value-for-value,
+  // indistinguishable from no claim at all unless the heartbeat is forced to advance.
+  project.store.mergeQueue.setLock({ heartbeat_at: now() });
+  const ctx = project.ctx({ mux, now });
+  const [first, second] = await Promise.all([ensureQueueSession(ctx), ensureQueueSession(ctx)]);
+  const results = [first, second];
+  assert.equal(results.filter((r) => r.status === "started").length, 1);
+  assert.equal(results.filter((r) => r.status === "running").length, 1);
+  assert.equal(mux.starts.length, 1);
+});
+
+test("a failed controller start closes the opened workspace", async () => {
+  const project = makeProject();
+  const clock = fakeClock(1_000);
+  const mux = fakeMux({ startController: async () => { throw new Error("boom"); } });
+  const ctx = project.ctx({ mux, now: clock.now });
+  const result = await ensureQueueSession(ctx);
+  assert.equal(result.status, "manual");
+  assert.equal(mux.opens.length, 1);
+  assert.deepEqual(mux.closes, [mux.opens[0]]);
 });
 

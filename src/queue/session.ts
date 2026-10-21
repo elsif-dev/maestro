@@ -76,13 +76,17 @@ export async function ensureQueueSession(
   const prior = ctx.store.mergeQueue.lock();
   if (await aliveFor(ctx, prior)) return { status: "running", session: prior?.session };
   const now = ctx.now();
-  const claimed = ctx.store.tx(() => {
+  const claimedAt = ctx.store.tx(() => {
     const current = ctx.store.mergeQueue.lock();
-    if (!locksEqual(current, prior)) return false;
-    ctx.store.mergeQueue.setLock({ heartbeat_at: now });
-    return true;
+    if (!locksEqual(current, prior)) return undefined;
+    // A claim must always change the lock, even when `now` repeats the same
+    // millisecond as the last write, or an identical-valued claim is
+    // indistinguishable from no claim at all to the next caller's recheck.
+    const heartbeat_at = Math.max(now, (current?.heartbeat_at ?? -1) + 1);
+    ctx.store.mergeQueue.setLock({ heartbeat_at });
+    return heartbeat_at;
   });
-  if (!claimed) {
+  if (claimedAt === undefined) {
     const lock = ctx.store.mergeQueue.lock();
     return { status: "running", session: lock?.session };
   }
@@ -90,12 +94,16 @@ export async function ensureQueueSession(
   if (!ctx.mux.openWorktree || !ctx.mux.startController) {
     return { status: "manual", command: manualCommand(ctx) };
   }
+  let ref: unknown;
   try {
-    const ref = await ctx.mux.openWorktree({ path: ctx.cfg.mainCheckout, label: "merge-queue", mainCheckout: ctx.cfg.mainCheckout });
+    ref = await ctx.mux.openWorktree({ path: ctx.cfg.mainCheckout, label: "merge-queue", mainCheckout: ctx.cfg.mainCheckout });
     await ctx.mux.startController(ref, { cwd: ctx.cfg.mainCheckout, argv: ["claude", queuePrompt()], env: {} });
-    ctx.store.mergeQueue.setLock({ heartbeat_at: now, workspace: JSON.stringify(ref) });
+    ctx.store.mergeQueue.setLock({ heartbeat_at: claimedAt, workspace: JSON.stringify(ref) });
     return { status: "started" };
   } catch {
+    if (ref !== undefined) {
+      try { await ctx.mux.closeWorktree?.(ref); } catch { /* best effort */ }
+    }
     return { status: "manual", command: manualCommand(ctx) };
   }
 }
