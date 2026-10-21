@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function repo() {
-  const root = mkdtempSync(join(tmpdir(), "maestro-worktree-"));
+  const root = tempDir("maestro-worktree-");
   execFileSync("git", ["init", "-q", root]);
   writeFileSync(join(root, "initial.txt"), "initial");
   const base = commitInit(root);

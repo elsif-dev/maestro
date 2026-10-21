@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
@@ -10,6 +9,7 @@ import type { PortProbe } from "../../src/ports/probe.ts";
 import { namedWorktreePath } from "../../src/worktree/manage.ts";
 import { git } from "../../src/worktree/worktree.ts";
 import { commitInit, CONFIG, makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const services = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices: {web: 3000, api: 4000}\n");
 const free: PortProbe = { isFree: async () => true };
@@ -156,7 +156,7 @@ test("main checkout gets defaults and stores nothing", async () => {
 
 test("main checkout reached through a symlink gets defaults and stores nothing", async () => {
   const { p, ctx } = project();
-  const alias = join(mkdtempSync(join(tmpdir(), "maestro-alias-")), "checkout");
+  const alias = join(tempDir("maestro-alias-"), "checkout");
   symlinkSync(p.root, alias, "dir");
   const out = await assignPorts(ctx(), { path: alias, branch: "main" });
   assert.deepEqual(out.ports, { web: 3000, api: 4000 });
@@ -190,7 +190,7 @@ test("portsFor resolves cwd and branch and rejects an unknown branch", async () 
 test("portsFor finds a named worktree through a symlinked project parent", async () => {
   const { p, add, ctx } = project();
   const path = add("feat/x");
-  const aliasParent = join(mkdtempSync(join(tmpdir(), "maestro-alias-")), "parent");
+  const aliasParent = join(tempDir("maestro-alias-"), "parent");
   symlinkSync(dirname(p.root), aliasParent, "dir");
   const aliasRoot = join(aliasParent, basename(p.root));
   const aliased = p.ctx({ ports: free, cfg: { ...ctx().cfg, mainCheckout: aliasRoot } });

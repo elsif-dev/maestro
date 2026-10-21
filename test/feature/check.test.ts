@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkDoc, checkPath, planTasks } from '../../src/feature/check.ts';
 import { parseDoc } from '../../src/feature/doc.ts';
 import { scenarios } from '../../src/feature/signoff.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const dir = new URL('../fixtures/feature/', import.meta.url);
 const load = (name: string) => readFileSync(new URL(name, dir), 'utf8');
@@ -114,7 +114,7 @@ test('plan treats blank task fields as missing while none is valid for Depends o
 });
 
 test('checkPath loads sibling QA plan and reports missing sibling or unknown doc', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-check-'));
+  const root = tempDir('maestro-check-');
   try {
     mkdirSync(join(root, 'feature'));
     writeFileSync(join(root, 'feature/plan.md'), load('plan.md'));

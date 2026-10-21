@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
 import { featureApprove } from "../../src/feature/surface.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const env = { ...process.env } as Record<string, string>;
 const rel = ".maestro/docs/prd/2026-10-20-demo.md";
@@ -14,7 +14,7 @@ const original = "# Demo\n**Status:** Draft\n\n## Problem\nA problem.\n\n## Who 
 const ref: FeatureRef = { kind: "prd", prd: "demo", prdPath: rel, id: null, title: "Demo", slug: "demo", key: "demo", folder: null, branch: "prd/demo", issue: null };
 
 function repo(text = original) {
-  const root = mkdtempSync(join(tmpdir(), "maestro-approve-"));
+  const root = tempDir("maestro-approve-");
   execFileSync("git", ["init", "-q", root]);
   const path = join(root, rel);
   mkdirSync(join(root, ".maestro/docs/prd"), { recursive: true });

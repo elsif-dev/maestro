@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
@@ -9,12 +7,13 @@ import { prRerun } from "../../src/pr/rerun.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(check: { name: string; conclusion: string; actions?: boolean }) {
   const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
   commitInit(p.root);
   const sha = "head-sha";
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "pr-rerun-gh-")), {
+  const gh = fakeGh(tempDir("pr-rerun-gh-"), {
     pulls: [{ number: 12, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha }],
     checks: { [sha]: [[{ name: check.name, status: "completed", conclusion: check.conclusion, details_url: check.actions ? "https://github.com/o/r/actions/runs/456/job/789" : null, html_url: "https://example.test/check" }]] },
   });
@@ -56,7 +55,7 @@ function siblingFixture() {
   const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
   commitInit(p.root);
   const sha = "head-sha";
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "pr-rerun-gh-")), {
+  const gh = fakeGh(tempDir("pr-rerun-gh-"), {
     pulls: [{ number: 12, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha }],
     checks: {
       [sha]: [[

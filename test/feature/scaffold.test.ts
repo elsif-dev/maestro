@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkDoc } from '../../src/feature/check.ts';
@@ -9,6 +8,7 @@ import { parseDoc, section, type DocType } from '../../src/feature/doc.ts';
 import { FeatureError, type FeatureRef } from '../../src/feature/ref.ts';
 import { scaffold } from '../../src/feature/scaffold.ts';
 import { featureNew, featureStage } from '../../src/feature/surface.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const headings: Record<DocType, string[]> = {
   prd: ['Problem', 'Who it serves', 'Outcomes', 'Sub-features', 'Out of scope', 'Risks and open questions'],
@@ -27,7 +27,7 @@ const ref: FeatureRef = {
 };
 
 function repository(): { root: string; sha: string; cleanup: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-scaffold-'));
+  const root = tempDir('maestro-scaffold-');
   execFileSync('git', ['init', '-q', root]);
   execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'init']);
   const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();

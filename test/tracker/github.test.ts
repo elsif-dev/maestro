@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
@@ -10,9 +9,10 @@ import { PRIORITIES } from "../../src/tracker/priority.ts";
 import { STAGE_LABELS } from "../../src/tracker/stages.ts";
 import { IN_PROGRESS_LABEL } from "../../src/tracker/claim.ts";
 import { TrackerError, TrackerUnavailable } from "../../src/tracker/tracker.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
-  const dir = mkdtempSync(join(tmpdir(), "github-tracker-"));
+  const dir = tempDir("github-tracker-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = fakeGh(dir, init);
   return { fake, tracker: githubTracker({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: fake.bin }) };

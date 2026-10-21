@@ -18,6 +18,8 @@
   "scripts": {
     "test": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 \"test/**/*.test.ts\"",
     "test:quiet": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 --test-reporter=./scripts/quiet-reporter.ts --test-reporter-destination=stdout \"test/**/*.test.ts\"",
+    "test:file": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4",
+    "test:file:quiet": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 --test-reporter=./scripts/quiet-reporter.ts --test-reporter-destination=stdout",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p ."
   },
