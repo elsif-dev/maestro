@@ -12,7 +12,7 @@ Maestro is a TypeScript dispatcher for coding-agent workers on Claude Code, Code
 - Runtime dependencies are only `yaml`, `zod` and `@modelcontextprotocol/server`. Dev dependencies are only `typescript` and `@types/node`. No native modules.
 - Only `src/config/` and `src/runner/` read `process.env`; everything else gets `env`, a `Clock` and a `Probe` as arguments.
 - `src/runtimes/opencode-plugin/` may read `process.env` as an out-of-process OpenCode entry point.
-- Tests never call a real model CLI or a real cmux session. Run them with `npm test`; agents run the full suite with `npm run test:quiet` (totals and failure details only) and target single files while iterating.
+- Tests never call a real model CLI or a real cmux session. Run them with `npm test`; agents run the full suite with `npm run test:quiet` (totals and failure details only) and target single files with `npm run test:file -- <files>` (never bare `node --test`).
 - Work test first.
 - Find the root cause before fixing a bug or failing test; do not patch symptoms.
 - Verify before claiming done: run the tests or command and read the output; report what actually ran.

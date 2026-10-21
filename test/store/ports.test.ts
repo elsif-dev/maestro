@@ -1,14 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import { PortConflictError } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
-function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-ports-")), "db.sqlite"); }
+function dbPath(): string { return join(tempDir("maestro-ports-"), "db.sqlite"); }
 
 test("insert and list by branch", () => {
   const store = openStore(dbPath());

@@ -1,23 +1,17 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { init } from "../../src/ux/init.ts";
 import { uxPaths } from "../../src/ux/paths.ts";
 import { readRounds, revert, snapshot } from "../../src/ux/versions.ts";
 import { UxError } from "../../src/ux/paths.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const roots: string[] = [];
 after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
-
-function tempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  roots.push(dir);
-  return dir;
-}
 
 function setup() {
   const root = tempDir("maestro-ux-");

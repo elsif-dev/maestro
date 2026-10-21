@@ -1,16 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
-  return join(mkdtempSync(join(tmpdir(), "maestro-store-")), "maestro.db");
+  return join(tempDir("maestro-store-"), "maestro.db");
 }
 
 function run(id: string, over: Partial<Run> = {}): Run {

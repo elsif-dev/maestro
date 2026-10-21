@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { newestAt, pending, wait } from "../../src/ux/feedback.ts";
 import { init } from "../../src/ux/init.ts";
 import { uxPaths } from "../../src/ux/paths.ts";
 import { snapshot } from "../../src/ux/versions.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -14,7 +14,7 @@ after(() => {
 });
 
 function setup() {
-  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  const root = tempDir("maestro-ux-");
   roots.push(root);
   init(root, "s", { sourceSha: "abc" });
   return { root, paths: uxPaths(root, "s") };

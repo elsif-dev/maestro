@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { readPr, writePr, worktreeOf, type PrState } from "../../src/pr/state.ts";
 import type { Store } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function stateStore(): Store {
   const values = new Map<string, string>();
@@ -34,7 +34,7 @@ test("readPr tolerates bad JSON", () => {
 });
 
 test("worktreeOf resolves git top level and reports non-checkouts", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-pr-state-"));
+  const root = tempDir("maestro-pr-state-");
   execFileSync("git", ["init", "-q", root]);
   assert.equal(worktreeOf(root, process.env as Record<string, string>), root);
   assert.throws(() => worktreeOf(tmpdir(), process.env as Record<string, string>), /not in a git checkout/);

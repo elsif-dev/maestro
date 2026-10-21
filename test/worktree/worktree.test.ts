@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function repo() {
-  const root = mkdtempSync(join(tmpdir(), "maestro-worktree-"));
+  const root = tempDir("maestro-worktree-");
   execFileSync("git", ["init", "-q", root]);
   writeFileSync(join(root, "initial.txt"), "initial");
   const base = commitInit(root);
@@ -170,7 +170,7 @@ test("worktreeTree includes uncommitted contents without changing the real index
 });
 
 test("worktreeTree returns null outside git", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-not-git-"));
+  const root = tempDir("maestro-not-git-");
   assert.equal(worktreeTree(root, { PATH: process.env.PATH ?? "" }), null);
 });
 
@@ -182,7 +182,7 @@ test("worktreeTree uses and removes a linked worktree's git index without changi
   writeFileSync(join(linked, "linked.txt"), "linked edit");
   const mainStatus = git(root, "status", "--porcelain");
   const linkedStatus = git(linked, "status", "--porcelain");
-  const toolsDir = mkdtempSync(join(tmpdir(), "maestro-git-wrapper-"));
+  const toolsDir = tempDir("maestro-git-wrapper-");
   const binDir = join(toolsDir, "bin");
   mkdirSync(binDir);
   const log = join(toolsDir, "git-index-paths.log");

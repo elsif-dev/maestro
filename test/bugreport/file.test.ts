@@ -1,17 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { fileReport, searchDuplicates } from "../../src/bugreport/file.ts";
 import type { Diagnostics } from "../../src/bugreport/diagnostics.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const d: Diagnostics = { maestro: { version: "0.1.0", sha: "abc" }, plugin: { version: "0.1.0" }, node: "v26", os: "linux", runtimes: { claude: "none", codex: "none", opencode: "none" }, multiplexer: "none", runLogs: [] };
 const input = { title: "Crash", summary: "summary", happened: "command failed", repro: "step", expected: "works", actual: "fails", severity: 2 as const, severityReason: "limited" };
 
 test("dry run never invokes gh; filing and duplicate search target Maestro", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  const gh = fakeGh(tempDir("maestro-report-gh-"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const dry = await fileReport({ input, diagnostics: d, dryRun: true }, opts);
   assert.equal(gh.calls().length, 0);
@@ -25,7 +24,7 @@ test("dry run never invokes gh; filing and duplicate search target Maestro", asy
 });
 
 test("missing kind returns fallback without creating labels", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")));
+  const gh = fakeGh(tempDir("maestro-report-gh-"));
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const dry = await fileReport({ input, diagnostics: d, dryRun: true }, opts);
   const result = await fileReport({ input, diagnostics: d, confirmDigest: dry.digest }, opts);
@@ -34,7 +33,7 @@ test("missing kind returns fallback without creating labels", async () => {
 });
 
 test("missing severity and unavailable GitHub return a manual fallback", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  const gh = fakeGh(tempDir("maestro-report-gh-"), { labels: [{ name: "bug", color: "123456", description: "" }] });
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const dry = await fileReport({ input, diagnostics: d, dryRun: true }, opts);
   const missing = await fileReport({ input, diagnostics: d, confirmDigest: dry.digest }, opts);
@@ -48,7 +47,7 @@ test("missing severity and unavailable GitHub return a manual fallback", async (
 });
 
 test("comment adds the report to an existing Maestro issue", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")), { issues: [{ id: 1001, number: 1, title: "Existing", body: "", state: "open", labels: ["bug"], type: null, html_url: "https://github.com/elsif-dev/maestro/issues/1" }] });
+  const gh = fakeGh(tempDir("maestro-report-gh-"), { issues: [{ id: 1001, number: 1, title: "Existing", body: "", state: "open", labels: ["bug"], type: null, html_url: "https://github.com/elsif-dev/maestro/issues/1" }] });
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const dry = await fileReport({ input, diagnostics: d, commentOn: "#1", dryRun: true }, opts);
   const result = await fileReport({ input, diagnostics: d, commentOn: "#1", confirmDigest: dry.digest }, opts);
@@ -57,7 +56,7 @@ test("comment adds the report to an existing Maestro issue", async () => {
 });
 
 test("missing or stale digest previews without calling gh", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")));
+  const gh = fakeGh(tempDir("maestro-report-gh-"));
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const dry = await fileReport({ input, diagnostics: d, dryRun: true }, opts);
   const missing = await fileReport({ input, diagnostics: d }, opts);
@@ -69,7 +68,7 @@ test("missing or stale digest previews without calling gh", async () => {
 });
 
 test("duplicate search redacts query and handles unavailable gh", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")), { labels: [{ name: "bug", color: "123456", description: "" }] });
+  const gh = fakeGh(tempDir("maestro-report-gh-"), { labels: [{ name: "bug", color: "123456", description: "" }] });
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin, projectRoot: "/private/project" };
   const result = await searchDuplicates("token=project-secret /private/project", opts);
   assert.deepEqual(result.results, []);
@@ -81,7 +80,7 @@ test("duplicate search redacts query and handles unavailable gh", async () => {
 });
 
 test("search and filed body redact embedded sensitive keys without env values", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
+  const gh = fakeGh(tempDir("maestro-report-gh-"), { labels: [{ name: "bug", color: "123456", description: "" }, { name: "severity:2", color: "123456", description: "" }] });
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const secretText = '?access_token=query-secret-1 GITHUB_TOKEN=assignment-secret-2 "access_token": "json-secret-3" X_API_KEY: key-secret-4 db_password=db-secret-5 client-secret=client-secret-6';
   await searchDuplicates(secretText, opts);
@@ -96,7 +95,7 @@ test("search and filed body redact embedded sensitive keys without env values", 
 });
 
 test("confirmation digest binds new issue versus comment target and normalizes refs", async () => {
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "maestro-report-gh-")));
+  const gh = fakeGh(tempDir("maestro-report-gh-"));
   const opts = { env: { PATH: process.env.PATH ?? "" }, bin: gh.bin };
   const fresh = await fileReport({ input, diagnostics: d, dryRun: true }, opts);
   const comment1 = await fileReport({ input, diagnostics: d, commentOn: "#1", dryRun: true }, opts);

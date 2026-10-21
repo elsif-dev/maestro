@@ -1,14 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Run, Task, TaskTree } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
-function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-tasks-")), "db.sqlite"); }
+function dbPath(): string { return join(tempDir("maestro-tasks-"), "db.sqlite"); }
 function run(id: string, task_tree?: string): Run {
   return { id, role: "dev", requested_tier: "cheap", label: id, tags: {}, brief_path: "b", checkout: "c",
     cwd: "c", timeout_s: 1, deadline_at: 2, created_at: 1, status: "pending", task_tree };

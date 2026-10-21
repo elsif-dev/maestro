@@ -2,14 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectDiagnostics, projectRootFor } from "../../src/bugreport/diagnostics.ts";
 import { fakeBin } from "../helpers/fake-bin.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 test("diagnostics use injected binaries, newest log and redact every string without config", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-diagnostics-"));
+  const root = tempDir("maestro-diagnostics-");
   const bin = join(root, "bin"); mkdirSync(bin);
   for (const name of ["claude", "codex", "opencode"]) fakeBin(bin, name, { stdout: `v1 secret-value\nignored\n` });
   const runs = join(root, ".maestro", "runs"); mkdirSync(runs, { recursive: true });
@@ -27,7 +26,7 @@ test("diagnostics use injected binaries, newest log and redact every string with
 });
 
 test("project root uses git top-level and falls back to cwd", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-root-"));
+  const root = tempDir("maestro-root-");
   const nested = join(root, "nested"); mkdirSync(nested);
   assert.equal(projectRootFor(nested), nested);
   execFileSync("git", ["init", "-q", root]);

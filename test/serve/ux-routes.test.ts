@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer, resolveDocsPath } from '../../src/serve/server.ts';
 import { init } from '../../src/ux/init.ts';
 import { revert, snapshot } from '../../src/ux/versions.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
@@ -36,7 +36,7 @@ function uxMd(slug: string, screens: string): string {
 }
 
 function setupRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-ux-serve-'));
+  const root = tempDir('maestro-ux-serve-');
   const docs = join(root, '.maestro/docs');
   const review = join(docs, 'ux/demo-flow');
   mkdirSync(join(review, 'mockups/assets'), { recursive: true });
@@ -227,8 +227,8 @@ test('serves /ux/ index, versions, assets, reference, nested mockups and compare
 test('a symlinked .maestro or .maestro/docs refuses a /ux file route', async () => {
   const roots: string[] = [];
   for (const symlinkedComponent of ['.maestro', '.maestro/docs'] as const) {
-    const real = mkdtempSync(join(tmpdir(), 'maestro-ux-real-'));
-    const root = mkdtempSync(join(tmpdir(), 'maestro-ux-fake-'));
+    const real = tempDir('maestro-ux-real-');
+    const root = tempDir('maestro-ux-fake-');
     roots.push(real, root);
     const realDocs = join(real, '.maestro/docs');
     const realReview = join(realDocs, 'ux/demo-flow');
@@ -257,7 +257,7 @@ test('a symlinked .maestro or .maestro/docs refuses a /ux file route', async () 
 });
 
 test('a revert round is listed as an event with no link; only rounds with a real version link to Compare', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-ux-revert-'));
+  const root = tempDir('maestro-ux-revert-');
   const slug = 'revert-flow';
   init(root, slug, { sourceSha: 'abc123' });
   const review = join(root, '.maestro/docs/ux', slug);

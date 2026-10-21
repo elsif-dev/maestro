@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -15,6 +14,7 @@ import { startWatch } from "../../src/pr/watch.ts";
 import { costRows } from "../../src/costs/table.ts";
 import { CONFIG, commitInit, makeProject, until } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -37,7 +37,7 @@ function fixture(maxRounds = 3) {
   commitInit(p.root);
   const head = git(p.root, "rev-parse", "HEAD");
 
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "pr-watch-gh-")), {
+  const gh = fakeGh(tempDir("pr-watch-gh-"), {
     pulls: [{ number: 1, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha: head }],
   });
   const ctx = p.ctx({ self: [process.execPath, MAIN] });
