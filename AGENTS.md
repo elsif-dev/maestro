@@ -48,23 +48,58 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d
 ```
 
-<!-- maestro:begin (managed by /maestro:configure; edits inside are replaced) -->
+<!-- maestro:begin v=0.2.0 h=67f5cb68 rules=worktrees,mcp-over-bash,dispatch,routing,model-rotation,roles,testing,workflow,finish,tracker,task-tree,report-bug,multiplexer (managed by /maestro:configure; edits inside are replaced) -->
 ## Working with Maestro
 
-Start every task, feature or bug in its own worktree with a controller session via the `start_work` MCP tool or `maestro start`. Do not work in the main checkout. Use `create_worktree` and `remove_worktree` to manage worktrees.
+### Worktrees
 
-From the worktree, dispatch implementation, review, exploration and docs work through Maestro. Use the project's roles: the custom roles in `.maestro/config.yml` and the enabled built-in agents (such as `explorer`). Call `dispatch`, then keep calling `wait` with pending run IDs until none remain. Answer worker questions with `inbox` and `answer`, send corrections with `send`, continue finished runs with `resume`, end runs with `stop`, and check `status` and `costs`. Use native subagents only for read-only exploration under one minute.
+Start every task, feature or bug in its own worktree with a controller session via `start_work` or `maestro start`. Do not work in the main checkout. Use `create_worktree` and `remove_worktree` to manage worktrees.
 
-Review each diff with `git diff`, and with the `reviewer` role when the project has one. Commit in the worktree; merge the feature branch when ready.
+### MCP tools
 
-Track tasks, bugs and features with the `issue_create`, `issue_get`, `issue_search` and `issue_update` MCP tools or `maestro issue`.
+Prefer Maestro MCP tools over Bash or the CLI: `start_work`, `create_worktree`, `remove_worktree` for worktrees; `dispatch`, `wait`, `answer`, `resume`, `stop`, `status` for runs; `issue_*` for issues; `ports` for ports. Fall back only when no MCP tool covers the job or the server is unavailable.
 
-### Dynamic ports
+### Dispatch
 
-Each git worktree gets its own ports for this project's services. In a
-worktree, start services only on their assigned ports: read
-`<NAME>_PORT` from the environment or `.env.worktree` at the worktree
-root. Never hard-code a default port. If a service has no assigned port,
-get one with the `maestro` MCP `ports` tool or `maestro ports <service>`
-before starting it.
+From the worktree, call `dispatch`, then `wait` with pending run IDs until none remain. Use `inbox` and `answer` for questions, `send` for corrections, `resume` to continue, `stop` to end, and `status` and `costs` to inspect runs. Use native subagents only for read-only exploration under one minute.
+
+### Routing
+
+Omit `--tier` unless the plan names a tier or model, or to escalate after a weak result. Tag reviews `reviews: <run_id>` to prefer another runtime.
+
+### Model rotation
+
+Roles rotate across their configured models; do not pin `--model`. Billing mode shapes cost reports.
+
+### Roles
+
+Use this project's roles: `analyst`, `architect`, `dev`, `explorer`, `pm`, `po`, `qa`, `reviewer`, `tech-writer`, `triager`, `ux-designer`. Review each diff with `git diff` and the `reviewer` role.
+
+### Testing
+
+Run the full suite with `npm run test:quiet`. Before the PR, dispatch `qa` on the cheapest cloud tier to run it once.
+
+### Feature workflow
+
+Use `/maestro:idea` → `/maestro:prd` → `/maestro:feature-start`; run `/maestro:ux-review` before the PRD.
+
+### Finish
+
+Use `/maestro:pull-request` (`pr_create`), then `pr_watch` and `pr_merge` with its gates. Notify the starter, then call `remove_worktree` on your own branch last.
+
+### Tracker
+
+Track tasks, bugs and features with `issue_create`, `issue_get`, `issue_search` and `issue_update` or `maestro issue`. Dispatch `triager` to file tickets; dispatch `pm` with `prioritise epic <ref>` for each ref in `needsPriority`.
+
+### Task tree
+
+For multi-step work, use `task_tree_create`, `task_add` and `task_update`.
+
+### Maestro bugs
+
+Report bugs in Maestro itself with `/maestro:report-bug` instead of the project tracker.
+
+### Multiplexer
+
+Worktrees open as `herdr` workspaces. Use the configured multiplexer only.
 <!-- maestro:end -->
