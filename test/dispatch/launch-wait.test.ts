@@ -36,6 +36,27 @@ test("buildAttempt mints issues scope only for a granted role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
 });
 
+test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "test-run-123", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "sonnet")!;
+  const attempt = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "b");
+  // The attempt's env should have MAESTRO_AGENT_EVENT, but the inboxNudge is in the spec passed to the runtime
+  // Check that the command includes the inbox nudge
+  const settings = JSON.parse(attempt.argv[attempt.argv.indexOf("--settings") + 1]!);
+  assert.ok(settings.hooks?.PostToolUse);
+  assert.ok(settings.hooks?.Stop);
+  const postToolUseCmd = settings.hooks.PostToolUse[0].hooks[0].command;
+  const stopCmd = settings.hooks.Stop[0].hooks[0].command;
+  assert.ok(postToolUseCmd.includes("_inbox-pending"));
+  assert.ok(postToolUseCmd.includes("--run"));
+  assert.ok(postToolUseCmd.includes(run.id));
+  assert.ok(stopCmd.includes("_inbox-pending"));
+  assert.ok(stopCmd.includes("--run"));
+  assert.ok(stopCmd.includes(run.id));
+});
+
 test("non-detached dispatch returns its open question and concludes after the answer", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");

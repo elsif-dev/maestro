@@ -14,6 +14,7 @@ import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
+import { BIN_FILE } from "../cli/context.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { concludeRun } from "./conclude.ts";
@@ -118,6 +119,7 @@ export function buildAttempt(
   const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
+  const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -128,6 +130,7 @@ export function buildAttempt(
     checkout: run.checkout,
     inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
     agentEvent,
+    inboxNudge,
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;

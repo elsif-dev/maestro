@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
+import { runtimeFor } from "../../src/runtimes/index.ts";
+import { shellQuoteArgv } from "../../src/runtimes/runtime.ts";
+import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
 test("bound task appends its preamble; unbound prompt stays unchanged", () => {
   const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
@@ -17,8 +20,6 @@ test("resumed tree session carries the task preamble", () => {
     task: { tree: "tt_12345678", id: "t_12345678" }, resumeSession: "sid-1" });
   assert.equal(c.stdin, `${taskPreamble("t_12345678")}\n\nFix the bug.`);
 });
-import { runtimeFor } from "../../src/runtimes/index.ts";
-import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
 const fixture = (n: string) => readFileSync(new URL(`../fixtures/runtimes/codex/${n}.jsonl`, import.meta.url), "utf8");
 const codex = runtimeFor("codex");
@@ -83,6 +84,38 @@ test("SubagentStart uses a per-run TOML hook whose command reads stdin", () => {
   assert.ok(quoted);
   const command = JSON.parse(quoted[1]!);
   assert.equal(command, "'/bin/echo' '/tmp/a b'\\''c' '_agent-event' 'r/1' 'SubagentStart' '--detail-from-stdin'");
+});
+
+test("inboxNudge adds PostToolUse and Stop hooks alongside SubagentStart", () => {
+  const nudge = ["/usr/bin/node", "/b.js", "_inbox-pending", "--run", "r1"];
+  const argv = codex.command({ ...base, agentEvent: ["/bin/echo", "_agent-event", "r/1"], inboxNudge: nudge }).argv;
+  // SubagentStart still present
+  const subagentStart = argv[argv.findIndex((a) => a.startsWith("hooks.SubagentStart="))]!;
+  assert.match(subagentStart, /^hooks\.SubagentStart=\[\{hooks=\[\{type="command",command="/);
+  // PostToolUse added
+  const postToolUse = argv[argv.findIndex((a) => a.startsWith("hooks.PostToolUse="))]!;
+  assert.match(postToolUse, /^hooks\.PostToolUse=\[\{hooks=\[\{type="command",command="/);
+  const postToolUseQuoted = postToolUse.match(/command=("(?:\\.|[^"\\])*")/);
+  assert.ok(postToolUseQuoted);
+  const postToolUseCommand = JSON.parse(postToolUseQuoted[1]!);
+  assert.equal(postToolUseCommand, shellQuoteArgv([...nudge, "--event", "PostToolUse"]));
+  // Stop added
+  const stop = argv[argv.findIndex((a) => a.startsWith("hooks.Stop="))]!;
+  assert.match(stop, /^hooks\.Stop=\[\{hooks=\[\{type="command",command="/);
+  const stopQuoted = stop.match(/command=("(?:\\.|[^"\\])*")/);
+  assert.ok(stopQuoted);
+  const stopCommand = JSON.parse(stopQuoted[1]!);
+  assert.equal(stopCommand, shellQuoteArgv([...nudge, "--event", "Stop"]));
+});
+
+test("without inboxNudge there are no PostToolUse or Stop hooks", () => {
+  const argv = codex.command({ ...base, agentEvent: ["/bin/echo", "_agent-event", "r/1"] }).argv;
+  const subagentStartIdx = argv.findIndex((a) => a.startsWith("hooks.SubagentStart="));
+  assert.ok(subagentStartIdx !== -1);
+  const postToolUseIdx = argv.findIndex((a) => a.startsWith("hooks.PostToolUse="));
+  assert.equal(postToolUseIdx, -1);
+  const stopIdx = argv.findIndex((a) => a.startsWith("hooks.Stop="));
+  assert.equal(stopIdx, -1);
 });
 
 test("never danger-full-access or the global bypass", () => {
