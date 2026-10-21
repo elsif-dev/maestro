@@ -230,6 +230,18 @@ test("parse model_unavailable", () => {
   assert.equal(p.errorKind, "model_unavailable");
 });
 
+test("parse rate-limited results", () => {
+  for (const result of ["Claude AI usage limit reached|1760000000", "You've hit your limit · resets 3pm", 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}']) {
+    const p = claude.parse(JSON.stringify({ type: "result", is_error: true, result }));
+    assert.equal(p.errorKind, "rate_limited", result);
+  }
+});
+
+test("parse does not take a bare 429 for a rate limit", () => {
+  const p = claude.parse(JSON.stringify({ type: "result", is_error: true, result: "Build failed at src/app.ts line 429" }));
+  assert.equal(p.errorKind, undefined);
+});
+
 test("parse context_exceeded", () => {
   const p = claude.parse(`{"type":"result","is_error":true,"result":"Prompt is too long","session_id":"s1"}\n`);
   assert.equal(p.errorKind, "context_exceeded");
