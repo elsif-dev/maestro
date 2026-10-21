@@ -158,7 +158,8 @@ function featuresIn(prd: Prd): FeatureRef[] {
     const title = heading?.title.replace(/^F\d+\.\s*/, "") ?? tableTitle;
     const slug = slugify(title, id.toLowerCase());
     const folderName = `${id}-${slug}`;
-    const issue = issueColumn >= 0 ? cells[issueColumn]?.trim() || null : null;
+    const issueCell = issueColumn >= 0 ? cells[issueColumn]?.trim() : undefined;
+    const issue = issueCell && isIssueRef(issueCell) ? issueCell : null;
     return [{
       kind: "feature" as const, prd: prd.prd, prdPath: prd.path, id, title, slug,
       key: `${prd.prd}/${folderName}`, folder: `.maestro/docs/features/${prd.prd}/${folderName}`,

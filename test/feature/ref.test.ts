@@ -41,6 +41,24 @@ test('lists PRDs and resolves qualified, bare, and PRD refs', () => {
   } finally { f.cleanup(); }
 });
 
+test('feature refs ignore placeholder issue cells', () => {
+  const f = fixture();
+  try {
+    const path = join(f.root, '.maestro/docs/prd/2026-10-01-foo.md');
+    const contents = (issue: string) => [
+      '# Product', '## Sub-features',
+      '| Id | Sub-feature | Epic | Serves | Depends on | Issue |',
+      '| --- | --- | --- | --- | --- | --- |',
+      `| F3 | Export → CSV (beta) | E1 | users | | ${issue} |`,
+      '### F3. Export → CSV (beta)',
+    ].join('\n');
+    writeFileSync(path, contents('TBD'));
+    assert.equal(resolveRef(f.root, 'foo F3').issue, null);
+    writeFileSync(path, contents('#42'));
+    assert.equal(resolveRef(f.root, 'foo F3').issue, '#42');
+  } finally { f.cleanup(); }
+});
+
 test('ambiguous and unknown feature refs carry stable errors', () => {
   const f = fixture();
   try {

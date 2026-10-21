@@ -73,6 +73,30 @@ test('PRD advances through discover, draft, review, backlog and merge', () => {
   } finally { f.cleanup(); }
 });
 
+test('PRD issue placeholders remain in backlog until the Issue cell is a valid ref', () => {
+  for (const issue of ['TBD', '-', 'n/a', '?', '—', '']) {
+    const f = fixture();
+    try {
+      write(f.root, notesPath, '# Notes\n');
+      commit(f.root, 'notes');
+      approve(f.root, prdPath, 'prd', 'foo', prd(issue));
+      const ref = resolveRef(f.root, 'foo');
+      assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'backlog', `issue cell ${JSON.stringify(issue)}`);
+    } finally { f.cleanup(); }
+  }
+
+  for (const issue of ['#12', 'https://github.com/o/r/issues/12']) {
+    const f = fixture();
+    try {
+      write(f.root, notesPath, '# Notes\n');
+      commit(f.root, 'notes');
+      approve(f.root, prdPath, 'prd', 'foo', prd(issue));
+      const ref = resolveRef(f.root, 'foo');
+      assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'merge', `issue cell ${JSON.stringify(issue)}`);
+    } finally { f.cleanup(); }
+  }
+});
+
 test('feature advances through every stage and tracks open task commits', () => {
   const f = fixture();
   try {
