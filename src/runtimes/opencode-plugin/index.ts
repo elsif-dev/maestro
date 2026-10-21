@@ -1,21 +1,5 @@
-import { spawn } from "node:child_process";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 
-const execFileAsync = promisify(execFile);
-
-/**
- * Opencode 2.1.1 plugin API discovery:
- * - The v2 plugin types (@opencode-ai/plugin) define a `Hooks` interface with
- *   `"tool.execute.after": (input, output) => Promise<void>` where
- *   `output = { title: string; output: string; metadata: any }`.
- * - The `output.output` field is mutable and can be modified to append text
- *   that the model will see.
- * - The plugin function receives `PluginInput` and returns `Hooks`.
- * - The current plugin uses a legacy `setup(ctx)` shape with `ctx.event.subscribe()`
- *   for session events; the `tool.execute.after` hook must be returned in the
- *   `Hooks` object from the plugin function.
- */
 type Event = { type?: unknown; data?: { parentID?: unknown; agent?: unknown } };
 type Spawn = (file: string, argv: string[], options: { stdio: "ignore" }) => unknown;
 
@@ -35,86 +19,66 @@ export function handleAgentEvent(event: unknown, prefix: string | undefined, run
   } catch { /* hook is best effort */ }
 }
 
-/**
- * Runs the inbox nudge command and returns its stdout (trimmed).
- * Uses execFile with no shell. Returns "" on any error or bad prefix.
- */
-export async function inboxNudgeText(prefix: string | undefined, exec: (file: string, args: string[]) => Promise<string> = async (file, args) => {
-  const { stdout } = await execFileAsync(file, args);
-  return stdout;
-}): Promise<string> {
+type Exec = (file: string, args: string[]) => Promise<string>;
+
+const execText: Exec = (file, args) => new Promise((resolve, reject) => {
+  execFile(file, args, { timeout: 10_000 }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))));
+});
+
+/** The `_inbox-pending` reminder line for `prefix` (a JSON argv), or "" on any error or bad prefix. No shell. */
+export async function inboxNudgeText(prefix: string | undefined, exec: Exec = execText): Promise<string> {
   try {
     if (!prefix) return "";
     const parsed: unknown = JSON.parse(prefix);
     if (!Array.isArray(parsed) || !parsed.length || !parsed.every(v => typeof v === "string")) return "";
     const [file, ...args] = parsed as string[];
     if (!file) return "";
-    const argv = [...args, "--event", "PostToolUse", "--format", "text"];
-    const stdout = await exec(file, argv);
-    return stdout.trim();
+    return (await exec(file, [...args, "--event", "PostToolUse", "--format", "text"])).trim();
   } catch {
     return "";
   }
 }
 
-type Context = { event: { subscribe(): AsyncIterable<unknown> } };
+type TextPart = { type: "text"; text: string };
+/** opencode 2.x `tool.hook("execute.after")` payload, as read from the 2.1.1 build. */
+export type ToolAfter = { status?: unknown; result?: { output?: unknown; content?: string | unknown[] } };
 
-// PluginInput and Hooks types from @opencode-ai/plugin (v2)
-type PluginInput = {
-  client: unknown;
-  project: unknown;
-  directory: string;
-  worktree: string;
-  experimental_workspace: { register(type: string, adapter: unknown): void };
-  serverUrl: URL;
-  $: unknown;
+/**
+ * Appends `text` to what the model sees from a completed tool call. opencode renders
+ * `result.content` (a string, a non-empty part list, or else the stringified `output`)
+ * after the hook returns, so the reminder rides along as one more text part.
+ */
+export function appendToToolResult(e: ToolAfter, text: string): void {
+  if (!text || e.status !== "completed" || !e.result) return;
+  const r = e.result;
+  const part: TextPart = { type: "text", text };
+  if (typeof r.content === "string") r.content = `${r.content}\n\n${text}`;
+  else if (Array.isArray(r.content) && r.content.length > 0) r.content = [...r.content, part];
+  else {
+    let output: string;
+    try { output = typeof r.output === "string" ? r.output : JSON.stringify(r.output) ?? String(r.output); } catch { output = String(r.output); }
+    r.content = [{ type: "text", text: output }, part];
+  }
+}
+
+type Context = {
+  event: { subscribe(): AsyncIterable<unknown> };
+  tool?: { hook?(name: string, fn: (e: ToolAfter) => unknown): unknown };
 };
 
-type ToolExecuteAfterInput = {
-  tool: string;
-  sessionID: string;
-  callID: string;
-  args: any;
-};
-
-type ToolExecuteAfterOutput = {
-  title: string;
-  output: string;
-  metadata: any;
-};
-
-type Hooks = {
-  dispose?: () => Promise<void>;
-  event?: (input: { event: unknown }) => Promise<void>;
-  "tool.execute.after"?: (input: ToolExecuteAfterInput, output: ToolExecuteAfterOutput) => Promise<void>;
-  [key: string]: unknown;
-};
-
-const plugin: (input: PluginInput) => Promise<Hooks> = async () => {
-  const hooks: Hooks = {};
-
-  // Session event hook (legacy setup)
-  hooks.event = async ({ event }) => {
-    const prefix = process.env.MAESTRO_AGENT_EVENT;
-    handleAgentEvent(event, prefix);
-  };
-
-  // Tool after hook for inbox nudge
-  hooks["tool.execute.after"] = async (_input, output) => {
-    try {
-      const prefix = process.env.MAESTRO_INBOX_NUDGE;
-      if (!prefix) return;
-      const text = await inboxNudgeText(prefix);
-      if (text) {
-        output.output = output.output ? `${output.output}\n\n${text}` : text;
-      }
-    } catch {
-      // best effort, never throw into opencode
-    }
-  };
-
-  return hooks;
-};
+/**
+ * Registers the inbox reminder on opencode 2.x's `ctx.tool.hook("execute.after")`.
+ * opencode 2.1.1 calls only `setup(ctx)`; the 1.x `server`/`"tool.execute.after"` hooks never run.
+ */
+export function registerInboxNudge(ctx: Context, prefix: string | undefined, nudge: (prefix: string) => Promise<string> = inboxNudgeText): void {
+  try {
+    if (!prefix || typeof ctx.tool?.hook !== "function") return;
+    const registered = ctx.tool.hook("execute.after", async (e) => {
+      try { appendToToolResult(e, await nudge(prefix)); } catch { /* best effort */ }
+    });
+    if (registered && typeof (registered as Promise<unknown>).catch === "function") (registered as Promise<unknown>).catch(() => {});
+  } catch { /* hook is best effort */ }
+}
 
 export default {
   id: "maestro.agent-event",
@@ -127,6 +91,6 @@ export default {
         } catch { /* subscription failure must not affect the worker */ }
       })();
     } catch { /* hook is best effort */ }
+    registerInboxNudge(ctx, process.env.MAESTRO_INBOX_NUDGE);
   },
-  server: plugin,
 };
