@@ -331,6 +331,56 @@ test("rate-limited OpenCode attempt falls back and remains clear in the report",
   assert.equal(r.attempts[0]?.outcome, "rate_limited");
 });
 
+const midTaskRateLimit = [
+  { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+  { type: "tool_use", sessionID: "ses_x", part: { type: "tool", tool: "read", state: { input: { path: "src/main.ts" } } } },
+  { type: "step_finish", sessionID: "ses_x", part: { type: "step-finish", tokens: { input: 120, output: 25 } } },
+  { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+  { type: "error", sessionID: "ses_x", error: { type: "provider.quota", message: "Rate limit exceeded. Please try again later.", status: 429, response: { body: '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}' } } },
+].map((event) => JSON.stringify(event)).join("\n");
+
+test("mid-task OpenCode rate limit falls back to another model", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 } } });
+  const report = await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  assert.equal(report.fell_back, true);
+  assert.equal(report.fell_back_reason, "rate_limited");
+  assert.equal(report.attempts[0]?.model, "opencode/big-pickle");
+  assert.equal(report.attempts[0]?.outcome, "rate_limited");
+  assert.equal(report.attempts[1]?.model, "opencode/nemotron-free");
+  assert.equal(report.attempts[1]?.outcome, "done");
+});
+
+test("a new unpinned dispatch skips the recently rate-limited free-cloud model", async () => {
+  const p = makeProject(CONFIG.replace("default_tier: free-cloud", "models: [free-cloud]"));
+  const clock = fakeClock();
+  const now = clock.now();
+  p.store.insertRun({
+    id: "seed-nemotron", role: "explorer", requested_tier: "free-cloud", label: "", tags: {},
+    brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now + 60_000,
+    created_at: now - 2000, status: "done",
+  });
+  p.store.insertAttempt({
+    run_id: "seed-nemotron", n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/nemotron-free",
+    argv: [], env: {}, mux: "none", log_path: join(p.runsDir, "seed-nemotron.jsonl"),
+    launched_at: now - 2000, ended_at: now - 1000, exit_code: 0,
+  });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 } } });
+  const ctx = p.ctx({ now: clock.now });
+  const first = await dispatch(ctx, { role: "explorer", brief: "first", cwd: p.root, detach: false }) as Report;
+  assert.deepEqual(first.attempts.map((a) => [a.model, a.outcome]), [
+    ["opencode/big-pickle", "rate_limited"],
+    ["opencode/nemotron-free", "done"],
+  ]);
+  const usage = p.store.modelUsage(now - 24 * 60 * 60 * 1000);
+  assert.equal(usage.find((u) => u.model === "opencode/big-pickle")?.attempts, 1);
+  assert.equal(usage.find((u) => u.model === "opencode/nemotron-free")?.attempts, 2);
+  const second = await dispatch(ctx, { role: "explorer", brief: "second", cwd: p.root, detach: false }) as Report;
+  assert.equal(second.attempts[0]?.model, "opencode/nemotron-free");
+  assert.match(second.tier_reason!, /cooling down: free-cloud opencode\/big-pickle \(rate limited\)/);
+});
+
 test("rate-limited top-tier attempt with no remaining model ends as a rate_limited error", async () => {
   const p = makeProject();
   p.bin("claude", { stdout: JSON.stringify({ type: "result", is_error: true, result: "Claude AI usage limit reached|1760000000" }), status: 1 });

@@ -12,9 +12,6 @@ import { git, headOf, linkExisting, namedWorktreePath, removeWorktree, WorktreeE
 
 export { namedWorktreePath } from "./worktree.ts";
 
-/** Ignored paths `remove_worktree` tolerates: known-generated output, not user data. */
-export const GENERATED_IGNORED = ["dist/", ".superpowers/sdd/"];
-
 type Saved = { mux: MuxName; ref: unknown | null; links: string[]; issue?: string };
 
 function checkedOutBranch(main: string, env: Record<string, string>, path: string): string | undefined {
@@ -204,11 +201,10 @@ export async function removeNamedWorktree(
   const links = saved?.links ?? ctx.cfg.worktree_links.filter((p) => lstatSync(join(path, p), { throwIfNoEntry: false }) !== undefined);
   const validLinks = links.filter((p) => isOriginalLink(main, path, p));
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
-  const dirty = git(path, ctx.env, "status", "--porcelain", "--ignored", "--untracked-files=all")
+  const dirty = git(path, ctx.env, "status", "--porcelain", "--untracked-files=all")
     .split("\n").filter(Boolean)
     .map((line) => ({ code: line.slice(0, 2), entry: line.slice(3) }))
     .filter(({ entry }) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`))
-    .filter(({ code, entry }) => !(code === "!!" && GENERATED_IGNORED.some((prefix) => entry.startsWith(prefix))))
     .map(({ entry }) => entry);
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);

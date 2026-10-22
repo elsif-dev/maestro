@@ -110,14 +110,27 @@ test('stage, worktree dirty and main dirty gates refuse before merge', async () 
   } finally { f.p.store.close(); }
 });
 
-test('ignored stray file keeps merged branch and reports cleanup failure', async () => {
-  const f = setup(); try {
-    write(f.path, '.gitignore', 'stray.log\n'); commit(f.path, 'ignore log');
+test('untracked stray file keeps merged branch and reports cleanup failure', async () => {
+  const f = setup(); const stop = finishDeps.stopServe;
+  finishDeps.stopServe = async (...args) => {
+    await stop(...args);
     write(f.path, 'stray.log', 'keep');
+  };
+  try {
     const out = await finishFeature(f.ctx(), { cwd: f.path });
     assert.equal(out.removed, false); assert.match(out.cleanup ?? '', /stray.log/);
     assert.equal(out.merge, git(f.p.root, 'rev-parse', 'HEAD'));
     assert.equal(existsSync(f.path), true);
+  } finally { finishDeps.stopServe = stop; f.p.store.close(); }
+});
+
+test('ignored stray file does not block finish cleanup', async () => {
+  const f = setup(); try {
+    write(f.path, '.gitignore', 'stray.log\n'); commit(f.path, 'ignore log');
+    write(f.path, 'stray.log', 'disposable');
+    const out = await finishFeature(f.ctx(), { cwd: f.path });
+    assert.equal(out.removed, true);
+    assert.equal(existsSync(f.path), false);
   } finally { f.p.store.close(); }
 });
 
