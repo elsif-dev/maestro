@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,8 +63,49 @@ export function globalSetup(): void {
   process.env.TMPDIR = runDir;
 }
 
-export function globalTeardown(): void {
+export function isRunServeChild(argv: string[], dir: string): boolean {
+  const command = argv[1] ?? "";
+  return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(command) &&
+    (argv[2] === "_serve" || argv[2] === "_proxy") &&
+    (argv[3] ?? "").startsWith(dir + "/");
+}
+
+function runServeChildren(dir: string): number[] {
+  try {
+    return readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).flatMap((entry) => {
+      try {
+        const argv = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0").filter(Boolean);
+        return isRunServeChild(argv, dir) ? [Number(entry)] : [];
+      } catch { return []; }
+    });
+  } catch {
+    try {
+      return execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+        const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+        return match && isRunServeChild(match[2]!.split(/\s+/), dir) ? [Number(match[1])] : [];
+      });
+    } catch { return []; }
+  }
+}
+
+async function stopRunServeChildren(dir: string): Promise<void> {
+  const children = runServeChildren(dir);
+  for (const pid of children) {
+    if (!runServeChildren(dir).includes(pid)) continue;
+    try { process.kill(pid, "SIGTERM"); } catch { /* The child exited. */ }
+  }
+  for (let attempt = 0; attempt < 10 && children.some((pid) => runServeChildren(dir).includes(pid)); attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  }
+  for (const pid of children) {
+    if (!runServeChildren(dir).includes(pid)) continue;
+    try { process.kill(pid, "SIGKILL"); } catch { /* The child exited. */ }
+  }
+}
+
+export async function globalTeardown(): Promise<void> {
   if (!runDir) return;
+  await stopRunServeChildren(runDir);
   try {
     rmSync(runDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch (error) {
