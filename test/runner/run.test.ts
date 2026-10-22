@@ -338,13 +338,14 @@ type CmuxSetupOpts = {
   runStatus?: "running" | "input_required";
   agentEventDelayMs?: number;
   runtime?: "claude" | "codex" | "opencode";
+  waitForRelease?: boolean;
 };
 
 async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Record<string, string>; ref: unknown; agentCalls(): Array<{ source: string; event: string }>; fake: ReturnType<typeof fakeCmux>; setPaneRef(): void }> {
   const dir = tempDir("maestro-runner-cmux-");
   const dbPath = join(dir, "maestro.db");
   const store = openStore(dbPath);
-  fakeBin(dir, "fake", { sleep: o.sleepMs ?? 600 });
+  fakeBin(dir, "fake", o.waitForRelease ? { waitFor: join(dir, "release") } : { sleep: o.sleepMs ?? 600 });
   const bin = join(dir, "fake");
   const log = join(dir, "r1.1.jsonl");
   const fake = fakeCmux(join(dir, "bin"), { agentEventDelayMs: o.agentEventDelayMs });
@@ -360,7 +361,7 @@ async function setupCmux(o: CmuxSetupOpts = {}): Promise<Setup & { cmuxEnv: Reco
     checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(),
     status: o.runStatus ?? "running",
   });
-  const ref = await cmux.host({ runId: "r1", n: 1, argv: [process.execPath, "-e", "setTimeout(()=>{},5000)"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
+  const ref = await cmux.host({ runId: "r1", n: 1, argv: [process.execPath, "-e", o.waitForRelease ? "setInterval(()=>{},1000)" : "setTimeout(()=>{},5000)"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, label: "impl@t: l" });
   store.insertAttempt({
     run_id: "r1", n: 1, tier: "t", runtime: o.runtime ?? "claude", model: "m", argv: [bin], env: { PATH: process.env.PATH ?? "" },
     mux: "cmux", ...(o.withoutPaneRef ? {} : { pane_ref: ref }), launched_at: Date.now(), log_path: log,
@@ -411,29 +412,42 @@ test("a herdr attempt sends runner lifecycle events through the fake herdr", asy
   }
 });
 
+test("a fake worker waits for its release file before exiting", async () => {
+  const dir = tempDir("maestro-fake-bin-release-");
+  const release = join(dir, "release");
+  fakeBin(dir, "fake", { waitFor: release });
+  const child = spawn(join(dir, "fake"), [], { stdio: "ignore" });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  try {
+    await until(() => existsSync(join(dir, "fake.calls")));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(child.exitCode, null);
+    writeFileSync(release, "");
+    assert.equal(await exited, 0);
+  } finally { child.kill("SIGKILL"); }
+});
+
 for (const runtime of ["claude", "codex", "opencode"] as const) {
   test(`${runtime} emits native lifecycle events in order and drives fake agent states`, async () => {
-    const s = await setupCmux({ runtime, sleepMs: 1100, agentEventDelayMs: 100 });
+    const s = await setupCmux({ runtime, waitForRelease: true, agentEventDelayMs: 100 });
     const terminal = (s.ref as { surface: string }).surface;
     const events = runtime === "opencode"
       ? ["session.created", "UserPromptSubmit", "permission.asked", "UserPromptSubmit", "session.deleted"]
       : ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"];
-    const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
-    await until(() => s.fake.state().agents[terminal]?.state === "idle");
-    await until(() => s.agentCalls().length >= 2);
-    assert.deepEqual(s.agentCalls().slice(0, 2).map((c) => c.event), events.slice(0, 2));
-    await until(() => s.fake.state().agents[terminal]?.state === "working");
-    assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
-    const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
-    await until(() => s.agentCalls().length >= 3);
-    await until(() => s.fake.state().agents[terminal]?.state === "blocked");
-    answer(s.store, id, "a", Date.now(), s.dir);
-    await until(() => s.agentCalls().length >= 4);
-    await until(() => s.fake.state().agents[terminal]?.state === "working");
-    await done;
-    await until(() => s.agentCalls().length >= 5);
-    assert.deepEqual(s.agentCalls(), events.map((event) => ({ source: runtime, event })));
-    await until(() => s.fake.state().agents[terminal] === undefined);
+    try {
+      const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
+      await until(() => s.fake.state().agents[terminal]?.state === "working");
+      assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
+      const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
+      await until(() => s.fake.state().agents[terminal]?.state === "blocked");
+      answer(s.store, id, "a", Date.now(), s.dir);
+      await until(() => s.agentCalls().length >= 4);
+      writeFileSync(join(s.dir, "release"), "");
+      assert.equal(await done, 0);
+      await until(() => s.fake.state().agents[terminal] === undefined);
+      assert.deepEqual(s.agentCalls(), events.map((event) => ({ source: runtime, event })));
+      assert.deepEqual(s.fake.state().agentHistory[terminal], ["idle", "working", "blocked", "working", "deleted"]);
+    } finally { writeFileSync(join(s.dir, "release"), ""); s.fake.closePane((s.ref as { pane: string }).pane); }
   });
 }
 
