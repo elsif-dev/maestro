@@ -18,7 +18,7 @@ test("render then read round-trips", () => {
   const rows: SignoffRow[] = [{ id: "S1", scenario: "Empty list", mode: "automated", userFacing: true, qa: "Pass", user: "Works", note: "looks good" }];
   const rendered = renderSignoff("# Sign-off: F3 list", "**Feature:** F3 list (#42)", rows);
   assert.deepEqual(readSignoff(rendered), rows);
-  assert.match(rendered, /^# Sign-off: F3 list\n\*\*Feature:\*\* F3 list \(#42\)\n\n\| Id \| Scenario \| Mode \| User-facing \| QA \| User \| Note \|/);
+  assert.match(rendered, /^# Sign-off: F3 list\n\*\*Feature:\*\* F3 list \(#42\)\n\*\*Readiness:\*\* Unverified\n\n\| Id \| Scenario \| Mode \| User-facing \| QA \| User \| Note \|/);
 });
 
 test("signoff heading formats bare and prefixed issue numbers once", () => {

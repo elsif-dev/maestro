@@ -15,7 +15,7 @@ const headings: Record<DocType, string[]> = {
   notes: [],
   architecture: ['Decisions', 'Reuse', 'Interfaces', 'Data flow', 'Failure handling', 'Risks'],
   ux: ['Flows', 'Screens and states', 'Accessibility'],
-  'qa-plan': ['Scenarios', 'Risk areas'],
+  'qa-plan': ['Scenarios', 'Sign-off readiness', 'Risk areas'],
   plan: ['Global constraints', 'Waves'],
   signoff: [],
 };

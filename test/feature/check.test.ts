@@ -8,7 +8,10 @@ import { scenarios } from '../../src/feature/signoff.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
 const dir = new URL('../fixtures/feature/', import.meta.url);
-const load = (name: string) => readFileSync(new URL(name, dir), 'utf8');
+const load = (name: string) => {
+  const source = readFileSync(new URL(name, dir), 'utf8');
+  return name === 'qa-plan.md' ? `${source}\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4000 | Open the page | none | none |\n` : source;
+};
 const parse = (name: string, text = load(name)) => parseDoc(name, text);
 
 test('passing PRD, architecture and UX fixtures have no findings', () => {

@@ -4,7 +4,7 @@ import { isAbsolute, join, matchesGlob, relative } from "node:path";
 import type { Config } from "../config/schema.ts";
 import { parseDoc } from "../feature/doc.ts";
 import type { FeatureRef } from "../feature/ref.ts";
-import { scenarios, readSignoff } from "../feature/signoff.ts";
+import { branchSignoffPath, readReadiness, readinessProblems, readReadinessState, scenarios, readSignoff } from "../feature/signoff.ts";
 import { deriveStage } from "../feature/stage.ts";
 import type { Store, Run, Attempt } from "../store/store.ts";
 import type { IssueTracker as Tracker } from "../tracker/tracker.ts";
@@ -75,7 +75,12 @@ function reviewed(d: GateDeps, worktree: string, tree: string): Pick<Gate, "ok" 
 }
 
 export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: number; localHead: string }): Promise<{ kind: Kind; head: string; tree: string; gates: Gate[] }> {
-  const kind = classify(d);
+  let branch: string | null = null;
+  try { branch = execFileSync("git", ["-C", o.worktree, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8", env: d.env, stdio: ["ignore", "pipe", "pipe"] }).trim(); }
+  catch { /* A detached HEAD has no branch sign-off document. */ }
+  const branchPath = branch ? branchSignoffPath(o.worktree, branch) : null;
+  let kind = classify(d);
+  if (!d.feature && kind === "backend" && branchPath && existsSync(branchPath) && readSignoff(readFileSync(branchPath, "utf8")).some(row => row.userFacing)) kind = "user-facing";
   const gates: Gate[] = [];
   const add = async (name: GateName, body: () => Pick<Gate, "ok" | "detail"> | Promise<Pick<Gate, "ok" | "detail">>) => {
     try { gates.push({ name, ...await body() }); }
@@ -139,8 +144,17 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
     return reviewed(d, o.worktree, tree);
   });
   if (kind !== "backend") await add("signoff", () => {
-    if (!d.feature?.ref.folder) return fail("no feature docs to sign off");
-    const rows = readSignoff(readFileSync(join(d.feature.root, d.feature.ref.folder, "signoff.md"), "utf8"));
+    const path = d.feature?.ref.folder ? join(d.feature.root, d.feature.ref.folder, "signoff.md") : branchPath;
+    if (!path) return fail("detached HEAD: no branch sign-off doc");
+    if (!existsSync(path)) return fail(d.feature?.ref.folder ? "signoff.md is missing" : `no sign-off doc: ${relative(o.worktree, path)}`);
+    const text = readFileSync(path, "utf8");
+    const rows = readSignoff(text);
+    if (rows.some(row => row.userFacing) && readReadinessState(text).readiness !== "Verified") return fail("readiness is Unverified");
+    if (rows.some(row => row.userFacing)) {
+      const planPath = d.feature?.ref.folder ? join(d.feature.root, d.feature.ref.folder, "qa-plan.md") : path;
+      const problems = readinessProblems(readReadiness(parseDoc(planPath, readFileSync(planPath, "utf8"))), rows);
+      if (problems.length) return fail(`readiness is incomplete: ${problems[0]!.message}`);
+    }
     const bad = rows.find(row => row.userFacing && row.user !== "Works");
     return bad ? fail(`${bad.id} user verdict is ${bad.user || "Unverified"}`) : pass("user signed off");
   });

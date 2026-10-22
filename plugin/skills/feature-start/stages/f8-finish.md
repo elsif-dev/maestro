@@ -1,6 +1,6 @@
 ## Enter when
 
-`maestro feature stage` says `finish`: signoff is complete and the branch is ready for final review.
+`maestro feature stage` says `finish`: readiness is Verified where required, signoff is complete and the branch is ready for final review.
 
 ## Dispatch
 

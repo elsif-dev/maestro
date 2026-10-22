@@ -4,11 +4,11 @@
 
 ## Dispatch
 
-Dispatch `qa` in `mode: plan`; omit `tier`. Brief it with feature folder, PRD F-section or task acceptance criteria and commit, architecture.md and ux.md with commits when present, and the Scenarios table format. Require one or more scenarios per acceptance criterion, automated cases preferred, and Risk areas.
+Dispatch `qa` in `mode: plan`; omit `tier`. Brief it with feature folder, PRD F-section or task acceptance criteria and commit, architecture.md and ux.md with commits when present, and the Scenarios table format. Require one or more scenarios per acceptance criterion, automated cases preferred, and Risk areas. If any scenario is user-facing, require `## Sign-off readiness` with the exact table header `| Scenario | URL | Steps | Login | Data |`. Use `S<n>` or `shared` for Scenario. URLs may use `${VAR}` from `.env.worktree`; obtain ports through the `ports` skill. Login is `none` or `account:<name>`, never a password. Data names seed records or fixtures, or `none`. Below the table require `### Seed data and fixtures` (including how they load), `### Accounts`, `### Flags and config`, `### Services` (ports from `ports`), `### Stubs and reset`, and `### Setup command` (one idempotent command). Plan whatever the user needs to click and judge each scenario.
 
 ## Check
 
-Run `maestro feature check <folder>/qa-plan.md` and review scenario coverage against every criterion.
+Run `maestro feature check <folder>/qa-plan.md` and review scenario coverage against every criterion. The check must fail a user-facing plan without a complete readiness section.
 
 ## Gate
 

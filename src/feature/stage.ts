@@ -4,7 +4,7 @@ import { planTasks } from './check.ts';
 import { parseDoc, section, tableIn, type Doc, type DocType, type Status } from './doc.ts';
 import { changedSinceApproval, taskCommits } from './history.ts';
 import { isIssueRef, type FeatureRef } from './ref.ts';
-import { readSignoff, signoffGate } from './signoff.ts';
+import { readReadinessState, readSignoff, scenarios, signoffGate } from './signoff.ts';
 import type { FeatureStage, PrdStage } from './stages.ts';
 
 export type DocState = { type: DocType; path: string; status: Status | null; changed: boolean };
@@ -73,7 +73,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
     }
     if (!ready('architecture')) return stop('hld', reason('architecture'));
   }
-  read(join(folder, 'qa-plan.md'), 'qa-plan');
+  const qaPlan = read(join(folder, 'qa-plan.md'), 'qa-plan');
   if (!ready('qa-plan')) return stop('qa-plan', reason('qa-plan'));
   const plan = read(join(folder, 'plan.md'), 'plan');
   if (!ready('plan')) return stop('plan', reason('plan'));
@@ -82,6 +82,9 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   if (report.openTasks.length) return stop('build', `Plan tasks ${report.openTasks.join(', ')} need commits.`, report.openTasks.map(String));
   const signoff = read(join(folder, 'signoff.md'), 'signoff');
   if (!signoff) return stop('verify', reason('signoff'));
+  if (scenarios(qaPlan!).some(row => row.userFacing)
+    && readReadinessState(readFileSync(join(folder, 'signoff.md'), 'utf8')).readiness !== 'Verified')
+    return stop('verify', 'sign-off readiness is not verified; run setup and have qa record --readiness Verified');
   const gate = signoffGate(readSignoff(readFileSync(join(folder, 'signoff.md'), 'utf8')), !!report.userVisible);
   if (!gate.ok) return stop('verify', `signoff.md has incomplete scenarios: ${gate.blocking.join(', ')}.`, gate.blocking);
   return stop('finish', 'signoff.md is complete.');

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { docType, parseDoc, section, tableIn, type Doc } from './doc.ts';
-import { scenarios, type Scenario } from './signoff.ts';
+import { readReadiness, readinessProblems, scenarios, type Scenario } from './signoff.ts';
 
 export type Finding = { path: string; line: number; message: string };
 export type CheckCtx = { exists?: (relToDocDir: string) => boolean; roles?: string[]; scenarios?: Scenario[] };
@@ -125,6 +125,16 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
       if (userFacing !== 'y' && userFacing !== 'n') add(row.line, `scenario ${id}: User-facing must be y or n`);
       if (mode === 'automated' && !namedTest) add(row.line, `scenario ${id}: automated scenario names no Test`);
     }
+    const visible = scenarios(d).filter(row => row.userFacing);
+    if (!visible.length) return;
+    const readiness = section(d, 'Sign-off readiness', 2);
+    if (!readiness) { add(1, 'missing section Sign-off readiness'); return; }
+    const readinessTable = tableIn(d, readiness);
+    if (!readinessTable || readinessTable.header.join('|') !== 'Scenario|URL|Steps|Login|Data') {
+      add(readiness.line, 'Sign-off readiness must be a table with columns Scenario | URL | Steps | Login | Data');
+      return;
+    }
+    for (const problem of readinessProblems(readReadiness(d), scenarios(d))) add(problem.line === 1 ? visible.find(row => problem.message.startsWith(row.id))?.line ?? 1 : problem.line, problem.message);
   }
 
   function checkPlan(): void {

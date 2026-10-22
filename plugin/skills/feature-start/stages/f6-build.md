@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch wave 1 `dev` to write automated QA scenarios and prove RED. Then dispatch each wave's independent, file-disjoint tasks through Maestro roles at their planned tiers (omit `tier` for `pool`). Each brief names the feature folder, approved PRD, architecture, UX, QA plan and plan paths with commits, `mode: build`, task number, files, tests and constraints. Assign one `reviewer` per task, tagged with `reviews: <run_id>` of the build run it reviews. The controller reviews every diff and report, then commits each task with a subject containing `plan task N` and the required repo trailers.
+Dispatch wave 1 `dev` to write automated QA scenarios and prove RED. Then dispatch each wave's independent, file-disjoint tasks through Maestro roles at their planned tiers (omit `tier` for `pool`). Build and test planned seed scripts, fixtures, local accounts and the setup command like any other task. Each brief names the feature folder, approved PRD, architecture, UX, QA plan and plan paths with commits, `mode: build`, task number, files, tests and constraints. Assign one `reviewer` per task, tagged with `reviews: <run_id>` of the build run it reviews. The controller reviews every diff and report, then commits each task with a subject containing `plan task N` and the required repo trailers.
 
 ## Check
 

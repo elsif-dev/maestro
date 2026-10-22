@@ -35,13 +35,15 @@ test('index and sign-off page render workflow state and accept user verdicts', a
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(docs, 'prd/2026-01-01-shop.md'), '# Shop\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Cart | 2 |\n');
   writeFileSync(join(folder, 'architecture.md'), '# Architecture\n**Status:** Draft\n**User-visible:** yes\n');
-  writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Add item | AC1 | manual | y | |\n| S2 | Internal case | AC2 | manual | n | |\n');
-  writeFileSync(join(folder, 'signoff.md'), '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Add item | manual | y | Pass | | |\n| S2 | Internal case | manual | n | Unverified | | |\n');
+  writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Add item | AC1 | manual | y | |\n| S2 | Internal case | AC2 | manual | n | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://localhost:4000/cart | Click Add | account:buyer | seeded cart |\n\n### Setup command\nnpm run setup\n');
+  writeFileSync(join(folder, 'signoff.md'), '# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Add item | manual | y | Pass | | |\n| S2 | Internal case | manual | n | Unverified | | |\n');
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root });
+  mkdirSync(join(root, '.maestro/signoff'), { recursive: true });
+  writeFileSync(join(root, '.maestro/signoff/F1.local.json'), JSON.stringify({ accounts: { buyer: { username: '<buyer>', password: 'secret-value' } } }));
   const server = createDocsServer({ root, env: {}, signoffUrl: 'https://example.test/signoff' });
   const port = await listen(server);
   try {
@@ -61,6 +63,12 @@ test('index and sign-off page render workflow state and accept user verdicts', a
     assert.match(page.body, /Pass/);
     assert.match(page.body, /type="submit"/);
     assert.match(page.body, /https:\/\/example\.test\/signoff/);
+    assert.match(page.body, /http:\/\/localhost:4000\/cart/);
+    assert.match(page.body, /Click Add/);
+    assert.match(page.body, /&lt;buyer&gt; \/ secret-value/);
+    assert.doesNotMatch(page.body, /<buyer>/);
+    assert.match(page.body, /seeded cart/);
+    assert.match(page.body, /Setup command: npm run setup/);
 
     const post = await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' }, notes: { S1: 'Looks good' } }));
     assert.deepEqual(post, { status: 204, body: '' });
@@ -84,6 +92,20 @@ test('index and sign-off page render workflow state and accept user verdicts', a
     assert.match(noteOnly, /\| S1 \| Add item \| manual \| y \| Pass \| Works \| Note only \|/);
     assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }), 'http://evil.test')).status, 403);
     assert.equal(readFileSync(join(folder, 'signoff.md'), 'utf8'), noteOnly);
+    writeFileSync(join(folder, 'signoff.md'), noteOnly.replace('**Readiness:** Verified', '**Readiness:** Unverified'));
+    const blockedPage = await call(port, '/signoff/shop/F1-cart');
+    assert.match(blockedPage.body, /Not ready for sign-off/);
+    assert.doesNotMatch(blockedPage.body, /type="submit"/);
+    assert.equal((await call(port, '/signoff/shop/F1-cart', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }))).status, 409);
+    const branchPath = join(root, '.maestro/signoff/master.md');
+    writeFileSync(branchPath, '# Sign-off: master\n**Feature:** master\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Branch flow | manual | y | Pass | | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4001 | Review branch | none | fixture |\n');
+    const branchPage = await call(port, '/signoff/branch/master');
+    assert.equal(branchPage.status, 200);
+    assert.match(branchPage.body, /Review branch/);
+    assert.match(branchPage.body, /no login/);
+    assert.equal((await call(port, '/signoff/branch/master', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }))).status, 204);
+    assert.match(readFileSync(branchPath, 'utf8'), /\| S1 \| Branch flow \| manual \| y \| Pass \| Works \|/);
+    assert.match(readFileSync(branchPath, 'utf8'), /## Sign-off readiness/);
   } finally {
     await close(server);
     rmSync(root, { recursive: true, force: true });

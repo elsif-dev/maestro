@@ -15,8 +15,8 @@ function fixture() {
   mkdirSync(join(p.root, ".maestro/docs/prd"), { recursive: true });
   mkdirSync(join(p.root, folder), { recursive: true });
   writeFileSync(join(p.root, prd), "# Demo\n**Status:** Approved\n\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F1 | Demo flow | E1 | users | | #42 |\n\n### F1. Demo flow\n");
-  writeFileSync(join(p.root, folder, "qa-plan.md"), "# QA\n**Status:** Approved\n**Feature:** F1 Demo flow (#42)\n**PRD:** .maestro/docs/prd/2026-10-21-demo.md@abc\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Opens | F1.AC1 | manual | y | |\n| S2 | Logs | F1.AC2 | automated | n | test |\n| S3 | Closes | F1.AC3 | manual | y | |\n");
-  writeFileSync(join(p.root, folder, "signoff.md"), "# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Opens | manual | y | Pass | | |\n| S2 | Logs | automated | n | Fail | | |\n| S3 | Closes | manual | y | Unverified | | |\n");
+  writeFileSync(join(p.root, folder, "qa-plan.md"), "# QA\n**Status:** Approved\n**Feature:** F1 Demo flow (#42)\n**PRD:** .maestro/docs/prd/2026-10-21-demo.md@abc\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Opens | F1.AC1 | manual | y | |\n| S2 | Logs | F1.AC2 | automated | n | test |\n| S3 | Closes | F1.AC3 | manual | y | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4000 | Open | none | none |\n");
+  writeFileSync(join(p.root, folder, "signoff.md"), "# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Opens | manual | y | Pass | | |\n| S2 | Logs | automated | n | Fail | | |\n| S3 | Closes | manual | y | Unverified | | |\n");
   commitInit(p.root);
   return p;
 }

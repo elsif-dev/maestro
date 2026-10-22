@@ -12,6 +12,8 @@ import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/
 import { deriveStage } from '../feature/stage.ts';
 import { featureRoot } from '../feature/surface.ts';
 import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
+import { branchSignoffPath, readCredentials, readReadiness, readReadinessState, readinessFor, signoffKey } from '../feature/signoff.ts';
+import { expandEnvFile } from './expand.ts';
 import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
@@ -181,21 +183,41 @@ function featureRouteRef(root: string, featurePath: string): FeatureRef | undefi
   return listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
 }
 
-function signoffRows(root: string, ref: FeatureRef): SignoffRow[] | null {
-  if (!ref.folder) return null;
+function signoffData(root: string, featurePath: string) {
+  if (featurePath.startsWith('branch/')) {
+    const slug = featurePath.slice(7);
+    if (!/^[A-Za-z0-9._-]+$/.test(slug) || slug === '..') return null;
+    const path = join(root, '.maestro/signoff', `${slug}.md`);
+    if (!existsSync(path) || isSymlinkPath(path)) return null;
+    const text = readFileSync(path, 'utf8');
+    return { path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: slug,
+      title: `# Sign-off: ${slug}`, headerLine: `**Feature:** ${slug}` };
+  }
+  const ref = featureRouteRef(root, featurePath);
+  if (!ref?.folder) return null;
   const folder = ref.folder.replace(/^\.maestro\/docs\//, '');
   const qaPath = resolveDocsPath(root, `/docs/${folder}/qa-plan.md`);
   if (!qaPath) return null;
-  const signoffPath = resolveDocsPath(root, `/docs/${folder}/signoff.md`);
-  const qa = parseDoc(qaPath, readFileSync(qaPath, 'utf8'));
-  return rebuildSignoff(scenarios(qa), signoffPath ? readSignoff(readFileSync(signoffPath, 'utf8')) : []);
+  const path = resolveDocsPath(root, `/docs/${folder}/signoff.md`) ?? join(dirname(qaPath), 'signoff.md');
+  if (isSymlinkPath(path)) return null;
+  const plan = parseDoc(qaPath, readFileSync(qaPath, 'utf8'));
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  return { path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: ref.id!, ...signoffHeading(ref) };
 }
 
-function renderSignoffPage(ref: FeatureRef, rows: SignoffRow[], signoffUrl?: string): string {
+function renderSignoffPage(root: string, title: string, key: string, rows: SignoffRow[], plan: ReturnType<typeof parseDoc>, verified: boolean, signoffUrl?: string): string {
   const visible = rows.filter((row) => row.userFacing);
-  const items = visible.map((row) => `<tr><td>${escapeHtml(row.id)}</td><td>${escapeHtml(row.scenario)}</td><td>${escapeHtml(row.qa)}</td><td><label><input type="radio" name="${escapeHtml(row.id)}" value="Works"${row.user === 'Works' ? ' checked' : ''}> Works</label> <label><input type="radio" name="${escapeHtml(row.id)}" value="Broken"${row.user === 'Broken' ? ' checked' : ''}> Broken</label></td><td><input name="note-${escapeHtml(row.id)}" value="${escapeHtml(row.note)}"></td>${signoffUrl ? `<td><a href="${escapeHtml(signoffUrl)}">Details</a></td>` : ''}</tr>`).join('');
-  const linkHeader = signoffUrl ? '<th>Link</th>' : '';
-  return page(`Sign-off: ${ref.id} ${ref.title}`, `<h1>Sign-off: ${escapeHtml(ref.id ?? '')} ${escapeHtml(ref.title)}</h1><form id="signoff"><table><thead><tr><th>Id</th><th>Scenario</th><th>QA</th><th>Your verdict</th><th>Note</th>${linkHeader}</tr></thead><tbody>${items}</tbody></table><button type="submit">Save</button></form><p id="result" role="status"></p><script>document.getElementById('signoff').addEventListener('submit', async (event) => { event.preventDefault(); const verdicts = {}; const notes = {}; for (const row of document.querySelectorAll('tbody tr')) { const id = row.cells[0].textContent; const selected = row.querySelector('input[type=radio]:checked'); if (selected) verdicts[id] = selected.value; const note = row.querySelector('input[name^="note-"]'); if (note.value) notes[id] = note.value; } const response = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ verdicts, notes }) }); document.getElementById('result').textContent = response.ok ? 'Saved.' : 'Could not save.'; });</script>`);
+  const readiness = readReadiness(plan);
+  const accounts = readCredentials(root, key).accounts;
+  const items = visible.map((row) => {
+    const entry = readinessFor(readiness, row.id);
+    const url = entry ? expandEnvFile(entry.url, root) : signoffUrl ?? '';
+    const login = entry?.login ?? '';
+    const account = login.startsWith('account:') ? accounts[login.slice(8)] : undefined;
+    const loginText = login === 'none' ? 'no login' : account ? `${account.username} / ${account.password}` : 'MISSING: run setup';
+    return `<tr><td>${escapeHtml(row.id)}</td><td>${escapeHtml(row.scenario)}</td><td>${escapeHtml(row.qa)}</td><td>${verified ? `<label><input type="radio" name="${escapeHtml(row.id)}" value="Works"${row.user === 'Works' ? ' checked' : ''}> Works</label> <label><input type="radio" name="${escapeHtml(row.id)}" value="Broken"${row.user === 'Broken' ? ' checked' : ''}> Broken</label>` : ''}</td><td>${verified ? `<input name="note-${escapeHtml(row.id)}" value="${escapeHtml(row.note)}">` : ''}</td><td>${url ? `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>` : 'MISSING: run setup'}</td><td>${escapeHtml(entry?.steps ?? 'MISSING: run setup')}</td><td>${escapeHtml(loginText)}</td><td>${escapeHtml(entry?.data ?? 'none')}</td></tr>`;
+  }).join('');
+  return page(title.replace(/^# /, ''), `<h1>${escapeHtml(title.replace(/^# /, ''))}</h1>${verified ? '' : '<p role="alert">Not ready for sign-off</p>'}${signoffUrl ? `<p><a href="${escapeHtml(signoffUrl)}">Details</a></p>` : ''}${readiness.setupCommand ? `<p>Setup command: ${escapeHtml(readiness.setupCommand)}</p>` : ''}${verified ? '<form id="signoff">' : ''}<table><thead><tr><th>Id</th><th>Scenario</th><th>QA</th><th>Your verdict</th><th>Note</th><th>URL</th><th>Steps</th><th>Login</th><th>Data</th></tr></thead><tbody>${items}</tbody></table>${verified ? '<button type="submit">Save</button></form>' : ''}<p id="result" role="status"></p>${verified ? `<script>document.getElementById('signoff').addEventListener('submit', async (event) => { event.preventDefault(); const verdicts = {}; const notes = {}; for (const row of document.querySelectorAll('tbody tr')) { const id = row.cells[0].textContent; const selected = row.querySelector('input[type=radio]:checked'); if (selected) verdicts[id] = selected.value; const note = row.querySelector('input[name^="note-"]'); if (note.value) notes[id] = note.value; } const response = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ verdicts, notes }) }); document.getElementById('result').textContent = response.ok ? 'Saved.' : 'Could not save.'; });</script>` : ''}`);
 }
 
 function renderDocsNav(crumbs: Crumb[], sibs: SiblingEntry[], rawUrl: string): string {
@@ -327,14 +349,15 @@ export function createDocsServer(o: ServerOpts): Server {
         const address = server.address();
         const expectedOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
         if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
+        let featureName: string;
+        try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(400).end(); req.resume(); return; }
+        const data = signoffData(o.root, featureName);
+        if (!data) { res.writeHead(404).end(); req.resume(); return; }
+        if (data.rows.some(row => row.userFacing) && readReadinessState(data.text).readiness !== 'Verified') { res.writeHead(409).end(); req.resume(); return; }
         readRequestJson(req, res, (value) => {
           if (!value || typeof value !== 'object' || !('verdicts' in value) || !value.verdicts || typeof value.verdicts !== 'object' || Array.isArray(value.verdicts)
             || ('notes' in value && (!(value as Record<string, unknown>).notes || typeof (value as Record<string, unknown>).notes !== 'object' || Array.isArray((value as Record<string, unknown>).notes)))) { res.writeHead(400).end(); return; }
-          let featureName: string;
-          try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(400).end(); return; }
-          const ref = featureRouteRef(o.root, featureName);
-          const rows = ref && signoffRows(o.root, ref);
-          if (!ref || !rows) { res.writeHead(404).end(); return; }
+          const rows = data.rows;
           const payload = value as Record<string, unknown>;
           const verdicts = payload.verdicts as Record<string, unknown>;
           const notes = (payload.notes ?? {}) as Record<string, unknown>;
@@ -349,15 +372,9 @@ export function createDocsServer(o: ServerOpts): Server {
               updated = setVerdict(updated, id, 'user', verdict);
             }
             updated = updated.map((row) => Object.hasOwn(notes, row.id) ? { ...row, note: notes[row.id] as string } : row);
-            const qaPath = resolveDocsPath(o.root, `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/qa-plan.md`);
-            if (!qaPath) { res.writeHead(404).end(); return; }
-            const relSignoff = `/docs/${ref.folder!.replace(/^\.maestro\/docs\//, '')}/signoff.md`;
-            const resolvedSignoff = resolveDocsPath(o.root, relSignoff);
-            const path = resolvedSignoff ?? join(dirname(qaPath), 'signoff.md');
-            try { lstatSync(path); if (!resolvedSignoff) { res.writeHead(400).end(); return; } }
-            catch (error) { if (!isMissingPath(error)) throw error; }
-            const { title, headerLine } = signoffHeading(ref);
-            writeFileSync(path, renderSignoff(title, headerLine, updated));
+            const readinessIndex = data.text.indexOf('## Sign-off readiness');
+            const section = featureName.startsWith('branch/') && readinessIndex >= 0 ? data.text.slice(readinessIndex) : '';
+            writeFileSync(data.path, renderSignoff(data.title, data.headerLine, updated, readReadinessState(data.text), section));
             res.writeHead(204).end();
           } catch { res.writeHead(400).end(); }
         });
@@ -497,11 +514,10 @@ export function createDocsServer(o: ServerOpts): Server {
       if (req.method === 'GET' && signoffMatch) {
         let featureName: string;
         try { featureName = decodeURIComponent(signoffMatch[1]!); } catch { res.writeHead(404).end(); return; }
-        const ref = featureRouteRef(o.root, featureName);
-        const rows = ref && signoffRows(o.root, ref);
-        if (!ref || !rows) { res.writeHead(404).end(); return; }
+        const data = signoffData(o.root, featureName);
+        if (!data) { res.writeHead(404).end(); return; }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(renderSignoffPage(ref, rows, o.signoffUrl));
+        res.end(renderSignoffPage(o.root, data.title, data.key, data.rows, data.plan, readReadinessState(data.text).readiness === 'Verified', o.signoffUrl));
         return;
       }
       const target = resolveServedPage(o.root, urlPath);

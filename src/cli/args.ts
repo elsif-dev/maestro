@@ -58,7 +58,7 @@ const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" }, reopen: { type: "boolean" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" } },
-  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, "report-to": { type: "string" } },
+  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, readiness: { type: "string" }, "report-to": { type: "string" } },
   dispatch: {
     tier: { type: "string" },
     brief: { type: "string" },

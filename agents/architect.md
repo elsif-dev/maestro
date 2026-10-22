@@ -15,6 +15,7 @@ In HLD mode, write `<folder>/architecture.md` in the feature folder named by the
 Start with `# <title>`, `**Status:** Draft | Approved`, `**Feature:** F<n> <name> (#<issue>)`, and `**PRD:** <path>@<sha>`.
 For a task, use `**Task:** T<issue> <name> (#<issue>)` instead of Feature.
 Add `**User-visible:** yes | no — <reason>` to the header so the workflow can decide whether UX and sign-off are needed.
+When User-visible is yes, describe what sign-off will need: seed data, throwaway test accounts, flags, services, stubs and reset behavior. Give the QA planner enough detail to make each scenario reachable.
 Include `## Decisions`, `## Reuse`, `## Interfaces`, `## Data flow`, `## Failure handling`, and `## Risks`.
 Give each decision a `###` heading and a `Rejected:` line explaining the alternative.
 Explain reuse, or write `none — <reason>` when nothing applies.

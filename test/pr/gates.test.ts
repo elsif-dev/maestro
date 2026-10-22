@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approvalMessage } from "../../src/feature/stages.ts";
@@ -23,11 +23,11 @@ function docs(root: string, qa = "Pass", user = "Works") {
   const files = [
     ["architecture", `# Architecture\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n**User-visible:** yes\n`],
     ["ux", "# UX\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n"],
-    ["qa-plan", "# QA Plan\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | List | F1 | automated | y | test/x.ts |\n| S2 | Save | F1 | automated | n | test/y.ts |\n| S3 | Review | F1 | manual | y | |\n"],
+    ["qa-plan", "# QA Plan\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | List | F1 | automated | y | test/x.ts |\n| S2 | Save | F1 | automated | n | test/y.ts |\n| S3 | Review | F1 | manual | y | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4000 | Open | none | none |\n"],
     ["plan", "# Plan\n**Status:** Approved\n**Feature:** F1 List (#38)\n**PRD:** foo.md@abc\n"],
   ] as const;
   for (const [name, body] of files) { write(root, `${folder}/${name}.md`, body); commit(root, approvalMessage(name, ref.key)); }
-  write(root, `${folder}/signoff.md`, `# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | ${qa} | | |\n| S3 | Review | manual | y | Unverified | ${user} | |\n`);
+  write(root, `${folder}/signoff.md`, `# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | ${qa} | | |\n| S3 | Review | manual | y | Unverified | ${user} | |\n`);
   commit(root, "signoff");
 }
 function reviewer(d: GateDeps, result = "verdict: approve", tree?: string, ended = 100) {
@@ -95,7 +95,7 @@ test("issue blocker, docs stage, QA and user verdict report failures", async t =
   git(f.p.root, "restore", `${folder}/plan.md`);
   rmSync(join(f.p.root, folder, "signoff.md"));
   assert.equal(gate((await f.run()).gates, "docs-approved").detail, "signoff.md is missing.");
-  write(f.p.root, `${folder}/signoff.md`, "# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | Unverified | | |\n| S3 | Review | manual | y | Unverified | Broken | |\n");
+  write(f.p.root, `${folder}/signoff.md`, "# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n| S2 | Save | automated | n | Unverified | | |\n| S3 | Review | manual | y | Unverified | Broken | |\n");
   const r = await f.run();
   assert.equal(gate(r.gates, "qa").detail, "S2 QA is Unverified");
   assert.equal(gate(r.gates, "signoff").detail, "S3 user verdict is Broken");
@@ -138,8 +138,33 @@ test("docless configured user-facing PR fails signoff", async t => {
   f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"]; f.d.changedPaths = ["plugin/skills/a.md"];
   const r = await f.run();
   assert.equal(r.kind, "user-facing");
-  assert.deepEqual(gate(r.gates, "signoff"), { name: "signoff", ok: false, detail: "no feature docs to sign off" });
+  assert.deepEqual(gate(r.gates, "signoff"), { name: "signoff", ok: false, detail: "no sign-off doc: .maestro/signoff/master.md" });
   assert.deepEqual(gate(r.gates, "docs-approved"), { name: "docs-approved", ok: true, detail: "n/a: no feature docs" });
+});
+
+test("detached HEAD still evaluates gates and explains missing branch sign-off", async t => {
+  const f = fixture(t, false);
+  f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"];
+  f.d.changedPaths = ["plugin/skills/a.md"];
+  git(f.p.root, "checkout", "--detach", "-q", "HEAD");
+  const result = await f.run();
+  assert.equal(result.kind, "user-facing");
+  assert.equal(gate(result.gates, "pr-open").ok, true);
+  assert.equal(gate(result.gates, "reviewer").detail, "no reviewer run in this worktree");
+  assert.deepEqual(gate(result.gates, "signoff"), { name: "signoff", ok: false, detail: "detached HEAD: no branch sign-off doc" });
+});
+
+test("signoff gate checks readiness before user verdicts and uses branch docs", async t => {
+  const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
+  const path = join(f.p.root, folder, "signoff.md");
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original.replace("**Readiness:** Verified", "**Readiness:** Unverified").replace("| Works |", "| Broken |"));
+  assert.equal(gate((await f.run()).gates, "signoff").detail, "readiness is Unverified");
+  f.d.feature = null;
+  f.d.cfg.pr.user_facing_paths = ["plugin/skills/**"];
+  f.d.changedPaths = ["plugin/skills/a.md"];
+  write(f.p.root, ".maestro/signoff/master.md", "# Sign-off: master\n**Feature:** master\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Branch flow | manual | y | Pass | Works | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4000 | Open | none | none |\n");
+  assert.equal(gate((await f.run()).gates, "signoff").ok, true);
 });
 
 

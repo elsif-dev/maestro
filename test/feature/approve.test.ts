@@ -28,6 +28,7 @@ function repo(text = original) {
   return { root, path };
 }
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", env }).trim();
+const qaPlan = () => `${readFileSync(new URL('../fixtures/feature/qa-plan.md', import.meta.url), 'utf8')}\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:4000 | Open | none | none |\n`;
 
 test("approval commits only the doc and preserves unrelated staged and unstaged work", async () => {
   const { root, path } = repo();
@@ -61,7 +62,7 @@ test('approval resolves a feature document against its PRD when two PRDs share F
   writeFileSync(join(root, '.maestro/docs/prd/2026-10-20-other.md'), prd('Other'));
   const path = '.maestro/docs/features/demo/F1-item/qa-plan.md';
   mkdirSync(join(root, '.maestro/docs/features/demo/F1-item'), { recursive: true });
-  writeFileSync(join(root, path), readFileSync(new URL('../fixtures/feature/qa-plan.md', import.meta.url), 'utf8'));
+  writeFileSync(join(root, path), qaPlan());
   git(root, 'add', '-A');
   git(root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'two PRDs');
   await featureApprove(root, env, path, ['dev']);
@@ -72,7 +73,7 @@ test('approval resolves a task document from its PRD and T folder', async () => 
   const { root } = repo();
   const path = '.maestro/docs/features/demo/T57-cleanup/qa-plan.md';
   mkdirSync(join(root, '.maestro/docs/features/demo/T57-cleanup'), { recursive: true });
-  writeFileSync(join(root, path), readFileSync(new URL('../fixtures/feature/qa-plan.md', import.meta.url), 'utf8'));
+  writeFileSync(join(root, path), qaPlan());
   await featureApprove(root, env, path, ['dev']);
   assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'qa-plan: approve demo/T57-cleanup');
 });
