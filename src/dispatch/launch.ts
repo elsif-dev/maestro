@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Config, Role, Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import { frame } from "../inbox/framing.ts";
@@ -96,6 +97,9 @@ function checkoutOf(cwd: string, env: Record<string, string>): string {
   }
 }
 
+/** The package bin (src/cli/bin.ts or dist/cli/bin.js); its `_inbox-pending` skips the full CLI. */
+const BIN_FILE = fileURLToPath(new URL(`../cli/bin${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url));
+
 /**
  * Attempt `n` of `run` at `place`, not yet hosted (no `launched_at`). Builds the
  * runtime command now: the runner runs exactly this argv and env, and pipes
@@ -118,6 +122,7 @@ export function buildAttempt(
   const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
+  const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -128,6 +133,7 @@ export function buildAttempt(
     checkout: run.checkout,
     inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
     agentEvent,
+    inboxNudge,
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;

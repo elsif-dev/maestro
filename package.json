@@ -8,7 +8,7 @@
     "node": ">=24.16"
   },
   "bin": {
-    "maestro": "dist/cli/main.js"
+    "maestro": "dist/cli/bin.js"
   },
   "files": [
     "dist",

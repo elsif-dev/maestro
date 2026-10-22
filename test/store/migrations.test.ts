@@ -147,7 +147,7 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
   // Simulates an old-scheme branch build that applied one more migration of its
   // own (index 9) than this build knows about.
   db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
-  db.exec("PRAGMA user_version = 10");
+  db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length + 1}`);
   db.close();
 
   const store = openStore(p);
@@ -165,7 +165,7 @@ test("a later migration colliding with an unrecorded legacy index fails naming b
   const db = new DatabaseSync(p);
   for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
-  db.exec("PRAGMA user_version = 10");
+  db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length + 1}`);
   db.close();
 
   const store = openStore(p);
@@ -214,4 +214,9 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   const reopened = openStore(p);
   assert.deepEqual(reopened.unknownMigrations, []);
   reopened.close();
+});
+
+test("last migration id is 2026-10-21-deliveries-reminded", () => {
+  const last = migrations[migrations.length - 1];
+  assert.equal(last?.id, "2026-10-21-deliveries-reminded");
 });

@@ -37,6 +37,27 @@ test("buildAttempt mints issues scope only for a granted role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
 });
 
+test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "test-run-123", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "sonnet")!;
+  const attempt = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "b");
+  // The attempt's env should have MAESTRO_AGENT_EVENT, but the inboxNudge is in the spec passed to the runtime
+  // Check that the command includes the inbox nudge
+  const settings = JSON.parse(attempt.argv[attempt.argv.indexOf("--settings") + 1]!);
+  assert.ok(settings.hooks?.PostToolUse);
+  assert.ok(settings.hooks?.Stop);
+  const postToolUseCmd = settings.hooks.PostToolUse[0].hooks[0].command;
+  const stopCmd = settings.hooks.Stop[0].hooks[0].command;
+  assert.ok(postToolUseCmd.includes("_inbox-pending"));
+  assert.ok(postToolUseCmd.includes("--run"));
+  assert.ok(postToolUseCmd.includes(run.id));
+  assert.ok(stopCmd.includes("_inbox-pending"));
+  assert.ok(stopCmd.includes("--run"));
+  assert.ok(stopCmd.includes(run.id));
+});
+
 test("buildAttempt records the run cwd tree and head", () => {
   const p = makeProject();
   commitInit(p.root);
@@ -189,7 +210,7 @@ test("S36/S25: three detached runs, waited together, report in the order asked",
   assert.equal(a.model, "opencode/big-pickle");
   assert.equal(a.argv[0], "opencode");
   assert.ok(a.argv.includes("opencode/big-pickle"));
-  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MAESTRO_AGENT_EVENT", "MAESTRO_RUN_ID", "MAESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
+  assert.deepEqual(Object.keys(a.env).sort(), ["HOME", "LANG", "MAESTRO_AGENT_EVENT", "MAESTRO_INBOX_NUDGE", "MAESTRO_RUN_ID", "MAESTRO_RUN_TOKEN", "OPENCODE_CONFIG_CONTENT", "PATH"]);
   assert.equal(a.env.MAESTRO_RUN_ID, ids[0]);
   assert.deepEqual(JSON.parse(a.env.MAESTRO_AGENT_EVENT!), [process.execPath, ...p.ctx().self.slice(1), "_agent-event", `${ids[0]}/1`]);
   assert.equal(typeof a.launched_at, "number");

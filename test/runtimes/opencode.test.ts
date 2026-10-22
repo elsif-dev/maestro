@@ -225,3 +225,23 @@ test("a brief of --help is never a flag: message follows `--` (fresh, resume, fi
   const file = opencode.command({ ...hostile, briefFile: "/r/b.md" }).argv;
   assert.deepEqual(file.slice(-4, -1), ["-f", "/r/b.md", "--"]);
 });
+
+test("inboxNudge adds MAESTRO_INBOX_NUDGE env and loads plugin when set", () => {
+  const inboxNudge = ["/usr/bin/node", "/w/main.js", "_inbox-pending", "--run", "r1"];
+  const c = opencode.command({ ...base, inboxNudge }, () => true);
+  assert.equal(c.env.MAESTRO_INBOX_NUDGE, JSON.stringify(inboxNudge));
+  const config = cfg(c);
+  assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
+});
+
+test("inboxNudge loads plugin even without agentEvent", () => {
+  const inboxNudge = ["/usr/bin/node", "/w/main.js", "_inbox-pending", "--run", "r1"];
+  const c = opencode.command({ ...base, inboxNudge }, () => true);
+  const config = cfg(c);
+  assert.deepEqual(config.plugin, [dirname(fileURLToPath(new URL("../../dist/runtimes/opencode-plugin/index.js", import.meta.url)))]);
+});
+
+test("no inboxNudge means no MAESTRO_INBOX_NUDGE env", () => {
+  const c = opencode.command(base);
+  assert.equal(c.env.MAESTRO_INBOX_NUDGE, undefined);
+});

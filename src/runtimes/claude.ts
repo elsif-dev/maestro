@@ -34,8 +34,15 @@ function sandboxSettings(spec: CommandSpec): string {
   if (hostCommands.length) sandbox.excludedCommands = hostCommands;
   // Excluded commands go through the permission flow, which --permission-prompts none denies.
   const permissions = hostCommands.length ? { allow: hostCommands.map((c) => `Bash(${c})`) } : undefined;
-  const hooks = spec.agentEvent ? { SubagentStart: [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }] } : undefined;
-  return JSON.stringify({ sandbox, ...(permissions ? { permissions } : {}), ...(hooks ? { hooks } : {}) });
+  const hooks: Record<string, { hooks: { type: string; command: string }[] }[]> = {};
+  if (spec.agentEvent) {
+    hooks.SubagentStart = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }];
+  }
+  if (spec.inboxNudge) {
+    hooks.PostToolUse = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.inboxNudge, "--event", "PostToolUse"]) }] }];
+    hooks.Stop = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.inboxNudge, "--event", "Stop"]) }] }];
+  }
+  return JSON.stringify({ sandbox, ...(permissions ? { permissions } : {}), ...(Object.keys(hooks).length ? { hooks } : {}) });
 }
 
 const quoted = (cmds: string[]) => cmds.map((c) => `\`${c}\``).join(", ");
