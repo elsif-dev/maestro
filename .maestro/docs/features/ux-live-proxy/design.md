@@ -30,7 +30,7 @@ feedback only by blocking on `maestro ux wait` between rounds. This spec adds a
 |---|---|
 | Delivery | A durable SQLite queue. An idle controller is woken by `maestro ux follow` under Claude Code's Monitor. A busy controller is reminded by the inbox-nudge controller hook. `ux_annotations` marks rows delivered. |
 | Target | `--proxy <service>` resolves the worktree's assigned port. `--proxy <url>` accepts only localhost URLs. With one configured service and no argument, that service is the target. |
-| CSP | Patch the policy with a per-response nonce, plus `'self'` in `connect-src`. Never strip it. Review mode only. |
+| CSP | Widen script and connection sources only where the policy restricts the overlay. Never strip the policy. Review mode only. |
 | Capture | Element pick and region select. No screenshots in v1. |
 | Flow | Slug-scoped. Annotations append to `.maestro/docs/ux/<slug>/feedback.jsonl` with `source: "live"`. The controller triages each one to `dev` or `ux-designer`. There are no rounds or snapshots in live mode. |
 
@@ -101,7 +101,8 @@ These are pure functions, tested without sockets.
 - **Decoding.** The request asks for `identity`. If the upstream still sends `content-encoding` `gzip`, `deflate` or `br`, the body is decompressed with `node:zlib`. Any other encoding passes through without injection, and the proxy logs one line.
 - **Injection.** `injectOverlay(html, nonce)` inserts `<script nonce="N" src="/__maestro/overlay.js" data-maestro-slug="S"></script>`. It goes before the last `</body>` (case-insensitive), or at the end of the document if there is none. The response drops `content-encoding` and sets `content-length` to the new byte length.
 - **CSP.** `patchCsp(policy, nonce)` parses the directives on `;`.
-  - **`script-src`:** `'nonce-N'` is appended. When there is no `script-src` but there is a `default-src`, a `script-src` is created from `default-src`'s sources plus `'nonce-N'`.
+  - **Script sources:** Widen `script-src` when present, or create it from `default-src` when that is the fallback. Widen `script-src-elem` too when present, since it governs script elements in preference to `script-src`. Without `script-src` or `default-src`, leave `script-src` absent: scripts are already unrestricted.
+  - **Widening:** Replace a sole `'none'` with `'nonce-N'`. Otherwise append `'nonce-N'`, including with `'strict-dynamic'` or an existing nonce/hash. If the list has `'unsafe-inline'` and no `'strict-dynamic'`, nonce or hash, use `'self'` instead (unless already present), so adding a nonce does not disable the app's inline scripts.
   - **`connect-src`:** `'self'` is added when `connect-src` exists and lacks it. When there is no `connect-src` but `default-src` lacks `'self'`, a `connect-src` is created from `default-src`'s sources plus `'self'`.
   - **`style-src`:** the overlay uses only a constructable stylesheet inside its shadow root, so the policy is left alone.
   - **Everything else** is unchanged. A nonce also satisfies `'strict-dynamic'`, so that case needs no special handling.

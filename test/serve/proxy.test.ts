@@ -156,6 +156,22 @@ test('HTML response is injected with a nonce matching the patched CSP header; co
   assert.equal(r.headers['content-encoding'], undefined);
 });
 
+test('HTML response keeps unrestricted app scripts when CSP has no script sources', async (t) => {
+  const policy = "base-uri 'self'; frame-ancestors 'self'";
+  const html = '<html><body><script src="/app.js"></script><script>window.appReady = true</script></body></html>';
+  const f = await fixture(t, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': policy });
+    res.end(html);
+  });
+  const r = await httpGet(f.proxyPort, '/');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers['content-security-policy'], policy);
+  const body = r.body.toString('utf8');
+  assert.match(body, /<script src="\/app\.js"><\/script>/);
+  assert.match(body, /<script>window\.appReady = true<\/script>/);
+  assert.match(body, /<script nonce="[^"]+" src="\/__maestro\/overlay\.js" data-maestro-slug="demo"><\/script>/);
+});
+
 test('gzip HTML upstream is decoded and injected; gzip image passes through byte-identical', async (t) => {
   const html = '<html><body>hi</body></html>';
   const imageBytes = Buffer.from([1, 2, 3, 4, 5, 250, 251]);

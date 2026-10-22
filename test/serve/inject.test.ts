@@ -106,6 +106,12 @@ test('injectOverlay patches CSP meta content when attributes are reordered', () 
   );
 });
 
+test('injectOverlay preserves unrestricted scripts in CSP meta content', () => {
+  const html = `<meta http-equiv="Content-Security-Policy" content="base-uri 'self'; frame-ancestors 'self'">`;
+  assert.match(injectOverlay(html, { nonce: 'n', slug: 's' }),
+    /content="base-uri &#39;self&#39;; frame-ancestors &#39;self&#39;"/);
+});
+
 test('injectOverlay safely decodes and re-escapes CSP in single-quoted meta attributes', () => {
   const html = `<meta http-equiv='Content-Security-Policy' content='script-src &#39;self&#39;'>`;
   assert.equal(
@@ -142,6 +148,15 @@ test('patchCsp appends nonce to script-src', () => {
   assert.equal(out, "script-src 'self' 'nonce-test-nonce'");
 });
 
+test('patchCsp replaces uppercase none in script-src', () => {
+  assert.equal(patchCsp("script-src 'NONE'", 'n'), "script-src 'nonce-n'");
+});
+
+test('patchCsp leaves a policy without script or default sources byte-identical', () => {
+  const policy = "base-uri 'self'; frame-ancestors 'self'";
+  assert.equal(patchCsp(policy, 'n'), policy);
+});
+
 test('patchCsp derives script-src from default-src when absent', () => {
   const policy = "default-src 'self'";
   const nonce = 'test-nonce';
@@ -158,6 +173,48 @@ test('patchCsp keeps strict-dynamic and adds nonce', () => {
   assert.match(out, /'nonce-test-nonce'/);
 });
 
+test('patchCsp adds nonce with strict-dynamic even when unsafe-inline is present', () => {
+  assert.equal(
+    patchCsp("script-src 'strict-dynamic' 'unsafe-inline'", 'n'),
+    "script-src 'strict-dynamic' 'unsafe-inline' 'nonce-n'"
+  );
+});
+
+test('patchCsp adds self instead of nonce for unsafe-inline scripts', () => {
+  assert.equal(patchCsp("script-src 'unsafe-inline' https://cdn.example", 'n'),
+    "script-src 'unsafe-inline' https://cdn.example 'self'");
+});
+
+test('patchCsp does not duplicate self for unsafe-inline scripts', () => {
+  assert.equal(patchCsp("script-src 'self' 'unsafe-inline'", 'n'),
+    "script-src 'self' 'unsafe-inline'");
+});
+
+test('patchCsp adds nonce when unsafe-inline has an existing nonce', () => {
+  assert.equal(patchCsp("script-src 'unsafe-inline' 'nonce-old'", 'n'),
+    "script-src 'unsafe-inline' 'nonce-old' 'nonce-n'");
+});
+
+test('patchCsp adds nonce when unsafe-inline has an existing hash', () => {
+  assert.equal(patchCsp("script-src 'unsafe-inline' 'SHA256-abc='", 'n'),
+    "script-src 'unsafe-inline' 'SHA256-abc=' 'nonce-n'");
+});
+
+test('patchCsp derives an unsafe-inline script list without disabling inline scripts', () => {
+  assert.equal(patchCsp("default-src 'self' 'unsafe-inline'", 'n'),
+    "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'");
+});
+
+test('patchCsp widens script-src-elem as well as script-src', () => {
+  assert.equal(patchCsp("script-src 'self'; script-src-elem https://cdn.example", 'n'),
+    "script-src 'self' 'nonce-n'; script-src-elem https://cdn.example 'nonce-n'");
+});
+
+test('patchCsp widens script-src-elem without creating script-src when unrestricted', () => {
+  assert.equal(patchCsp("script-src-elem 'unsafe-inline'", 'n'),
+    "script-src-elem 'unsafe-inline' 'self'");
+});
+
 test('patchCsp adds self to connect-src only when missing', () => {
   const policy = "connect-src example.com";
   const nonce = 'test-nonce';
@@ -168,8 +225,27 @@ test('patchCsp adds self to connect-src only when missing', () => {
 test('patchCsp leaves connect-src unchanged when it already contains self', () => {
   assert.equal(
     patchCsp("connect-src 'self' example.com", 'n'),
-    "connect-src 'self' example.com; script-src 'nonce-n'"
+    "connect-src 'self' example.com"
   );
+});
+
+test('patchCsp leaves uppercase self in connect-src unchanged', () => {
+  assert.equal(patchCsp("connect-src 'SELF' example.com", 'n'),
+    "connect-src 'SELF' example.com");
+});
+
+test('patchCsp leaves connect-src absent when default-src already allows self', () => {
+  assert.equal(patchCsp("default-src 'self'", 'n'),
+    "default-src 'self'; script-src 'self' 'nonce-n'");
+});
+
+test('patchCsp leaves connect-src absent when default-src contains mixed-case self', () => {
+  assert.equal(patchCsp("default-src 'Self'", 'n'),
+    "default-src 'Self'; script-src 'Self' 'nonce-n'");
+});
+
+test('patchCsp leaves connect-src absent without a default-src fallback', () => {
+  assert.equal(patchCsp("base-uri 'self'", 'n'), "base-uri 'self'");
 });
 
 test('patchCsp patches each comma-joined policy independently', () => {
@@ -177,6 +253,11 @@ test('patchCsp patches each comma-joined policy independently', () => {
     patchCsp("default-src 'self', script-src https://cdn.example", 'n'),
     "default-src 'self'; script-src 'self' 'nonce-n', script-src https://cdn.example 'nonce-n'"
   );
+});
+
+test('patchCsp preserves each comma-joined policy script fallback independently', () => {
+  assert.equal(patchCsp("base-uri 'self', script-src 'unsafe-inline'", 'n'),
+    "base-uri 'self', script-src 'unsafe-inline' 'self'");
 });
 
 test('patchCsp replaces a sole none source for script, connect, and derived directives', () => {
