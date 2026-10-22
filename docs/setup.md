@@ -185,7 +185,7 @@ Documents live beside the planning artifacts:
 .maestro/docs/prd/<date>-<prd>.notes.md      discovery notes
 .maestro/docs/features/<prd>/F<n>-<slug>/
   architecture.md  ux.md  mockups/*.html
-  qa-plan.md  plan.md  signoff.md  feedback.jsonl
+  qa-plan.md  plan.md  signoff.md
 .maestro/docs/features/<prd>/T<issue>-<slug>/   a task issue's folder
 ```
 
@@ -193,7 +193,7 @@ Every document starts with a `**Status:** Draft | Approved` line and a `**Featur
 
 If any QA scenario is user-facing, `qa-plan.md` needs `## Sign-off readiness` with `| Scenario | URL | Steps | Login | Data |`. Use scenario ids `S<n>` or `shared`; Login is `none` or `account:<name>`, and Data names fixtures or `none`. URLs can use `${VAR}` from `.env.worktree`; assign service ports through the `ports` skill. Follow the table with `### Seed data and fixtures` (including loading), `### Accounts`, `### Flags and config`, `### Services`, `### Stubs and reset`, and `### Setup command` containing one idempotent command. Commit the setup scripts and fixtures. Seeding must refuse non-local databases (only localhost, 127.0.0.1 or Unix sockets). QA runs setup, opens every user-facing URL with its login and checks the described state before recording `maestro feature signoff <ref> --readiness Verified --by qa --note "<per-scenario reachability>"`; failures use `--readiness Unverified` and become fix tasks. `signoff_open`, user verdicts, `feature stage`, `/signoff` and the merge signoff gate refuse until readiness is Verified.
 
-`maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs` with a feedback box, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
+`maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs`, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
 
 Optional `workflow:` key in `.maestro/config.yml`:
 

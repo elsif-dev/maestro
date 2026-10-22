@@ -129,7 +129,7 @@ export function createLocalHandler(o: {
     const path = requestUrl.pathname;
 
     if (method === "GET" && path === "/__maestro/health") {
-      json(res, 200, { root: o.root, target: o.target.toString(), slug: o.slug });
+      json(res, 200, { root: o.root, target: o.target.toString(), slug: o.slug, pid: process.pid });
       return;
     }
     if (method === "GET" && path === "/__maestro/overlay.js") {

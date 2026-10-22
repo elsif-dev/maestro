@@ -73,10 +73,10 @@ function within<T>(promise: Promise<T>, message: string, ms = 1000): Promise<T> 
   });
 }
 
-test("GET health returns root, target, and slug", async () => withServer(async (port, state) => {
+test("GET health returns root, target, slug, and pid", async () => withServer(async (port, state) => {
   const response = await get(port, "/__maestro/health");
   assert.equal(response.status, 200);
-  assert.deepEqual(JSON.parse(response.body), { root: state.root, target: "http://127.0.0.1:65530/", slug: "demo" });
+  assert.deepEqual(JSON.parse(response.body), { root: state.root, target: "http://127.0.0.1:65530/", slug: "demo", pid: process.pid });
 }));
 
 test("GET overlay.js returns javascript headers and the exact live bundle", async () => withServer(async (port) => {

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cost } from "../costs/price.ts";
 import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyFinished } from "../mux/agent-notify.ts";
@@ -13,7 +14,7 @@ import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { buildAttempt, hostAttempt, resolveMux, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, hostAttempt, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -173,7 +174,7 @@ function waiter(ctx: Ctx) {
   };
 
   /** The attempt after `a`, recorded (once) but not hosted, or null when the run ends here. */
-  const rerun = async (run: Run, a: Attempt, errorKind: "model_unavailable" | "context_exceeded" | "rate_limited"): Promise<Attempt | null> => {
+  const rerun = async (run: Run, a: Attempt, errorKind: "model_unavailable" | "context_exceeded" | "rate_limited" | "provider_error"): Promise<Attempt | null> => {
     const role = Object.hasOwn(cfg.roles, run.role) ? cfg.roles[run.role] : undefined;
     const tier = cfg.tiers.find((t) => t.name === a.tier);
     if (!role || !tier) return null;
@@ -192,7 +193,10 @@ function waiter(ctx: Ctx) {
       if (store.attempts(run.id).some((x) => x.stop_requested_at !== undefined)) return null;
       const existing = store.getAttempt(run.id, a.n + 1);
       if (existing) return existing;
-      const next = buildAttempt(ctx, run, a.n + 1, place, role, brief, place.reason ?? undefined, undefined, a.mux);
+      const retryBrief = errorKind === "model_unavailable" ? brief : `Note: an earlier attempt of this run (${a.tier}/${a.model}) ended mid-task with ${errorKind}. It may have left partial edits in the working directory. Check \`git status\` and \`git diff\` before you start, then build on or correct that work rather than redoing it blindly.\n\n${brief}`;
+      const retryFile = retryBrief !== brief && Buffer.byteLength(retryBrief, "utf8") > BRIEF_FILE_BYTES
+        ? join(runsDir(cfg), `${run.id}.${a.n + 1}.brief.md`) : undefined;
+      const next = buildAttempt(ctx, run, a.n + 1, place, role, retryBrief, place.reason ?? undefined, undefined, a.mux, retryFile);
       store.insertAttempt(next);
       return next;
     });
@@ -203,7 +207,7 @@ function waiter(ctx: Ctx) {
     const cur = store.getAttempt(run.id, a.n)!;
     const outcome = outcomeOf(cur, parsed);
     // Stopped, timed-out and killed attempts carry a stop reason, so their outcome is never one of these.
-    if ((outcome === "model_unavailable" || outcome === "context_exceeded" || outcome === "rate_limited") && run.parent_run_id === undefined) {
+    if ((outcome === "model_unavailable" || outcome === "context_exceeded" || outcome === "rate_limited" || outcome === "provider_error") && run.parent_run_id === undefined) {
       const next = await rerun(run, cur, outcome);
       if (next) {
         await host(run, next);

@@ -159,6 +159,7 @@ test("agent hooks preserve first identity, map native events, and ignore socket 
     assert.equal(x.fake.state().agents[terminal]!.state, "blocked");
     assert.equal(emit("claude", "SessionEnd").status, 0);
     assert.equal(x.fake.state().agents[terminal], undefined);
+    assert.deepEqual(x.fake.state().agentHistory[terminal], ["idle", "working", "blocked", "deleted"]);
   } finally { x.done(); }
 });
 

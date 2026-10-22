@@ -9,7 +9,6 @@ import { address, takeQueued, frameAnnotationTarget } from "../ux/annotations.ts
 import { follow } from "../ux/follow.ts";
 import { frame } from "../inbox/framing.ts";
 import { check, type Finding } from "../ux/check.ts";
-import { wait as waitFeedback } from "../ux/feedback.ts";
 import { init } from "../ux/init.ts";
 import { settle } from "../ux/settle.ts";
 import { readRounds, revert, snapshot, type Round } from "../ux/versions.ts";
@@ -18,9 +17,7 @@ import type { IO } from "./main.ts";
 const OK = 0;
 const ERROR = 1;
 
-const WAIT_DEFAULT_SEC = 600;
-
-const SUBCOMMANDS = ["init", "snapshot", "revert", "versions", "wait", "check", "settle", "annotations", "address", "follow"] as const;
+const SUBCOMMANDS = ["init", "snapshot", "revert", "versions", "check", "settle", "annotations", "address", "follow"] as const;
 
 class NotAGitRepo extends Error {}
 
@@ -44,7 +41,7 @@ function printFindings(io: IO, findings: Finding[]): void {
 export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): Promise<number> {
   const [sub, slug, ...rest] = pos;
   if (sub === undefined || !(SUBCOMMANDS as readonly string[]).includes(sub) || (sub !== "address" && sub !== "annotations" && slug === undefined)) {
-    throw new UsageError("usage: maestro ux init|versions|check|settle <slug> | ux snapshot <slug> --summary T | ux revert <slug> <n> | ux wait <slug> [--timeout SEC] | ux annotations [<slug>] [--json] | ux address <id> --reply T [--json] | ux follow <slug>");
+    throw new UsageError("usage: maestro ux init|versions|check|settle <slug> | ux snapshot <slug> --summary T | ux revert <slug> <n> | ux annotations [<slug>] [--json] | ux address <id> --reply T [--json] | ux follow <slug>");
   }
   const requiredSlug = slug ?? "";
   let root: string;
@@ -117,11 +114,9 @@ export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): 
       return OK;
     }
     case "snapshot": {
-      if (rest.length) throw new UsageError("usage: maestro ux snapshot <slug> --summary T [--feedback-through ISO] [--json]");
+      if (rest.length) throw new UsageError("usage: maestro ux snapshot <slug> --summary T [--json]");
       if (typeof v.summary !== "string" || v.summary === "") throw new UsageError("ux snapshot needs --summary T");
-      if (v["feedback-through"] !== undefined && typeof v["feedback-through"] !== "string") throw new UsageError("ux snapshot needs --feedback-through ISO");
-      const feedbackThrough = v["feedback-through"] as string | undefined;
-      const round = snapshot(root, requiredSlug, { summary: v.summary, feedbackThrough, now: Date.now });
+      const round = snapshot(root, requiredSlug, { summary: v.summary, now: Date.now });
       print(`v${round.round}: ${round.summary}`, round);
       return OK;
     }
@@ -129,16 +124,6 @@ export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): 
       if (rest.length !== 1 || !/^\d+$/.test(rest[0]!)) throw new UsageError("usage: maestro ux revert <slug> <n> [--json]");
       const round = revert(root, requiredSlug, Number(rest[0]), { now: Date.now });
       print(`v${round.round}: ${round.summary}`, round);
-      return OK;
-    }
-    case "wait": {
-      if (rest.length) throw new UsageError("usage: maestro ux wait <slug> [--timeout SEC] [--json]");
-      const timeoutSec = v.timeout === undefined ? WAIT_DEFAULT_SEC : Number(v.timeout);
-      if (v.timeout !== undefined && (typeof v.timeout !== "string" || !Number.isFinite(timeoutSec) || timeoutSec < 0)) {
-        throw new UsageError(`bad --timeout ${String(v.timeout)}; use a number`);
-      }
-      const result = await waitFeedback(root, requiredSlug, { timeoutMs: timeoutSec * 1000 });
-      print(result.timedOut ? "timed out" : `${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}`, result);
       return OK;
     }
     case "check": {

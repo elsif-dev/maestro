@@ -26,7 +26,6 @@ test('shouldReload reloads only within scope, or always when scope is null, or a
   assert.equal(shouldReload('guide.md', 'guide.md'), true);
   assert.equal(shouldReload('guide.md', 'other.md'), false);
   assert.equal(shouldReload('*.md', 'prd/x.md'), true);
-  assert.equal(shouldReload('*.md', 'feedback.jsonl'), false);
 });
 
 test('shouldReload scopes docs-repo events to their own page, and "*.md" still catches them, but ux/mockup scoping still ignores them', () => {
@@ -39,31 +38,29 @@ test('shouldReload scopes docs-repo events to their own page, and "*.md" still c
   assert.equal(shouldReload(null, 'guide.md'), true);
 });
 
-test('overlay(html) without options is unchanged from today', () => {
+test('overlay(html) without options adds only live reload', () => {
   const html = '<html><body><h1>Hi</h1></body></html>';
   const out = overlay(html);
   assert.equal(out.match(/new EventSource\("\/events"\)/g)?.length, 1);
-  assert.equal(out.match(/>Feedback</g)?.length, 1);
+  assert.doesNotMatch(out, /maestro-feedback|>Feedback<|fetch\('\/feedback'/);
   assert.doesNotMatch(out, /maestro-pin/);
   assert.doesNotMatch(out, /maestro-ux-bar/);
   assert.equal(out, overlay(html));
 });
 
-test('overlay with ux options injects a pin toggle, version links and the inlined shouldReload once', () => {
+test('overlay with ux options injects version links and live reload once', () => {
   const html = '<html><body><h1>Hi</h1></body></html>';
   const out = overlay(html, { ux: { slug: 's', version: 'v0', versions: [0, 1] } });
-  assert.equal(out.match(/maestro-pin/g)?.length, 2);
+  assert.doesNotMatch(out, /maestro-pin/);
   assert.match(out, /function shouldReload/);
   assert.match(out, /function reloadScope/);
-  assert.match(out, /function buildSelector/);
-  assert.match(out, /function escapeCssIdent/);
   assert.match(out, />current<\/a>/);
   assert.match(out, /'\/v' \+ n/);
   assert.match(out, />Compare</);
   assert.match(out, /maestro-ux-banner/);
   assert.equal(out.match(/new EventSource\("\/events"\)/g)?.length, 1);
-  assert.equal(out.match(/>Feedback</g)?.length, 1);
-  assert.ok(out.indexOf('maestro-pin') < out.indexOf('</body>'));
+  assert.doesNotMatch(out, /maestro-feedback|>Feedback<|fetch\('\/feedback'/);
+  assert.equal(out.match(/function shouldReload/g)?.length, 1);
 });
 
 test('overlay keeps the full remaining path (not just one segment) for the version links', () => {

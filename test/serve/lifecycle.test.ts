@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { netProbe } from '../../src/ports/probe.ts';
-import { proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
+import { matchesPsServe, proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 
@@ -43,6 +43,76 @@ test('concurrent serve calls start one server', async (t) => {
   const results = await Promise.all([serve(f.ctx, { cwd: f.root }), serve(f.ctx, { cwd: f.root })]);
   assert.equal(results.filter((r) => r.started).length, 1);
   assert.equal(results[0]!.pid, results[1]!.pid);
+});
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+test('ps identity matching requires the command, kind, and exact root with spaces', () => {
+  const root = '/tmp/project with spaces';
+  const line = `/usr/local/bin/node /checkout/src/cli/main.ts _serve ${root} 28123`;
+  assert.equal(matchesPsServe(line, root), true);
+  assert.equal(matchesPsServe(line.replace('_serve', '_proxy'), root), true);
+  assert.equal(matchesPsServe(line, '/tmp/project'), false);
+  assert.equal(matchesPsServe(line.replace('main.ts', 'other.ts'), root), false);
+  assert.equal(matchesPsServe(line.replace('_serve', 'serve'), root), false);
+  assert.equal(matchesPsServe(line.replace('28123', 'suffix 28123'), root), false);
+});
+
+test('replacing a stalled serve leaves no orphan', async (t) => {
+  const f = fixture('feat/serve-stalled-replace');
+  const pids: number[] = [];
+  t.after(async () => {
+    for (const pid of pids) { try { process.kill(pid, 'SIGCONT'); process.kill(pid, 'SIGKILL'); } catch { /* Already exited. */ } }
+    await stopServe(f.ctx, { cwd: f.root });
+    f.project.store.close();
+  });
+  const first = await serve(f.ctx, { cwd: f.root });
+  pids.push(first.pid);
+  process.kill(first.pid, 'SIGSTOP');
+  const resume = setTimeout(() => { try { process.kill(first.pid, 'SIGCONT'); } catch { /* Already exited. */ } }, 1300);
+  t.after(() => clearTimeout(resume));
+  const second = await serve(f.ctx, { cwd: f.root, waitMs: 5000 });
+  pids.push(second.pid);
+  assert.notEqual(second.pid, first.pid);
+  await stopServe(f.ctx, { cwd: f.root });
+  for (let i = 0; i < 30 && pids.some(alive); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(pids.some(alive), false, `serve children remain: ${pids.filter(alive)}`);
+});
+
+test('a matching root on another pid does not validate a record', async (t) => {
+  const f = fixture('feat/serve-wrong-pid');
+  const first = await serve(f.ctx, { cwd: f.root });
+  t.after(async () => {
+    try { process.kill(first.pid, 'SIGKILL'); } catch { /* Already exited. */ }
+    await stopServe(f.ctx, { cwd: f.root });
+    f.project.store.close();
+  });
+  writeFileSync(f.record, JSON.stringify({ port: first.port, pid: process.pid, started_at: Date.now(), root: f.root }));
+  await assert.rejects(serve({ ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] }, { cwd: f.root, waitMs: 2000 }), UsageError);
+  const originalKill = process.kill;
+  process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+    if (pid === process.pid && signal === 'SIGTERM') return true;
+    return originalKill(pid, signal);
+  }) as typeof process.kill;
+  try { assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false, proxyStopped: false }); }
+  finally { process.kill = originalKill; }
+  assert.equal(alive(first.pid), true);
+});
+
+test('stopServe stops a stalled recorded server', async (t) => {
+  const f = fixture('feat/serve-stalled-stop');
+  const first = await serve(f.ctx, { cwd: f.root });
+  t.after(async () => {
+    try { process.kill(first.pid, 'SIGCONT'); process.kill(first.pid, 'SIGKILL'); } catch { /* Already exited. */ }
+    f.project.store.close();
+  });
+  process.kill(first.pid, 'SIGSTOP');
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true, proxyStopped: false });
+  process.kill(first.pid, 'SIGCONT');
+  for (let i = 0; i < 30 && alive(first.pid); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(first.pid), false);
 });
 
 test('an alive pid with no matching health response is replaced', async (t) => {
@@ -116,9 +186,9 @@ test('detached HEAD uses its short sha for the serve record', async (t) => {
 test('a child that exits before health responds reports its log', async (t) => {
   const f = fixture('feat/serve-exits');
   t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
-  const ctx = { ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] };
+  const ctx = { ...f.ctx, self: [process.execPath, '-e', 'console.error("deliberate startup failure"); process.exit(1)'] };
   await assert.rejects(serve(ctx, { cwd: f.root, waitMs: 2000 }),
-    (error: unknown) => error instanceof UsageError && error.message === `server did not start; see ${f.record.replace(/\.json$/, '.log')}`);
+    (error: unknown) => error instanceof UsageError && error.message.startsWith(`server did not start; see ${f.record.replace(/\.json$/, '.log')}`) && error.message.includes('deliberate startup failure'));
 });
 
 test('stop removes a foreign record without signalling its pid', async (t) => {

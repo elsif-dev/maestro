@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
@@ -18,7 +18,7 @@ import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
 
-export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number; docsPaths?: string[] };
+export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[] };
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 const contentTypes: Record<string, string> = {
@@ -49,23 +49,6 @@ function existingVersions(versionsDir: string): number[] {
     .filter((entry) => entry.isDirectory() && /^v\d+$/.test(entry.name))
     .map((entry) => Number(entry.name.slice(1)))
     .sort((x, y) => x - y);
-}
-
-/** The `at` of the last well-formed line in a feedback.jsonl, or null if there isn't one. A trailing unterminated line (no final newline yet) is never "last" here — only complete lines are considered. */
-function lastFeedbackAt(path: string): string | null {
-  let raw: string;
-  try { raw = readFileSync(path, 'utf8'); } catch (error) { if (isMissingPath(error)) return null; throw error; }
-  const lines = raw.split('\n');
-  lines.pop();
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]!;
-    if (line.trim() === '') continue;
-    try {
-      const parsed = JSON.parse(line) as unknown;
-      if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).at === 'string') return (parsed as Record<string, unknown>).at as string;
-    } catch { /* malformed lines are skipped, same as pending() */ }
-  }
-  return null;
 }
 
 function withinRealpath(base: string, candidate: string): string | null {
@@ -397,48 +380,6 @@ export function createDocsServer(o: ServerOpts): Server {
         });
         return;
       }
-      if (req.method === 'POST' && urlPath === '/feedback') {
-        const address = server.address();
-        const expectedOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
-        if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
-        readRequestJson(req, res, (value) => {
-          if (!value || typeof value !== 'object' || !('page' in value) || !('text' in value) || typeof value.page !== 'string' || typeof value.text !== 'string' || value.text.length === 0 || Buffer.byteLength(value.text) > 8 * 1024) { res.writeHead(400).end(); return; }
-          const payload = value as Record<string, unknown>;
-          if ('selector' in payload && payload.selector !== undefined && (typeof payload.selector !== 'string' || payload.selector.length > 500)) { res.writeHead(400).end(); return; }
-          if ('snippet' in payload && payload.snippet !== undefined && typeof payload.snippet !== 'string') { res.writeHead(400).end(); return; }
-          if ('version' in payload && payload.version !== undefined && (typeof payload.version !== 'string' || (payload.version !== 'current' && !/^v\d+$/.test(payload.version)))) { res.writeHead(400).end(); return; }
-          const target = resolveServedPage(o.root, value.page);
-          if (!target || (target.kind !== 'mockup' && target.kind !== 'doc' && target.kind !== 'ux-file')) { res.writeHead(400).end(); return; }
-          if (target.kind === 'ux-file') { try { assertSafeUxDir(o.root, target.slug); } catch { res.writeHead(400).end(); return; } }
-          const folder = target.kind === 'mockup' ? join(docs, 'features', ...decodeURIComponent(value.page).split('/').slice(2, 4))
-            : target.kind === 'ux-file' ? uxPaths(o.root, target.slug).dir
-            : dirname(target.path);
-          const feedbackPath = join(folder, 'feedback.jsonl');
-          // A symlinked feedback.jsonl is never followed for an append — that
-          // could otherwise write through to an arbitrary file outside the
-          // review (or feature) folder.
-          if (isSymlinkPath(feedbackPath)) { res.writeHead(400).end(); return; }
-          const now = new Date((o.now ?? Date.now)()).toISOString();
-          // `at` must strictly increase within one feedback.jsonl: pending()
-          // (src/ux/feedback.ts) selects entries by `at > cursor`, and `now`
-          // is only ms-precise, so two submissions landing in the same
-          // millisecond around a round boundary could otherwise tie with —
-          // and so hide — one of them.
-          const at = (() => {
-            const previous = lastFeedbackAt(feedbackPath);
-            return previous !== null && now <= previous ? new Date(Date.parse(previous) + 1).toISOString() : now;
-          })();
-          const entry: Record<string, unknown> = { at, page: value.page, text: value.text };
-          if (typeof payload.selector === 'string') entry.selector = payload.selector;
-          if (typeof payload.snippet === 'string') entry.snippet = payload.snippet.slice(0, 200);
-          if (typeof payload.version === 'string') entry.version = payload.version;
-          const record = JSON.stringify(entry);
-          try { appendFileSync(feedbackPath, record + '\n'); }
-          catch { res.writeHead(500).end(); return; }
-          res.writeHead(204).end();
-        });
-        return;
-      }
       if (req.method !== 'GET') { res.writeHead(404).end(); return; }
       if (urlPath === '/events') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -454,7 +395,7 @@ export function createDocsServer(o: ServerOpts): Server {
         if (!watcher) {
           try {
             const mainWatcher = watch(docs, { recursive: true }, (_event, filename) => {
-              if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
+              if (!filename) return;
               const changed = String(filename);
               changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
               scheduleFlush();
@@ -498,7 +439,7 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       if (urlPath === '/__maestro') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true, root: o.root }));
+        res.end(JSON.stringify({ ok: true, root: o.root, pid: process.pid }));
         return;
       }
       if (urlPath === '/') {
