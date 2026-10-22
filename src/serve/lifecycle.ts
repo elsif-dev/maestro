@@ -1,5 +1,5 @@
-import { spawn, type SpawnOptions } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type SpawnOptions } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { findMainCheckout } from '../config/checkout.ts';
@@ -55,7 +55,7 @@ async function healthy(record: ServeRecord, root: string): Promise<boolean> {
     const response = await fetch(url(record.port) + '/__maestro', { signal: AbortSignal.timeout(500) });
     if (!response.ok) return false;
     const body: unknown = await response.json();
-    return !!body && typeof body === 'object' && 'root' in body && body.root === root;
+    return !!body && typeof body === 'object' && 'root' in body && body.root === root && 'pid' in body && body.pid === record.pid;
   } catch { return false; }
 }
 
@@ -65,14 +65,62 @@ async function healthyProxy(record: ProxyRecord, root: string, target: string): 
     const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
     if (!response.ok) return false;
     const body: unknown = await response.json();
-    return !!body && typeof body === 'object' && 'root' in body && body.root === root && 'target' in body && body.target === target;
+    return !!body && typeof body === 'object' && 'root' in body && body.root === root && 'target' in body && body.target === target && 'pid' in body && body.pid === record.pid;
   } catch { return false; }
 }
 
 type ProxyRecord = ServeRecord & { target: string; slug: string };
 
+export function matchesPsServe(line: string, root: string): boolean {
+  const match = /\/cli\/main\.(?:ts|js) _(?:serve|proxy) /.exec(line);
+  if (!match) return false;
+  const rest = line.slice(match.index + match[0].length);
+  return rest.startsWith(root + ' ') && /^\d+(?:\s|$)/.test(rest.slice(root.length + 1));
+}
+
+function ownsProcess(record: ServeRecord): boolean {
+  if (!existsSync('/proc')) {
+    try {
+      return matchesPsServe(execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(record.pid)], { encoding: 'utf8' }).trim(), record.root);
+    } catch { return false; }
+  }
+  try {
+    const argv = readFileSync(`/proc/${record.pid}/cmdline`, 'utf8').split('\0');
+    return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(argv[1] ?? '') &&
+      (argv[2] === '_serve' || argv[2] === '_proxy') && argv[3] === record.root;
+  } catch { return false; }
+}
+
+function stopRecorded(record: ServeRecord): boolean {
+  if (!ownsProcess(record)) return false;
+  try {
+    process.kill(record.pid, 'SIGTERM');
+    process.kill(record.pid, 'SIGCONT');
+    return true;
+  } catch { return false; }
+}
+
+async function stopStale(record: ServeRecord, deadline: number): Promise<void> {
+  stopRecorded(record);
+  while (ownsProcess(record) && Date.now() < deadline) await pause(50);
+  if (ownsProcess(record)) throw new UsageError('server did not stop');
+}
+
 function result(record: ServeRecord, started: boolean) {
   return { url: url(record.port), port: record.port, pid: record.pid, started };
+}
+
+function startupError(log: string): UsageError {
+  let detail = '';
+  try {
+    const size = statSync(log).size;
+    const buffer = Buffer.alloc(Math.min(size, 4096));
+    const fd = openSync(log, 'r');
+    try { readSync(fd, buffer, 0, buffer.length, size - buffer.length); }
+    finally { closeSync(fd); }
+    detail = buffer.toString('utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(-5).join('\n').slice(-500);
+  } catch { /* The log may not exist if spawning failed. */ }
+  return new UsageError('server did not start; see ' + log + (detail ? '\n' + detail : ''));
 }
 
 async function startDetached<T extends ServeRecord>(o: {
@@ -84,7 +132,7 @@ async function startDetached<T extends ServeRecord>(o: {
   healthy: (record: T) => Promise<boolean>;
   spawnArgs: () => Promise<{ command: string; args: string[]; options: SpawnOptions; port: number }>;
   makeRecord: (port: number, pid: number) => T;
-  stopStale?: (record: T) => void;
+  stopStale?: (record: T, deadline: number) => Promise<void>;
 }): Promise<{ record: T; started: boolean }> {
   for (;;) {
     const old = o.readOld();
@@ -94,7 +142,7 @@ async function startDetached<T extends ServeRecord>(o: {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try { if (Date.now() - statSync(o.lock).mtimeMs > 10_000) rmSync(o.lock, { force: true }); }
       catch { /* Another caller released the lock. */ }
-      if (Date.now() >= o.deadline) throw new UsageError('server did not start; see ' + o.log);
+      if (Date.now() >= o.deadline) throw startupError(o.log);
       await pause(50);
     }
   }
@@ -102,7 +150,7 @@ async function startDetached<T extends ServeRecord>(o: {
   try {
     const old = o.readOld();
     if (old && await o.healthy(old)) return { record: old, started: false };
-    if (old) o.stopStale?.(old);
+    if (old) await o.stopStale?.(old, o.deadline);
     else rmSync(o.path, { force: true });
 
     const spec = await o.spawnArgs();
@@ -116,7 +164,7 @@ async function startDetached<T extends ServeRecord>(o: {
     child.once('error', () => { exited = true; });
     const record = o.makeRecord(spec.port, child.pid!);
     while (Date.now() < o.deadline) {
-      if (exited) throw new UsageError('server did not start; see ' + o.log);
+      if (exited) throw startupError(o.log);
       if (await o.healthy(record)) {
         const temp = o.path + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp';
         writeFileSync(temp, JSON.stringify(record));
@@ -126,7 +174,7 @@ async function startDetached<T extends ServeRecord>(o: {
       await pause(50);
     }
     try { process.kill(record.pid, 'SIGTERM'); } catch { /* The child already exited. */ }
-    throw new UsageError('server did not start; see ' + o.log);
+    throw startupError(o.log);
   } finally { rmSync(o.lock, { force: true }); }
 }
 
@@ -145,6 +193,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
     path, lock, log, deadline,
     readOld: () => readRecord(path),
     healthy: (record) => healthy(record, root),
+    stopStale,
     spawnArgs: async () => {
       const port = root === main && ctx.cfg.services.maestro === undefined
         ? await freePort()
@@ -177,7 +226,7 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
     path, lock, log, deadline,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
     healthy: (record) => healthyProxy(record, root, targetString),
-    stopStale: (record) => { try { process.kill(record.pid, 'SIGTERM'); } catch { /* The process exited. */ } },
+    stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
       return { command: ctx.self[0]!, args: [...ctx.self.slice(1), '_proxy', root, String(port), targetString, o.slug], options: { cwd: root, env: ctx.env, detached: true }, port };
@@ -209,16 +258,12 @@ export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string 
   const path = recordPath(main, branch);
   const record = readRecord(path);
   let stopped = false;
-  if (record && ('branch' in o || record.root === expectedRoot) && await healthy(record, record.root)) {
-    try { process.kill(record.pid, 'SIGTERM'); stopped = true; } catch { /* The process exited. */ }
-  }
+  if (record && ('branch' in o || record.root === expectedRoot)) stopped = stopRecorded(record);
   rmSync(path, { force: true });
   const proxyPath = proxyRecordPath(main, branch);
   const proxy = readRecord(proxyPath) as ProxyRecord | undefined;
   let proxyStopped = false;
-  if (proxy && ('branch' in o || proxy.root === expectedRoot) && await healthyProxy(proxy, proxy.root, proxy.target)) {
-    try { process.kill(proxy.pid, 'SIGTERM'); proxyStopped = true; } catch { /* The process exited. */ }
-  }
+  if (proxy && ('branch' in o || proxy.root === expectedRoot)) proxyStopped = stopRecorded(proxy);
   rmSync(proxyPath, { force: true });
   return stopResult(stopped, proxyStopped);
 }
