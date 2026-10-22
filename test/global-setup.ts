@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const systemTmpdir = tmpdir();
 let runDir: string | undefined;
@@ -57,10 +57,19 @@ function ownerAlive(runDir: string): boolean {
 
 export function globalSetup(): void {
   // Sweep stale test run directories before creating a new one
+  reapStaleRunServeChildren(systemTmpdir);
   sweepStaleRunDirs(systemTmpdir, Date.now(), process.getuid?.() ?? 0);
   runDir = mkdtempSync(join(systemTmpdir, "maestro-test-run-"));
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
   process.env.TMPDIR = runDir;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      if (runDir) for (const pid of runServeChildren(runDir)) {
+        try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
+      }
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    });
+  }
 }
 
 export function isRunServeChild(argv: string[], dir: string): boolean {
@@ -70,22 +79,75 @@ export function isRunServeChild(argv: string[], dir: string): boolean {
     (argv[3] ?? "").startsWith(dir + "/");
 }
 
-function runServeChildren(dir: string): number[] {
+export function isStaleRunServeChild(argv: string[], processUid: number, currentUid: number, systemDir: string, runDirExists: boolean, liveOwner: boolean): boolean {
+  if (processUid !== currentUid) return false;
+  const root = argv[3] ?? "";
+  const prefix = resolve(systemDir) + "/maestro-test-run-";
+  if (!root.startsWith(prefix)) return false;
+  const suffix = root.slice(prefix.length);
+  const slash = suffix.indexOf("/");
+  if (slash <= 0) return false;
+  const dir = prefix + suffix.slice(0, slash);
+  return isRunServeChild(argv, dir) && (!runDirExists || !liveOwner);
+}
+
+export function parsePsServeLine(line: string): { pid: number; uid: number; argv: string[] } | undefined {
+  const row = /^\s*(\d+)\s+(\d+)\s+(.+?\/(?:src|dist)\/cli\/main\.(?:ts|js))\s+(_serve|_proxy)\s+(.+)$/.exec(line);
+  if (!row) return undefined;
+  const tail = row[4] === "_serve" ? /^(.*)\s+(\d+)$/.exec(row[5]!) : /^(.*)\s+(\d+)\s+\S+\s+\S+$/.exec(row[5]!);
+  if (!tail) return undefined;
+  return { pid: Number(row[1]), uid: Number(row[2]), argv: ["", row[3]!, row[4]!, tail[1]!, tail[2]!] };
+}
+
+type ServeChild = { pid: number; uid: number; argv: string[] };
+
+function serveChildren(select: (child: ServeChild) => boolean): number[] {
   try {
     return readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).flatMap((entry) => {
+      const pid = Number(entry);
       try {
         const argv = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0").filter(Boolean);
-        return isRunServeChild(argv, dir) ? [Number(entry)] : [];
+        const uid = statSync(`/proc/${entry}`).uid;
+        return select({ pid, uid, argv }) ? [pid] : [];
       } catch { return []; }
     });
   } catch {
     try {
-      return execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" }).split("\n").flatMap((line) => {
-        const match = /^\s*(\d+)\s+(.+)$/.exec(line);
-        return match && isRunServeChild(match[2]!.split(/\s+/), dir) ? [Number(match[1])] : [];
+      return execFileSync("ps", ["-eo", "pid=,uid=,args="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+        const child = parsePsServeLine(line);
+        return child && select(child) ? [child.pid] : [];
       });
     } catch { return []; }
   }
+}
+
+export function serveChildrenForRoot(root: string): number[] {
+  return serveChildren(({ argv }) => {
+    const childRoot = argv[3] ?? "";
+    return (childRoot === root || childRoot.startsWith(root + "/")) &&
+      isRunServeChild(argv, root === childRoot ? resolve(root, "..") : root);
+  });
+}
+
+function reapStaleRunServeChildren(systemDir: string): void {
+  const uid = process.getuid?.() ?? 0;
+  for (const pid of serveChildren(({ argv, uid: processUid }) => {
+    const root = argv[3] ?? "";
+    const match = root.slice((resolve(systemDir) + "/").length).split("/")[0];
+    const dir = join(systemDir, match ?? "");
+    const exists = /^maestro-test-run-/.test(match ?? "") && statOrUndefined(dir)?.isDirectory() === true;
+    return isStaleRunServeChild(argv, processUid, uid, systemDir, exists, exists && ownerAlive(dir));
+  })) {
+    try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
+  }
+}
+
+function statOrUndefined(path: string): ReturnType<typeof statSync> | undefined {
+  try { return statSync(path); } catch { return undefined; }
+}
+
+function runServeChildren(dir: string): number[] {
+  return serveChildren(({ argv }) => isRunServeChild(argv, dir));
 }
 
 async function stopRunServeChildren(dir: string): Promise<void> {

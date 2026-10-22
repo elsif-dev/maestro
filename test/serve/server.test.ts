@@ -43,7 +43,7 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
     const health = await get('/__maestro');
     assert.equal(health.status, 200);
     assert.match(health.type, /application\/json/);
-    assert.deepEqual(JSON.parse(health.body), { ok: true, root });
+    assert.deepEqual(JSON.parse(health.body), { ok: true, root, pid: process.pid });
 
     assert.equal((await get('/docs/guide.md', 'evil.test')).status, 403);
     assert.equal((await get('/docs/guide.md', `localhost:${port}`)).status, 200);

@@ -11,6 +11,7 @@ import { main } from "../../src/cli/main.ts";
 import { startDeps, startFeature } from "../../src/feature/start.ts";
 import { recordPath, stopServe } from "../../src/serve/lifecycle.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
+import { serveChildrenForRoot } from "../global-setup.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n`;
 
@@ -146,6 +147,11 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
   }
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "feature start left its docs server running");
+  const root = join(p.root, ".maestro/worktrees/feat-demo-f3-workflow");
+  for (let attempt = 0; attempt < 20 && serveChildrenForRoot(root).length; attempt++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(serveChildrenForRoot(root), [], "feature start left a serve or proxy child running");
 });
 
 test("feature start CLI uses the configured multiplexer and starts the controller", async () => {

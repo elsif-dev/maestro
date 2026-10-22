@@ -6,7 +6,32 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { makeRepo, repoWith, BASE } from "./config/helpers.ts";
 import { makeProject } from "./helpers/project.ts";
-import { isRunServeChild, sweepStaleRunDirs } from "./global-setup.ts";
+import { isRunServeChild, isStaleRunServeChild, parsePsServeLine, sweepStaleRunDirs } from "./global-setup.ts";
+
+test("ps rows preserve roots with spaces and their owner uid", () => {
+  const row = " 1234 1000 /usr/bin/node /checkout/src/cli/main.ts _proxy /tmp/claude-1000/maestro-test-run-a/project with spaces 28123 http://localhost:3000/ demo";
+  assert.deepEqual(parsePsServeLine(row), {
+    pid: 1234, uid: 1000,
+    argv: ["", "/usr/bin/node /checkout/src/cli/main.ts", "_proxy", "/tmp/claude-1000/maestro-test-run-a/project with spaces", "28123"],
+  });
+  assert.equal(parsePsServeLine(row.replace("_proxy", "other")), undefined);
+  assert.equal(parsePsServeLine(row.replace(" 1000 ", " nope ")), undefined);
+});
+
+test("signal cleanup leaves runner listeners installed", () => {
+  const script = `
+    import { globalSetup, globalTeardown } from './test/global-setup.ts';
+    let called = 0;
+    process.on('SIGTERM', () => { called++; });
+    const originalKill = process.kill;
+    process.kill = ((pid, signal) => pid === process.pid && signal === 'SIGTERM' ? true : originalKill(pid, signal));
+    globalSetup();
+    process.emit('SIGTERM');
+    if (called !== 1 || process.listenerCount('SIGTERM') !== 1) process.exitCode = 1;
+    await globalTeardown();
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { cwd: process.cwd(), env: process.env });
+});
 
 test("teardown matches only Maestro serve children inside its own run directory", () => {
   const run = "/tmp/maestro-test-run-abc";
@@ -17,6 +42,17 @@ test("teardown matches only Maestro serve children inside its own run directory"
   assert.equal(isRunServeChild(command("_serve", "/checkout/project"), run), false);
   assert.equal(isRunServeChild(["/usr/bin/node", "/other/program.ts", "_serve", `${run}/project`, "28123"], run), false);
   assert.equal(isRunServeChild(command("serve", `${run}/project`), run), false);
+});
+
+test("stale child selection respects nested system temp dirs, uid, and live run owners", () => {
+  const system = "/tmp/claude-1000";
+  const argv = ["/usr/bin/node", "/checkout/src/cli/main.ts", "_serve", `${system}/maestro-test-run-abc/worktree`, "28123"];
+  assert.equal(isStaleRunServeChild(argv, 1000, 1000, system, false, false), true);
+  assert.equal(isStaleRunServeChild(argv, 1000, 1000, system, true, false), true);
+  assert.equal(isStaleRunServeChild(argv, 1000, 1000, system, true, true), false);
+  assert.equal(isStaleRunServeChild(argv, 1001, 1000, system, false, false), false);
+  assert.equal(isStaleRunServeChild(argv, 1000, 1000, "/tmp", false, false), false);
+  assert.equal(isStaleRunServeChild([argv[0]!, argv[1]!, "other", argv[3]!, argv[4]!], 1000, 1000, system, false, false), false);
 });
 
 test("test workers and child processes use the per-run temp directory", (t) => {

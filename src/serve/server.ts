@@ -481,7 +481,7 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       if (urlPath === '/__maestro') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true, root: o.root }));
+        res.end(JSON.stringify({ ok: true, root: o.root, pid: process.pid }));
         return;
       }
       if (urlPath === '/') {
