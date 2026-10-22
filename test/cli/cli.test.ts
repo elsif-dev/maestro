@@ -47,6 +47,16 @@ test("serve CLI prints start and stop JSON", async (t) => {
   assert.deepEqual(stopped.json, { stopped: true });
 });
 
+test("serve --stop --json includes proxyStopped", async () => {
+  const p = makeProject();
+  try {
+    const stopped = await maestroWithPorts(p, ["serve", "--stop", "--json"]);
+    assert.equal(stopped.code, 0, stopped.stderr);
+    assert.equal(typeof stopped.json.proxyStopped, "boolean");
+    assert.deepEqual(stopped.json, { stopped: false, proxyStopped: false });
+  } finally { p.store.close(); }
+});
+
 async function maestroWithPorts(p: Project, args: string[], cwd = p.root): Promise<Out> {
   let stdout = "";
   let stderr = "";

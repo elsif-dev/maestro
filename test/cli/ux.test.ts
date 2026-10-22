@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { pending } from "../../src/ux/feedback.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { openStore } from "../../src/store/sqlite.ts";
+import { AnnotationInput, enqueue } from "../../src/ux/annotations.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
@@ -18,10 +21,10 @@ after(() => {
 
 type Out = { code: number | null; stdout: string; stderr: string; json: any };
 
-function maestro(p: Project, args: string[], o: { env?: Record<string, string> } = {}): Promise<Out> {
+function maestro(p: Project, args: string[], o: { env?: Record<string, string>; cwd?: string } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
     const env = { ...p.ctx().env, ...o.env };
-    const c = spawn(process.execPath, [MAIN, ...args], { cwd: p.root, env, stdio: ["pipe", "pipe", "pipe"] });
+    const c = spawn(process.execPath, [MAIN, ...args], { cwd: o.cwd ?? p.root, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));
@@ -39,6 +42,40 @@ function maestro(p: Project, args: string[], o: { env?: Record<string, string> }
     c.stdin.end();
   });
 }
+
+test("ux annotations from a linked worktree reads the main checkout store", async () => {
+  const p = makeProject();
+  p.store.close();
+  rmSync(join(p.root, ".maestro", "maestro.db"), { force: true });
+  commitInit(p.root);
+  const store = openStore(join(p.root, ".maestro", "maestro.db"));
+  const worktree = join(tempDir("maestro-ux-worktree-"), "linked");
+  execFileSync("git", ["-C", p.root, "worktree", "add", "--detach", worktree, "HEAD"]);
+  const checkout = realpathSync(worktree);
+  assert.equal(existsSync(join(worktree, ".maestro", "maestro.db")), false, "fixture starts without a worktree database");
+  enqueue({
+    store,
+    root: p.root,
+    checkout,
+    now: Date.now(),
+    input: {
+      client_id: "linked-worktree-test",
+      slug: "widget-picker",
+      kind: "element",
+      url: "/settings",
+      title: "Settings",
+      viewport: { w: 800, h: 600, dpr: 1, scrollX: 0, scrollY: 0 },
+      target: { selector: "#save", snippet: "Save", box: { x: 0, y: 0, w: 10, h: 10 } },
+      text: "The button is misplaced",
+    },
+  });
+
+  const out = await maestro(p, ["ux", "annotations", "--json"], { cwd: worktree });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.json.annotations.length, 1);
+  assert.equal(out.json.annotations[0].text.includes("The button is misplaced"), true);
+  assert.equal(existsSync(join(worktree, ".maestro", "maestro.db")), false);
+});
 
 type Msg = { id?: number; method?: string; result?: any; error?: any; params?: any };
 
@@ -292,4 +329,94 @@ test("ux settle commits ux.md and mockups once the review is complete", async ()
   const out = await maestro(p, ["ux", "settle", "settle-test", "--json"], { env });
   assert.equal(out.code, 0, out.stderr);
   assert.match(out.json.commit, /^[0-9a-f]{40}$/);
+});
+
+function input(over: Record<string, unknown> = {}) {
+  return {
+    client_id: "client-1",
+    slug: "review",
+    kind: "element",
+    url: "/page",
+    title: "Page",
+    viewport: { w: 800, h: 600, dpr: 1, scrollX: 0, scrollY: 0 },
+    target: { selector: "#thing", snippet: "Thing", box: { x: 1, y: 2, w: 3, h: 4 } },
+    text: "Please adjust this",
+    ...over,
+  };
+}
+
+test("ux annotations --json returns framed annotations and marks delivered", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const store = openStore(join(p.root, ".maestro", "maestro.db"));
+
+  // Create some annotations directly in the store
+  await maestro(p, ["ux", "init", "cli-annotations", "--json"]);
+  enqueue({ store, root: p.root, checkout: p.root, input: AnnotationInput.parse(input({ client_id: "cli-1", slug: "cli-annotations" })), now: 1000 });
+  enqueue({ store, root: p.root, checkout: p.root, input: AnnotationInput.parse(input({ client_id: "cli-2", slug: "cli-annotations", text: "second issue" })), now: 2000 });
+  store.close();
+
+  // First call should return both annotations
+  const out1 = await maestro(p, ["ux", "annotations", "cli-annotations", "--json"]);
+  assert.equal(out1.code, 0, out1.stderr);
+  assert.ok(Array.isArray(out1.json.annotations));
+  assert.equal(out1.json.annotations.length, 2);
+  // Check that text and snippet are framed
+  assert.match(out1.json.annotations[0].text, /<maestro-message/);
+  assert.match(out1.json.annotations[0].target.snippet, /<maestro-message/);
+  assert.equal(out1.json.annotations[0].seq, 1);
+  assert.equal(out1.json.annotations[1].seq, 2);
+
+  // Second call should return empty (marked delivered)
+  const out2 = await maestro(p, ["ux", "annotations", "cli-annotations", "--json"]);
+  assert.equal(out2.code, 0, out2.stderr);
+  assert.deepEqual(out2.json.annotations, []);
+});
+
+test("ux annotations without slug lists all queued annotations for this checkout", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const store = openStore(join(p.root, ".maestro", "maestro.db"));
+  enqueue({ store, root: p.root, checkout: p.root, input: AnnotationInput.parse(input({ client_id: "all-a", slug: "first" })), now: 1000 });
+  enqueue({ store, root: p.root, checkout: p.root, input: AnnotationInput.parse(input({ client_id: "all-b", slug: "second", text: "Another issue" })), now: 2000 });
+  store.close();
+
+  const out = await maestro(p, ["ux", "annotations", "--json"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.deepEqual(out.json.annotations.map((a: { slug: string }) => a.slug), ["first", "second"]);
+});
+
+test("ux address <id> --reply T --json round-trips", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const store = openStore(join(p.root, ".maestro", "maestro.db"));
+
+  await maestro(p, ["ux", "init", "cli-address", "--json"]);
+  const a = enqueue({ store, root: p.root, checkout: p.root, input: AnnotationInput.parse(input({ client_id: "cli-addr" })), now: 1000 });
+  store.close();
+
+  // Address the annotation via CLI
+  const addrOut = await maestro(p, ["ux", "address", a.id, "--reply", "Fixed in commit abc", "--json"]);
+  assert.equal(addrOut.code, 0, addrOut.stderr);
+  assert.equal(addrOut.json.id, a.id);
+  assert.equal(addrOut.json.state, "addressed");
+  assert.equal(addrOut.json.reply, "Fixed in commit abc");
+});
+
+test("ux address unknown id exits with error", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  await maestro(p, ["ux", "init", "cli-address-err", "--json"]);
+
+  const out = await maestro(p, ["ux", "address", "a_unknown", "--reply", "test"]);
+  assert.equal(out.code, 1);
+  assert.match(out.stderr, /unknown annotation/);
+});
+
+test("ux follow usage errors without slug", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const out = await maestro(p, ["ux", "follow"]);
+  assert.equal(out.code, 2);
+  assert.match(out.stderr, /usage.*ux follow/);
 });

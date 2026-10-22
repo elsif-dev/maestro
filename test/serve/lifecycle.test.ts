@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
-import { recordPath, serve, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
+import { proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { commitInit, makeProject } from '../helpers/project.ts';
 
@@ -34,7 +34,7 @@ test('serve starts once, reuses its live record, and stop removes it', async (t)
   assert.equal(record.pid, first.pid);
   assert.equal(typeof record.started_at, 'number');
   assert.equal(record.root, f.root);
-  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true });
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true, proxyStopped: false });
   assert.equal(existsSync(f.record), false);
 });
 
@@ -91,7 +91,7 @@ test('stop removes a foreign record without signalling its pid', async (t) => {
   const { dirname } = await import('node:path');
   mkdirSync(dirname(f.record), { recursive: true });
   writeFileSync(f.record, JSON.stringify({ port: 1, pid: process.pid, started_at: Date.now(), root: f.root }));
-  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false });
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false, proxyStopped: false });
   assert.equal(existsSync(f.record), false);
 });
 
@@ -106,7 +106,7 @@ for (const mode of ['branch', 'cwd'] as const) {
     });
     execFileSync('git', ['-C', f.project.root, 'worktree', 'remove', '--force', f.root]);
     assert.equal(existsSync(f.root), false);
-    assert.deepEqual(await stopServe(f.ctx, mode === 'branch' ? { branch } : { cwd: f.root }), { stopped: true });
+    assert.deepEqual(await stopServe(f.ctx, mode === 'branch' ? { branch } : { cwd: f.root }), { stopped: true, proxyStopped: false });
     assert.equal(existsSync(f.record), false);
   });
 }
@@ -124,7 +124,7 @@ test('an invalid negative pid is never signalled even when health matches', asyn
   const signals: number[] = [];
   process.kill = ((pid: number) => { signals.push(pid); return true; }) as typeof process.kill;
   try {
-    assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false });
+    assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: false, proxyStopped: false });
   } finally { process.kill = originalKill; }
   assert.deepEqual(signals, []);
   assert.equal(existsSync(f.record), false);
@@ -138,4 +138,62 @@ test('serve discards an invalid record before starting a replacement', async (t)
   const ctx = { ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] };
   await assert.rejects(serve(ctx, { cwd: f.root, waitMs: 2000 }), UsageError);
   assert.equal(existsSync(f.record), false);
+});
+
+function proxyFixture(branch: string) {
+  const f = fixture(branch);
+  const ctx = { ...f.ctx, cfg: { ...f.ctx.cfg, services: { app: 5173 } }, self: [process.execPath, MAIN_FILE] };
+  return { ...f, ctx, proxyRecord: proxyRecordPath(f.project.root, branch) };
+}
+
+test('serveProxy spawns _proxy with resolved target and maestro-proxy port, writes proxy record', async (t) => {
+  const f = proxyFixture('feat/proxy-start');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const result = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' });
+  assert.equal(result.started, true);
+  const appPort = f.ctx.store.ports.list('feat/proxy-start').find((row) => row.service === 'app')!.port;
+  assert.equal(result.target, `http://127.0.0.1:${appPort}/`);
+  const record = JSON.parse(readFileSync(f.proxyRecord, 'utf8'));
+  assert.equal(record.port, result.port);
+  assert.equal(record.root, f.root);
+  assert.equal(record.target, result.target);
+  assert.equal(record.slug, 'checkout');
+});
+
+test('serveProxy reuses a healthy record with the same target', async (t) => {
+  const f = proxyFixture('feat/proxy-reuse');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' });
+  assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' }), { ...first, started: false });
+});
+
+test('serveProxy restarts when the target differs', async (t) => {
+  const f = proxyFixture('feat/proxy-target-change');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' });
+  const second = await serveProxy(f.ctx, { cwd: f.root, target: 'http://localhost:4321/', slug: 'checkout' });
+  assert.equal(second.started, true);
+  assert.notEqual(second.pid, first.pid);
+  assert.equal(second.target, 'http://localhost:4321/');
+});
+
+test('serveProxy refuses main checkout and non-localhost targets before spawning', async (t) => {
+  const f = proxyFixture('feat/proxy-refuse');
+  t.after(() => f.project.store.close());
+  const ctx = { ...f.ctx, self: [process.execPath, '-e', 'process.exit(1)'] };
+  await assert.rejects(serveProxy(ctx, { cwd: f.project.root, target: 'app', slug: 'checkout' }), UsageError);
+  await assert.rejects(serveProxy(ctx, { cwd: f.root, target: 'https://example.com', slug: 'checkout' }), UsageError);
+  assert.equal(existsSync(f.proxyRecord), false);
+});
+
+test('stopServe stops both docs server and proxy', async (t) => {
+  const f = proxyFixture('feat/proxy-stop-both');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await serve(f.ctx, { cwd: f.root });
+  await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' });
+  const stopped = await stopServe(f.ctx, { cwd: f.root });
+  assert.equal(stopped.stopped, true);
+  assert.equal(stopped.proxyStopped, true);
+  assert.equal(existsSync(f.record), false);
+  assert.equal(existsSync(f.proxyRecord), false);
 });

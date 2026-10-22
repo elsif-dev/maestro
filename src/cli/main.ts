@@ -41,12 +41,12 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
-import { serve, stopServe, runServe } from "../serve/lifecycle.ts";
+import { serve, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
 import { renderChecklist } from "../tasks/view.ts";
-import { UxError } from "../ux/paths.ts";
+import { UxError, validSlug } from "../ux/paths.ts";
 import { runUx } from "./ux.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
 import { buildCtx } from "./context.ts";
@@ -264,9 +264,21 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "serve": {
-        if (pos.length) throw new UsageError("usage: maestro serve [--stop]");
+        if (v.proxy === true) {
+          if (v.stop === true || pos.length > 1) throw new UsageError("usage: maestro serve --proxy [<service|url>] --slug <slug>");
+          if (typeof v.slug !== "string") throw new UsageError("--slug is required with --proxy");
+          try { validSlug(v.slug); } catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          const result = await serveProxy(ctx, { cwd, ...(pos[0] ? { target: pos[0] } : {}), slug: v.slug });
+          if (v.json === true) json(io, result); else io.stdout.write(result.url + "\n");
+          return OK;
+        }
+        if (pos.length || v.slug !== undefined) throw new UsageError("usage: maestro serve [--stop] [--json]");
         ctx = buildCtx(cwd, io.env, undefined, io.ports);
-        json(io, v.stop === true ? await stopServe(ctx, { cwd }) : await serve(ctx, { cwd }));
+        if (v.stop === true) {
+          const result = await stopServe(ctx, { cwd });
+          json(io, v.json === true ? result : { stopped: result.stopped });
+        } else json(io, await serve(ctx, { cwd }));
         return OK;
       }
       case "_serve": {
@@ -276,6 +288,17 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const root = resolve(pos[0]!);
         const signoff = loadConfig(root).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
+        return OK;
+      }
+      case "_proxy": {
+        if (pos.length !== 4 || !/^\d+$/.test(pos[1]!) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) throw new UsageError("usage: maestro _proxy <root> <port> <target> <slug>");
+        const root = realpathSync(pos[0]!);
+        const target = new URL(pos[2]!);
+        validSlug(pos[3]!);
+        const cfg = loadConfig(root);
+        const store = openStore(resolve(cfg.dir, "maestro.db"));
+        try { await runProxy(root, Number(pos[1]), { target, slug: pos[3]!, store, checkout: root, now: Date.now }); }
+        finally { store.close(); }
         return OK;
       }
       case "task": {

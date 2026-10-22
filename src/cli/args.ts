@@ -5,7 +5,7 @@ import type { MuxName } from "../mux/mux.ts";
 export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
-  serve [--stop]
+  serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]]
   feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
@@ -46,6 +46,9 @@ export const USAGE = `usage: maestro <command> [options]
   ux snapshot <slug> --summary T [--feedback-through ISO] [--json]
   ux revert <slug> <n> [--json]
   ux wait <slug> [--timeout SEC] [--json]
+  ux annotations [<slug>] [--json]
+  ux address <id> --reply T [--json]
+  ux follow <slug>
   config check
   configure check [--json] [--hook]
   mcp [--worker]`;
@@ -55,7 +58,7 @@ type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
-  serve: { stop: { type: "boolean" } },
+  serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" } },
   feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, "report-to": { type: "string" } },
   dispatch: {
     tier: { type: "string" },
@@ -87,7 +90,7 @@ const SPECS: Record<string, Spec> = {
     by: { type: "string" },
     json: { type: "boolean" },
   },
-  ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" } },
+  ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
   config: {},
   configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
   mcp: { worker: { type: "boolean" } },
@@ -125,6 +128,7 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   _serve: {},
+  _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
   "_pr-poll": {
     repo: { type: "string" }, pr: { type: "string" }, head: { type: "string" },

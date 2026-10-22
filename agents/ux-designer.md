@@ -31,6 +31,8 @@ In `mode: revise`, apply the round's feedback entries and chat text exactly, not
 
 In `mode: finalize`, complete every required section, writing `## Changes from current app` as the list of deltas from v0 rather than `none`.
 
+A live annotation names a real DOM element and route on the running app, not a mockup. Its selector can go stale between the annotation and your reply; if it no longer matches, locate the element by its snippet and route instead.
+
 Write only the UX document and mockups; never change product code or tests, and never write outside the named folder.
 Ask through Maestro's ask tool when an essential experience decision is blocked.
 Record any assumption that remains unconfirmed.

@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { IncomingMessage } from "node:http";
+import { test } from "node:test";
+import { openStore } from "../../src/store/sqlite.ts";
+import { address, enqueue, type AnnotationInput } from "../../src/ux/annotations.ts";
+import { createProxyServer } from "../../src/serve/proxy.ts";
+import { createLocalHandler } from "../../src/serve/proxy-routes.ts";
+import { liveOverlayScript } from "../../src/serve/live-overlay.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+const input = (clientId: string, url = "/a", slug = "demo"): AnnotationInput => ({
+  client_id: clientId, slug, kind: "element", url, title: "Demo",
+  viewport: { w: 800, h: 600, dpr: 1, scrollX: 0, scrollY: 0 },
+  target: { selector: "#x", snippet: "x", box: { x: 1, y: 2, w: 3, h: 4 } },
+  text: "Please change this",
+});
+
+function setup(pollMs = 20) {
+  const root = tempDir("maestro-proxy-routes-");
+  const store = openStore(":memory:");
+  const target = new URL("http://127.0.0.1:65530/");
+  const logLines: string[] = [];
+  const local = createLocalHandler({ store, root, checkout: "checkout-a", slug: "demo", target, now: () => Date.now(), pollMs, log: (line) => logLines.push(line) });
+  const server = createProxyServer({ target, slug: "demo", local });
+  return { root, store, local, server, logLines };
+}
+
+async function listen(server: ReturnType<typeof createServer>): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+function get(port: number, path: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; headers: import("node:http").IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname: "127.0.0.1", port, path, method: options.method ?? "GET", headers: { Host: `127.0.0.1:${port}`, ...options.headers } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on("error", reject);
+    req.end(options.body);
+  });
+}
+
+async function withServer(fn: (port: number, state: ReturnType<typeof setup>) => Promise<void>, pollMs?: number) {
+  const state = setup(pollMs);
+  const port = await listen(state.server);
+  try { await fn(port, state); }
+  finally {
+    state.local.close();
+    await new Promise<void>((resolve) => state.server.close(() => resolve()));
+    state.store.close();
+    rmSync(state.root, { recursive: true, force: true });
+  }
+}
+
+function post(port: number, body: string, origin: string | null = `http://127.0.0.1:${port}`) {
+  return get(port, "/__maestro/annotations", {
+    method: "POST",
+    headers: { ...(origin === null ? {} : { Origin: origin }), "Content-Type": "application/json" },
+    body,
+  });
+}
+
+function within<T>(promise: Promise<T>, message: string, ms = 1000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
+  });
+}
+
+test("GET health returns root, target, and slug", async () => withServer(async (port, state) => {
+  const response = await get(port, "/__maestro/health");
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { root: state.root, target: "http://127.0.0.1:65530/", slug: "demo" });
+}));
+
+test("GET overlay.js returns javascript headers and the exact live bundle", async () => withServer(async (port) => {
+  const response = await get(port, "/__maestro/overlay.js");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers["content-type"], "text/javascript");
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(response.body, liveOverlayScript());
+}));
+
+test("POST annotations succeeds and repeats client_id idempotently", async () => withServer(async (port) => {
+  const body = JSON.stringify(input("same"));
+  const first = await post(port, body);
+  const second = await post(port, body);
+  assert.equal(first.status, 200);
+  assert.deepEqual(JSON.parse(second.body), JSON.parse(first.body));
+  assert.deepEqual(JSON.parse(first.body).state, "queued");
+}));
+
+test("POST annotations rejects wrong and missing Origin", async () => withServer(async (port) => {
+  assert.equal((await post(port, JSON.stringify(input("wrong")), "http://wrong.test")).status, 403);
+  assert.equal((await post(port, JSON.stringify(input("missing")), null)).status, 403);
+}));
+
+test("POST annotations returns a zod issue path for invalid body and path [] for bad JSON", async () => withServer(async (port) => {
+  const invalid = await post(port, JSON.stringify({ ...input("invalid"), text: "" }));
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(JSON.parse(invalid.body).path, ["text"]);
+  const malformed = await post(port, "{");
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(JSON.parse(malformed.body).path, []);
+}));
+
+test("POST annotations rejects a 70 KB streamed body with 413", async () => withServer(async (port) => {
+  const response = await post(port, " ".repeat(70 * 1024));
+  assert.equal(response.status, 413);
+}));
+
+test("GET annotations filters to this slug and the requested URL", async () => withServer(async (port, state) => {
+  enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("a", "/a"), now: 1 });
+  enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("b", "/b"), now: 2 });
+  enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("other", "/a", "other"), now: 3 });
+  const response = await get(port, "/__maestro/annotations?url=%2Fa");
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body).map((row: { url: string }) => row.url), ["/a"]);
+}));
+
+test("GET events publishes an addressed annotation within one poll and scopes to slug", async () => withServer(async (port, state) => {
+  const ours = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("ours"), now: 1 });
+  const other = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("other", "/a", "other"), now: 2 });
+  const { response, body } = await openEvents(port, (chunk) => chunk.includes(`"id":"${ours.id}"`) && chunk.includes('"state":"addressed"'));
+  assert.match(String(response.headers["content-type"]), /text\/event-stream/);
+  address({ store: state.store, checkout: "checkout-a", id: ours.id, reply: "Done", now: 10 });
+  address({ store: state.store, checkout: "checkout-a", id: other.id, reply: "Foreign", now: 11 });
+  const event = await within(body, "SSE event timed out");
+  assert.match(event, new RegExp(`"id":"${ours.id}".*"state":"addressed".*"reply":"Done"`));
+  assert.doesNotMatch(event, new RegExp(other.id));
+  response.destroy();
+}, 20));
+
+test("close stops SSE polling and ends connected clients", async () => withServer(async (port, state) => {
+  const ux = state.store.uxAnnotations;
+  const list = ux.list;
+  let polls = 0;
+  ux.list = ((...args: Parameters<typeof list>) => { polls++; return list.apply(ux, args); }) as typeof ux.list;
+  const { response } = await openEvents(port, () => false);
+  assert.match(String(response.headers["content-type"]), /text\/event-stream/);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(polls > 0);
+  const closed = new Promise<void>((resolve) => response.on("close", resolve));
+  state.local.close();
+  await within(closed, "SSE client was not ended");
+  const callsBefore = polls;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(polls, callsBefore);
+}));
+
+test("store exceptions return 500 and the server continues serving requests", async () => withServer(async (port, state) => {
+  const ux = state.store.uxAnnotations;
+  const insert = ux.insert;
+  const clientId = `throws-${Date.now()}-${Math.random()}`;
+  assert.equal(ux.byClientId(clientId), undefined);
+  ux.insert = (() => { throw new Error("insert failed"); }) as typeof ux.insert;
+  assert.throws(() => enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input(clientId), now: 1 }), /insert failed/);
+  assert.equal(ux.byClientId(clientId), undefined);
+  const failedPost = await post(port, JSON.stringify(input(clientId)));
+  assert.equal(failedPost.status, 500, JSON.stringify({ ...failedPost, logs: state.logLines }));
+  ux.insert = insert;
+  const listed = ux.list;
+  ux.list = (() => { throw new Error("list failed"); }) as typeof ux.list;
+  assert.equal((await get(port, "/__maestro/annotations")).status, 500);
+  ux.list = listed;
+  assert.equal((await get(port, "/__maestro/health")).status, 200);
+}));
+
+test("SSE poll errors are logged and polling continues", async () => withServer(async (port, state) => {
+  const ux = state.store.uxAnnotations;
+  const list = ux.list;
+  let attempts = 0;
+  ux.list = (() => { attempts++; throw new Error("poll failed"); }) as typeof ux.list;
+  const { response } = await openEvents(port, () => false);
+  await new Promise((resolve) => setTimeout(resolve, 65));
+  assert.ok(attempts >= 2);
+  assert.ok(state.logLines.filter((line) => line.includes("poll failed")).length >= 2);
+  const closed = new Promise<void>((resolve) => response.on("close", resolve));
+  state.local.close();
+  await within(closed, "SSE client was not ended");
+  ux.list = list;
+}));
+
+test("aborted annotation request settles quietly and does not block later routes", async () => withServer(async (port) => {
+  await new Promise<void>((resolve, reject) => {
+    const req = request({ hostname: "127.0.0.1", port, path: "/__maestro/annotations", method: "POST", headers: { Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port}`, "Content-Length": "1000" } });
+    const abortTimer = setTimeout(() => req.destroy(), 10);
+    const failTimer = setTimeout(() => reject(new Error("abort test timed out")), 1000);
+    const done = () => { clearTimeout(abortTimer); clearTimeout(failTimer); resolve(); };
+    req.on("error", done);
+    req.flushHeaders();
+    req.write("{");
+    setTimeout(done, 20);
+  });
+  const health = await get(port, "/__maestro/health");
+  assert.equal(health.status, 200);
+}));
+
+function openEvents(port: number, shouldResolve: (contents: string) => boolean) {
+  return new Promise<{ response: IncomingMessage; body: Promise<string> }>((resolve, reject) => {
+    const req = request({ hostname: "127.0.0.1", port, path: "/__maestro/events", headers: { Host: `127.0.0.1:${port}` } }, (response) => {
+      let contents = "";
+      const body = new Promise<string>((done) => response.on("data", (chunk: Buffer) => {
+        contents += chunk.toString();
+        if (shouldResolve(contents)) done(contents);
+      }));
+      resolve({ response, body });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}

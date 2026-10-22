@@ -216,7 +216,7 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-10-21-deliveries-reminded", () => {
+test("last migration id is 2026-10-21-ux-annotations", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-10-21-deliveries-reminded");
+  assert.equal(last?.id, "2026-10-21-ux-annotations");
 });
