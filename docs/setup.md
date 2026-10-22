@@ -183,13 +183,13 @@ Documents live beside the planning artifacts:
 .maestro/docs/prd/<date>-<prd>.notes.md      discovery notes
 .maestro/docs/features/<prd>/F<n>-<slug>/
   architecture.md  ux.md  mockups/*.html
-  qa-plan.md  plan.md  signoff.md  feedback.jsonl
+  qa-plan.md  plan.md  signoff.md
 .maestro/docs/features/<prd>/T<issue>-<slug>/   a task issue's folder
 ```
 
 Every document starts with a `**Status:** Draft | Approved` line and a `**Feature:** F<n> … (#<issue>)` line (a task's documents use `**Task:** T<n> …` instead); a PRD has `**Status:**` only, and its issue refs live in the Sub-features table's Issue column. `architecture.md` also carries `**User-visible:** yes | no — <reason>`, which decides whether the UX stage and user sign-off run.
 
-`maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs` with a feedback box, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
+`maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs`, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
 
 Optional `workflow:` key in `.maestro/config.yml`:
 

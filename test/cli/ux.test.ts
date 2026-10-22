@@ -6,7 +6,6 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
-import { pending } from "../../src/ux/feedback.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { AnnotationInput, enqueue } from "../../src/ux/annotations.ts";
@@ -145,95 +144,6 @@ test("ux init, snapshot and versions round-trip as JSON", async () => {
   assert.equal(versions.code, 0, versions.stderr);
   assert.equal(versions.json.rounds.length, 1);
   assert.equal(versions.json.rounds[0].round, 0);
-});
-
-test("snapshot without --feedback-through carries the cursor forward instead of consuming pending feedback", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const initOut = await maestro(p, ["ux", "init", "nav-redo", "--json"]);
-  writeFileSync(join(initOut.json.dir, "feedback.jsonl"), `${JSON.stringify({ at: "2026-01-01T00:00:00.000Z", page: "a", text: "move button" })}\n`);
-
-  const snap = await maestro(p, ["ux", "snapshot", "nav-redo", "--summary", "v0", "--json"]);
-  assert.equal(snap.code, 0, snap.stderr);
-  assert.equal(snap.json.feedback_through, null);
-
-  const result = pending(p.root, "nav-redo");
-  assert.equal(result.entries.length, 1);
-  assert.equal(result.entries[0]?.text, "move button");
-});
-
-test("snapshot with an explicit --feedback-through set to the batch's greatest `at` consumes every pending line", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const initOut = await maestro(p, ["ux", "init", "out-of-order", "--json"]);
-  // Lines appended out of chronological order: the last line in the file is
-  // not the newest `at`. The controller computes the batch's greatest `at`
-  // itself and passes it as --feedback-through.
-  writeFileSync(
-    join(initOut.json.dir, "feedback.jsonl"),
-    [
-      { at: "2026-01-01T00:00:02.000Z", page: "a", text: "later, written first" },
-      { at: "2026-01-01T00:00:00.000Z", page: "a", text: "earliest" },
-      { at: "2026-01-01T00:00:01.000Z", page: "a", text: "written last" },
-    ].map((e) => JSON.stringify(e)).join("\n") + "\n",
-  );
-
-  const snap = await maestro(p, ["ux", "snapshot", "out-of-order", "--summary", "v0", "--feedback-through", "2026-01-01T00:00:02.000Z", "--json"]);
-  assert.equal(snap.code, 0, snap.stderr);
-  assert.equal(snap.json.feedback_through, "2026-01-01T00:00:02.000Z");
-
-  const result = pending(p.root, "out-of-order");
-  assert.deepEqual(result.entries, []);
-});
-
-test("snapshot's --feedback-through wins over the pending default, leaving newer entries pending", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const initOut = await maestro(p, ["ux", "init", "explicit-through", "--json"]);
-  writeFileSync(
-    join(initOut.json.dir, "feedback.jsonl"),
-    [
-      { at: "2026-01-01T00:00:00.000Z", page: "a", text: "earlier" },
-      { at: "2026-01-01T00:00:05.000Z", page: "a", text: "arrived mid-round" },
-    ].map((e) => JSON.stringify(e)).join("\n") + "\n",
-  );
-
-  const snap = await maestro(p, ["ux", "snapshot", "explicit-through", "--summary", "v0", "--feedback-through", "2026-01-01T00:00:00.000Z", "--json"]);
-  assert.equal(snap.code, 0, snap.stderr);
-  assert.equal(snap.json.feedback_through, "2026-01-01T00:00:00.000Z");
-
-  const result = pending(p.root, "explicit-through");
-  assert.equal(result.entries.length, 1);
-  assert.equal(result.entries[0].text, "arrived mid-round");
-});
-
-test("a chat-only round (no feedback_through) does not replay feedback already consumed in an earlier round", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const initOut = await maestro(p, ["ux", "init", "chat-only-round", "--json"]);
-  writeFileSync(join(initOut.json.dir, "feedback.jsonl"), `${JSON.stringify({ at: "2026-01-01T00:00:00.000Z", page: "a", text: "move button" })}\n`);
-
-  // Round 1 has box feedback: the controller computes the batch's greatest `at` and passes it.
-  const round1 = await maestro(p, ["ux", "snapshot", "chat-only-round", "--summary", "v0", "--feedback-through", "2026-01-01T00:00:00.000Z", "--json"]);
-  assert.equal(round1.code, 0, round1.stderr);
-  assert.equal(round1.json.feedback_through, "2026-01-01T00:00:00.000Z");
-  assert.deepEqual(pending(p.root, "chat-only-round").entries, []);
-
-  // Round 2 is chat-only: the controller calls snapshot with no --feedback-through.
-  const round2 = await maestro(p, ["ux", "snapshot", "chat-only-round", "--summary", "v1 (chat feedback only)", "--json"]);
-  assert.equal(round2.code, 0, round2.stderr);
-  assert.equal(round2.json.feedback_through, "2026-01-01T00:00:00.000Z");
-  assert.deepEqual(pending(p.root, "chat-only-round").entries, []);
-});
-
-test("ux wait times out and still exits 0", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  await maestro(p, ["ux", "init", "timeout-check", "--json"]);
-  const out = await maestro(p, ["ux", "wait", "timeout-check", "--timeout", "0.1", "--json"]);
-  assert.equal(out.code, 0, out.stderr);
-  assert.equal(out.json.timedOut, true);
-  assert.deepEqual(out.json.entries, []);
 });
 
 test("ux revert to an unknown version exits 1", async () => {

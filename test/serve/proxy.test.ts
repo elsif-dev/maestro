@@ -150,6 +150,7 @@ test('HTML response is injected with a nonce matching the patched CSP header; co
   const body = r.body.toString('utf8');
   const nonceMatch = body.match(/<script nonce="([^"]+)" src="\/__maestro\/overlay\.js" data-maestro-slug="demo"><\/script>/);
   assert.ok(nonceMatch, 'overlay script present');
+  assert.doesNotMatch(body, /maestro-feedback|>Feedback<|>Pin<|fetch\('\/feedback'/);
   const nonce = nonceMatch![1];
   assert.ok(String(r.headers['content-security-policy']).includes(`'nonce-${nonce}'`));
   assert.equal(Number(r.headers['content-length']), Buffer.byteLength(body));

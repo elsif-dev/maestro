@@ -43,9 +43,8 @@ export const USAGE = `usage: maestro <command> [options]
   task update <task> [--state S] [--assignee R|--unassign] [--parent T|--top]
               [--dep T]... [--note N] [--title T] [--body B] [--json]
   ux init|versions|check|settle <slug> [--json]
-  ux snapshot <slug> --summary T [--feedback-through ISO] [--json]
+  ux snapshot <slug> --summary T [--json]
   ux revert <slug> <n> [--json]
-  ux wait <slug> [--timeout SEC] [--json]
   ux annotations [<slug>] [--json]
   ux address <id> --reply T [--json]
   ux follow <slug>
@@ -90,7 +89,7 @@ const SPECS: Record<string, Spec> = {
     by: { type: "string" },
     json: { type: "boolean" },
   },
-  ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
+  ux: { summary: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
   config: {},
   configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
   mcp: { worker: { type: "boolean" } },

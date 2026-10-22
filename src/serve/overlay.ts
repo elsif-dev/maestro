@@ -1,26 +1,9 @@
-const controls = `<div id="maestro-feedback"><button type="button" id="maestro-feedback-toggle">Feedback</button><form id="maestro-feedback-form" hidden><textarea name="text" aria-label="Feedback" required></textarea><button type="submit">Send</button></form></div>
-<style>
-#maestro-feedback { position: fixed; right: 1rem; bottom: 1rem; z-index: 2147483647; font: 14px system-ui, sans-serif; color: #111; }
-#maestro-feedback button { cursor: pointer; padding: .5rem .8rem; }
-#maestro-feedback form { margin-top: .4rem; padding: .6rem; background: white; border: 1px solid #888; box-shadow: 0 2px 12px #0004; }
-#maestro-feedback textarea { display: block; width: 20rem; height: 6rem; margin-bottom: .4rem; }
-@media (prefers-color-scheme: dark) { #maestro-feedback { color: #eee; } #maestro-feedback form { background: #222; } }
-</style>
-<script>
+const controls = `<script>
 const maestroEvents = new EventSource("/events");
 const reloadScope = ${reloadScope.toString()}
 const shouldReload = ${shouldReload.toString()}
 const maestroScope = reloadScope(location.pathname);
 maestroEvents.onmessage = (event) => { if (shouldReload(maestroScope, event.data)) location.reload(); };
-const maestroToggle = document.getElementById('maestro-feedback-toggle');
-const maestroForm = document.getElementById('maestro-feedback-form');
-maestroToggle.addEventListener('click', () => { maestroForm.hidden = !maestroForm.hidden; });
-maestroForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const text = maestroForm.elements.namedItem('text').value;
-  const response = await fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: location.pathname, text }) });
-  if (response.ok) { maestroForm.reset(); maestroForm.hidden = true; }
-});
 </script>`;
 
 /**
@@ -115,15 +98,9 @@ function uxControls(ux: { slug: string; version: string; versions: number[] }): 
 <style>
 #maestro-ux-bar { position: fixed; left: 0; top: 0; right: 0; z-index: 2147483646; font: 14px system-ui, sans-serif; padding: .4rem .8rem; background: #222; color: #eee; }
 #maestro-ux-bar a { color: #8bbcff; margin-right: .6rem; }
-#maestro-pin[aria-pressed="true"] { outline: 2px solid #e4572e; }
 </style>
 <script>
 (function () {
-  const reloadScope = ${reloadScope.toString()}
-  const shouldReload = ${shouldReload.toString()}
-  const maestroScope = reloadScope(location.pathname);
-  maestroEvents.onmessage = (event) => { if (shouldReload(maestroScope, event.data)) location.reload(); };
-
   const slug = ${JSON.stringify(ux.slug)};
   const versions = ${JSON.stringify(ux.versions)};
   const version = ${JSON.stringify(ux.version)};
@@ -146,59 +123,6 @@ function uxControls(ux: { slug: string; version: string; versions: number[] }): 
     .concat(['<a href="/ux/' + encodeURIComponent(slug) + '/compare?file=' + encodeURIComponent(file) + '&a=v' + (versions[versions.length - 1] ?? 0) + '&b=current">Compare</a>']);
   bar.innerHTML = links.join(' ') + (version !== 'current' ? ' <strong id="maestro-ux-banner">viewing ' + version + '</strong>' : '');
 
-  const pinButton = document.createElement('button');
-  pinButton.type = 'button'; pinButton.id = 'maestro-pin'; pinButton.textContent = 'Pin'; pinButton.setAttribute('aria-pressed', 'false');
-  maestroToggle.insertAdjacentElement('afterend', pinButton);
-
-  const selectorInput = document.createElement('input');
-  selectorInput.type = 'hidden'; selectorInput.name = 'selector';
-  const snippetInput = document.createElement('input');
-  snippetInput.type = 'hidden'; snippetInput.name = 'snippet';
-  maestroForm.append(selectorInput, snippetInput);
-
-  let picking = false;
-  let hovered = null;
-  pinButton.addEventListener('click', () => {
-    picking = !picking;
-    pinButton.setAttribute('aria-pressed', String(picking));
-    if (!picking && hovered) { hovered.style.outline = ''; hovered = null; }
-  });
-  document.addEventListener('mouseover', (event) => {
-    if (!picking) return;
-    if (hovered) hovered.style.outline = '';
-    hovered = event.target;
-    hovered.style.outline = '2px solid #e4572e';
-  });
-  const escapeCssIdent = ${escapeCssIdent.toString()}
-  const buildSelector = ${buildSelector.toString()}
-  document.addEventListener('click', (event) => {
-    if (!picking) return;
-    if (event.target.closest && event.target.closest('#maestro-feedback, #maestro-ux-bar')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const el = event.target.nodeType === 1 ? event.target : event.target.parentElement;
-    if (!el) return;
-    const isUniqueId = (id) => document.querySelectorAll('#' + escapeCssIdent(id)).length === 1;
-    selectorInput.value = buildSelector(el, isUniqueId);
-    snippetInput.value = (el.textContent || '').trim().slice(0, 200);
-    picking = false;
-    pinButton.setAttribute('aria-pressed', 'false');
-    if (hovered) { hovered.style.outline = ''; hovered = null; }
-    maestroForm.hidden = false;
-  }, true);
-
-  document.addEventListener('submit', (event) => {
-    if (event.target !== maestroForm) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const text = maestroForm.elements.namedItem('text').value;
-    const payload = { page: location.pathname, text, version };
-    if (selectorInput.value) payload.selector = selectorInput.value;
-    if (snippetInput.value) payload.snippet = snippetInput.value;
-    fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then((response) => {
-      if (response.ok) { maestroForm.reset(); maestroForm.hidden = true; selectorInput.value = ''; snippetInput.value = ''; }
-    });
-  }, true);
 })();
 </script>`;
 }

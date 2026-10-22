@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync } from "node:fs";
 import { z } from "zod";
 import type { Store, UxAnnotationRow, UxAnnotationState } from "../store/store.ts";
 import { frame } from "../inbox/framing.ts";
 import { pendingCount } from "./annotations-count.ts";
-import { assertSafeUxDir, UxError, uxPaths } from "./paths.ts";
+import { UxError } from "./paths.ts";
 
 const boxSchema = z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() });
 const elementTargetSchema = z.object({ selector: z.string(), snippet: z.string().max(200), box: boxSchema });
@@ -65,10 +64,10 @@ export function frameAnnotationTarget(id: string, target: Annotation["target"]):
 }
 
 export function enqueue(o: { store: Store; root: string; checkout: string; input: AnnotationInput; now: number; log?: (line: string) => void }): Annotation {
-  const { row, isNew } = o.store.tx(() => {
+  const row = o.store.tx(() => {
     const existing = o.store.uxAnnotations.byClientId(o.input.client_id);
-    if (existing) return { row: existing, isNew: false };
-    return { row: o.store.uxAnnotations.insert({
+    if (existing) return existing;
+    return o.store.uxAnnotations.insert({
       id: `a_${randomBytes(6).toString("hex")}`,
       client_id: o.input.client_id,
       checkout: o.checkout,
@@ -81,25 +80,8 @@ export function enqueue(o: { store: Store; root: string; checkout: string; input
       addressed_at: null,
       reminded_at: null,
       updated_at: o.now,
-    }), isNew: true };
+    });
   });
-  if (!isNew) return toAnnotation(row);
-  try {
-    assertSafeUxDir(o.root, o.input.slug);
-    const paths = uxPaths(o.root, o.input.slug);
-    const entry = {
-      at: new Date(o.now).toISOString(), page: o.input.url, text: o.input.text,
-      ...(o.input.kind === "element" ? {
-        selector: (o.input.target as z.infer<typeof elementTargetSchema>).selector,
-        snippet: (o.input.target as z.infer<typeof elementTargetSchema>).snippet,
-      } : {}),
-      source: "live", annotation: row.id,
-    };
-    appendFileSync(paths.feedback, `${JSON.stringify(entry)}\n`);
-  } catch (error) {
-    if (error instanceof UxError) o.log?.(error.message);
-    else o.log?.(`could not append UX annotation feedback: ${(error as Error).message}`);
-  }
   return toAnnotation(row);
 }
 

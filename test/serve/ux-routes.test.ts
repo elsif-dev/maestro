@@ -50,7 +50,7 @@ function setupRoot(): string {
   writeFileSync(join(review, 'versions/v0/checkout.html'), '<html><body><h1>Checkout v0</h1></body></html>');
   writeFileSync(join(review, 'versions/v0/settings/profile.html'), '<html><body><h1>Profile v0</h1></body></html>');
   writeFileSync(join(review, 'reference/checkout.png'), 'PNGDATA');
-  writeFileSync(join(review, 'rounds.jsonl'), `${JSON.stringify({ round: 0, at: '2026-01-01T00:00:00.000Z', kind: 'snapshot', summary: 'current app', feedback_through: null })}\n`);
+  writeFileSync(join(review, 'rounds.jsonl'), `${JSON.stringify({ round: 0, at: '2026-01-01T00:00:00.000Z', kind: 'snapshot', summary: 'current app' })}\n`);
 
   // A second, unrelated review — used below as the target of a cross-folder
   // symlink escape from inside demo-flow/mockups.
@@ -137,12 +137,15 @@ test('serves /ux/ index, versions, assets, reference, nested mockups and compare
     assert.equal(current.csp, csp);
     assert.match(current.body, /Checkout current/);
     assert.equal(current.body.match(/new EventSource\("\/events"\)/g)?.length, 1);
+    assert.match(current.body, /maestro-ux-bar/);
+    assert.doesNotMatch(current.body, /maestro-feedback|>Feedback<|>Pin<|fetch\('\/feedback'/);
 
     const v0 = await get(port, '/ux/demo-flow/v0/checkout.html');
     assert.equal(v0.status, 200);
     assert.equal(v0.csp, csp);
     assert.match(v0.body, /Checkout v0/);
     assert.match(v0.body, /maestro-ux-bar/);
+    assert.doesNotMatch(v0.body, /maestro-feedback|>Feedback<|>Pin<|fetch\('\/feedback'/);
 
     const nested = await get(port, '/ux/demo-flow/settings/profile.html');
     assert.equal(nested.status, 200);
