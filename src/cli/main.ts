@@ -8,7 +8,6 @@ import { ConfigError } from "../config/schema.ts";
 import { findMainCheckout } from "../config/checkout.ts";
 import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.ts";
 import { loadConfig } from "../config/load.ts";
-import { findMainCheckout } from "../config/checkout.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
