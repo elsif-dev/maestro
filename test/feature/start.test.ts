@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import { commitInit, makeProject } from "../helpers/project.ts";
 import { USAGE } from "../../src/cli/args.ts";
 import { main } from "../../src/cli/main.ts";
 import { startDeps, startFeature } from "../../src/feature/start.ts";
+import { recordPath, stopServe } from "../../src/serve/lifecycle.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n`;
@@ -96,6 +97,7 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
   fixture(p);
   execFileSync("git", ["-C", p.root, "worktree", "add", "-b", "feat/demo-f3-workflow", join(p.root, ".maestro/worktrees/feat-demo-f3-workflow")]);
   const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
+  let pid: number | undefined;
   try {
     let stdout = "";
     const code = await main(["feature", "start", "F3", "--report-to", "main-session"], { cwd: p.root, env: p.ctx().env, stdout: output((s) => stdout += s), stderr: output(() => {}) });
@@ -128,7 +130,22 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
     } finally {
       await new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.stdin.end(); });
     }
-  } finally { p.store.close(); }
+  } finally {
+    const path = recordPath(p.root, "feat/demo-f3-workflow");
+    try {
+      if (existsSync(path)) pid = (JSON.parse(readFileSync(path, "utf8")) as { pid: number }).pid;
+    } finally {
+      try { await stopServe(p.ctx(), { cwd: join(p.root, ".maestro/worktrees/feat-demo-f3-workflow") }); }
+      finally { p.store.close(); }
+    }
+  }
+  assert.ok(pid, "feature start did not create a docs server");
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try { process.kill(pid, 0); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") break; throw error; }
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  }
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "feature start left its docs server running");
 });
 
 test("feature start CLI uses the configured multiplexer and starts the controller", async () => {
