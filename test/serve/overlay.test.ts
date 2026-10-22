@@ -11,14 +11,32 @@ test('reloadScope maps /ux/ paths to their folder, everything else to null', () 
   assert.equal(reloadScope('/ux/s/reference/a.png'), 'ux/s/reference/');
   assert.equal(reloadScope('/ux/s/a.html'), 'ux/s/mockups/');
   assert.equal(reloadScope('/ux/s/'), 'ux/s/mockups/');
-  assert.equal(reloadScope('/docs/guide.md'), null);
+  assert.equal(reloadScope('/docs/guide.md'), 'guide.md');
+  assert.equal(reloadScope('/docs/features/shop/F1-cart/architecture.md'), 'features/shop/F1-cart/architecture.md');
+  assert.equal(reloadScope('/docs/'), '*.md');
+  assert.equal(reloadScope('/docs'), '*.md');
   assert.equal(reloadScope('/mockups/demo/F1-x/checkout.html'), null);
+  assert.equal(reloadScope('/docs-repo/docs/guide.md'), 'docs-repo:docs/guide.md');
 });
 
-test('shouldReload reloads only within scope, or always when scope is null', () => {
+test('shouldReload reloads only within scope, or always when scope is null, or any .md for "*.md"', () => {
   assert.equal(shouldReload('ux/s/mockups/', 'ux/s/versions/v2/a.html'), false);
   assert.equal(shouldReload('ux/s/mockups/', 'ux/s/mockups/a.html'), true);
   assert.equal(shouldReload(null, 'anything'), true);
+  assert.equal(shouldReload('guide.md', 'guide.md'), true);
+  assert.equal(shouldReload('guide.md', 'other.md'), false);
+  assert.equal(shouldReload('*.md', 'prd/x.md'), true);
+  assert.equal(shouldReload('*.md', 'feedback.jsonl'), false);
+});
+
+test('shouldReload scopes docs-repo events to their own page, and "*.md" still catches them, but ux/mockup scoping still ignores them', () => {
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs-repo:docs/guide.md'), true);
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs-repo:docs/other.md'), false);
+  assert.equal(shouldReload('docs-repo:docs/guide.md', 'docs/guide.md'), false);
+  assert.equal(shouldReload('*.md', 'docs-repo:docs/guide.md'), true);
+  assert.equal(shouldReload('ux/s/mockups/', 'docs-repo:docs/guide.md'), false);
+  assert.equal(shouldReload(null, 'docs-repo:docs/guide.md'), false);
+  assert.equal(shouldReload(null, 'guide.md'), true);
 });
 
 test('overlay(html) without options is unchanged from today', () => {

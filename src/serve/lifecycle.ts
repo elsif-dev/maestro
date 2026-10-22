@@ -1,7 +1,9 @@
 import { spawn, type SpawnOptions } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createServer } from 'node:net';
 import { findMainCheckout } from '../config/checkout.ts';
+import { loadConfig } from '../config/load.ts';
 import { UsageError, type Ctx } from '../dispatch/launch.ts';
 import { assignPorts } from '../ports/assign.ts';
 import { git } from '../worktree/worktree.ts';
@@ -24,6 +26,18 @@ export function proxyRecordPath(main: string, branch: string): string {
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const url = (port: number) => 'http://127.0.0.1:' + port;
 const currentBranch = (root: string, env: Record<string, string>) => git(root, env, 'branch', '--show-current') || git(root, env, 'rev-parse', '--short', 'HEAD');
+
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('expected a TCP port');
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return address.port;
+}
 
 function readRecord(path: string): ServeRecord | undefined {
   try {
@@ -119,7 +133,6 @@ async function startDetached<T extends ServeRecord>(o: {
 export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Promise<{ url: string; port: number; pid: number; started: boolean }> {
   const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
   const main = realpathSync(findMainCheckout(root));
-  if (root === main) throw new UsageError('maestro serve runs in a worktree, not the main checkout');
   const branch = currentBranch(root, ctx.env);
   const path = recordPath(main, branch);
   const log = path.replace(/\.json$/, '.log');
@@ -133,8 +146,9 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
     readOld: () => readRecord(path),
     healthy: (record) => healthy(record, root),
     spawnArgs: async () => {
-      const assigned = await assignPorts(ctx, { path: root, branch, services: ['maestro'] });
-      const port = assigned.ports.maestro!;
+      const port = root === main && ctx.cfg.services.maestro === undefined
+        ? await freePort()
+        : (await assignPorts(ctx, { path: root, branch, services: ['maestro'] })).ports.maestro!;
       return { command: ctx.self[0]!, args: [...ctx.self.slice(1), '_serve', root, String(port)], options: { cwd: root, env: ctx.env, detached: true }, port };
     },
     makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root }),
@@ -210,7 +224,7 @@ export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string 
 }
 
 export async function runServe(root: string, port: number, o: { env: Record<string, string>; signoffUrl?: string }): Promise<void> {
-  const server = createDocsServer({ root, env: o.env, ...(o.signoffUrl ? { signoffUrl: o.signoffUrl } : {}) });
+  const server = createDocsServer({ root, env: o.env, docsPaths: loadConfig(root).docs_paths, ...(o.signoffUrl ? { signoffUrl: o.signoffUrl } : {}) });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);

@@ -18,6 +18,8 @@ const ref: FeatureRef = { kind: "prd", prd: "demo", prdPath: rel, id: null, titl
 function repo(text = original) {
   const root = tempDir("maestro-approve-");
   execFileSync("git", ["init", "-q", root]);
+  execFileSync("git", ["-C", root, "config", "user.name", "t"]);
+  execFileSync("git", ["-C", root, "config", "user.email", "t@t"]);
   const path = join(root, rel);
   mkdirSync(join(root, ".maestro/docs/prd"), { recursive: true });
   writeFileSync(path, text);
