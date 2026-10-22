@@ -71,7 +71,7 @@ Use this flow for `/maestro:ux-review <slug> --live [service|url]`. Instead of m
    - **Design questions** go to `ux-designer`.
    - **Anything else** is answered directly.
 6. After each fix lands, call `ux_address` with a one-line reply; the overlay shows it.
-7. Explain the CSP note once: in review mode only, the proxy adds a nonce to the app's `script-src` and `'self'` to its `connect-src` so the overlay can run under the app's own policy; the app itself and its builds are unchanged.
+7. Explain the CSP note once: in review mode only, the proxy widens restrictive script sources and `connect-src` for the overlay (using `'self'` instead of a nonce where adding one would disable `'unsafe-inline'`); unrestricted sources stay unrestricted, and the app itself and its builds are unchanged.
 8. When the user is done, stop the follower and run `maestro serve --stop`.
 
 Ask every user question through AskUserQuestion, one at a time, recommended option first.
