@@ -179,6 +179,17 @@ test("rate limits are detected even after step_start", () => {
   assert.equal(p.errorKind, "rate_limited");
 });
 
+test("provider errors after a step are retryable without changing earlier-error priority", () => {
+  const step = JSON.stringify({ type: "step_start", sessionID: "s" });
+  const error = (value: Record<string, unknown>) => JSON.stringify({ type: "error", sessionID: "s", error: value });
+  const provider = { type: "provider.unknown", message: "Provider reported an error (finish_reason: error)", status: 200 };
+  assert.equal(opencode.parse(`${step}\n${error(provider)}`).errorKind, "provider_error");
+  assert.equal(opencode.parse(error(provider)).errorKind, "model_unavailable");
+  assert.equal(opencode.parse(`${step}\n${error({ ...provider, status: 429 })}`).errorKind, "rate_limited");
+  assert.equal(opencode.parse(`${step}\n${error({ message: "finish_reason:error" })}`).errorKind, "provider_error");
+  assert.equal(opencode.parse(`${step}\n${error({ message: "Unexpected server error" })}`).errorKind, undefined);
+});
+
 test("mid-task rate limit keeps completed-step tokens", () => {
   const jsonl = [
     { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
