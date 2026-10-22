@@ -20,8 +20,8 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
   try {
     return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch (error) {
-    const failure = error as { stderr?: string | Buffer; status?: number };
-    const wrapped = new WorktreeError(String(failure.stderr ?? "").trim());
+    const failure = error as { stderr?: string | Buffer; status?: number; code?: string; message?: string };
+    const wrapped = new WorktreeError(String(failure.stderr ?? "").trim() || failure.message || failure.code || `git exited with status ${failure.status ?? "unknown"}`);
     wrapped.status = failure.status;
     throw wrapped;
   }
