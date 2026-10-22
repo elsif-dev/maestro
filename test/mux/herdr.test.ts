@@ -46,9 +46,23 @@ test("openWorktree passes path, cwd, label and --no-focus as argv", async () => 
   const path = join(x.dir, "linked");
   const label = '-x: "y"';
   const ref = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label });
-  assert.deepEqual(ref, { session: "s1", workspace: "w2", root: x.fake.state().panes.find(p => p.workspace === "w2")?.terminal });
+  assert.deepEqual(ref, { session: "s1", workspace: "w2", created: true, root: x.fake.state().panes.find(p => p.workspace === "w2")?.terminal });
   assert.deepEqual(x.fake.calls()[0]?.argv, ["--session", "s1", "worktree", "open", "--path", path, "--cwd", x.dir, "--label", label, "--no-focus"]);
-  assert.ok(Object.keys(x.fake.calls()[0]!.env).every(k => !k.startsWith("HERDR_")));
+  assert.ok(x.fake.calls().every(c => Object.keys(c.env).every(k => !k.startsWith("HERDR_"))));
+});
+
+test("openWorkspace always creates an unfocused workspace with its own root pane", async () => {
+  const x = setup();
+  const first = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" }) as { workspace: string; root: string; created: boolean };
+  const second = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" }) as { workspace: string; root: string; created: boolean };
+  assert.notEqual(first.workspace, second.workspace);
+  assert.equal(first.created, true);
+  assert.equal(second.created, true);
+  assert.equal(first.root, x.fake.state().panes.find(p => p.workspace === first.workspace)?.terminal);
+  assert.deepEqual(x.fake.calls().map(c => c.argv), [
+    ["workspace", "create", "--label", "merge-queue", "--cwd", x.dir, "--no-focus"],
+    ["workspace", "create", "--label", "merge-queue", "--cwd", x.dir, "--no-focus"],
+  ]);
 });
 
 test("openTab creates an unfocused tab in the worktree workspace and runs its root pane", async () => {
@@ -73,6 +87,33 @@ test("startController uses the recorded root terminal even when a split is liste
   x.fake.listPaneFirst(splitId);
   await x.mux.startController!(ref, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {} });
   assert.deepEqual(x.fake.calls().findLast(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", root.id]);
+});
+
+test("startController opens a new tab when worktree open reuses a workspace", async () => {
+  const x = setup();
+  const path = join(x.dir, "linked");
+  mkdirSync(path);
+  const first = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label: "linked" });
+  const original = x.fake.state().panes.find(p => p.workspace === (first as { workspace: string }).workspace)!;
+  const reopened = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label: "linked" });
+  assert.equal((reopened as { created: boolean }).created, false);
+  const pane = await x.mux.startController!(reopened, { cwd: path, argv: [process.execPath, "-e", ""], env: {} }) as HerdrRef;
+  assert.notEqual(pane.pane, original.id);
+  assert.deepEqual(x.fake.calls().findLast(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", pane.pane]);
+  assert.equal(x.fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
+});
+
+test("failed controller start in a reused workspace closes only its new pane", async () => {
+  const x = setup();
+  const path = join(x.dir, "linked");
+  await x.mux.openWorktree!({ path, mainCheckout: x.dir, label: "linked" });
+  const original = x.fake.state().panes.at(-1)!;
+  const reopened = await x.mux.openWorktree!({ path, mainCheckout: x.dir, label: "linked" });
+  x.fake.failRunOnce();
+  await assert.rejects(x.mux.startController!(reopened, { cwd: path, argv: [process.execPath, "-e", ""], env: {} }));
+  assert.equal(x.fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
+  assert.equal(x.fake.state().panes.filter(p => p.workspace === original.workspace).length, 1);
+  assert.equal(x.fake.calls().some(c => c.argv[0] === "workspace" && c.argv[1] === "close"), false);
 });
 
 test("host with worktree workspace creates workers tab there without workspace create", async () => {
