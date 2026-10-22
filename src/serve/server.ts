@@ -5,6 +5,8 @@ import { renderMarkdown } from './markdown.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
 import { uxComparePage, uxIndexPage } from './ux-pages.ts';
+import { buildDocsIndex, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs, type DocRow, type DocsIndex, type RepoDocRow } from './docs-index.ts';
+import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type DocsBase, type SiblingEntry } from './docs-nav.ts';
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
@@ -14,7 +16,7 @@ import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
 
-export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number };
+export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; now?: () => number; docsPaths?: string[] };
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 const contentTypes: Record<string, string> = {
@@ -112,7 +114,18 @@ export function resolveDocsPath(root: string, urlPath: string): string | null {
   // via any symlink anywhere in that chain, to another review's or
   // feature's files elsewhere under .maestro/docs/.
   let base = docs;
-  if (parts[1] === 'docs' && parts.length > 2) within = parts.slice(2).join('/');
+  if (parts[1] === 'docs' && parts.length > 2) {
+    const rest = parts.slice(2);
+    // Every /docs/ lookup (a rendered doc, its raw view, or an internal
+    // qa-plan/signoff/ux.md/mockups-dir read) refuses a dotfile or
+    // dot-directory component and a symlink anywhere on the way down —
+    // the latter can't be caught by withinRealpath alone, since a symlink
+    // may redirect to another, otherwise-valid folder still under docs/.
+    // The walk starts at `root`, not `docs`, so a symlinked `.maestro` or
+    // `.maestro/docs` is caught too — consistent with assertSafeUxDir.
+    if (rest.some((part) => part.startsWith('.')) || hasSymlinkComponent(root, ['.maestro', 'docs', ...rest])) return null;
+    within = rest.join('/');
+  }
   else if (parts[1] === 'mockups' && parts.length > 4 && /^[FT]\d+-/.test(parts[3] ?? ''))
     within = join('features', parts[2]!, parts[3]!, 'mockups', ...parts.slice(4));
   else if (parts[1] === 'ux' && parts.length > 3) {
@@ -202,6 +215,34 @@ function renderSignoffPage(ref: FeatureRef, rows: SignoffRow[], signoffUrl?: str
   return page(`Sign-off: ${ref.id} ${ref.title}`, `<h1>Sign-off: ${escapeHtml(ref.id ?? '')} ${escapeHtml(ref.title)}</h1><form id="signoff"><table><thead><tr><th>Id</th><th>Scenario</th><th>QA</th><th>Your verdict</th><th>Note</th>${linkHeader}</tr></thead><tbody>${items}</tbody></table><button type="submit">Save</button></form><p id="result" role="status"></p><script>document.getElementById('signoff').addEventListener('submit', async (event) => { event.preventDefault(); const verdicts = {}; const notes = {}; for (const row of document.querySelectorAll('tbody tr')) { const id = row.cells[0].textContent; const selected = row.querySelector('input[type=radio]:checked'); if (selected) verdicts[id] = selected.value; const note = row.querySelector('input[name^="note-"]'); if (note.value) notes[id] = note.value; } const response = await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ verdicts, notes }) }); document.getElementById('result').textContent = response.ok ? 'Saved.' : 'Could not save.'; });</script>`);
 }
 
+function renderDocsNav(crumbs: Crumb[], sibs: SiblingEntry[], rawUrl: string): string {
+  const crumbHtml = crumbs.map((c) => c.url ? `<a href="${escapeHtml(c.url)}">${escapeHtml(c.label)}</a>` : escapeHtml(c.label)).join(' &rsaquo; ');
+  const sibHtml = sibs.length > 1 ? `<ul class="docs-siblings">${sibs.map((s) => s.current ? `<li><strong>${escapeHtml(s.name)}</strong></li>` : `<li><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a></li>`).join('')}</ul>` : '';
+  return `<nav class="docs-nav"><p class="docs-breadcrumb">${crumbHtml}</p>${sibHtml}<p><a href="${escapeHtml(rawUrl)}">View source</a></p></nav>`;
+}
+
+function docRowHtml(base: DocsBase, row: DocRow): string {
+  const status = row.status ? ` <span class="doc-status">${escapeHtml(row.status)}</span>` : '';
+  const issues = row.issues.length ? ` <span class="doc-issues">${row.issues.map((i) => escapeHtml(i)).join(' ')}</span>` : '';
+  return `<li><a href="${escapeHtml(docUrl(base, row.relPath))}">${escapeHtml(row.title)}</a>${status}${issues}</li>`;
+}
+
+function renderDocsIndexPage(index: DocsIndex, repoRows: RepoDocRow[]): string {
+  const featureItems = index.features.map((f) => `<li><strong>${escapeHtml(f.feature)}</strong><ul>${f.docs.map((d) => docRowHtml('docs', d)).join('')}</ul></li>`).join('');
+  const uxItems = index.ux.map((u) => `<li><strong><a href="/ux/${encodeURIComponent(u.slug)}/">${escapeHtml(u.slug)}</a></strong><ul>${u.docs.map((d) => docRowHtml('docs', d)).join('')}</ul></li>`).join('');
+  const repoNormal = repoRows.filter((r) => !r.historical).map((r) => docRowHtml('docs-repo', r)).join('');
+  const repoHistorical = repoRows.filter((r) => r.historical).map((r) => docRowHtml('docs-repo', r)).join('');
+  const repoSection = repoRows.length
+    ? `<h2>Repo docs</h2><ul>${repoNormal}</ul>${repoHistorical ? `<details><summary>Historical (superpowers)</summary><ul>${repoHistorical}</ul></details>` : ''}`
+    : '';
+  return page('Docs index', `<h1>Docs index</h1>
+<h2>PRDs</h2><ul>${index.prds.map((d) => docRowHtml('docs', d)).join('')}</ul>
+<h2>Features</h2><ul>${featureItems}</ul>
+<h2>UX reviews</h2><ul>${uxItems}</ul>
+<h2>Other</h2><ul>${index.other.map((d) => docRowHtml('docs', d)).join('')}</ul>
+${repoSection}`);
+}
+
 function readRequestJson(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, callback: (value: unknown) => void): void {
   if (req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') { res.writeHead(400).end(); req.resume(); return; }
   if (Number(req.headers['content-length'] ?? 0) > 64 * 1024) { res.writeHead(413).end(); req.resume(); return; }
@@ -278,8 +319,17 @@ export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
   const streams = new Set<import('node:http').ServerResponse>();
   let watcher: FSWatcher | undefined;
+  const repoWatchers = new Map<string, FSWatcher>();
   let debounce: ReturnType<typeof setTimeout> | undefined;
   const changedPaths = new Set<string>();
+  const scheduleFlush = () => {
+    if (debounce) clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      for (const path of changedPaths) for (const stream of streams) stream.write(`data: ${path}\n\n`);
+      changedPaths.clear();
+      debounce = undefined;
+    }, 100);
+  };
   const server = createServer((req, res) => {
     try {
       const address = server.address();
@@ -288,6 +338,7 @@ export function createDocsServer(o: ServerOpts): Server {
         res.writeHead(403).end(); req.resume(); return;
       }
       const urlPath = (req.url ?? '').split('?')[0] ?? '';
+      const query = new URL(req.url ?? '', 'http://ignored').searchParams;
       const signoffMatch = urlPath.match(/^\/signoff\/(.+)$/);
       if (req.method === 'POST' && signoffMatch) {
         const address = server.address();
@@ -377,19 +428,54 @@ export function createDocsServer(o: ServerOpts): Server {
         res.write(': connected\n\n');
         streams.add(res);
         res.on('close', () => streams.delete(res));
+        // Each watcher is installed independently: a missing .maestro/docs
+        // (watch() can throw synchronously, depending on platform) must
+        // never stop the repo-doc watchers below from being attempted, and
+        // the SSE stream itself stays open either way — it just won't carry
+        // events for a root that failed to watch, until the next /events
+        // connection retries it.
         if (!watcher) {
-          watcher = watch(docs, { recursive: true }, (_event, filename) => {
-            if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
-            const changed = String(filename);
-            changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
-            if (debounce) clearTimeout(debounce);
-            debounce = setTimeout(() => {
-              for (const path of changedPaths) for (const stream of streams) stream.write(`data: ${path}\n\n`);
-              changedPaths.clear();
-              debounce = undefined;
-            }, 100);
-          });
-          watcher.on('error', () => { for (const stream of streams) stream.end(); streams.clear(); });
+          try {
+            const mainWatcher = watch(docs, { recursive: true }, (_event, filename) => {
+              if (!filename || basename(String(filename)) === 'feedback.jsonl') return;
+              const changed = String(filename);
+              changedPaths.add((isAbsolute(changed) ? relative(docs, changed) : changed).split(sep).join('/'));
+              scheduleFlush();
+            });
+            mainWatcher.on('error', () => {
+              mainWatcher.close();
+              if (watcher === mainWatcher) watcher = undefined;
+              for (const stream of streams) stream.end();
+              streams.clear();
+            });
+            watcher = mainWatcher;
+          } catch { /* .maestro/docs doesn't exist yet; the next /events connection retries it */ }
+        }
+        if (o.docsPaths) {
+          // Tracked per-root (not as one combined list) so a root whose
+          // watcher later errors is individually dropped from the map and
+          // reinstalled on the next /events connection — the other,
+          // still-healthy roots are left alone.
+          for (const dir of safeRepoDocsRoots(o.root, o.docsPaths)) {
+            if (repoWatchers.has(dir)) continue;
+            const abs = join(o.root, ...dir.split('/'));
+            try {
+              const repoWatcher = watch(abs, { recursive: true }, (_event, filename) => {
+                if (!filename) return;
+                const changed = String(filename);
+                const relFromRoot = (isAbsolute(changed) ? relative(abs, changed) : changed).split(sep).join('/');
+                changedPaths.add(`docs-repo:${dir}/${relFromRoot}`);
+                scheduleFlush();
+              });
+              repoWatcher.on('error', () => {
+                repoWatcher.close();
+                if (repoWatchers.get(dir) === repoWatcher) repoWatchers.delete(dir);
+                for (const stream of streams) stream.end();
+                streams.clear();
+              });
+              repoWatchers.set(dir, repoWatcher);
+            } catch { /* this root doesn't exist (yet); the next /events connection retries it */ }
+          }
         }
         return;
       }
@@ -416,7 +502,37 @@ export function createDocsServer(o: ServerOpts): Server {
         const uxSlugs = existsSync(uxDir) ? readdirSync(uxDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort() : [];
         const uxEntries = uxSlugs.map((slug) => `<li><a href="/ux/${encodeURIComponent(slug)}/">${escapeHtml(slug)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(page('Maestro docs', `<h1>Maestro docs</h1><ul>${entries}</ul>${uxEntries ? `<h2>UX reviews</h2><ul>${uxEntries}</ul>` : ''}`));
+        res.end(page('Maestro docs', `<h1>Maestro docs</h1><p><a href="/docs/">All docs</a></p><ul>${entries}</ul>${uxEntries ? `<h2>UX reviews</h2><ul>${uxEntries}</ul>` : ''}`));
+        return;
+      }
+      if (urlPath === '/docs') { res.writeHead(302, { Location: '/docs/' }).end(); return; }
+      if (urlPath === '/docs/') {
+        const index = buildDocsIndex(o.root);
+        const repoRows = o.docsPaths ? scanRepoDocs(o.root, o.docsPaths) : [];
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(overlay(renderDocsIndexPage(index, repoRows)));
+        return;
+      }
+      const docsRepoMatch = urlPath.match(/^\/docs-repo\/(.+)$/);
+      if (docsRepoMatch) {
+        const docsPaths = o.docsPaths ?? [];
+        const path = docsPaths.length ? resolveRepoDocPath(o.root, docsPaths, docsRepoMatch[1]!) : null;
+        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
+        const relPath = relative(o.root, path).split(sep).join('/');
+        if (query.has('raw')) {
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(readFileSync(path, 'utf8'));
+          return;
+        }
+        const allRepo = scanRepoDocs(o.root, docsPaths).map((row) => row.relPath);
+        const repoRoots = safeRepoDocsRoots(o.root, docsPaths);
+        const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
+        const rendered = renderMarkdown(readFileSync(path, 'utf8'), {
+          resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href, repoRoots); return resolved ? `/docs-repo/${resolved}` : null; },
+        });
+        const nav = renderDocsNav(breadcrumb('docs-repo', relPath), siblings('docs-repo', allRepo, relPath), `${docUrl('docs-repo', relPath)}?raw`);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(overlay(page(basename(path), nav + rendered)));
         return;
       }
       const uxCompareMatch = urlPath.match(/^\/ux\/([^/]+)\/compare$/);
@@ -424,7 +540,6 @@ export function createDocsServer(o: ServerOpts): Server {
         let slug: string;
         try { slug = validSlug(decodeURIComponent(uxCompareMatch[1]!)); } catch { res.writeHead(404).end(); return; }
         try { assertSafeUxDir(o.root, slug); } catch { res.writeHead(404).end(); return; }
-        const query = new URL(req.url ?? '', 'http://ignored').searchParams;
         const file = query.get('file');
         const a = query.get('a');
         const b = query.get('b');
@@ -475,7 +590,20 @@ export function createDocsServer(o: ServerOpts): Server {
         return;
       }
       if (target?.kind === 'doc') {
-        const body = overlay(page(basename(target.path), renderMarkdown(readFileSync(target.path, 'utf8'))));
+        const source = readFileSync(target.path, 'utf8');
+        if (query.has('raw')) {
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(source);
+          return;
+        }
+        const relPath = relative(docs, target.path).split(sep).join('/');
+        const index = buildDocsIndex(o.root);
+        const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
+        const rendered = renderMarkdown(source, {
+          resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href); return resolved ? `/docs/${resolved}` : null; },
+        });
+        const nav = renderDocsNav(breadcrumb('docs', relPath), siblings('docs', index.all, relPath), `${docUrl('docs', relPath)}?raw`);
+        const body = overlay(page(basename(target.path), nav + rendered));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(body);
         return;
@@ -518,6 +646,8 @@ export function createDocsServer(o: ServerOpts): Server {
   server.close = ((callback?: (error?: Error) => void) => {
     watcher?.close();
     watcher = undefined;
+    for (const repoWatcher of repoWatchers.values()) repoWatcher.close();
+    repoWatchers.clear();
     if (debounce) clearTimeout(debounce);
     for (const stream of streams) stream.end();
     streams.clear();

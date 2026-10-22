@@ -46,3 +46,27 @@ test('escapes raw HTML', () => {
 test('does not emit unsafe link URLs', () => {
   assert.equal(renderMarkdown('[x](javascript:alert(1))').includes('href='), false);
 });
+
+test('renders mermaid fences as a plain <pre class="mermaid"> block', () => {
+  assert.equal(renderMarkdown('```mermaid\ngraph TD; A-->B;\n```'), '<pre class="mermaid">graph TD; A--&gt;B;\n</pre>');
+});
+
+test('resolveLink rewrites relative links but leaves absolute, anchor and http(s) links alone', () => {
+  const resolveLink = (href: string) => href === './architecture.md' ? 'features/shop/architecture.md' : null;
+  assert.equal(renderMarkdown('[a](./architecture.md)', { resolveLink }), '<p><a href="features/shop/architecture.md">a</a></p>');
+  assert.equal(renderMarkdown('[a](/docs)', { resolveLink }), '<p><a href="/docs">a</a></p>');
+  assert.equal(renderMarkdown('[a](#section)', { resolveLink }), '<p><a href="#section">a</a></p>');
+  assert.equal(renderMarkdown('[a](https://example.com)', { resolveLink }), '<p><a href="https://example.com">a</a></p>');
+});
+
+test('resolveLink returning null leaves the link as plain text', () => {
+  const resolveLink = () => null;
+  assert.equal(renderMarkdown('[a](../escape.md)', { resolveLink }), '<p>a</p>');
+});
+
+test('resolveLink is never called for mailto: or other non-http(s) schemes', () => {
+  let called = false;
+  const resolveLink = (href: string) => { called = true; return href; };
+  assert.equal(renderMarkdown('[a](mailto:x@example.com)', { resolveLink }), '<p>a</p>');
+  assert.equal(called, false);
+});

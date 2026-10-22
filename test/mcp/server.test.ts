@@ -426,7 +426,7 @@ test("pr_create reports a rejected push as a tool error, not a protocol error", 
     await c.init();
     const first = await c.call("pr_create", { title: "t", body: "b" });
     assert.equal(first.isError, undefined, JSON.stringify(first));
-    execFileSync("git", ["-C", p.root, "commit", "--amend", "-q", "-m", "amended"]);
+    execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--amend", "-q", "-m", "amended"]);
     const r = await c.request("tools/call", { name: "pr_create", arguments: { title: "t", body: "b" } });
     assert.equal(r.error, undefined, JSON.stringify(r));
     assert.equal(r.result.isError, true);

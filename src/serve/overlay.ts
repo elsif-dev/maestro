@@ -8,7 +8,10 @@ const controls = `<div id="maestro-feedback"><button type="button" id="maestro-f
 </style>
 <script>
 const maestroEvents = new EventSource("/events");
-maestroEvents.onmessage = () => location.reload();
+const reloadScope = ${reloadScope.toString()}
+const shouldReload = ${shouldReload.toString()}
+const maestroScope = reloadScope(location.pathname);
+maestroEvents.onmessage = (event) => { if (shouldReload(maestroScope, event.data)) location.reload(); };
 const maestroToggle = document.getElementById('maestro-feedback-toggle');
 const maestroForm = document.getElementById('maestro-feedback-form');
 maestroToggle.addEventListener('click', () => { maestroForm.hidden = !maestroForm.hidden; });
@@ -26,17 +29,35 @@ maestroForm.addEventListener('submit', async (event) => {
  */
 export function reloadScope(pathname: string): string | null {
   const match = pathname.match(/^\/ux\/([^/]+)\/(.*)$/);
-  if (!match) return null;
-  const slug = match[1];
-  const rest = match[2] ?? '';
-  const version = rest.match(/^(v\d+)(?:\/|$)/);
-  if (version) return `ux/${slug}/versions/${version[1]}/`;
-  if (rest === 'reference' || rest.startsWith('reference/')) return `ux/${slug}/reference/`;
-  return `ux/${slug}/mockups/`;
+  if (match) {
+    const slug = match[1];
+    const rest = match[2] ?? '';
+    const version = rest.match(/^(v\d+)(?:\/|$)/);
+    if (version) return `ux/${slug}/versions/${version[1]}/`;
+    if (rest === 'reference' || rest.startsWith('reference/')) return `ux/${slug}/reference/`;
+    return `ux/${slug}/mockups/`;
+  }
+  if (pathname === '/docs' || pathname === '/docs/') return '*.md';
+  const doc = pathname.match(/^\/docs\/(.+\.md)$/);
+  if (doc) { try { return decodeURIComponent(doc[1]!); } catch { return doc[1]!; } }
+  const repoDoc = pathname.match(/^\/docs-repo\/(.+\.md)$/);
+  if (repoDoc) { try { return `docs-repo:${decodeURIComponent(repoDoc[1]!)}`; } catch { return `docs-repo:${repoDoc[1]!}`; } }
+  return null;
 }
 
+/**
+ * `scope` is `null` to reload on every event except a `docs-repo:` one
+ * (every page other than the `/docs/` index or a `/docs-repo/` page itself
+ * — mockups, ux pages, signoff — has nothing to do with repo docs), `'*.md'`
+ * to reload on any changed `.md` path including a `docs-repo:` one (the
+ * docs index), a trailing-`/` prefix to reload within a folder (the `/ux/`
+ * convention — never matches a `docs-repo:` event), or an exact path to
+ * reload only when that one file changes (a single doc or repo-doc page).
+ */
 export function shouldReload(scope: string | null, changed: string): boolean {
-  return scope === null || changed.startsWith(scope);
+  if (scope === null) return !changed.startsWith('docs-repo:');
+  if (scope === '*.md') return changed.endsWith('.md');
+  return scope.endsWith('/') ? changed.startsWith(scope) : changed === scope;
 }
 
 /** Minimal shape of a DOM element the selector builder needs; a real `Element` satisfies it. */

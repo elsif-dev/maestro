@@ -74,6 +74,14 @@ test("BMad hand-offs pass report_to", () => {
   assert.match(read("feature-start/SKILL.md"), /--report-to|report_to/);
 });
 
+test("PRD, feature-start, and UX-review skills link to the rendered docs browser and raw source", () => {
+  for (const skill of ["prd", "feature-start", "ux-review"]) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /<serve url>\/docs\//, skill);
+    assert.match(body, /\?raw/, skill);
+  }
+});
+
 test("pull-request skill reports the merge sha from pr_watch's result, not from git fetch", () => {
   const body = read("pull-request/SKILL.md");
   assert.match(body, /\{verdict, pr, url,?\s*\n?\s*head, checks, pending, review_decision, merge_sha\}/);
@@ -91,15 +99,20 @@ test("pr-merge skill prefers the queue when it is needed", () => {
   assert.match(body, /merge_queue_enqueue/);
 });
 
-test("ux-review skill documents --live, maestro serve --proxy, ux follow under Monitor, ux_annotations, ux_address and the CSP note", () => {
+test("ux-review skill uses proxy annotations for mockups and the running app", () => {
   const body = read("ux-review/SKILL.md");
-  assert.match(body, /--live/);
+  assert.doesNotMatch(body, /--live|ux wait|ux_wait|feedback box|feedback_through/i);
+  assert.match(body, /maestro serve`/);
+  assert.match(body, /maestro serve --proxy http:\/\/127\.0\.0\.1:<MAESTRO_PORT>\/ --slug <slug>/);
+  assert.match(body, /http:\/\/127\.0\.0\.1:<MAESTRO_PROXY_PORT>\/ux\/<slug>\//);
   assert.match(body, /maestro serve --proxy/);
+  assert.match(body, /\.env\.worktree/);
   assert.match(body, /maestro serve --stop/);
   assert.match(body, /ux follow <slug>/);
   assert.match(body, /Monitor/);
   assert.match(body, /ux_annotations/);
   assert.match(body, /ux_address/);
+  assert.match(body, /url, selector, snippet, box, viewport and text/);
   assert.match(body, /CSP/);
   assert.match(body, /nonce/);
   assert.match(body, /connect-src/);

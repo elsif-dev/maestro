@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addWorktree, commitAll, commitMessage, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
+import { addWorktree, commitAll, commitMessage, git, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -16,6 +16,15 @@ function repo() {
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env }).trim();
   return { root, base, env, git };
 }
+
+test("git preserves the cause when stdout overflows and stderr is empty", () => {
+  const { root, env, git: rawGit } = repo();
+  writeFileSync(join(root, "large.txt"), "x".repeat(2 * 1024 * 1024));
+  rawGit(root, "add", "large.txt");
+  rawGit(root, "commit", "-qm", "large file");
+  assert.throws(() => git(root, env, "show", "HEAD:large.txt"), (error: unknown) =>
+    error instanceof WorktreeError && /ENOBUFS|maxBuffer/i.test(error.message));
+});
 
 test("addWorktree makes maestro/<id> at base", () => {
   const { root, base, env, git } = repo();
