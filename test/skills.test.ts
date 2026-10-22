@@ -74,6 +74,14 @@ test("BMad hand-offs pass report_to", () => {
   assert.match(read("feature-start/SKILL.md"), /--report-to|report_to/);
 });
 
+test("PRD, feature-start, and UX-review skills link to the rendered docs browser and raw source", () => {
+  for (const skill of ["prd", "feature-start", "ux-review"]) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /<serve url>\/docs\//, skill);
+    assert.match(body, /\?raw/, skill);
+  }
+});
+
 test("pull-request skill reports the merge sha from pr_watch's result, not from git fetch", () => {
   const body = read("pull-request/SKILL.md");
   assert.match(body, /\{verdict, pr, url,?\s*\n?\s*head, checks, pending, review_decision, merge_sha\}/);

@@ -15,6 +15,8 @@ Validate the slug (kebab-case, at most five words). Run `git show-ref --verify r
 
 ## In the worktree
 
+Browse rendered docs at `<serve url>/docs/` after `maestro serve`; append `?raw` for the Markdown source.
+
 For mockups, call `ux_init`, start `maestro serve`, then run `maestro serve --proxy http://127.0.0.1:<MAESTRO_PORT>/ --slug <slug>`. Give the user only `http://127.0.0.1:<MAESTRO_PROXY_PORT>/ux/<slug>/`. Read both ports from `.env.worktree`; never hard-code them. The proxy forwards mockup pages and live reload through `/events`. The controller never edits mockups or `ux.md` itself; every change goes through `ux-designer`, dispatched with `tier` omitted. Ask every user question through AskUserQuestion, one at a time, recommended option first.
 
 Use the `ux_init`, `ux_snapshot`, `ux_revert`, `ux_versions`, `ux_check`, and `ux_settle` MCP tools for these steps; fall back to the `maestro ux …` CLI only when MCP is unavailable.

@@ -15,6 +15,7 @@ export type StartResult = {
   path: string;
   controller: "started" | "existing" | { command: string };
   url: string | null;
+  docs_url: string | null;
   existing: boolean;
   stage?: string;
   warning?: string;
@@ -43,7 +44,7 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     let url: string | null = null;
     try { url = (await startDeps.serve(ctx, { cwd: path })).url; } catch { /* Leave url null if serve fails. */ }
     const hint = `if no controller is running there, start one with maestro start ${ref.branch} --reopen`;
-    return { ref, path, controller: "existing", url, existing: true, stage, hint };
+    return { ref, path, controller: "existing", url, docs_url: url ? `${url}/docs/` : null, existing: true, stage, hint };
   }
 
   const options = { branch: ref.branch, prompt: `/feature-start ${o.ref}, continuing a hand-off.`, ...(o.reportTo ? { reportTo: o.reportTo } : {}) };
@@ -68,5 +69,5 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
     const hookWarning = await o.hooks.onStarted(ref);
     if (hookWarning) warning = warning ? `${warning}; ${hookWarning}` : hookWarning;
   }
-  return { ref, path: started.path, controller: started.controller, url, existing: false, ...(warning ? { warning } : {}) };
+  return { ref, path: started.path, controller: started.controller, url, docs_url: url ? `${url}/docs/` : null, existing: false, ...(warning ? { warning } : {}) };
 }
