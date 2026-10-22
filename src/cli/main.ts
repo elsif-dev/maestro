@@ -251,7 +251,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "approve" && pos.length === 2) out = await featureApprove(cwd, io.env, pos[1]!, roles);
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
-          out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+          out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined, v.readiness as "Verified" | "Unverified" | undefined);
         } else if (sub === "signoff-sheet" && pos.length <= 2) {
           io.stdout.write(await featureSignoffSheet(cwd, io.env, pos[1]) + "\n");
           return OK;

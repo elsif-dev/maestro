@@ -4,11 +4,11 @@
 
 ## Dispatch
 
-Dispatch a configured planning role to write plan.md; the controller may structure the plan in the brief but never writes the artifact. The brief names the feature folder, PRD section, architecture, UX and QA plan paths with commits, and `mode: plan`; omit `tier`. Ask `architect` and `reviewer` for independent plan reviews, each tagged with `reviews: <run_id>` of the plan-writing run. Split tasks that span languages or roles. Tasks share a wave only when independent and file-disjoint. A plan task's `Tier` may be `pool` (omit `tier` at dispatch) or a named tier; recommend `pool` unless a task needs a specific tier.
+Dispatch a configured planning role to write plan.md; the controller may structure the plan in the brief but never writes the artifact. The brief names the feature folder, PRD section, architecture, UX and QA plan paths with commits, and `mode: plan`; omit `tier`. Ask `architect` and `reviewer` for independent plan reviews, each tagged with `reviews: <run_id>` of the plan-writing run. Split tasks that span languages or roles. Tasks share a wave only when independent and file-disjoint. A plan task's `Tier` may be `pool` (omit `tier` at dispatch) or a named tier; recommend `pool` unless a task needs a specific tier. Make seed scripts, fixtures, local account creation and the single setup command explicit tasks when the QA plan needs them.
 
 ## Check
 
-Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, then `## Waves`, and entries shaped `### Task N. <name>` with Role, Tier, Wave, Depends on, Files, Covers. Task 1 alone in wave 1 covers all automated QA scenarios and writes their failing tests; later tasks cover every automated scenario. Review both reports and show the plan to the user.
+Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, then `## Waves`, and entries shaped `### Task N. <name>` with Role, Tier, Wave, Depends on, Files, Covers. Task 1 alone in wave 1 covers all automated QA scenarios and writes their failing tests; later tasks cover every automated scenario. Require committed, repeatable, idempotent setup assets; no manual one-off setup. Seeding must refuse any database outside localhost, 127.0.0.1 or a Unix socket. Generate throwaway local/dev accounts per worktree; write credentials only to gitignored `.maestro/signoff/<feature-id>.local.json` as `{ "accounts": { "<name>": { "username": "...", "password": "..." } } }`. Never commit credentials or real secrets. Review both reports and show the plan to the user.
 
 ## Gate
 

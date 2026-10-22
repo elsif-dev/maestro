@@ -11,20 +11,24 @@ import { docType, parseDoc } from "./doc.ts";
 import { FeatureError, currentRef, isIssueRef, resolveRef, type FeatureRef } from "./ref.ts";
 import { scaffold } from "./scaffold.ts";
 import { deriveStage } from "./stage.ts";
-import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading } from "./signoff.ts";
+import { assertAccounts, branchSignoffPath, readCredentials, readReadiness, readinessProblems, readReadinessState, readSignoff, readinessFor, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, signoffKey, type Readiness } from "./signoff.ts";
+import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-export function featureRoot(cwd: string, env: Record<string, string>): { root: string; branch: string; base: string } {
+export function featureRoot(cwd: string, env: Record<string, string>): { root: string; branch: string; base: string; detached: boolean } {
   const root = git(cwd, env, "rev-parse", "--show-toplevel");
-  const branch = git(root, env, "symbolic-ref", "--short", "-q", "HEAD") || git(root, env, "rev-parse", "HEAD");
+  let branch: string;
+  let detached = false;
+  try { branch = git(root, env, "symbolic-ref", "--short", "-q", "HEAD"); }
+  catch { branch = git(root, env, "rev-parse", "HEAD"); detached = true; }
   const main = findMainCheckout(root);
   const mainHead = git(main, env, "rev-parse", "HEAD");
   const base = root === main ? mainHead : git(root, env, "merge-base", "HEAD", mainHead);
-  return { root, branch, base };
+  return { root, branch, base, detached };
 }
 
 async function resolveAnyRef(root: string, env: Record<string, string>, ref: string): Promise<FeatureRef> {
@@ -83,44 +87,87 @@ function findRefForPath(root: string, path: string): string {
   }
   throw new FeatureError("not_found", `cannot resolve feature for ${path}`);
 }
-export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string) {
-  const info = featureRoot(cwd, env), feature = await refFor(cwd, env, ref), folder = feature.folder;
-  if (!folder) throw new FeatureError("gate", "signoff requires a feature ref");
-  const qaPath = join(info.root, folder, "qa-plan.md"), path = join(info.root, folder, "signoff.md");
-  if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${folder}/qa-plan.md`);
-  const plan = parseDoc(join(folder, "qa-plan.md"), readFileSync(qaPath, "utf8"));
-  let rows = rebuildSignoff(scenarios(plan), existsSync(path) ? readSignoff(readFileSync(path, "utf8")) : []);
+async function signoffContext(cwd: string, env: Record<string, string>, ref?: string) {
+  const info = featureRoot(cwd, env);
+  if (!ref && info.detached) throw new FeatureError("gate", "detached HEAD: check out the branch or pass REF");
+  let feature: FeatureRef | undefined;
+  try { feature = await refFor(cwd, env, ref); }
+  catch (error) { if (ref || !(error instanceof FeatureError) || error.code !== "not_found") throw error; }
+  if (!feature?.folder) {
+    const path = branchSignoffPath(info.root, info.branch);
+    if (!existsSync(path)) throw new FeatureError("gate", `no sign-off doc: ${relative(info.root, path)}`);
+    const text = readFileSync(path, "utf8");
+    return { info, path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: signoffKey(info.branch),
+      title: `# Sign-off: ${info.branch}`, headerLine: `**Feature:** ${info.branch}`, branch: true };
+  }
+  const qaPath = join(info.root, feature.folder, "qa-plan.md"), path = join(info.root, feature.folder, "signoff.md");
+  if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${feature.folder}/qa-plan.md`);
+  const plan = parseDoc(qaPath, readFileSync(qaPath, "utf8"));
+  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const heading = signoffHeading(feature);
+  return { info, path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: feature.id!,
+    title: heading.title, headerLine: heading.headerLine, branch: false };
+}
+
+export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string, readiness?: Readiness) {
+  const context = await signoffContext(cwd, env, ref);
+  const { info, path, plan, key } = context;
+  let rows = context.rows;
+  const state = readReadinessState(context.text);
+  if (readiness !== undefined) {
+    if (by !== "qa") throw new UsageError("only --by qa may set readiness");
+    if (readiness !== "Verified" && readiness !== "Unverified") throw new UsageError("readiness must be Verified or Unverified");
+    if (readiness === "Verified") {
+      const readinessPlan = readReadiness(plan);
+      const problems = readinessProblems(readinessPlan, rows);
+      if (problems.length) throw new FeatureError("gate", `sign-off readiness is incomplete: ${problems[0]!.message}`);
+      assertAccounts(info.root, key, readinessPlan, rows);
+    }
+    state.readiness = readiness;
+    if (note !== undefined) state.readinessNote = note;
+  }
+  if (by === "user" && rows.some(row => row.userFacing) && state.readiness !== "Verified") throw new FeatureError("gate", "sign-off readiness is not verified; run setup and have qa record --readiness Verified");
   for (const item of sets) {
     const match = item.match(/^(S\d+)=(.+)$/);
     if (!match) throw new UsageError(`bad --set ${item}; use S<n>=<verdict>`);
     rows = setVerdict(rows, match[1]!, by, match[2]!, note);
   }
-  const { title, headerLine } = signoffHeading(feature);
-  const text = renderSignoff(title, headerLine, rows);
+  const readinessIndex = context.text.indexOf("## Sign-off readiness");
+  const readinessSection = context.branch && readinessIndex >= 0 ? context.text.slice(readinessIndex) : "";
+  const text = renderSignoff(context.title, context.headerLine, rows, state, readinessSection);
   writeFileSync(path, text);
   return { path: relative(info.root, path), rows };
 }
 
 export async function featureSignoffSheet(cwd: string, env: Record<string, string>, ref?: string): Promise<string> {
-  const info = featureRoot(cwd, env), feature = await refFor(cwd, env, ref);
-  if (!feature.folder) throw new FeatureError("gate", "signoff requires a feature ref");
-  const qaPath = join(info.root, feature.folder, "qa-plan.md");
-  if (!existsSync(qaPath)) throw new FeatureError("not_found", `missing ${feature.folder}/qa-plan.md`);
-  const plan = parseDoc(join(feature.folder, "qa-plan.md"), readFileSync(qaPath, "utf8"));
-  const signoffPath = join(info.root, feature.folder, "signoff.md");
-  const verdicts = new Map((existsSync(signoffPath) ? readSignoff(readFileSync(signoffPath, "utf8")) : []).map(row => [row.id, row.qa]));
-  const lines = [`Sign-off: ${feature.id} ${feature.title}`];
-  for (const row of scenarios(plan).filter(row => row.userFacing)) {
-    lines.push(`${row.id}  ${row.scenario}`, `  source: ${row.source}  QA: ${verdicts.get(row.id) ?? "Unverified"}`);
+  const context = await signoffContext(cwd, env, ref);
+  const { info, key, plan } = context;
+  const verdicts = new Map(context.rows.map(row => [row.id, row.qa]));
+  const readiness = readReadiness(plan);
+  const accounts = readCredentials(info.root, key).accounts;
+  const lines = [context.title.replace(/^# /, "")];
+  if (readiness.setupCommand) lines.push(`Setup command: ${readiness.setupCommand}`);
+  for (const row of context.rows.filter(row => row.userFacing)) {
+    const source = context.branch ? "branch" : scenarios(plan).find(s => s.id === row.id)?.source ?? "";
+    lines.push(`${row.id}  ${row.scenario}`, `  source: ${source}  QA: ${verdicts.get(row.id) ?? "Unverified"}`);
+    const entry = readinessFor(readiness, row.id);
+    const login = entry?.login ?? "";
+    const account = login.startsWith("account:") ? accounts[login.slice(8)] : undefined;
+    lines.push(`  URL: ${entry ? expandEnvFile(entry.url, info.root) : "MISSING: run setup"}`,
+      `  Steps: ${entry?.steps ?? "MISSING: run setup"}`,
+      `  Login: ${login === "none" ? "no login" : account ? `${account.username} / ${account.password}` : "MISSING: run setup"}`,
+      `  Data: ${entry?.data ?? "none"}`);
   }
   lines.push("Answer in the controller session.");
   return lines.join("\n");
 }
 
 export async function featureSignoffOpen(ctx: Ctx, opts: { cwd: string; ref?: string }): Promise<{ opened: boolean; sheet: string; command: string }> {
-  const info = featureRoot(opts.cwd, ctx.env), feature = await refFor(opts.cwd, ctx.env, opts.ref);
+  const context = await signoffContext(opts.cwd, ctx.env, opts.ref);
+  const { info } = context;
+  if (context.rows.some(row => row.userFacing) && readReadinessState(context.text).readiness !== "Verified") throw new FeatureError("gate", "sign-off readiness is not verified; run setup and have qa record --readiness Verified");
   const sheet = await featureSignoffSheet(info.root, ctx.env, opts.ref);
-  const command = `${ctx.self.map(shQuote).join(" ")} feature signoff-sheet ${shQuote(feature.id!)}; exec "\${SHELL:-sh}"`;
+  const command = `${ctx.self.map(shQuote).join(" ")} feature signoff-sheet ${context.branch ? "" : shQuote(context.key)}; exec "\${SHELL:-sh}"`;
   const raw = ctx.store.muxState.get("worktree", info.root);
   let workspace: unknown;
   if (raw) {
@@ -130,6 +177,6 @@ export async function featureSignoffOpen(ctx: Ctx, opts: { cwd: string; ref?: st
     } catch { /* An invalid workspace record uses the fallback. */ }
   }
   if (workspace === undefined || !ctx.mux.openTab) return { opened: false, sheet, command };
-  await ctx.mux.openTab({ cwd: info.root, label: `signoff: ${feature.id}`, command, env: ctx.env, workspace });
+  await ctx.mux.openTab({ cwd: info.root, label: `signoff: ${context.key}`, command, env: ctx.env, workspace });
   return { opened: true, sheet, command };
 }

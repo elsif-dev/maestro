@@ -20,7 +20,7 @@ When `merged` is true, end `result: PR #N merged at <merge_sha>` using the tool'
 List each `FAIL` gate with its `detail` for the user and starting session. Name the real fix for each failing gate:
 
 - `reviewer`: run a reviewer round at the current head.
-- `signoff`: run the `maestro:signoff` skill.
+- `signoff`: if readiness is Unverified, run setup and QA reachability verification first. If a user-facing bug or chore has no sign-off doc, create and commit `.maestro/signoff/<branch-slug>.md`, complete readiness, then run the `maestro:signoff` skill. Otherwise run that skill for missing user verdicts.
 - `review-threads`: address and resolve the threads.
 - `qa`: run `qa` verify.
 - `blocking-issues`: wait for the blocker or ask the user.

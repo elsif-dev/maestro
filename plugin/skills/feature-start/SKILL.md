@@ -20,6 +20,6 @@ After `maestro serve` (or `feature_start`), browse rendered docs at `<serve url>
 - `verify`: `stages/f7-verify.md`
 - `finish`: `stages/f8-finish.md`
 
-For a task issue, follow `stages/task-path.md` through F4–F8; it has automated scenarios only and no user sign-off. Skip UX only when architecture's `User-visible` line says no. After any interruption, re-run `maestro feature stage`. If an approved document changed since approval, return it to Draft and repeat review and approval. Never skip a gate.
+For a task issue, follow `stages/task-path.md` through F4–F8; prefer automated scenarios. When its QA plan has user-facing scenarios, readiness and user sign-off apply through `stages/f7-verify.md`. Skip UX only when architecture's `User-visible` line says no. After any interruption, re-run `maestro feature stage`. If an approved document changed since approval, return it to Draft and repeat review and approval. Never skip a gate.
 
 Ask every user question through AskUserQuestion, one at a time. The controller never writes code or workflow artifacts itself; dispatch each job through a Maestro role. Each brief names the feature folder, upstream documents with commit SHAs, mode, expected output and checks. Omit `tier` at dispatch so the role's pool chooses the runtime; pass a tier only when the plan names one or to escalate after a weak result. Review worker diffs and reports before proceeding. Use `maestro ports` before starting services in the worktree.

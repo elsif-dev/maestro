@@ -119,14 +119,14 @@ The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fi
 | `docs-approved` | For feature work, all required feature docs are approved and unchanged since approval. |
 | `qa` | For feature work, every automated scenario in `signoff.md` has QA verdict `Pass`. |
 | `reviewer` | The latest concluded reviewer attempt in this worktree approved the exact Git tree at the PR head. |
-| `signoff` | For user-facing or mixed PRs, every user-facing row in `signoff.md` has user verdict `Works`. |
+| `signoff` | For user-facing or mixed PRs, readiness is `Verified` and every user-facing row in the feature or branch sign-off doc has user verdict `Works`. |
 | `merge` | GitHub accepts the merge request for the gated PR head; this gate appears only when GitHub rejects or errors on the merge request. |
 
 `docs-approved` and `qa` do not apply when there are no feature docs. The result still includes them with `ok: true` and `detail: "n/a: no feature docs"`. Errors evaluating a gate fail that gate. A refusal reports all gate details; fix the underlying work and run the merge command again. If it still refuses, leave the PR for a human to merge and watch with `pr_watch {until: "merged"}`. A green watch alone does not mean the PR is merged.
 
 ### PR classification and user sign-off
 
-`kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A docless user-facing PR cannot pass that gate because it has no feature sign-off to check.
+`kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A bug or chore PR touching `pr.user_facing_paths` needs a committed branch sign-off doc, Verified readiness and user sign-off before merge.
 
 Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
 
@@ -136,7 +136,9 @@ pr:
     - plugin/skills/**
 ```
 
-For feature work, open the sign-off sheet with `maestro feature signoff-open [REF]`; without a usable mux tab, the command returns the sheet and a command to run. `maestro feature signoff-sheet [REF]` prints user-facing scenarios with their source criterion and QA verdict. The corresponding MCP tool is `signoff_open` (optional `ref`).
+For feature work, open the sign-off sheet with `maestro feature signoff-open [REF]`; without a usable mux tab, the command returns a local sheet command. `maestro feature signoff-sheet [REF]` and the `/signoff/<feature>` page show each user-facing scenario's URL, login, data and steps. The corresponding MCP tool is `signoff_open` (optional `ref`). Run setup and verify reachability before opening; the user only needs to click and judge. Never paste credentials into chat, PRs or issues.
+
+A bug or chore without feature docs uses committed `.maestro/signoff/<branch-slug>.md`, where `/` in the branch name becomes `-`. It has a title, `**Readiness:**` line, `| Id | Scenario | Mode | User-facing | QA | User | Note |` table and its own `## Sign-off readiness` section. Account credentials live only in gitignored `.maestro/signoff/<branch-slug>.local.json` (or `<feature-id>.local.json` for a feature), shaped `{ "accounts": { "<name>": { "username": "...", "password": "..." } } }`. Generate throwaway local/dev accounts per worktree; never commit credentials or real secrets.
 
 The reviewer must finish with a verdict line:
 
@@ -167,14 +169,14 @@ Two skills shipped in the plugin run a gated, idea-to-merge workflow: `/prd <ide
 Two tracks:
 
 - **PRD track** (`/prd`): discover, draft, review, approve, backlog, merge, on branch `prd/<slug>`. The approved PRD lands on main with its issues linked.
-- **Feature track** (`/feature-start`): design, ux, hld, qa-plan, plan, build, verify, finish, on branch `feat/<prd>-f<n>-<slug>`. From the main checkout, `maestro feature start REF` resolves the ref, starts the controller, claims the feature's issue through `start_work` (assigns the current `gh` user, adds `status:in-progress` and `stage:design`, comments the branch) and starts the worktree server. A task issue (`T<n>`) takes the short path qa-plan → finish, with automated scenarios only and no user sign-off. If the feature's worktree already exists, `maestro feature start REF` returns `controller: "existing"`; use `maestro start <branch> --reopen` to start a controller there if none is running.
+- **Feature track** (`/feature-start`): design, ux, hld, qa-plan, plan, build, verify, finish, on branch `feat/<prd>-f<n>-<slug>`. From the main checkout, `maestro feature start REF` resolves the ref, starts the controller, claims the feature's issue through `start_work` (assigns the current `gh` user, adds `status:in-progress` and `stage:design`, comments the branch) and starts the worktree server. A task issue (`T<n>`) takes the short path qa-plan → finish; user-facing tasks require readiness and user sign-off. If the feature's worktree already exists, `maestro feature start REF` returns `controller: "existing"`; use `maestro start <branch> --reopen` to start a controller there if none is running.
 
 ```
-maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
+maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--readiness Verified|Unverified] [--by qa|user] [--note T] | finish [REF]
 maestro serve [--stop]
 ```
 
-`stage` is derived, never stored: the first required document that is missing or not Approved, then `build` while a plan task has no commit, then `verify` until signoff is complete, then `finish`. `check` reports findings as `path:line` and exits 1; `new` scaffolds `prd`, `notes`, `architecture`, `ux`, `qa-plan`, `plan` or `signoff` from `workflow/templates/` and refuses to overwrite. `approve` refuses on findings, sets `**Status:** Approved`, commits only that document, and mirrors the next `stage:*` label plus a comment onto the feature's issue (skipped when the tracker is `none`; a tracker failure is reported but keeps the commit). A document edited after approval is reported as changed since approval and its stage falls back until it is approved again — never skip a gate. `finish` merges `--no-ff` into the branch the main checkout has checked out, stops the server, removes the worktree, closes the issue with `stage:done` and comments the merge commit; for a PRD branch it requires an Approved PRD with an Issue in every Sub-features row.
+`stage` is derived, never stored: the first required document that is missing or not Approved, then `build` while a plan task has no commit, then `verify` until readiness and signoff are complete, then `finish`. `check` reports findings as `path:line` and exits 1; `new` scaffolds `prd`, `notes`, `architecture`, `ux`, `qa-plan`, `plan` or `signoff` from `workflow/templates/` and refuses to overwrite. `approve` refuses on findings, sets `**Status:** Approved`, commits only that document, and mirrors the next `stage:*` label plus a comment onto the feature's issue (skipped when the tracker is `none`; a tracker failure is reported but keeps the commit). A document edited after approval is reported as changed since approval and its stage falls back until it is approved again — never skip a gate. `finish` merges `--no-ff` into the branch the main checkout has checked out, stops the server, removes the worktree, closes the issue with `stage:done` and comments the merge commit; for a PRD branch it requires an Approved PRD with an Issue in every Sub-features row.
 
 Documents live beside the planning artifacts:
 
@@ -188,6 +190,8 @@ Documents live beside the planning artifacts:
 ```
 
 Every document starts with a `**Status:** Draft | Approved` line and a `**Feature:** F<n> … (#<issue>)` line (a task's documents use `**Task:** T<n> …` instead); a PRD has `**Status:**` only, and its issue refs live in the Sub-features table's Issue column. `architecture.md` also carries `**User-visible:** yes | no — <reason>`, which decides whether the UX stage and user sign-off run.
+
+If any QA scenario is user-facing, `qa-plan.md` needs `## Sign-off readiness` with `| Scenario | URL | Steps | Login | Data |`. Use scenario ids `S<n>` or `shared`; Login is `none` or `account:<name>`, and Data names fixtures or `none`. URLs can use `${VAR}` from `.env.worktree`; assign service ports through the `ports` skill. Follow the table with `### Seed data and fixtures` (including loading), `### Accounts`, `### Flags and config`, `### Services`, `### Stubs and reset`, and `### Setup command` containing one idempotent command. Commit the setup scripts and fixtures. Seeding must refuse non-local databases (only localhost, 127.0.0.1 or Unix sockets). QA runs setup, opens every user-facing URL with its login and checks the described state before recording `maestro feature signoff <ref> --readiness Verified --by qa --note "<per-scenario reachability>"`; failures use `--readiness Unverified` and become fix tasks. `signoff_open`, user verdicts, `feature stage`, `/signoff` and the merge signoff gate refuse until readiness is Verified.
 
 `maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs` with a feedback box, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
 

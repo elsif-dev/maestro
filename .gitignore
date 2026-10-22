@@ -2,6 +2,7 @@
 .maestro/runs/
 .maestro/worktrees/
 .maestro/config.local.yml
+.maestro/signoff/*.local.json
 node_modules
 .superpowers/
 dist/

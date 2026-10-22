@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseDoc } from '../../src/feature/doc.ts';
+import { checkDoc } from '../../src/feature/check.ts';
+import { readReadiness, readinessFor, readSignoff, renderSignoff, readReadinessState, readCredentials } from '../../src/feature/signoff.ts';
+import { featureSignoff, featureSignoffSheet } from '../../src/feature/surface.ts';
+import { makeProject, commitInit } from '../helpers/project.ts';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { main as cli } from '../../src/cli/main.ts';
+import { execFileSync } from 'node:child_process';
+
+const qa = `# QA\n**Status:** Approved\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Login | AC1 | manual | y | |\n| S2 | Internal | AC2 | manual | n | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:\${WEB_PORT}/ | Open the form | account:tester | fixture A |\n\n### Setup command\nnpm run setup\n\n## Risk areas\nNone.\n`;
+
+test('readiness parser covers shared rows, setup command, and defaults to Unverified', () => {
+  const doc = parseDoc('qa-plan.md', qa);
+  assert.deepEqual(checkDoc(doc), []);
+  const readiness = readReadiness(doc);
+  assert.deepEqual(readinessFor(readiness, 'S1'), { scenario: 'shared', url: 'http://localhost:${WEB_PORT}/', steps: 'Open the form', login: 'account:tester', data: 'fixture A', line: 13 });
+  assert.equal(readiness.setupCommand, 'npm run setup');
+  const text = renderSignoff('# Sign-off', '**Feature:** F1 Example', [], { readiness: 'Verified', readinessNote: 'Ready' });
+  assert.match(text, /\*\*Readiness:\*\* Verified/);
+  assert.match(text, /\*\*Readiness note:\*\* Ready/);
+  assert.equal(readSignoff(text).length, 0);
+});
+
+test('user-facing QA plans require complete, valid readiness coverage', () => {
+  const missing = qa.replace(/## Sign-off readiness[\s\S]*?(?=## Risk areas)/, '');
+  assert.match(checkDoc(parseDoc('qa-plan.md', missing)).map(f => f.message).join('\n'), /missing section Sign-off readiness/);
+  const invalid = qa.replace('shared | http://localhost:${WEB_PORT}/ | Open the form | account:tester', 'S2 |  |  | secret');
+  const messages = checkDoc(parseDoc('qa-plan.md', invalid)).map(f => f.message).join('\n');
+  assert.match(messages, /S2.*not user-facing/);
+  assert.match(messages, /S1.*readiness/);
+  assert.match(messages, /Login/);
+});
+
+test('QA verifies readiness only with named local accounts; sheet resolves details and user verdict is gated', async () => {
+  const p = makeProject();
+  const folder = '.maestro/docs/features/demo/F1-flow';
+  mkdirSync(join(p.root, folder), { recursive: true });
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-10-21-demo.md'), '# Demo\n**Status:** Approved\n\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F1 | Flow | E1 | users | | #42 |\n\n### F1. Flow\n');
+  writeFileSync(join(p.root, folder, 'qa-plan.md'), qa);
+  writeFileSync(join(p.root, '.env.worktree'), 'WEB_PORT=4321\n');
+  commitInit(p.root);
+  try {
+    await assert.rejects(featureSignoff(p.root, p.ctx().env, 'F1', ['S1=Works'], 'user'), /sign-off readiness is not verified/);
+    await assert.rejects(featureSignoff(p.root, p.ctx().env, 'F1', [], 'qa', undefined, 'Verified'), /missing account tester.*F1.local.json/);
+    mkdirSync(join(p.root, '.maestro/signoff'), { recursive: true });
+    writeFileSync(join(p.root, '.maestro/signoff/F1.local.json'), JSON.stringify({ accounts: { tester: { username: 'alice', password: 'secret-value' } } }));
+    const result = await featureSignoff(p.root, p.ctx().env, 'F1', [], 'qa', 'Setup passed', 'Verified');
+    assert.equal(readReadinessState(readFileSync(join(p.root, result.path), 'utf8')).readiness, 'Verified');
+    const sheet = await featureSignoffSheet(p.root, p.ctx().env, 'F1');
+    assert.match(sheet, /http:\/\/localhost:4321\//);
+    assert.match(sheet, /alice \/ secret-value/);
+    assert.match(sheet, /Setup command: npm run setup/);
+    assert.equal((await featureSignoff(p.root, p.ctx().env, 'F1', ['S1=Works'], 'user')).rows[0]?.user, 'Works');
+    let output = '';
+    const stream = new Writable({ write(chunk, _encoding, done) { output += chunk.toString(); done(); } });
+    assert.equal(await cli(['feature', 'signoff', 'F1', '--readiness', 'Unverified', '--by', 'qa'], { cwd: p.root, env: p.ctx().env, stdout: stream, stderr: stream }), 0);
+    assert.equal(readReadinessState(readFileSync(join(p.root, result.path), 'utf8')).readiness, 'Unverified');
+    output = '';
+    assert.notEqual(await cli(['feature', 'signoff', 'F1', '--readiness', 'Verified', '--by', 'user'], { cwd: p.root, env: p.ctx().env, stdout: stream, stderr: stream }), 0);
+    assert.match(output, /only --by qa may set readiness/);
+    writeFileSync(join(p.root, '.maestro/signoff/F1-bad.local.json'), JSON.stringify({ accounts: { tester: { username: 'alice', password: 'secret-value', extra: true } } }));
+    assert.throws(() => readCredentials(p.root, 'F1-bad'), /invalid credentials file.*F1-bad.local.json/);
+  } finally { p.store.close(); }
+});
+
+test('branch sign-off doc is required and preserves its own readiness section', async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    await assert.rejects(featureSignoffSheet(p.root, p.ctx().env), /no sign-off doc: .maestro\/signoff\//);
+    const branch = 'master';
+    mkdirSync(join(p.root, '.maestro/signoff'), { recursive: true });
+    writeFileSync(join(p.root, `.maestro/signoff/${branch}.md`), '# Sign-off: main\n**Feature:** main\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Review | manual | y | Pass | | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://localhost:4000 | Open | none | none |\n');
+    const sheet = await featureSignoffSheet(p.root, p.ctx().env);
+    assert.match(sheet, /Review/);
+    assert.match(sheet, /no login/);
+    await featureSignoff(p.root, p.ctx().env, undefined, ['S1=Works'], 'user');
+    assert.match(readFileSync(join(p.root, `.maestro/signoff/${branch}.md`), 'utf8'), /## Sign-off readiness/);
+    const path = join(p.root, `.maestro/signoff/${branch}.md`);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('| S1 | http://localhost:4000 | Open | none | none |', ''));
+    await assert.rejects(featureSignoff(p.root, p.ctx().env, undefined, [], 'qa', undefined, 'Verified'), /S1 has no sign-off readiness row/);
+  } finally { p.store.close(); }
+});
+
+test('detached HEAD asks for a branch or explicit ref instead of a commit-hash sign-off doc', async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    execFileSync('git', ['-C', p.root, 'checkout', '--detach', '-q', 'HEAD']);
+    await assert.rejects(featureSignoffSheet(p.root, p.ctx().env), /detached HEAD: check out the branch or pass REF/);
+    await assert.rejects(featureSignoff(p.root, p.ctx().env), /detached HEAD: check out the branch or pass REF/);
+  } finally { p.store.close(); }
+});

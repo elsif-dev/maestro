@@ -110,7 +110,7 @@ test('feature advances through every stage and tracks open task commits', () => 
     assert.equal(stage().stage, 'hld');
     approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users interact with it.\n');
     assert.equal(stage().stage, 'qa-plan');
-    approve(f.root, `${folder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n');
+    approve(f.root, `${folder}/qa-plan.md`, 'qa-plan', ref.key, '# QA\n**Status:** Approved\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | List | F1 | automated | y | test/list.test.ts |\n');
     assert.equal(stage().stage, 'plan');
     approve(f.root, `${folder}/plan.md`, 'plan', ref.key, '# Plan\n**Status:** Approved\n\n### Task 1. First\n\n### Task 2. Second\n');
     assert.deepEqual(stage().openTasks, [1, 2]);
@@ -121,6 +121,10 @@ test('feature advances through every stage and tracks open task commits', () => 
     assert.equal(stage().stage, 'verify');
     write(f.root, `${folder}/signoff.md`, '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n');
     commit(f.root, 'signoff');
+    assert.equal(stage().stage, 'verify');
+    assert.match(stage().reason, /sign-off readiness is not verified/);
+    write(f.root, `${folder}/signoff.md`, '# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n');
+    commit(f.root, 'readiness');
     assert.equal(stage().stage, 'finish');
   } finally { f.cleanup(); }
 });
