@@ -11,7 +11,7 @@ import { tempDir } from '../helpers/tmp.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
-test('serves docs and mockups with safe paths and feedback overlay', async () => {
+test('serves docs and mockups with live reload but no legacy feedback controls', async () => {
   const root = tempDir('maestro-serve-');
   const docs = join(root, '.maestro/docs');
   const mockups = join(docs, 'features/demo/F1-x/mockups');
@@ -59,8 +59,7 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
     assert.match(mockup.type, /text\/html/);
     assert.equal(mockup.csp, csp);
     assert.equal(mockup.body.match(/new EventSource\("\/events"\)/g)?.length, 1);
-    assert.equal(mockup.body.match(/>Feedback</g)?.length, 1);
-    assert.match(mockup.body, /\/feedback/);
+    assert.doesNotMatch(mockup.body, /maestro-feedback|>Feedback<|>Pin<|fetch\('\/feedback'/);
     assert.ok(mockup.body.indexOf('new EventSource') < mockup.body.indexOf('</body>'));
     const plain = await get('/mockups/demo/F1-x/plain.html');
     assert.equal(plain.body.match(/new EventSource/g)?.length, 1);
@@ -88,6 +87,13 @@ test('serves docs and mockups with safe paths and feedback overlay', async () =>
     assert.match(page.body, /&lt;\/textarea&gt;&lt;script&gt;/);
     assert.doesNotMatch(page.body, /<\/textarea><script>/);
     assert.equal(page.body.match(/new EventSource/g)?.length, 1);
+    assert.doesNotMatch(page.body, /maestro-feedback|>Feedback<|>Pin<|fetch\('\/feedback'/);
+    const post = await new Promise<number>((resolve, reject) => {
+      request({ hostname: '127.0.0.1', port, path: '/feedback', method: 'POST' }, (res) => {
+        res.resume(); res.on('end', () => resolve(res.statusCode ?? 0));
+      }).on('error', reject).end('{}');
+    });
+    assert.equal(post, 404);
 
     const originalRead = fs.readFileSync;
     try {

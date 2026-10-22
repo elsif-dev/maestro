@@ -22,7 +22,8 @@ async function aliveFor(ctx: Ctx, lock: QueueLock | undefined): Promise<boolean>
   if (lock === undefined) return false;
   if (lock.workspace !== undefined) {
     let ref: unknown;
-    try { ref = JSON.parse(lock.workspace); } catch { ref = lock.workspace; }
+    try { ref = JSON.parse(lock.workspace); } catch { return false; }
+    if (!isQueuePane(ref)) return false;
     try {
       return await ctx.mux.alive(ref);
     } catch (e) {
@@ -35,6 +36,12 @@ async function aliveFor(ctx: Ctx, lock: QueueLock | undefined): Promise<boolean>
     return false;
   }
   return ctx.now() - lock.heartbeat_at < STALE_MS;
+}
+
+function isQueuePane(ref: unknown): boolean {
+  if (typeof ref !== "object" || ref === null) return false;
+  const value = ref as Record<string, unknown>;
+  return typeof value.workspace === "string" && ["tab", "pane", "terminal"].every(key => typeof value[key] === "string" && value[key] !== "");
 }
 
 function locksEqual(a: QueueLock | undefined, b: QueueLock | undefined): boolean {
@@ -91,17 +98,18 @@ export async function ensureQueueSession(
     return { status: "running", session: lock?.session };
   }
   resetActive(ctx.store, now);
-  if (!ctx.mux.openWorktree || !ctx.mux.startController) {
+  if (!ctx.mux.openWorkspace || !ctx.mux.startController) {
     return { status: "manual", command: manualCommand(ctx) };
   }
   let ref: unknown;
   try {
-    ref = await ctx.mux.openWorktree({ path: ctx.cfg.mainCheckout, label: "merge-queue", mainCheckout: ctx.cfg.mainCheckout });
-    await ctx.mux.startController(ref, { cwd: ctx.cfg.mainCheckout, argv: ["claude", queuePrompt()], env: {} });
-    ctx.store.mergeQueue.setLock({ heartbeat_at: claimedAt, workspace: JSON.stringify(ref) });
+    ref = await ctx.mux.openWorkspace({ cwd: ctx.cfg.mainCheckout, label: "merge-queue" });
+    const pane = await ctx.mux.startController(ref, { cwd: ctx.cfg.mainCheckout, argv: ["claude", queuePrompt()], env: {}, label: "merge-queue" });
+    if (!isQueuePane(pane)) throw new Error("controller did not return a pane ref");
+    ctx.store.mergeQueue.setLock({ heartbeat_at: claimedAt, workspace: JSON.stringify(pane) });
     return { status: "started" };
   } catch {
-    if (ref !== undefined) {
+    if (typeof ref === "object" && ref !== null && (ref as { created?: unknown }).created === true) {
       try { await ctx.mux.closeWorktree?.(ref); } catch { /* best effort */ }
     }
     return { status: "manual", command: manualCommand(ctx) };

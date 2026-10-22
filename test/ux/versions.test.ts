@@ -30,8 +30,15 @@ test("first snapshot is round 0 and copies mockups", () => {
   const { root, paths } = setup();
   const r = snapshot(root, "s", { summary: "current app", now });
   assert.equal(r.round, 0);
+  assert.equal(Object.hasOwn(r, "feedback_through"), false);
   assert.equal(readFileSync(join(paths.versions, "v0", "a.html"), "utf8"), readFileSync(join(paths.mockups, "a.html"), "utf8"));
   assert.equal(readFileSync(join(paths.versions, "v0", "assets", "tokens.css"), "utf8"), "body{}");
+});
+
+test("readRounds accepts legacy feedback cursor without exposing it", () => {
+  const { root, paths } = setup();
+  writeFileSync(paths.rounds, `${JSON.stringify({ round: 0, at: "2026-01-01T00:00:00.000Z", kind: "snapshot", summary: "legacy", feedback_through: null })}\n`);
+  assert.deepEqual(readRounds(root, "s"), [{ round: 0, at: "2026-01-01T00:00:00.000Z", kind: "snapshot", summary: "legacy" }]);
 });
 
 test("second snapshot is round 1 with at from now()", () => {
@@ -144,43 +151,9 @@ test("revert refuses when the target version is a symlink and touches nothing ou
   assert.deepEqual(readdirSync(outside).sort(), ["sentinel.txt"]);
 });
 
-test("feedback_through carries forward and readRounds skips garbage", () => {
-  const { root, paths } = setup();
-  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:00.000Z", now });
-  snapshot(root, "s", { summary: "v1", now });
-  writeFileSync(paths.rounds, readFileSync(paths.rounds, "utf8") + "not json\n", "utf8");
-  const rounds = readRounds(root, "s");
-  assert.equal(rounds.length, 2);
-  assert.equal(rounds[1]?.feedback_through, "2026-01-01T00:00:00.000Z");
-});
-
-test("feedback_through cursor is monotonic: a chat-only round (null) keeps the previous cursor", () => {
-  const { root, paths } = setup();
-  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
-  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: null, now });
-  assert.equal(r.feedback_through, "2026-01-01T00:00:05.000Z");
-  void paths;
-});
-
-test("feedback_through cursor is monotonic: an older given value keeps the previous cursor", () => {
-  const { root, paths } = setup();
-  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
-  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: "2026-01-01T00:00:01.000Z", now });
-  assert.equal(r.feedback_through, "2026-01-01T00:00:05.000Z");
-  void paths;
-});
-
-test("feedback_through cursor is monotonic: a newer given value advances the cursor", () => {
-  const { root, paths } = setup();
-  snapshot(root, "s", { summary: "v0", feedbackThrough: "2026-01-01T00:00:05.000Z", now });
-  const r = snapshot(root, "s", { summary: "v1", feedbackThrough: "2026-01-01T00:00:09.000Z", now });
-  assert.equal(r.feedback_through, "2026-01-01T00:00:09.000Z");
-  void paths;
-});
-
 test("readRounds skips a null line and a line with the wrong shape", () => {
   const { root, paths } = setup();
-  const badLines = ["null", JSON.stringify({ round: "x", at: "t", kind: "snapshot", summary: "s", feedback_through: null })].join("\n");
+  const badLines = ["null", JSON.stringify({ round: "x", at: "t", kind: "snapshot", summary: "s" })].join("\n");
   writeFileSync(paths.rounds, `${badLines}\n`, "utf8");
   assert.deepEqual(readRounds(root, "s"), []);
   const r = snapshot(root, "s", { summary: "v0", now });

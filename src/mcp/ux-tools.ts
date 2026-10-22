@@ -4,7 +4,6 @@ import { realpathSync } from "node:fs";
 import { z } from "zod";
 import type { Ctx } from "../dispatch/launch.ts";
 import { check } from "../ux/check.ts";
-import { wait } from "../ux/feedback.ts";
 import { init } from "../ux/init.ts";
 import { UxError } from "../ux/paths.ts";
 import { settle } from "../ux/settle.ts";
@@ -18,9 +17,6 @@ type ToolResult = {
   isError?: boolean;
 };
 
-const WAIT_DEFAULT_SEC = 600;
-const WAIT_MAX_SEC = 600;
-
 function gitRoot(cwd: string, env: Record<string, string>): string {
   try {
     return realpathSync(execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
@@ -33,7 +29,7 @@ function gitHead(root: string, env: Record<string, string>): string {
   return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
 }
 
-/** Register the ux review tools (init, snapshot, revert, versions, wait, check, settle) on the controller server. */
+/** Register the ux review tools (init, snapshot, revert, versions, check, settle) on the controller server. */
 export function registerUxTools(
   server: McpServer,
   cwd: string,
@@ -50,12 +46,12 @@ export function registerUxTools(
   }));
 
   server.registerTool("ux_snapshot", {
-    description: "Copy mockups/ into a new version and record a round. Without feedback_through, the cursor stays where it was.",
-    inputSchema: z.object({ slug: z.string(), summary: z.string(), feedback_through: z.string().nullable().optional() }),
+    description: "Copy mockups/ into a new version and record a round.",
+    inputSchema: z.object({ slug: z.string(), summary: z.string() }),
   }, (a) => guarded(() => {
     const c = getCtx();
     const root = gitRoot(cwd, c.env);
-    return snapshot(root, a.slug, { summary: a.summary, feedbackThrough: a.feedback_through, now: c.now });
+    return snapshot(root, a.slug, { summary: a.summary, now: c.now });
   }));
 
   server.registerTool("ux_revert", {
@@ -74,16 +70,6 @@ export function registerUxTools(
     const c = getCtx();
     const root = gitRoot(cwd, c.env);
     return { rounds: readRounds(root, a.slug) };
-  }));
-
-  server.registerTool("ux_wait", {
-    description: `Wait up to \`timeout_sec\` (default ${WAIT_DEFAULT_SEC}, max ${WAIT_MAX_SEC}) for new feedback on this review.`,
-    inputSchema: z.object({ slug: z.string(), timeout_sec: z.number().optional() }),
-  }, (a) => guarded(() => {
-    const c = getCtx();
-    const root = gitRoot(cwd, c.env);
-    const sec = a.timeout_sec === undefined ? WAIT_DEFAULT_SEC : Math.min(WAIT_MAX_SEC, Math.max(0, a.timeout_sec));
-    return wait(root, a.slug, { timeoutMs: sec * 1000 });
   }));
 
   server.registerTool("ux_check", {

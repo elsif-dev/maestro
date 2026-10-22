@@ -20,10 +20,10 @@ export async function after(
   const at = cfg.tiers.findIndex((t) => t.name === prev.tier.name);
   if (at < 0) return null;
   const current = cfg.tiers[at]!;
-  const reason = prev.errorKind === "model_unavailable" ? "model_unavailable" : prev.errorKind === "rate_limited" ? "rate_limited" : "context";
+  const reason = prev.errorKind === "model_unavailable" ? "model_unavailable" : prev.errorKind === "rate_limited" || prev.errorKind === "provider_error" ? prev.errorKind : "context";
   const tried = new Set((prev.tried ?? []).map((c) => `${c.tier}\0${c.model}`));
 
-  if (prev.errorKind === "rate_limited") {
+  if (prev.errorKind === "rate_limited" || prev.errorKind === "provider_error") {
     const next = current.models.slice(current.models.indexOf(prev.model) + 1).find((model) => !tried.has(`${current.name}\0${model}`));
     if (next !== undefined) return { tier: current, model: next, fellBack: true, reason };
     if (role.candidates !== undefined) {
@@ -47,7 +47,7 @@ export async function after(
     // A rung with no more context would exceed it the same way.
     if (prev.errorKind === "context_exceeded" && t.context <= current.context) continue;
     if ((await skipReason(role, t, briefChars, probe, adapters)) === null) {
-      const model = prev.errorKind === "rate_limited" ? t.models.find((m) => !tried.has(`${t.name}\0${m}`)) : t.models[0];
+      const model = prev.errorKind === "rate_limited" || prev.errorKind === "provider_error" ? t.models.find((m) => !tried.has(`${t.name}\0${m}`)) : t.models[0];
       if (model !== undefined) return { tier: t, model, fellBack: true, reason };
     }
   }

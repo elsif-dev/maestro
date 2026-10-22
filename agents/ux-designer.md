@@ -18,7 +18,7 @@ Include `## Flows`, `## Screens and states`, and `## Accessibility`.
 List each screen or state with its existing mockup path as `mockups/<file>`.
 Write one self-contained HTML file under `<folder>/mockups/` per screen or state.
 When the brief also names a settled design folder, copy its relevant mockups into `<folder>/mockups/` as your starting point instead of drawing from scratch.
-On resume, read `feedback.jsonl` entries newer than your previous report and revise the UX document and mockups accordingly.
+On resume, use the round’s annotations and chat text given in the brief to revise the UX document and mockups.
 Link requirements to the PRD where that helps later workers.
 
 ## Review mode

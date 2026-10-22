@@ -4,7 +4,7 @@ import type { RuntimeAdapter } from "../runtimes/runtime.ts";
 import type { Probe } from "./probe.ts";
 import { RoutingError } from "./resolve.ts";
 
-export type Reason = "unreachable" | "grants" | "context" | "model_unavailable" | "rate_limited";
+export type Reason = "unreachable" | "grants" | "context" | "model_unavailable" | "rate_limited" | "provider_error";
 export type Placement = { tier: Tier; model: string; fellBack: boolean; reason: null | Reason };
 export type Adapters = (name: Runtime) => Pick<RuntimeAdapter, "canProvide" | "promptCountsTowardContext">;
 

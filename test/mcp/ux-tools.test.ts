@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
-import { pending as pendingFeedback } from "../../src/ux/feedback.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -69,7 +68,7 @@ test("MCP tools/list includes all seven ux tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     const names = r.result.tools.map((t: { name: string }) => t.name);
-    for (const n of ["ux_init", "ux_snapshot", "ux_revert", "ux_versions", "ux_wait", "ux_check", "ux_settle"]) {
+    for (const n of ["ux_init", "ux_snapshot", "ux_revert", "ux_versions", "ux_check", "ux_settle"]) {
       assert.ok(names.includes(n), `missing ${n}`);
     }
   } finally {
@@ -98,65 +97,6 @@ test("ux_init then ux_snapshot then ux_versions round-trip", async () => {
 
     const checked = await c.call("ux_check", { slug: "mcp-flow" });
     assert.ok(Array.isArray(checked.structuredContent.findings));
-  } finally {
-    await c.close();
-  }
-});
-
-test("ux_snapshot without feedback_through carries the cursor forward instead of consuming pending entries", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const c = new Client(p);
-  try {
-    await c.init();
-    const initRes = await c.call("ux_init", { slug: "mcp-carry-forward" });
-    const dir = initRes.structuredContent.dir as string;
-    writeFileSync(join(dir, "feedback.jsonl"), `${JSON.stringify({ at: "2026-01-01T00:00:00.000Z", page: "a", text: "move button" })}\n`);
-
-    const snap = await c.call("ux_snapshot", { slug: "mcp-carry-forward", summary: "v0" });
-    assert.equal(snap.structuredContent.feedback_through, null);
-
-    const result = pendingFeedback(p.root, "mcp-carry-forward");
-    assert.equal(result.entries.length, 1);
-    assert.equal(result.entries[0].text, "move button");
-  } finally {
-    await c.close();
-  }
-});
-
-test("ux_snapshot with an explicit feedback_through consumes entries up to that cursor", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const c = new Client(p);
-  try {
-    await c.init();
-    const initRes = await c.call("ux_init", { slug: "mcp-explicit-through" });
-    const dir = initRes.structuredContent.dir as string;
-    writeFileSync(
-      join(dir, "feedback.jsonl"),
-      [
-        { at: "2026-01-01T00:00:02.000Z", page: "a", text: "later, written first" },
-        { at: "2026-01-01T00:00:00.000Z", page: "a", text: "earliest" },
-        { at: "2026-01-01T00:00:01.000Z", page: "a", text: "written last" },
-      ].map((e) => JSON.stringify(e)).join("\n") + "\n",
-    );
-    const snap = await c.call("ux_snapshot", { slug: "mcp-explicit-through", summary: "v0", feedback_through: "2026-01-01T00:00:02.000Z" });
-    assert.equal(snap.structuredContent.feedback_through, "2026-01-01T00:00:02.000Z");
-    assert.deepEqual(pendingFeedback(p.root, "mcp-explicit-through").entries, []);
-  } finally {
-    await c.close();
-  }
-});
-
-test("ux_wait with a short timeout_sec returns timedOut true", async () => {
-  const p = makeProject();
-  commitInit(p.root);
-  const c = new Client(p);
-  try {
-    await c.init();
-    await c.call("ux_init", { slug: "mcp-wait" });
-    const waited = await c.call("ux_wait", { slug: "mcp-wait", timeout_sec: 0.1 });
-    assert.equal(waited.structuredContent.timedOut, true);
   } finally {
     await c.close();
   }

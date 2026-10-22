@@ -44,7 +44,6 @@ export type UxPaths = {
   mockups: string;
   versions: string;
   reference: string;
-  feedback: string;
   rounds: string;
 };
 
@@ -56,7 +55,6 @@ export function uxPaths(root: string, slug: string): UxPaths {
     mockups: join(dir, "mockups"),
     versions: join(dir, "versions"),
     reference: join(dir, "reference"),
-    feedback: join(dir, "feedback.jsonl"),
     rounds: join(dir, "rounds.jsonl"),
   };
 }

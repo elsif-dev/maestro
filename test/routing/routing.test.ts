@@ -166,6 +166,16 @@ test("after: rate limits try untried models, then any untried role candidate", a
   assert.deepEqual([candidate?.tier.name, candidate?.model], ["free-local", "local/q"]);
 });
 
+test("after: provider errors try untried tier models, candidates, then higher tiers", async () => {
+  const pool = role({ candidates: [{ tier: "free-local", model: "local/q" }, { tier: "free-cloud", model: "big-pickle" }] });
+  const first = await after(cfg(), pool, { tier: LADDER[1]!, model: "big-pickle", errorKind: "provider_error", tried: [{ tier: "free-cloud", model: "big-pickle" }] }, 1, probe(), adapters());
+  assert.deepEqual([first?.tier.name, first?.model, first?.reason], ["free-cloud", "nemotron", "provider_error"]);
+  const candidate = await after(cfg(), pool, { tier: LADDER[1]!, model: "nemotron", errorKind: "provider_error", tried: [{ tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" }] }, 1, probe(), adapters());
+  assert.deepEqual([candidate?.tier.name, candidate?.model, candidate?.reason], ["free-local", "local/q", "provider_error"]);
+  const higher = await after(cfg(), pool, { tier: LADDER[1]!, model: "nemotron", errorKind: "provider_error", tried: [{ tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" }, { tier: "free-local", model: "local/q" }, { tier: "luna", model: "luna" }] }, 1, probe(), adapters());
+  assert.deepEqual([higher?.tier.name, higher?.model, higher?.reason], ["sonnet", "sonnet", "provider_error"]);
+});
+
 // S20
 test("after: context_exceeded skips the tier's other models and finds the first rung that fits", async () => {
   const c = cfg([

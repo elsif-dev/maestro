@@ -58,8 +58,20 @@ export function patchCsp(policy: string, nonce: string): string {
   return policy.split(',').map((item) => patchSingleCsp(item.trim(), nonce)).join(', ');
 }
 
+function hasKeyword(sources: string[], keyword: string): boolean {
+  return sources.some((source) => source.toLowerCase() === keyword);
+}
+
 function addingSource(sources: string[], source: string): string[] {
-  return sources.length === 1 && sources[0] === "'none'" ? [source] : [...sources, source];
+  return sources.length === 1 && hasKeyword(sources, "'none'") ? [source] : [...sources, source];
+}
+
+function widenScriptSources(sources: string[], nonce: string): string[] {
+  if (hasKeyword(sources, "'unsafe-inline'") && !hasKeyword(sources, "'strict-dynamic'") &&
+      !sources.some((source) => /^'(?:nonce-|sha(?:256|384|512)-)/i.test(source))) {
+    return hasKeyword(sources, "'self'") ? sources : addingSource(sources, "'self'");
+  }
+  return addingSource(sources, `'nonce-${nonce}'`);
 }
 
 function patchSingleCsp(policy: string, nonce: string): string {
@@ -68,26 +80,28 @@ function patchSingleCsp(policy: string, nonce: string): string {
   // Handle script-src
   const scriptSrc = directives.get('script-src');
   if (scriptSrc !== undefined) {
-    directives.set('script-src', addingSource(scriptSrc, `'nonce-${nonce}'`));
+    directives.set('script-src', widenScriptSources(scriptSrc, nonce));
   } else {
     const defaultSrc = directives.get('default-src');
     if (defaultSrc !== undefined) {
-      directives.set('script-src', addingSource(defaultSrc, `'nonce-${nonce}'`));
-    } else {
-      directives.set('script-src', [`'nonce-${nonce}'`]);
+      directives.set('script-src', widenScriptSources(defaultSrc, nonce));
     }
+  }
+  const scriptSrcElem = directives.get('script-src-elem');
+  if (scriptSrcElem !== undefined) {
+    directives.set('script-src-elem', widenScriptSources(scriptSrcElem, nonce));
   }
   
   // Handle connect-src
   const connectSrc = directives.get('connect-src');
   if (connectSrc !== undefined) {
-    if (!connectSrc.includes("'self'")) {
+    if (!hasKeyword(connectSrc, "'self'")) {
       directives.set('connect-src', addingSource(connectSrc, "'self'"));
     }
   } else {
     const defaultSrc = directives.get('default-src');
     if (defaultSrc !== undefined) {
-      const hasSelf = defaultSrc.includes("'self'");
+      const hasSelf = hasKeyword(defaultSrc, "'self'");
       if (!hasSelf) {
         directives.set('connect-src', addingSource(defaultSrc, "'self'"));
       }

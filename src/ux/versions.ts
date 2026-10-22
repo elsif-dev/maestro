@@ -2,7 +2,7 @@ import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdir
 import { join } from "node:path";
 import { assertSafeUxDir, UxError, uxPaths } from "./paths.ts";
 
-export type Round = { round: number; at: string; kind: "snapshot" | "revert"; summary: string; from?: number; feedback_through: string | null };
+export type Round = { round: number; at: string; kind: "snapshot" | "revert"; summary: string; from?: number };
 
 function isRound(value: unknown): value is Round {
   if (typeof value !== "object" || value === null) return false;
@@ -11,7 +11,6 @@ function isRound(value: unknown): value is Round {
   if (typeof v.at !== "string") return false;
   if (v.kind !== "snapshot" && v.kind !== "revert") return false;
   if (typeof v.summary !== "string") return false;
-  if (v.feedback_through !== null && typeof v.feedback_through !== "string") return false;
   if (v.from !== undefined && typeof v.from !== "number") return false;
   return true;
 }
@@ -28,7 +27,10 @@ export function readRounds(root: string, slug: string): Round[] {
     } catch {
       continue;
     }
-    if (isRound(parsed)) rounds.push(parsed);
+    if (isRound(parsed)) {
+      const { round, at, kind, summary, from } = parsed;
+      rounds.push(from === undefined ? { round, at, kind, summary } : { round, at, kind, summary, from });
+    }
   }
   return rounds;
 }
@@ -94,20 +96,11 @@ function nextRound(rounds: Round[]): number {
   return rounds.length === 0 ? 0 : Math.max(...rounds.map((r) => r.round)) + 1;
 }
 
-/** The feedback cursor only ever moves forward: a missing or older given value keeps the previous round's cursor. */
-function laterCursor(previous: string | null, given: string | null | undefined): string | null {
-  if (given === undefined || given === null) return previous;
-  if (previous === null || given > previous) return given;
-  return previous;
-}
-
-export function snapshot(root: string, slug: string, o: { summary: string; feedbackThrough?: string | null; now: () => number }): Round {
+export function snapshot(root: string, slug: string, o: { summary: string; now: () => number }): Round {
   const rounds = readRounds(root, slug);
   const n = nextRound(rounds);
   copyMockupsToVersion(root, slug, n);
-  const previous = rounds.length > 0 ? rounds[rounds.length - 1]!.feedback_through : null;
-  const feedback_through = laterCursor(previous, o.feedbackThrough);
-  const round: Round = { round: n, at: new Date(o.now()).toISOString(), kind: "snapshot", summary: o.summary, feedback_through };
+  const round: Round = { round: n, at: new Date(o.now()).toISOString(), kind: "snapshot", summary: o.summary };
   appendRound(root, slug, round);
   return round;
 }
@@ -121,7 +114,7 @@ export function revert(root: string, slug: string, n: number, o: { now: () => nu
   snapshot(root, slug, { summary: `before revert to v${n}`, now: o.now });
   replaceMockupsFromVersion(root, slug, n);
   const rounds = readRounds(root, slug);
-  const round: Round = { round: nextRound(rounds), at: new Date(o.now()).toISOString(), kind: "revert", summary: `revert to v${n}`, from: n, feedback_through: rounds[rounds.length - 1]!.feedback_through };
+  const round: Round = { round: nextRound(rounds), at: new Date(o.now()).toISOString(), kind: "revert", summary: `revert to v${n}`, from: n };
   appendRound(root, slug, round);
   return round;
 }

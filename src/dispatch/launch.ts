@@ -116,6 +116,7 @@ export function buildAttempt(
   resumeSession?: string,
   /** Which mux hosts this attempt; defaults to ctx.mux.name. A rerun inherits the attempt before it. */
   muxName?: string,
+  briefFile?: string,
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
@@ -137,7 +138,10 @@ export function buildAttempt(
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
-  if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) spec.briefFile = run.brief_path;
+  if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) {
+    if (briefFile !== undefined) writeFileSync(briefFile, brief);
+    spec.briefFile = briefFile ?? run.brief_path;
+  }
   const cmd = runtimeFor(place.tier.runtime).command(spec);
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
   const stdinPath = join(dir, `${run.id}.${n}.stdin`);
