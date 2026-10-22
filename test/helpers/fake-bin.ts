@@ -7,6 +7,8 @@ export type FakeOpts = {
   status?: number;
   /** Milliseconds to sleep before exiting, or "forever". "forever" also starts a grandchild `sleep` in the same group. */
   sleep?: number | "forever";
+  /** Exit only after this file exists. */
+  waitFor?: string;
   trapTerm?: boolean;
 };
 
@@ -40,7 +42,9 @@ fs.appendFileSync(${JSON.stringify(path + ".calls")}, JSON.stringify({ argv, env
 if (o.trapTerm) process.on("SIGTERM", () => {});
 if (o.stdout) fs.writeSync(1, o.stdout);
 if (o.stderr) fs.writeSync(2, o.stderr);
-if (o.sleep === "forever") {
+if (o.waitFor) {
+  const timer = setInterval(() => { if (fs.existsSync(o.waitFor)) { clearInterval(timer); process.exit(o.status || 0); } }, 10);
+} else if (o.sleep === "forever") {
   const c = cp.spawn("sleep", ["1000"], { stdio: "ignore" });
   fs.writeFileSync(${JSON.stringify(path + ".child")}, String(c.pid));
   setInterval(() => {}, 1000);
