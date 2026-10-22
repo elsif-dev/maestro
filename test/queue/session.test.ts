@@ -117,7 +117,7 @@ test("queue reuses the main checkout workspace through a new tab", async () => {
   assert.equal(pane.workspace, original.workspace);
   assert.equal(fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
   const calls = fake.calls().slice(before).map(c => c.argv);
-  assert.deepEqual(calls[0], ["tab", "list"]);
+  assert.deepEqual(calls.slice(0, 2).map(argv => argv.join(" ")).sort(), ["pane list", "tab list"]);
   assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create"), true);
   assert.equal(calls.some(argv => argv[0] === "pane" && ["run", "close"].includes(argv[1]!) && argv[2] === original.id), false);
   assert.equal(calls.some(argv => argv[0] === "workspace" && argv[1] === "close" && argv[2] === original.workspace), false);
