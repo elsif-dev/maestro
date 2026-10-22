@@ -8,12 +8,12 @@ import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
-import { commitInit, makeProject } from '../helpers/project.ts';
+import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 
 const freePorts = { isFree: async () => true };
 
-function fixture(branch: string) {
-  const project = makeProject();
+function fixture(branch: string, config = CONFIG) {
+  const project = makeProject(config);
   commitInit(project.root);
   const root = join(project.root, 'linked');
   execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', branch, root]);
@@ -60,10 +60,43 @@ test('an alive pid with no matching health response is replaced', async (t) => {
   assert.equal(JSON.parse(readFileSync(f.record, 'utf8')).pid, result.pid);
 });
 
-test('serve refuses the main checkout', async (t) => {
+test('serve from main gets its own port, serves landing, reuses and stops its record', async (t) => {
   const f = fixture('feat/serve-main');
+  const branch = execFileSync('git', ['-C', f.project.root, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
+  const path = recordPath(f.project.root, branch);
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.project.root }); f.project.store.close(); });
+  const worktree = await serve(f.ctx, { cwd: f.root });
+  const first = await serve(f.ctx, { cwd: f.project.root });
+  assert.equal(first.started, true);
+  assert.notEqual(first.port, worktree.port);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).root, f.project.root);
+  const landing = await fetch(`${first.url}/`);
+  assert.equal(landing.status, 200);
+  assert.match(await landing.text(), /All docs/);
+  assert.deepEqual(await serve(f.ctx, { cwd: f.project.root }), { ...first, started: false });
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.project.root }), { stopped: true, proxyStopped: false });
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true, proxyStopped: false });
+});
+
+test('serve from main uses configured maestro port', async (t) => {
+  const f = fixture('feat/serve-main-configured', `${CONFIG}\nservices:\n  maestro: 47831\n`);
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.project.root }); f.project.store.close(); });
+  const started = await serve(f.ctx, { cwd: f.project.root });
+  assert.equal(started.port, 47831);
+});
+
+test('detached serve lists configured repo docs', async (t) => {
+  const f = fixture('feat/serve-repo-docs', `${CONFIG}\ndocs_paths: ["docs/**"]\n`);
+  mkdirSync(join(f.root, 'docs'));
+  writeFileSync(join(f.root, 'docs', 'guide.md'), '# Guide\n');
   t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
-  await assert.rejects(serve(f.ctx, { cwd: f.project.root }), (error: unknown) => error instanceof UsageError && error.message === 'maestro serve runs in a worktree, not the main checkout');
+  const started = await serve(f.ctx, { cwd: f.root });
+  const index = await fetch(`${started.url}/docs/`);
+  assert.equal(index.status, 200);
+  const body = await index.text();
+  assert.match(body, /Repo docs/);
+  assert.match(body, /docs-repo\/docs\/guide\.md/);
 });
 
 test('detached HEAD uses its short sha for the serve record', async (t) => {

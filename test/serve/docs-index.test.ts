@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildDocsIndex, repoDocsRoots, resolveRepoDocPath, safeRepoDocsRoots, scanRepoDocs } from '../../src/serve/docs-index.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 function setupDocs(): string {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-index-'));
+  const root = tempDir('maestro-docs-index-');
   const docs = join(root, '.maestro/docs');
   mkdirSync(join(docs, 'prd'), { recursive: true });
   writeFileSync(join(docs, 'prd/2026-01-01-shop.md'), '# Shop\n**Status:** Approved\n');
@@ -50,13 +50,13 @@ test('buildDocsIndex groups prd, feature, ux and other docs, skipping dotfiles a
 });
 
 test('buildDocsIndex returns an empty index when .maestro or .maestro/docs is itself a symlink', () => {
-  const root1 = mkdtempSync(join(tmpdir(), 'maestro-docs-index-symlink-'));
+  const root1 = tempDir('maestro-docs-index-symlink-');
   mkdirSync(join(root1, 'outside/.maestro/docs/prd'), { recursive: true });
   writeFileSync(join(root1, 'outside/.maestro/docs/prd/2026-01-01-shop.md'), '# Shop\n');
   symlinkSync(join(root1, 'outside/.maestro'), join(root1, '.maestro'));
   assert.deepEqual(buildDocsIndex(root1), { prds: [], features: [], ux: [], other: [], all: [] });
 
-  const root2 = mkdtempSync(join(tmpdir(), 'maestro-docs-index-symlink2-'));
+  const root2 = tempDir('maestro-docs-index-symlink2-');
   mkdirSync(join(root2, '.maestro'), { recursive: true });
   mkdirSync(join(root2, 'outside-docs/prd'), { recursive: true });
   writeFileSync(join(root2, 'outside-docs/prd/2026-01-01-shop.md'), '# Shop\n');
@@ -75,7 +75,7 @@ test('repoDocsRoots rejects traversal, absolute, empty and dot-prefixed roots', 
 });
 
 test('safeRepoDocsRoots rejects a root that is itself a symlink, or escapes the repo via realpath', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-root-safety-'));
+  const root = tempDir('maestro-repo-root-safety-');
   mkdirSync(join(root, 'docs'), { recursive: true });
   writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
   mkdirSync(join(root, 'outside'), { recursive: true });
@@ -86,7 +86,7 @@ test('safeRepoDocsRoots rejects a root that is itself a symlink, or escapes the 
 });
 
 test('scanRepoDocs scans configured roots and flags docs/superpowers/** as historical', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-docs-'));
+  const root = tempDir('maestro-repo-docs-');
   mkdirSync(join(root, 'docs/superpowers/specs'), { recursive: true });
   writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
   writeFileSync(join(root, 'docs/superpowers/specs/plan.md'), '# Plan\n');
@@ -99,7 +99,7 @@ test('scanRepoDocs scans configured roots and flags docs/superpowers/** as histo
 });
 
 test('scanRepoDocs never lists titles reached through a symlinked root', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-docs-symlink-'));
+  const root = tempDir('maestro-repo-docs-symlink-');
   mkdirSync(join(root, 'outside'), { recursive: true });
   writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
   symlinkSync(join(root, 'outside'), join(root, 'linked'));
@@ -107,7 +107,7 @@ test('scanRepoDocs never lists titles reached through a symlinked root', () => {
 });
 
 test('resolveRepoDocPath refuses traversal, encoded traversal, symlink escape, dotfiles and non-.md', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-path-'));
+  const root = tempDir('maestro-repo-path-');
   mkdirSync(join(root, 'docs'), { recursive: true });
   writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
   mkdirSync(join(root, 'secret'), { recursive: true });
@@ -127,7 +127,7 @@ test('resolveRepoDocPath refuses traversal, encoded traversal, symlink escape, d
 });
 
 test('resolveRepoDocPath refuses a file reached through a symlinked root, even with a clean relative path', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-path-symlink-'));
+  const root = tempDir('maestro-repo-path-symlink-');
   mkdirSync(join(root, 'outside'), { recursive: true });
   writeFileSync(join(root, 'outside/leak.md'), '# Leak\n');
   symlinkSync(join(root, 'outside'), join(root, 'linked'));
@@ -135,7 +135,7 @@ test('resolveRepoDocPath refuses a file reached through a symlinked root, even w
 });
 
 test('resolveRepoDocPath refuses a configured root given with traversal or as an absolute path', () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-repo-path-badroot-'));
+  const root = tempDir('maestro-repo-path-badroot-');
   mkdirSync(join(root, 'secret'), { recursive: true });
   writeFileSync(join(root, 'secret/x.md'), '# Secret\n');
   assert.equal(resolveRepoDocPath(root, ['../secret/**'], '../secret/x.md'), null);

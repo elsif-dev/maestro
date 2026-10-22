@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 function setup(): { root: string; docs: string } {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-'));
+  const root = tempDir('maestro-docs-routes-');
   const docs = join(root, '.maestro/docs');
   mkdirSync(join(docs, 'prd'), { recursive: true });
   writeFileSync(join(docs, 'prd/2026-01-01-shop.md'), '# Shop\n**Status:** Approved\n');
@@ -162,7 +162,7 @@ test('/docs-repo only rewrites a link whose resolved target is inside an allowed
 });
 
 test('/docs/ refuses to follow a symlinked .maestro or .maestro/docs, consistent with assertSafeUxDir', async () => {
-  const root1 = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-symlink-'));
+  const root1 = tempDir('maestro-docs-routes-symlink-');
   mkdirSync(join(root1, 'outside/.maestro/docs/prd'), { recursive: true });
   writeFileSync(join(root1, 'outside/.maestro/docs/prd/2026-01-01-shop.md'), '# Shop\n');
   symlinkSync(join(root1, 'outside/.maestro'), join(root1, '.maestro'));
@@ -173,7 +173,7 @@ test('/docs/ refuses to follow a symlinked .maestro or .maestro/docs, consistent
     assert.equal((await get('/docs/prd/2026-01-01-shop.md')).status, 404);
   });
 
-  const root2 = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-symlink2-'));
+  const root2 = tempDir('maestro-docs-routes-symlink2-');
   mkdirSync(join(root2, '.maestro'), { recursive: true });
   mkdirSync(join(root2, 'outside-docs/prd'), { recursive: true });
   writeFileSync(join(root2, 'outside-docs/prd/2026-01-01-shop.md'), '# Shop\n');
@@ -194,7 +194,7 @@ test('/docs-repo requires a regular file: a directory named *.md 404s rather tha
 });
 
 test('/events stays open and still streams repo-doc changes when .maestro/docs is missing', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-nodocs-'));
+  const root = tempDir('maestro-docs-routes-nodocs-');
   mkdirSync(join(root, 'docs'), { recursive: true });
   writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
   const server = createDocsServer({ root, env: {}, docsPaths: ['docs/**'] });
@@ -230,7 +230,7 @@ test('/events stays open and still streams repo-doc changes when .maestro/docs i
 });
 
 test('/events also streams changes under a configured repo-doc root, prefixed docs-repo:', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-docs-routes-'));
+  const root = tempDir('maestro-docs-routes-');
   mkdirSync(join(root, 'docs'), { recursive: true });
   writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
   const server = createDocsServer({ root, env: {}, docsPaths: ['docs/**'] });
