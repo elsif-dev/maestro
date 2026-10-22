@@ -154,6 +154,14 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       const root = result?.result?.root_pane?.terminal_id;
       return { session, workspace: workspaceId, ...(typeof root === "string" && root ? { root } : {}) } satisfies HerdrWorkspaceRef;
     },
+    async openTab({ cwd, label, command, workspace: value }) {
+      if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
+      const result = await call(value.session, ["tab", "create", "--workspace", value.workspace, "--label", label, "--cwd", cwd, "--no-focus"]);
+      const pane = result?.result?.root_pane;
+      if (typeof pane?.pane_id !== "string") throw new HerdrCallError("malformed herdr tab response", "error");
+      await call(value.session, ["pane", "run", pane.pane_id, command]);
+      return { session: value.session, workspace: value.workspace, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef;
+    },
     async startController(value, opts) {
       if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
       const listed = await panes(value.session, value.workspace);
@@ -189,8 +197,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
-          () => listLive(session, ws), screen => create(session, ws, screen, h),
-          live => create(session, ws, live.screen, h));
+          () => listLive(session, ws), screen => create(session, ws, screen, h));
         return pane.ref;
       } catch (error) {
         if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);

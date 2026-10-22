@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fakeHerdr } from "./fake-herdr.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "fake-herdr-"));
+  const dir = tempDir("fake-herdr-");
   const fake = fakeHerdr(dir);
   const env = { PATH: process.env.PATH ?? "", HOME: dir, HERDR_TEST: "retained" };
   const call = (...argv: string[]) => spawnSync(fake.bin, ["--session", "unit", ...argv], { encoding: "utf8", env });

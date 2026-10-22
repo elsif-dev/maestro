@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { pending } from "../../src/ux/feedback.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
@@ -259,7 +259,7 @@ test("CLI --json and MCP structuredContent agree on shape for versions and check
 });
 
 test("ux commands outside a git repository fail cleanly", async () => {
-  const bare = mkdtempSync(join(tmpdir(), "maestro-ux-nogit-"));
+  const bare = tempDir("maestro-ux-nogit-");
   roots.push(bare);
   const out = await new Promise<Out>((resolve, reject) => {
     const c = spawn(process.execPath, [MAIN, "ux", "init", "whatever", "--json"], { cwd: bare, env: process.env as Record<string, string>, stdio: ["pipe", "pipe", "pipe"] });

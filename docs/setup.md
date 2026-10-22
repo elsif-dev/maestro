@@ -16,6 +16,8 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
+`maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.
+
 ### Issue tracking
 
 With no `issue_tracker` key, Maestro uses GitHub and takes `owner/name` from the main checkout's `origin` remote; only github.com is supported. Set `repo: owner/name` to point at a different repo, or `issue_tracker: { kind: none }` to turn issue tracking off — the commands and tools below then report `issue tracking is off`. GitHub access goes through the `gh` CLI, which must be installed and logged in (`gh auth login`). Workers use `gh`'s stored login, or `GH_TOKEN` when included in the top-level `env_passthrough` setting in `.maestro/config.yml`.
@@ -93,6 +95,68 @@ With `--issue REF` (or `issue` in `start_work`), Maestro derives the branch from
 Set `worktree: true` on a `docs` or `write` role to isolate its run. Override the role for one CLI dispatch with `--worktree` or `--no-worktree`; the MCP `dispatch` tool accepts the optional `worktree` boolean. This repo links `node_modules` into each worktree through the top-level `worktree_links` setting.
 
 Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
+
+## Pull requests
+
+`maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
+
+```sh
+maestro pr merge --dry-run
+maestro pr merge --json
+```
+
+The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fields, plus `merge_sha` after a successful merge. Each gate has `name`, `ok` and `detail`. Without `--json`, the CLI prints one line per gate and then `merged <sha>` or `not merged`. A PR must have been created from this worktree with `pr_create`; otherwise the command reports that no PR is recorded.
+
+| Gate | Passes when |
+| --- | --- |
+| `pr-open` | The PR is open, not a draft, and its head matches the worktree's local `HEAD`. |
+| `mergeable` | GitHub reports `mergeable: true` and a mergeable state other than `dirty` or `blocked`. |
+| `checks` | The checks verdict is `green` or `no_checks`. |
+| `review-threads` | Every PR review thread is resolved. |
+| `blocking-issues` | The linked issue has no open blocker. With no linked issue or tracker, this gate passes. |
+| `docs-approved` | For feature work, all required feature docs are approved and unchanged since approval. |
+| `qa` | For feature work, every automated scenario in `signoff.md` has QA verdict `Pass`. |
+| `reviewer` | The latest concluded reviewer attempt in this worktree approved the exact Git tree at the PR head. |
+| `signoff` | For user-facing or mixed PRs, every user-facing row in `signoff.md` has user verdict `Works`. |
+| `merge` | GitHub accepts the merge request for the gated PR head; this gate appears only when GitHub rejects or errors on the merge request. |
+
+`docs-approved` and `qa` do not apply when there are no feature docs. The result still includes them with `ok: true` and `detail: "n/a: no feature docs"`. Errors evaluating a gate fail that gate. A refusal reports all gate details; fix the underlying work and run the merge command again. If it still refuses, leave the PR for a human to merge and watch with `pr_watch {until: "merged"}`. A green watch alone does not mean the PR is merged.
+
+### PR classification and user sign-off
+
+`kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A docless user-facing PR cannot pass that gate because it has no feature sign-off to check.
+
+Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
+
+```yaml
+pr:
+  user_facing_paths:
+    - plugin/skills/**
+```
+
+For feature work, open the sign-off sheet with `maestro feature signoff-open [REF]`; without a usable mux tab, the command returns the sheet and a command to run. `maestro feature signoff-sheet [REF]` prints user-facing scenarios with their source criterion and QA verdict. The corresponding MCP tool is `signoff_open` (optional `ref`).
+
+The reviewer must finish with a verdict line:
+
+```text
+verdict: approve
+```
+
+Use `verdict: changes` when any finding must be fixed first. Approval applies only to the exact tree reviewed; a later edit or merge from main requires a new reviewer approval.
+
+The controller finish flow is: watch checks until `green` or `no_checks`, then hand the PR to the merge queue (below), which runs `pr_merge`. If a bounce names a gate the controller cannot fix, it reports the gate details and waits for a human merge with `pr_watch {until: "merged"}`. Completion means merged, not merely green. The behavior described here is implemented in `src/pr/merge.ts`, `src/pr/gates.ts`, `src/feature/surface.ts`, `src/config/schema.ts` and `src/worktree/coordination.ts`.
+
+### Merge queue
+
+The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order, so parallel controllers do not have to coordinate merges by hand. After `pr_watch` reports `green` or `no_checks`, a controller calls `merge_queue_enqueue {report_to: <session name>}`. Maestro starts or wakes the repo's singleton queue session; the controller then waits for it to report `merged` (with the merge SHA) or `bounced` (with a reason and next step). After fixing a bounce, review the fix and enqueue again.
+
+The queue integrates `origin/main` into the owner's worktree, runs the configured test command, gets reviewer approval for the integrated tree, waits for PR checks, then calls `pr_merge`. It never bypasses any `pr_merge` gate. Only trivial conflicts are resolved automatically: regenerated lockfiles, pure appends to append-only lists kept in main-then-branch order, import-list unions, and docs ordering. It never edits application logic; if a conflict is unclear, it bounces the PR with the conflicting paths.
+
+GitHub PR labels mirror queue state: `merge-queue` marks queued PRs (and stays on merged PRs), while `merge-queue:on-deck` marks the PR currently being integrated and merged. The store remains authoritative. Queue operation v1 supports GitHub only and requires a PR created from the worktree.
+
+Use `merge_queue_status` to inspect entries and the session lock, `merge_queue_dequeue` to remove an entry (not while it is merging), `merge_queue_next` to claim the next entry, and `merge_queue_update` to record its progress. The CLI mirrors these as `maestro queue status`, `dequeue`, `next`, and `update`; enqueue with `maestro queue enqueue --report-to <session>`. If Maestro cannot start a queue session through the multiplexer, enqueue still succeeds and returns a command to start it manually.
+
+The queue flow is implemented in `src/queue/`, exposed by `src/mcp/tools.ts` and `src/cli/main.ts`, and described for the queue session in `plugin/skills/merge-queue/SKILL.md`.
 
 ## Feature workflow
 

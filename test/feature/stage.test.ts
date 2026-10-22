@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { commitInit } from '../helpers/project.ts';
@@ -10,6 +9,7 @@ import { deriveStage } from '../../src/feature/stage.ts';
 import { approvalCommit } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const env = { PATH: process.env.PATH ?? '' };
 const trailer = '\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d';
@@ -37,7 +37,7 @@ function approve(root: string, path: string, type: DocType, key: string, body: s
 }
 
 function fixture(): { root: string; base: string; cleanup: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-feature-stage-'));
+  const root = tempDir('maestro-feature-stage-');
   git(root, 'init', '-q');
   write(root, 'README.md', 'fixture\n');
   const base = commitInit(root);
@@ -71,6 +71,30 @@ test('PRD advances through discover, draft, review, backlog and merge', () => {
     commit(f.root, approvalMessage('prd', 'foo'));
     assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'merge');
   } finally { f.cleanup(); }
+});
+
+test('PRD issue placeholders remain in backlog until the Issue cell is a valid ref', () => {
+  for (const issue of ['TBD', '-', 'n/a', '?', '—', '']) {
+    const f = fixture();
+    try {
+      write(f.root, notesPath, '# Notes\n');
+      commit(f.root, 'notes');
+      approve(f.root, prdPath, 'prd', 'foo', prd(issue));
+      const ref = resolveRef(f.root, 'foo');
+      assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'backlog', `issue cell ${JSON.stringify(issue)}`);
+    } finally { f.cleanup(); }
+  }
+
+  for (const issue of ['#12', 'https://github.com/o/r/issues/12']) {
+    const f = fixture();
+    try {
+      write(f.root, notesPath, '# Notes\n');
+      commit(f.root, 'notes');
+      approve(f.root, prdPath, 'prd', 'foo', prd(issue));
+      const ref = resolveRef(f.root, 'foo');
+      assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'merge', `issue cell ${JSON.stringify(issue)}`);
+    } finally { f.cleanup(); }
+  }
 });
 
 test('feature advances through every stage and tracks open task commits', () => {

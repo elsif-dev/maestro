@@ -235,6 +235,13 @@ test("parse model_unavailable", () => {
   assert.equal(p.errorKind, "model_unavailable");
 });
 
+test("parse rate-limited errors", () => {
+  for (const result of ["You've hit your usage limit", "429 Too Many Requests", "stream error: exceeded retry limit, last status: 429 Too Many Requests", "rate limit"]) {
+    const p = codex.parse(JSON.stringify({ type: "turn.failed", error: { message: result } }));
+    assert.equal(p.errorKind, "rate_limited", result);
+  }
+});
+
 test("parse context_length_exceeded", () => {
   const msg = JSON.stringify({ type: "error", error: { code: "context_length_exceeded" } });
   const p = codex.parse(`{"type":"thread.started","thread_id":"t"}\n${JSON.stringify({ type: "error", message: msg })}\n`);

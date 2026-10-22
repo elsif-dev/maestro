@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { openStore } from "../../src/store/sqlite.ts";
@@ -9,9 +8,9 @@ import type { Run, Store } from "../../src/store/store.ts";
 import {
   BODY_MAX_BYTES, InboxError, answer, askQuestion, askStatus, expireOverdue, openQuestions, readInbox, send, waitAnswer,
 } from "../../src/inbox/inbox.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
-function tmpDir(prefix: string): string { return mkdtempSync(join(tmpdir(), prefix)); }
-function tmpDb(): string { return join(tmpDir("maestro-inbox-db-"), "db.sqlite"); }
+function tmpDb(): string { return join(tempDir("maestro-inbox-db-"), "db.sqlite"); }
 
 function run(id: string, overrides: Partial<Run> = {}): Run {
   return {
@@ -22,7 +21,7 @@ function run(id: string, overrides: Partial<Run> = {}): Run {
 
 function setup(): { store: Store; runsDir: string } {
   const store = openStore(tmpDb());
-  return { store, runsDir: tmpDir("maestro-inbox-runs-") };
+  return { store, runsDir: tempDir("maestro-inbox-runs-") };
 }
 
 test("askQuestion sets the run to input_required and caps deadline_s at the run's deadline_at", () => {
@@ -100,7 +99,7 @@ test("answering twice gives an InboxError mentioning already answered", () => {
 });
 
 test("two processes answer the same question at once; exactly one answer is stored", async () => {
-  const runsDir = tmpDir("maestro-inbox-runs-");
+  const runsDir = tempDir("maestro-inbox-runs-");
   const p = tmpDb();
   const seeded = openStore(p);
   seeded.insertRun(run("r1"));
@@ -203,7 +202,7 @@ test("Important 2: askStatus marks a returned answer delivered, so it does not s
 
 test("waitAnswer resolves answered as soon as another connection answers", async () => {
   const dbPath = tmpDb();
-  const runsDir = tmpDir("maestro-inbox-runs-");
+  const runsDir = tempDir("maestro-inbox-runs-");
   // dataVersion only reports writes from *other* connections, so the waiter and the answerer use separate handles.
   const waiter = openStore(dbPath);
   const answerer = openStore(dbPath);

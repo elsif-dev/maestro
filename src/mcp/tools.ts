@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
+import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
@@ -11,8 +12,10 @@ import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
+import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -25,7 +28,7 @@ import { VERSION } from "../version.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
 export const WAIT_MAX_SEC = 110;
@@ -70,6 +73,8 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
 export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
 
+  server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
+
   server.registerTool("feature_resolve", { description: "Resolve a PRD or feature reference.", inputSchema: z.object({ ref: z.string() }) }, (a) => guarded(() => featureResolve(cwd, getCtx().env, a.ref)));
   server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));
   server.registerTool("feature_finish", { description: "Merge a completed feature into the main checkout and remove its worktree.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => finishFeature(getCtx(), { cwd, ref: a.ref })));
@@ -78,6 +83,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));
   server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note)));
+  server.registerTool("signoff_open", { description: "Open the user sign-off sheet in the worktree workspace.", inputSchema: z.object({ ref: z.string().optional(), cwd: z.string().optional() }) }, (a) => guarded(() => featureSignoffOpen(getCtx(), { cwd: a.cwd ?? cwd, ref: a.ref })));
 
   server.registerTool("create_worktree", {
     description: "Create a feature worktree and branch for the controller's own work, opened as a workspace on the multiplexer. Workers can be dispatched with cwd set to the returned path. Assigns ports for configured services plus `services` and returns them as `ports`.",
@@ -183,6 +189,40 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap.",
     inputSchema: z.object({ check: z.string(), cwd: z.string().optional() }),
   }, (a) => guarded(() => prRerun(getCtx(), { cwd: a.cwd ?? cwd, check: a.check })));
+
+  server.registerTool("pr_merge", {
+    description: "Evaluate every merge gate and merge the worktree's PR only when all pass.",
+    inputSchema: z.object({ dry_run: z.boolean().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prMerge(getCtx(), { cwd: a.cwd ?? cwd, dryRun: a.dry_run })));
+
+  const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
+
+  server.registerTool("merge_queue_enqueue", {
+    description: "Enqueue the worktree's PR for integration and merge, starting the singleton queue session if it is not already running.",
+    inputSchema: z.object({ report_to: z.string(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => queueEnqueue(getCtx(), { cwd: a.cwd ?? cwd, reportTo: a.report_to })));
+
+  server.registerTool("merge_queue_status", {
+    description: "List the merge queue's entries in FIFO order along with the singleton session's lock.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => queueStatus(getCtx())));
+
+  server.registerTool("merge_queue_dequeue", {
+    description: "Remove a PR from the merge queue and strip its labels.",
+    inputSchema: z.object({ pr: z.number().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => queueDequeue(getCtx(), { pr: a.pr, cwd: a.cwd ?? cwd })));
+
+  server.registerTool("merge_queue_next", {
+    description: "Claim the oldest queued entry as integrating, reconciling labels first when a new queue session calls it.",
+    inputSchema: z.object({ session: z.string() }),
+  }, (a) => guarded(() => queueNext(getCtx(), { session: a.session })));
+
+  server.registerTool("merge_queue_update", {
+    description: "Validate and record a queue entry's state transition, then update its labels.",
+    inputSchema: z.object({
+      pr: z.number(), state: queueState, tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
+    }),
+  }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",

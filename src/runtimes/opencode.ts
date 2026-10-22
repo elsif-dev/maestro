@@ -2,7 +2,7 @@ import { ROLE_PREAMBLE, taskPreamble } from "../inbox/framing.ts";
 import { existsSync } from "node:fs";
 import { dirname, resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Access, Command, CommandSpec, ErrorKind, Grants, Parsed, RuntimeAdapter, Tokens } from "./runtime.ts";
+import { RATE_LIMITED, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
 const CONTEXT_EXCEEDED = /context size has been exceeded/i;
@@ -96,6 +96,7 @@ export const opencode: RuntimeAdapter & {
     let result = "";
     let errorMessage = "";
     let errorBeforeStep = false;
+    let rateLimited = false;
     const tokens: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
     for (const line of jsonl.split("\n")) {
       if (!line.trim()) continue;
@@ -137,6 +138,7 @@ export const opencode: RuntimeAdapter & {
           const err = obj(ev.error);
           const m = obj(err?.data)?.message ?? err?.message;
           if (typeof m === "string") errorMessage = m;
+          rateLimited ||= err?.status === 429 || err?.type === "provider.quota" || (typeof m === "string" && RATE_LIMITED.test(m));
           break;
         }
       }
@@ -147,6 +149,7 @@ export const opencode: RuntimeAdapter & {
     let errorKind: ErrorKind | undefined;
     if (isError) {
       if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
+      else if (rateLimited || RATE_LIMITED.test(result)) errorKind = "rate_limited";
       else if (errorBeforeStep) errorKind = "model_unavailable";
     }
     const out: Parsed = { isError, result, tokens };

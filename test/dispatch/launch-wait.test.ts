@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
@@ -20,7 +20,7 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { stop } from "../../src/dispatch/stop.ts";
-import { CONFIG, countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
+import { CONFIG, commitInit, countingMux, fakeClock, fixture, inertMux, makeProject, until, upProbe } from "../helpers/project.ts";
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
@@ -55,6 +55,21 @@ test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", 
   assert.ok(stopCmd.includes("_inbox-pending"));
   assert.ok(stopCmd.includes("--run"));
   assert.ok(stopCmd.includes(run.id));
+});
+
+test("buildAttempt records the run cwd tree and head", () => {
+  const p = makeProject();
+  commitInit(p.root);
+  writeFileSync(join(p.root, "review.txt"), "uncommitted review contents");
+  const ctx = p.ctx();
+  const run = { id: "review-tree", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  const git = (...args: string[]) => execFileSync("git", ["-C", p.root, ...args], { env: ctx.env, encoding: "utf8" }).trim();
+  assert.equal(a.head, git("rev-parse", "HEAD"));
+  assert.notEqual(a.tree, git("rev-parse", "HEAD^{tree}"));
+  git("add", "-A");
+  assert.equal(a.tree, git("write-tree"));
 });
 
 test("non-detached dispatch returns its open question and concludes after the answer", async () => {
@@ -301,6 +316,27 @@ test("S17/S23: model unavailable on the first model reruns on the tier's next mo
   assert.equal(p.calls("opencode").length, 2); // each attempt ran once
   // waiting on the run id again gives the same final outcome
   assert.deepEqual((await wait(ctx, [id])).reports[0], r);
+});
+
+test("rate-limited OpenCode attempt falls back and remains clear in the report", async () => {
+  const p = makeProject();
+  const limited = '{"type":"step_start","timestamp":1792612223261,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1792612223313,"sessionID":"ses_x","error":{"type":"provider.quota","message":"Rate limit exceeded. Please try again later.","status":429,"response":{"body":"{\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"FreeUsageLimitError\\",\\"message\\":\\"Rate limit exceeded. Please try again later.\\"}}"}}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: limited, status: 1 } } });
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }));
+  const r = p.store.getRun(id)!.report as Report;
+  assert.equal(r.fell_back, true);
+  assert.equal(r.fell_back_reason, "rate_limited");
+  assert.equal(r.attempts[0]?.outcome, "rate_limited");
+});
+
+test("rate-limited top-tier attempt with no remaining model ends as a rate_limited error", async () => {
+  const p = makeProject();
+  p.bin("claude", { stdout: JSON.stringify({ type: "result", is_error: true, result: "Claude AI usage limit reached|1760000000" }), status: 1 });
+  const r = await dispatch(p.ctx(), { role: "top", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.attempts.length, 1);
+  assert.equal(r.attempts[0]?.outcome, "rate_limited");
 });
 
 test("S18/S21: last model unavailable climbs to the next usable rung, skipping unreachable ones", async () => {

@@ -1,15 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
-  return join(mkdtempSync(join(tmpdir(), "maestro-migrations-")), "maestro.db");
+  return join(tempDir("maestro-migrations-"), "maestro.db");
 }
 
 const base: Migration[] = [
@@ -110,7 +109,6 @@ test("a conflicting known migration fails with a clear error naming both ids, an
 test("legacy bootstrap: fully migrated old-scheme db", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  // Simulate an old-scheme db with only the legacy migrations (before the new one)
   for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length}`);
   db.close();
@@ -120,9 +118,7 @@ test("legacy bootstrap: fully migrated old-scheme db", () => {
   store.close();
 
   const raw = new DatabaseSync(p);
-  // The legacy bootstrap applies the new migration too
-  const expectedIds = [...LEGACY_ORDER, migrations[migrations.length - 1]!.id].sort();
-  assert.deepEqual(appliedIds(raw), expectedIds);
+  assert.deepEqual(appliedIds(raw), migrations.map((m) => m.id).sort());
   assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
   raw.close();
 });
@@ -147,7 +143,6 @@ test("legacy bootstrap: partially migrated old-scheme db applies the rest", () =
 test("legacy bootstrap: user_version beyond known legacy ids records a legacy-index placeholder", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  // Simulate an old-scheme db with all legacy migrations plus one extra
   for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   // Simulates an old-scheme branch build that applied one more migration of its
   // own (index 9) than this build knows about.
@@ -160,7 +155,7 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
   store.close();
 
   const raw = new DatabaseSync(p);
-  assert.deepEqual(appliedIds(raw), [...LEGACY_ORDER, "legacy-index-9", migrations[migrations.length - 1]!.id].sort());
+  assert.deepEqual(appliedIds(raw), [...migrations.map((m) => m.id), "legacy-index-9"].sort());
   assert.equal((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, SCHEMA_VERSION_SENTINEL);
   raw.close();
 });

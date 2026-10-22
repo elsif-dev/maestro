@@ -32,6 +32,10 @@ export function isIssueRef(ref: string): boolean {
   return /^(?:#\d+|T\d+|https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+)$/i.test(ref);
 }
 
+export function issueLabel(issue: string): string {
+  return /^\d+$/.test(issue) ? `#${issue}` : issue;
+}
+
 type Prd = { prd: string; path: string };
 
 export function slugify(name: string, fallback: string): string {
@@ -158,7 +162,8 @@ function featuresIn(prd: Prd): FeatureRef[] {
     const title = heading?.title.replace(/^F\d+\.\s*/, "") ?? tableTitle;
     const slug = slugify(title, id.toLowerCase());
     const folderName = `${id}-${slug}`;
-    const issue = issueColumn >= 0 ? cells[issueColumn]?.trim() || null : null;
+    const issueCell = issueColumn >= 0 ? cells[issueColumn]?.trim() : undefined;
+    const issue = issueCell && isIssueRef(issueCell) ? issueCell : null;
     return [{
       kind: "feature" as const, prd: prd.prd, prdPath: prd.path, id, title, slug,
       key: `${prd.prd}/${folderName}`, folder: `.maestro/docs/features/${prd.prd}/${folderName}`,

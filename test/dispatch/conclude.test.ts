@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { concludeRun } from "../../src/dispatch/conclude.ts";
 import { mintToken, resolveToken } from "../../src/inbox/tokens.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run, RunStatus } from "../../src/store/store.ts";
 import { createTree, releaseTasks } from "../../src/tasks/tree.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-conclude-"));
+  const dir = tempDir("maestro-conclude-");
   const store = openStore(join(dir, "db.sqlite"));
   const { id: treeId, keys } = createTree(store, { title: "Work", tasks: [
     { key: "active", title: "Active", children: [{ key: "open", title: "Open" }] },

@@ -11,6 +11,7 @@ export type PickOpts = {
   reviewsRuntime?: string;
   reviewsMissing?: string;
   usage: ModelUsage[];
+  now?: number;
   briefChars: number;
   probe: Probe;
   adapters?: Adapters;
@@ -18,6 +19,7 @@ export type PickOpts = {
 export type Pick = Placement & { requested: string; why: string };
 
 export const USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 
 function skipNote(skipped: { name: string; reason: string }[], chosenName: string): string {
   const others = skipped.filter((s) => s.name !== chosenName);
@@ -79,8 +81,17 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
 
   if (scored.length > 0) {
     const ranking = rotate(scored, o.usage, subs, cfg.tiers, label);
-    const head = ranking.order[0]!;
-    const why = ranking.why + skipNote(skipped, head.tier.name) + reviewNote + missingNote;
+    const cooled = (c: { tier: Tier; model: string }) => o.now !== undefined && (o.usage.find((u) => u.runtime === c.tier.runtime && u.tier === c.tier.name && u.model === c.model)?.rateLimitedAt ?? -Infinity) > o.now - RATE_LIMIT_COOLDOWN_MS;
+    const cooledCandidates = scored.filter(cooled);
+    const uncooledCandidates = scored.filter((c) => !cooled(c));
+    const ordered = uncooledCandidates.length > 0
+      ? [...ranking.order.filter((c) => !cooled(c)), ...ranking.order.filter(cooled)]
+      : ranking.order;
+    const head = ordered[0]!;
+    const cooldownNote = cooledCandidates.length > 0
+      ? `; cooling down: ${cooledCandidates.map((c) => `${c.tier.name} ${c.model} (rate limited)`).join(", ")}`
+      : "";
+    const why = ranking.why + cooldownNote + skipNote(skipped, head.tier.name) + reviewNote + missingNote;
     return { tier: head.tier, model: head.model, fellBack: false, reason: null, requested: head.tier.name, why };
   }
 

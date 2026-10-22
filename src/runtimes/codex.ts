@@ -1,5 +1,5 @@
 import { ROLE_PREAMBLE, taskPreamble } from "../inbox/framing.ts";
-import { shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
+import { RATE_LIMITED, shellQuoteArgv, type Access, type Command, type CommandSpec, type ErrorKind, type Grants, type Parsed, type RuntimeAdapter, type Tokens } from "./runtime.ts";
 import { toolLine } from "./view.ts";
 
 const MODEL_UNAVAILABLE = /is not supported/i;
@@ -149,6 +149,7 @@ export const codex: RuntimeAdapter = {
     let errorKind: ErrorKind | undefined;
     if (isError) {
       if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
+      else if (RATE_LIMITED.test(result)) errorKind = "rate_limited";
       else if (MODEL_UNAVAILABLE.test(result)) errorKind = "model_unavailable";
     }
     const out: Parsed = { isError, result, tokens };

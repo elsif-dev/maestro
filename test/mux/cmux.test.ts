@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(extraEnv: Record<string, string> = {}, o: { skipSocket?: boolean; retainDeadTabs?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-cmux-"));
+  const dir = tempDir("maestro-cmux-");
   const fake = fakeCmux(join(dir, "bin"), { retainDeadTabs: o.retainDeadTabs });
   const runtimeDir = join(dir, "runtime");
   mkdirSync(join(runtimeDir, "cmux-tui-" + process.getuid!()), { recursive: true });

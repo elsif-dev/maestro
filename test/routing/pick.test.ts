@@ -109,6 +109,24 @@ test("pick: least used pool member wins", async () => {
   assert.equal(p.requested, "sonnet");
 });
 
+test("pick rotation moves a recently rate-limited model behind others and explains cooldown", async () => {
+  const r = withCandidates(["free-cloud", "free-local"]);
+  const usage = usageOf([{ runtime: "opencode", tier: "free-cloud", model: "big-pickle", attempts: 0, rateLimitedAt: 950 }]);
+  const p = await pick(cfg(), r, { ...base, usage, now: 1000 });
+  assert.equal(p.model, "local/q");
+  assert.match(p.why, /cooling down: free-cloud big-pickle \(rate limited\)/);
+});
+
+test("pick keeps normal ordering when every candidate is cooling down", async () => {
+  const r = withCandidates(["free-cloud"]);
+  const p = await pick(cfg(), r, { ...base, usage: usageOf([
+    { runtime: "opencode", tier: "free-cloud", model: "big-pickle", rateLimitedAt: 995 },
+    { runtime: "opencode", tier: "free-cloud", model: "nemotron", rateLimitedAt: 995 },
+  ]), now: 1000 });
+  assert.equal(p.model, "big-pickle");
+  assert.match(p.why, /cooling down/);
+});
+
 test("pick: ties go to the cheaper tier", async () => {
   const r = withPool(["sonnet", "sol"], { weight: "heavy" });
   const p = await pick(cfg(), r, { ...base, usage: [] });

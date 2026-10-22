@@ -173,6 +173,12 @@ test("S61: error before any step_start is model_unavailable; after one it is not
   assert.equal(later.errorKind, undefined);
 });
 
+test("rate limits are detected even after step_start", () => {
+  const p = opencode.parse('{"type":"step_start","timestamp":1792612223261,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1792612223313,"sessionID":"ses_x","error":{"type":"provider.quota","message":"Rate limit exceeded. Please try again later.","status":429,"response":{"body":"{\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"FreeUsageLimitError\\",\\"message\\":\\"Rate limit exceeded. Please try again later.\\"}}"}}}');
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "rate_limited");
+});
+
 test("context overflow is context_exceeded, never model_unavailable", () => {
   const p = opencode.parse('{"type":"error","sessionID":"s","error":{"data":{"message":"Context size has been exceeded."}}}\n');
   assert.equal(p.errorKind, "context_exceeded");

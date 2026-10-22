@@ -2,12 +2,16 @@ import { ghApi, ghJson } from "../tracker/gh-api.ts";
 import { fromCheckRun, fromStatus, latest, type Check } from "./checks.ts";
 
 const REVIEW_DECISION_QUERY = "query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ reviewDecision } } }";
+const REVIEW_THREADS_QUERY = "query($owner:String!,$name:String!,$number:Int!,$cursor:String){ repository(owner:$owner,name:$name){ pullRequest(number:$number){ reviewThreads(first:100,after:$cursor){ nodes{ isResolved path comments(first:1){ nodes{ url } } } pageInfo{ hasNextPage endCursor } } } } }";
 
 export type Pull = {
   number: number;
   url: string;
   state: "open" | "closed";
   merged: boolean;
+  draft: boolean;
+  mergeable: boolean | null;
+  mergeableState: string;
   mergeSha: string | null;
   head: string;
   branch: string;
@@ -21,6 +25,9 @@ type GhPull = {
   html_url: string;
   state: "open" | "closed";
   merged: boolean;
+  draft: boolean;
+  mergeable: boolean | null;
+  mergeable_state: string;
   merge_commit_sha: string | null;
   head: { sha: string; ref: string };
   base: { ref: string };
@@ -34,6 +41,9 @@ function toPull(json: GhPull): Pull {
     url: json.html_url,
     state: json.state,
     merged: json.merged,
+    draft: json.draft,
+    mergeable: json.mergeable,
+    mergeableState: json.mergeable_state,
     mergeSha: json.merge_commit_sha ?? null,
     head: json.head.sha,
     branch: json.head.ref,
@@ -93,6 +103,26 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
       ]);
       return json.data.repository.pullRequest.reviewDecision ?? null;
     },
+    async reviewThreads(n: number): Promise<{ resolved: boolean; path: string | null; url: string }[]> {
+      const threads: { resolved: boolean; path: string | null; url: string }[] = [];
+      let cursor: string | null = null;
+      do {
+        const args = ["graphql", "-f", `query=${REVIEW_THREADS_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `number=${n}`];
+        if (cursor !== null) args.push("-f", `cursor=${cursor}`);
+        const json = await call(args);
+        const page = json.data.repository.pullRequest.reviewThreads as {
+          nodes: { isResolved: boolean; path: string | null; comments: { nodes: { url: string }[] } }[];
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        };
+        threads.push(...page.nodes.map(thread => ({ resolved: thread.isResolved, path: thread.path, url: thread.comments.nodes[0]?.url ?? "" })));
+        cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      } while (cursor !== null);
+      return threads;
+    },
+    async merge(n: number, o: { sha: string; method: "merge" }): Promise<{ sha: string }> {
+      const json = await call(["--method", "PUT", `${base}/pulls/${n}/merge`, "--input", "-"], { merge_method: o.method, sha: o.sha });
+      return { sha: json.sha };
+    },
     async checks(sha: string): Promise<Check[]> {
       const pages = (await call(["--paginate", "--slurp", `${base}/commits/${sha}/check-runs`])) as {
         check_runs: Parameters<typeof fromCheckRun>[0][];
@@ -109,6 +139,38 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
     },
     async rerunFailed(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun-failed-jobs`]);
+    },
+    async ensureLabel(label: string, color: string, description: string): Promise<void> {
+      try {
+        await call(["--method", "POST", `${base}/labels`, "--input", "-"], { name: label, color, description });
+      } catch (error) {
+        const e = error as Error & { stdout?: string };
+        let alreadyExists = false;
+        try { alreadyExists = JSON.parse(e.stdout ?? "{}").errors?.some((item: { code?: string }) => item.code === "already_exists") ?? false; } catch {}
+        if (!alreadyExists) throw error;
+      }
+    },
+    async addLabels(n: number, names: string[]): Promise<void> {
+      await call(["--method", "POST", `${base}/issues/${n}/labels`, "--input", "-"], { labels: names });
+    },
+    async removeLabel(n: number, label: string): Promise<void> {
+      try {
+        await call(["--method", "DELETE", `${base}/issues/${n}/labels/${encodeURIComponent(label)}`]);
+      } catch (error) {
+        if (!/HTTP 404/.test((error as Error).message)) throw error;
+      }
+    },
+    async labels(n: number): Promise<string[]> {
+      const result = await call([`${base}/issues/${n}/labels`]) as { name: string }[];
+      return result.map(label => label.name);
+    },
+    async labelledPrs(): Promise<number[]> {
+      const result = await call([
+        "--method", "GET", "search/issues",
+        "-f", `q=repo:${o.repo} is:pr is:open label:merge-queue`,
+        "-F", "per_page=100",
+      ]) as { items: { number: number }[] };
+      return result.items.map(item => item.number);
     },
   };
 }

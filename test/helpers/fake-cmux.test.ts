@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fakeCmux } from "./fake-cmux.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(opts: { retainDeadTabs?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "fake-cmux-"));
+  const dir = tempDir("fake-cmux-");
   const fake = fakeCmux(dir, opts), socket = join(dir, "runtime", "cmux-tui-" + process.getuid!(), "maestro.sock");
   mkdirSync(join(dir, "runtime"));
   const env = { HOME: dir, PATH: process.env.PATH ?? "", TERM: "xterm", XDG_RUNTIME_DIR: join(dir, "runtime") };

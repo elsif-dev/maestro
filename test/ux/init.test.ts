@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { init } from "../../src/ux/init.ts";
 import { UxError, uxPaths, validSlug } from "../../src/ux/paths.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -12,7 +12,7 @@ after(() => {
 });
 
 function tempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  const root = tempDir("maestro-ux-");
   roots.push(root);
   return root;
 }

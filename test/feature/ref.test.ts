@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { FeatureError, currentRef, listPrds, resolveRef, slugify } from '../../src/feature/ref.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 function fixture(): { root: string; cleanup: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-feature-ref-'));
+  const root = tempDir('maestro-feature-ref-');
   const prdDir = join(root, '.maestro/docs/prd');
   mkdirSync(prdDir, { recursive: true });
   const doc = (rows: string, sections: string) => [
@@ -38,6 +38,24 @@ test('lists PRDs and resolves qualified, bare, and PRD refs', () => {
       id: null, title: 'Product', slug: 'bar', key: 'bar', folder: null,
       branch: 'prd/bar', issue: null,
     });
+  } finally { f.cleanup(); }
+});
+
+test('feature refs ignore placeholder issue cells', () => {
+  const f = fixture();
+  try {
+    const path = join(f.root, '.maestro/docs/prd/2026-10-01-foo.md');
+    const contents = (issue: string) => [
+      '# Product', '## Sub-features',
+      '| Id | Sub-feature | Epic | Serves | Depends on | Issue |',
+      '| --- | --- | --- | --- | --- | --- |',
+      `| F3 | Export → CSV (beta) | E1 | users | | ${issue} |`,
+      '### F3. Export → CSV (beta)',
+    ].join('\n');
+    writeFileSync(path, contents('TBD'));
+    assert.equal(resolveRef(f.root, 'foo F3').issue, null);
+    writeFileSync(path, contents('#42'));
+    assert.equal(resolveRef(f.root, 'foo F3').issue, '#42');
   } finally { f.cleanup(); }
 });
 

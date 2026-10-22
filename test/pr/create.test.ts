@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -12,6 +11,7 @@ import { readPr, writePr } from "../../src/pr/state.ts";
 import { startWatch } from "../../src/pr/watch.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -33,7 +33,7 @@ function fixture(init?: { issue?: string }) {
   execFileSync("node", ["-e", `require('fs').writeFileSync(${JSON.stringify(file)}, 'x')`]);
   commitInit(p.root);
 
-  const gh = fakeGh(mkdtempSync(join(tmpdir(), "pr-create-gh-")), {
+  const gh = fakeGh(tempDir("pr-create-gh-"), {
     issues: init?.issue ? [{ id: 1007, number: 7, title: "t", body: "b", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/7" }] : [],
   });
   const env = p.ctx().env;

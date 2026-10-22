@@ -5,6 +5,8 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
+import { findMainCheckout } from "../config/checkout.ts";
+import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.ts";
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
@@ -22,10 +24,13 @@ import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { prCreate } from "../pr/create.ts";
+import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
@@ -46,7 +51,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
 
@@ -186,6 +191,25 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     return configCheck(io);
   }
 
+  if (cmd === "configure") {
+    if (pos.length !== 1 || pos[0] !== "check" || (v.json && v.hook)) throw new UsageError("usage: maestro configure check [--json] [--hook]");
+    if (v.hook) {
+      try {
+        const main = findMainCheckout(io.cwd);
+        if (!inMainCheckout(io.cwd, main)) return OK;
+        const report = configureCheck(io.cwd);
+        if (report.block === "current" && !report.conflicts.length) return OK;
+        const line = hookLine(report);
+        json(io, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line }, systemMessage: line });
+      } catch { /* Hooks must stay silent on configuration and filesystem errors. */ }
+      return OK;
+    }
+    const report = configureCheck(io.cwd);
+    if (v.json) json(io, report);
+    else io.stdout.write(`${report.file}: ${report.block}; ${report.missing.length} missing rules, ${report.removed.length} removed rules, ${report.conflicts.length} conflicts\n`);
+    return OK;
+  }
+
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
   let ctx: Ctx | undefined;
   try {
@@ -223,6 +247,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined);
+        } else if (sub === "signoff-sheet" && pos.length <= 2) {
+          io.stdout.write(await featureSignoffSheet(cwd, io.env, pos[1]) + "\n");
+          return OK;
+        } else if (sub === "signoff-open" && pos.length <= 2) {
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          out = await featureSignoffOpen(ctx, { cwd, ref: pos[1] });
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, "none", io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
@@ -432,9 +462,16 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "pr": {
-        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun") ||
+        if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun" && pos[0] !== "merge") ||
           (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>");
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
+        }
+        if (pos[0] === "merge") {
+          ctx = buildCtx(cwd, io.env);
+          const merged = await prMerge(ctx, { cwd, dryRun: v["dry-run"] === true });
+          if (v.json === true) json(io, merged);
+          else io.stdout.write(`${merged.gates.map(g => `${g.ok ? "ok" : "FAIL"} ${g.name}: ${g.detail}`).join("\n")}\n${merged.merged ? `merged ${merged.merge_sha}` : "not merged"}\n`);
+          return OK;
         }
         if (pos[0] === "rerun") {
           if (pos.length !== 2) throw new UsageError("usage: maestro pr rerun <check>");
@@ -463,6 +500,42 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           cwd, title: v.title, body,
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(v.draft === true ? { draft: true } : {}),
+        }));
+        return OK;
+      }
+      case "queue": {
+        const sub = pos[0];
+        if (pos.length !== 1 || (sub !== "enqueue" && sub !== "status" && sub !== "dequeue" && sub !== "next" && sub !== "update")) {
+          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]");
+        }
+        ctx = buildCtx(cwd, io.env);
+        if (sub === "enqueue") {
+          if (typeof v["report-to"] !== "string") throw new UsageError("maestro queue enqueue needs --report-to S");
+          json(io, await queueEnqueue(ctx, { cwd, reportTo: v["report-to"] }));
+          return OK;
+        }
+        if (sub === "status") {
+          const out = queueStatus(ctx);
+          if (v.json === true) json(io, out);
+          else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          return OK;
+        }
+        if (sub === "dequeue") {
+          const pr = typeof v.pr === "string" ? Number(v.pr) : undefined;
+          json(io, await queueDequeue(ctx, { pr, cwd }));
+          return OK;
+        }
+        if (sub === "next") {
+          if (typeof v.session !== "string") throw new UsageError("maestro queue next needs --session S");
+          json(io, await queueNext(ctx, { session: v.session }));
+          return OK;
+        }
+        if (typeof v.pr !== "string") throw new UsageError("maestro queue update needs --pr N");
+        if (typeof v.state !== "string") throw new UsageError("maestro queue update needs --state S");
+        json(io, await queueUpdate(ctx, {
+          pr: Number(v.pr), state: v.state as QueueState,
+          ...(typeof v["tested-tree"] === "string" ? { tested_tree: v["tested-tree"] } : {}),
+          ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
         }));
         return OK;
       }

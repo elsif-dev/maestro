@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseDoc } from "../../src/feature/doc.ts";
+import type { FeatureRef } from "../../src/feature/ref.ts";
 import { approvalMessage, stageLabel } from "../../src/feature/stages.ts";
-import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffGate, type SignoffRow } from "../../src/feature/signoff.ts";
+import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffGate, signoffHeading, type SignoffRow } from "../../src/feature/signoff.ts";
 
 const qaPlan = parseDoc("qa-plan.md", `# QA plan\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Empty list | AC1 | automated | y | test/list.test.ts shows empty |\n| S2 | Keyboard flow | F3 | manual | n | |\n`);
 
@@ -18,6 +19,13 @@ test("render then read round-trips", () => {
   const rendered = renderSignoff("# Sign-off: F3 list", "**Feature:** F3 list (#42)", rows);
   assert.deepEqual(readSignoff(rendered), rows);
   assert.match(rendered, /^# Sign-off: F3 list\n\*\*Feature:\*\* F3 list \(#42\)\n\n\| Id \| Scenario \| Mode \| User-facing \| QA \| User \| Note \|/);
+});
+
+test("signoff heading formats bare and prefixed issue numbers once", () => {
+  const ref = { id: "F3", title: "Gift checkout" } as FeatureRef;
+  for (const [issue, label] of [["42", "#42"], ["#42", "#42"], ["T3", "T3"], ["https://github.com/org/repo/issues/42", "https://github.com/org/repo/issues/42"]]) {
+    assert.equal(signoffHeading({ ...ref, issue }).headerLine, `**Feature:** F3 Gift checkout (${label})`);
+  }
 });
 
 test("rebuild keeps verdicts by id and adds new rows Unverified", () => {

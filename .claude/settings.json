@@ -1,5 +1,6 @@
 {
   "enabledPlugins": {
-    "maestro@maestro": true
+    "maestro@maestro": true,
+    "superpowers@anthropic-plugin-directory": false
   }
 }

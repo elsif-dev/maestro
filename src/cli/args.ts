@@ -6,7 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
   ports [<service>...] [--branch B] [--env]
   serve [--stop]
-  feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]
+  feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
   wait <run>... [--for SEC]
@@ -30,6 +30,8 @@ export const USAGE = `usage: maestro <command> [options]
   pr create --title T (--body B | --body-file F) [--base B] [--draft]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
+  pr merge [--dry-run] [--json]
+  queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -45,6 +47,7 @@ export const USAGE = `usage: maestro <command> [options]
   ux revert <slug> <n> [--json]
   ux wait <slug> [--timeout SEC] [--json]
   config check
+  configure check [--json] [--hook]
   mcp [--worker]`;
 
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
@@ -86,6 +89,7 @@ const SPECS: Record<string, Spec> = {
   },
   ux: { summary: { type: "string" }, "feedback-through": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" } },
   config: {},
+  configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
   mcp: { worker: { type: "boolean" } },
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
@@ -101,6 +105,11 @@ const SPECS: Record<string, Spec> = {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
     base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
+    "dry-run": { type: "boolean" }, json: { type: "boolean" },
+  },
+  queue: {
+    "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
+    state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },

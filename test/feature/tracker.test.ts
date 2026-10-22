@@ -69,6 +69,36 @@ test('issue refs resolve PRD markers and task folders', async () => {
   } finally { f.p.store.close(); }
 });
 
+test('issue refs resolve task tickets like task refs, including PRD and task-label tickets', async () => {
+  const f = fixture();
+  try {
+    const existing = f.gh.state().issues;
+    f.gh.set({ issues: [
+      ...existing,
+      { ...issue(58, `PRD: ${prdPath}@${f.sha} F3`), type: 'task' },
+      { ...issue(59, 'A task without a PRD marker'), type: 'task' },
+      { ...issue(60, 'A task identified by label', ['type:task']), type: null },
+    ] });
+
+    const fromIssue = await resolveIssueRef(f.tracker, f.p.root, '#58');
+    const fromTask = await resolveIssueRef(f.tracker, f.p.root, 'T58');
+    assert.deepEqual(fromIssue, fromTask);
+    assert.deepEqual(fromIssue, {
+      kind: 'feature', prd: 'demo', prdPath: join(f.p.root, prdPath), id: 'T58', title: 'Workflow',
+      slug: 'workflow', key: 'demo/T58-workflow', folder: '.maestro/docs/features/demo/T58-workflow',
+      branch: 'feat/demo-t58-workflow', issue: '#58',
+    });
+    assert.deepEqual(await featureResolve(f.p.root, f.p.ctx().env, '#58'), fromTask);
+
+    const noPrd = await resolveIssueRef(f.tracker, f.p.root, '#59');
+    assert.deepEqual(noPrd, await resolveIssueRef(f.tracker, f.p.root, 'T59'));
+    assert.equal(noPrd.folder, '.maestro/docs/features/tasks/T59-workflow');
+
+    const labeled = await resolveIssueRef(f.tracker, f.p.root, '#60');
+    assert.deepEqual(labeled, await resolveIssueRef(f.tracker, f.p.root, 'T60'));
+  } finally { f.p.store.close(); }
+});
+
 test('task ref resolution prefers an existing task folder slug over a retitled ticket', async () => {
   const f = fixture();
   try {

@@ -1,15 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Store } from "../../src/store/store.ts";
 import type { Who } from "../../src/inbox/inbox.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { pendingReminder } from "../../src/inbox/nudge.ts";
 import { send, askQuestion, readInbox, answer } from "../../src/inbox/inbox.ts";
 
-function tmpDb(): string { return join(mkdtempSync(join(tmpdir(), "maestro-nudge-")), "db.sqlite"); }
+function tmpDb(): string { return join(tempDir("maestro-nudge-"), "db.sqlite"); }
 
 function run(id: string, checkout: string): Store {
   const store = openStore(tmpDb());

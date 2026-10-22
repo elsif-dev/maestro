@@ -45,6 +45,7 @@ export interface Multiplexer {
   /** Creates a user notification. Errors are swallowed. */
   notify?(ref: unknown, n: Notice): Promise<void>;
   openWorktree?(o: { path: string; label: string; mainCheckout: string }): Promise<unknown>;
+  openTab?(o: { cwd: string; label: string; command: string; env: Record<string, string>; workspace?: unknown }): Promise<unknown>;
   /** Starts the interactive controller in a worktree workspace's root pane; errors are reported to the caller. */
   startController?(ref: unknown, o: { cwd: string; argv: string[]; env: Record<string, string> }): Promise<void>;
   closeWorktree?(ref: unknown): Promise<"closed" | "gone">;

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run, Store } from "../../src/store/store.ts";
 import { addTask, createTree, listTrees, readTree, treeOf } from "../../src/tasks/tree.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(): { store: Store; runsDir: string } {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-tree-"));
+  const dir = tempDir("maestro-tree-");
   return { store: openStore(join(dir, "db.sqlite")), runsDir: dir };
 }
 

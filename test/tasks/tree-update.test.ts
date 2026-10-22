@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run, Store, TaskState } from "../../src/store/store.ts";
 import { addTask, claimTask, closeTree, createTree, taskEvents, updateTask, WAKING, type TaskPatch } from "../../src/tasks/tree.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const controller = { kind: "controller" as const };
 const worker = { kind: "worker" as const, runId: "r1" };
 
 function setup(items = [{ key: "a", title: "A" }, { key: "b", title: "B" }]) {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-task-update-"));
+  const dir = tempDir("maestro-task-update-");
   const store = openStore(join(dir, "db.sqlite"));
   const { id, keys } = createTree(store, { title: "Work", tasks: items }, 1, dir);
   const run: Run = { id: "r1", role: "dev", requested_tier: "cheap", label: "r1", tags: {}, brief_path: "b",

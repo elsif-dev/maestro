@@ -74,6 +74,8 @@ export type Attempt = {
   tokens?: Tokens;
   cost_usd?: number;
   log_path: string;
+  tree?: string;
+  head?: string;
 };
 
 export type MessageKind = "question" | "answer" | "note" | "fix-request" | "stop";
@@ -85,7 +87,10 @@ export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
 export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string; reminded_at?: number };
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
 export type PortRow = { branch: string; service: string; port: number };
-export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number };
+export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
+export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; updated_at: number };
+export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number };
+export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export class PortConflictError extends Error {
   port: number;
@@ -137,6 +142,20 @@ export interface Store {
     events(f: { treeIds: string[]; afterSeq: number }): TaskEvent[];
     cursor(consumer: string): number;
     setCursor(consumer: string, seq: number): void;
+  };
+  mergeQueue: {
+    insert(e: Omit<QueueEntry, "id">): QueueEntry;
+    get(id: number): QueueEntry | undefined;
+    /** The non-terminal entry for pr, if any. */
+    open(pr: number): QueueEntry | undefined;
+    /** ORDER BY enqueued_at, id; non-terminal only unless f.all. */
+    list(f: { all?: boolean }): QueueEntry[];
+    cas(id: number, where: Partial<QueueEntry>, set: Partial<Omit<QueueEntry, "tested_tree" | "reason">> & {
+      tested_tree?: string | null; reason?: string | null;
+    }): boolean;
+    lock(): QueueLock | undefined;
+    setLock(l: QueueLock): void;
+    clearLock(): void;
   };
   panes: PaneRegistry;
   /** Internal persistence operations used by PaneRegistry. */

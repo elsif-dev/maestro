@@ -3,7 +3,9 @@ import type { Tokens } from "../costs/price.ts";
 
 export type { Access, Grants, Runtime, Tokens };
 
-export type ErrorKind = "model_unavailable" | "context_exceeded" | "other";
+export type ErrorKind = "model_unavailable" | "context_exceeded" | "rate_limited" | "other";
+
+export const RATE_LIMITED = /rate[ _-]?limit|usage limit|hit your (usage )?limit|too many requests|quota exceeded|(?:error|status)\W{0,3}429\b/i;
 
 export type CommandSpec = {
   /** The role's system prompt. */

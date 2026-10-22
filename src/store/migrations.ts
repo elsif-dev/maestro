@@ -247,6 +247,32 @@ export const migrations: Migration[] = [
     `,
   },
   { id: "2026-10-20-runs-tier-reason", sql: `ALTER TABLE runs ADD COLUMN tier_reason TEXT;` },
+  { id: "2026-10-21-attempts-tree", sql: "ALTER TABLE attempts ADD COLUMN tree TEXT; ALTER TABLE attempts ADD COLUMN head TEXT;" },
+  {
+    id: "2026-10-21-merge-queue",
+    sql: `
+      CREATE TABLE merge_queue (
+        id INTEGER PRIMARY KEY,
+        pr INTEGER NOT NULL,
+        branch TEXT NOT NULL,
+        worktree TEXT NOT NULL,
+        report_to TEXT NOT NULL,
+        enqueued_at INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        tested_tree TEXT,
+        reason TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX merge_queue_active ON merge_queue(pr)
+        WHERE state NOT IN ('merged', 'failed', 'dequeued');
+      CREATE TABLE merge_queue_lock (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        session TEXT,
+        workspace TEXT,
+        heartbeat_at INTEGER NOT NULL
+      );
+    `,
+  },
   { id: "2026-10-21-deliveries-reminded", sql: "ALTER TABLE deliveries ADD COLUMN reminded_at INTEGER;" },
 ];
 

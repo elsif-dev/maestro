@@ -1,16 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
+import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { Attempt, Run } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
-  return join(mkdtempSync(join(tmpdir(), "maestro-store-")), "maestro.db");
+  return join(tempDir("maestro-store-"), "maestro.db");
 }
 
 function run(id: string, over: Partial<Run> = {}): Run {
@@ -44,6 +43,14 @@ test("run and attempt round-trip JSON columns", () => {
   s.insertAttempt(attempt("r1", 2));
   assert.deepEqual(s.attempts("r1").map((x) => x.n), [1, 2]);
   assert.equal(s.getAttempt("r1", 9), undefined);
+});
+
+test("attempt tree and head round-trip through sqlite", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("reviewed"));
+  const a = attempt("reviewed", 1, { tree: "a".repeat(40), head: "b".repeat(40) });
+  s.insertAttempt(a);
+  assert.deepEqual(s.getAttempt("reviewed", 1), a);
 });
 
 test("tierUsage counts launched attempts by tier since the requested time", () => {
@@ -87,6 +94,14 @@ test("modelUsage sums tokens and counts per runtime, tier and model", () => {
   ]);
 });
 
+test("modelUsage exposes the latest rate-limited attempt time", () => {
+  const s = openStore(tmpDb());
+  s.insertRun(run("r1")); s.insertRun(run("r2"));
+  s.insertAttempt(attempt("r1", 1, { launched_at: 200, ended_at: 250, error_kind: "rate_limited" }));
+  s.insertAttempt(attempt("r2", 1, { launched_at: 300, ended_at: 350, error_kind: "other" }));
+  assert.equal(s.modelUsage(100)[0]?.rateLimitedAt, 250);
+});
+
 test("tier_reason round-trips on a run", () => {
   const s = openStore(tmpDb());
   const r = run("r1", { tier_reason: "pool heavy: sol least used (0 vs sonnet 1 in 24h)" });
@@ -108,8 +123,7 @@ test("worktree round-trips as JSON and casRun compares its serialized value", ()
 test("previous schema migrates a run with no worktree", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (let i = 0; i < migrations.length - 1; i++) db.exec(migrations[i]!.sql);
-  db.exec(`PRAGMA user_version = ${migrations.length - 1}`);
+  migrate(db, migrations.slice(0, -1));
   db.exec(`INSERT INTO runs (id,role,requested_tier,label,tags,brief_path,checkout,cwd,timeout_s,deadline_at,created_at,status)
            VALUES ('old','impl','t','l','{}','b','c','w',1,2,3,'pending')`);
   db.close();
