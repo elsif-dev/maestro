@@ -157,11 +157,29 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     },
     async openWorkspace({ cwd, label }) {
       const session = o.env.HERDR_SESSION || null;
+      const prior = ((await call(session, ["workspace", "list"]))?.result?.workspaces ?? []) as Array<{ workspace_id: string; label: string }>;
       const result = await call(session, ["workspace", "create", "--label", label, "--cwd", cwd, "--no-focus"]);
       const workspaceId = result?.result?.workspace?.workspace_id;
       if (typeof workspaceId !== "string" || !workspaceId) throw new HerdrCallError("malformed herdr workspace response", "error");
+      const existing = prior.find(w => w.workspace_id === workspaceId);
+      const created = !existing && result?.result?.already_open !== true;
+      if (!created && existing && typeof existing.label === "string") {
+        try { await call(session, ["workspace", "rename", workspaceId, existing.label]); } catch { /* best effort */ }
+      }
       const root = result?.result?.root_pane?.terminal_id;
-      return { session, workspace: workspaceId, created: true, ...(typeof root === "string" && root ? { root } : {}) } satisfies HerdrWorkspaceRef;
+      return { session, workspace: workspaceId, created, ...(created && typeof root === "string" && root ? { root } : {}) } satisfies HerdrWorkspaceRef;
+    },
+    async findController({ cwd, label }) {
+      const session = o.env.HERDR_SESSION || null;
+      try {
+        const [tabsResult, allPanes] = await Promise.all([call(session, ["tab", "list"]), panes(session)]);
+        const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>).filter(t => t.label === label).map(t => t.tab_id));
+        const pane = allPanes.find(p => tabs.has(p.tab_id) && p.cwd === cwd && typeof p.agent === "string" && p.agent.trim() !== "");
+        return pane ? { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef : undefined;
+      } catch (error) {
+        if (error instanceof HerdrCallError) return undefined;
+        throw error;
+      }
     },
     async openTab({ cwd, label, command, workspace: value }) {
       if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
@@ -187,6 +205,9 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         root = (await call(value.session, ["tab", "create", "--workspace", value.workspace, "--label", opts.label ?? "controller", "--cwd", opts.cwd, "--no-focus"]))?.result?.root_pane;
       }
       if (!root || typeof root.pane_id !== "string" || typeof root.tab_id !== "string" || typeof root.terminal_id !== "string") throw new Error(`no root pane in herdr workspace ${value.workspace}`);
+      if (value.created === true && opts.label) {
+        try { await call(value.session, ["tab", "rename", root.tab_id, opts.label]); } catch { /* best effort */ }
+      }
       const paneRef: HerdrRef = { session: value.session, workspace: value.workspace, tab: root.tab_id, pane: root.pane_id, terminal: root.terminal_id };
       const script = join(o.runsDir, `start-${value.workspace}-${now()}-${randomUUID()}.launch.sh`);
       const words = [...Object.entries(opts.env).map(([k, v]) => `${k}=${v}`), ...opts.argv].map(shQuote);

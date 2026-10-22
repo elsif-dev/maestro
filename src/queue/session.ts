@@ -97,6 +97,17 @@ export async function ensureQueueSession(
     const lock = ctx.store.mergeQueue.lock();
     return { status: "running", session: lock?.session };
   }
+  if (ctx.mux.findController) {
+    try {
+      const pane = await ctx.mux.findController({ cwd: ctx.cfg.mainCheckout, label: "merge-queue" });
+      if (isQueuePane(pane)) {
+        ctx.store.mergeQueue.setLock({ heartbeat_at: claimedAt, workspace: JSON.stringify(pane) });
+        return { status: "running" };
+      }
+    } catch (error) {
+      if (!(error instanceof MuxUnavailable)) throw error;
+    }
+  }
   resetActive(ctx.store, now);
   if (!ctx.mux.openWorkspace || !ctx.mux.startController) {
     return { status: "manual", command: manualCommand(ctx) };
