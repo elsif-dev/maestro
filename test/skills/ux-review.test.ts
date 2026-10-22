@@ -13,17 +13,18 @@ test("frontmatter names the skill", () => {
   assert.match(frontmatter[1], /^description: Use when /m);
 });
 
-test("computes feedback_through before resuming the designer, then passes it to ux_snapshot", () => {
+test("mockup review collects proxy annotations before snapshot and addresses them", () => {
   const skill = readSkill();
-  assert.ok(skill.includes("Before resuming `ux-designer`, compute that round's `feedback_through` yourself"));
-  assert.ok(skill.includes("ux_snapshot"));
-  assert.match(skill, /feedback_through/);
+  assert.match(skill, /maestro serve --proxy http:\/\/127\.0\.0\.1:<MAESTRO_PORT>\/ --slug <slug>/);
+  assert.match(skill, /maestro ux follow <slug>/);
+  assert.match(skill, /On every wake call `ux_annotations`/);
+  assert.match(skill, /After `ux_snapshot`, call `ux_address` for each annotation/);
 });
 
-test("omits feedback_through for v0 and for chat-only rounds", () => {
+test("review has no old mockup feedback channel", () => {
   const skill = readSkill();
-  assert.ok(skill.includes("omitting `feedback_through`"));
-  assert.ok(skill.includes("Omit `feedback_through` for a chat-only round"));
+  assert.doesNotMatch(skill, /feedback_through|ux wait|ux_wait|feedback box/i);
+  assert.match(skill, /Chat text the user types also counts as round input/);
 });
 
 test("asks through AskUserQuestion", () => {

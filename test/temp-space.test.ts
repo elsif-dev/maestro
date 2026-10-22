@@ -6,7 +6,18 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { makeRepo, repoWith, BASE } from "./config/helpers.ts";
 import { makeProject } from "./helpers/project.ts";
-import { sweepStaleRunDirs } from "./global-setup.ts";
+import { isRunServeChild, sweepStaleRunDirs } from "./global-setup.ts";
+
+test("teardown matches only Maestro serve children inside its own run directory", () => {
+  const run = "/tmp/maestro-test-run-abc";
+  const command = (kind: string, root: string) => ["/usr/bin/node", "/checkout/src/cli/main.ts", kind, root, "28123"];
+  assert.equal(isRunServeChild(command("_serve", `${run}/project/worktree`), run), true);
+  assert.equal(isRunServeChild(command("_proxy", `${run}/project/worktree`), run), true);
+  assert.equal(isRunServeChild(command("_serve", "/tmp/maestro-test-run-abcd/project"), run), false);
+  assert.equal(isRunServeChild(command("_serve", "/checkout/project"), run), false);
+  assert.equal(isRunServeChild(["/usr/bin/node", "/other/program.ts", "_serve", `${run}/project`, "28123"], run), false);
+  assert.equal(isRunServeChild(command("serve", `${run}/project`), run), false);
+});
 
 test("test workers and child processes use the per-run temp directory", (t) => {
   const runDir = tmpdir();

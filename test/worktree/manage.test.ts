@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
-import { createWorktree, GENERATED_IGNORED, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
+import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -366,10 +366,6 @@ test("remove refuses a replaced link even when its saved state is missing", asyn
   assert.equal(existsSync(join(link, "mine.txt")), true);
 });
 
-test("GENERATED_IGNORED names the generated paths remove tolerates", () => {
-  assert.deepEqual(GENERATED_IGNORED, ["dist/", ".superpowers/sdd/"]);
-});
-
 test("remove succeeds despite ignored generated build output and scratch files", async () => {
   const { p } = project();
   writeFileSync(join(p.root, ".gitignore"), "dist/\n.superpowers/\n");
@@ -385,16 +381,47 @@ test("remove succeeds despite ignored generated build output and scratch files",
   assert.equal(existsSync(out.path), false);
 });
 
-test("remove still refuses other ignored paths outside GENERATED_IGNORED", async () => {
+test("remove succeeds despite another ignored file", async () => {
   const { p } = project();
   writeFileSync(join(p.root, ".gitignore"), "secret.local\n");
   git(p.root, "add", ".gitignore");
   git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore a secret file");
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });
   writeFileSync(join(out.path, "secret.local"), "keep");
-  await assert.rejects(removeNamedWorktree(p.ctx(), { branch: "feat/x" }), (e: unknown) =>
-    e instanceof UsageError && /secret\.local/.test(e.message));
-  assert.equal(existsSync(join(out.path, "secret.local")), true);
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/x" });
+  assert.equal(result.removed, true);
+  assert.equal(existsSync(out.path), false);
+});
+
+test("remove succeeds despite ignored run and log files", async () => {
+  const { p } = project();
+  writeFileSync(join(p.root, ".gitignore"), ".maestro/runs/\nlogs/\n");
+  git(p.root, "add", ".gitignore");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore logs");
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  mkdirSync(join(out.path, ".maestro", "runs"), { recursive: true });
+  mkdirSync(join(out.path, "logs"));
+  writeFileSync(join(out.path, ".maestro", "runs", "x.log"), "run");
+  writeFileSync(join(out.path, "logs", "a.log"), "log");
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/x" });
+  assert.equal(result.removed, true);
+  assert.equal(existsSync(out.path), false);
+});
+
+test("remove succeeds when ignored status output exceeds git's buffer", async () => {
+  const { p } = project();
+  writeFileSync(join(p.root, ".gitignore"), "cache/\n");
+  git(p.root, "add", ".gitignore");
+  git(p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore cache");
+  const out = await createWorktree(p.ctx(), { branch: "feat/x" });
+  const cache = join(out.path, "cache");
+  mkdirSync(cache);
+  for (let i = 0; i < 30_000; i++) writeFileSync(join(cache, `file-with-a-long-name-${i}`), "x");
+  const ignored = execFileSync("git", ["-C", out.path, "status", "--porcelain", "--ignored", "--untracked-files=all"], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  assert.ok(ignored.length > 1024 * 1024);
+  const result = await removeNamedWorktree(p.ctx(), { branch: "feat/x" });
+  assert.equal(result.removed, true);
+  assert.equal(existsSync(out.path), false);
 });
 
 test("remove still refuses untracked files under a generated path that is not actually ignored", async () => {
