@@ -1,15 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
-  return join(mkdtempSync(join(tmpdir(), "maestro-migrations-")), "maestro.db");
+  return join(tempDir("maestro-migrations-"), "maestro.db");
 }
 
 const base: Migration[] = [

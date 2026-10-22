@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakeGh } from "./fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(t: Parameters<typeof test>[1] extends (t: infer T) => unknown ? T : never) {
-  const dir = mkdtempSync(join(tmpdir(), "fake-gh-"));
+  const dir = tempDir("fake-gh-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return fakeGh(dir);
 }

@@ -43,7 +43,7 @@ triage and fix rounds below apply unchanged.
 
 ## Merge
 
-After `green` or `no_checks`, use the `maestro:pr-merge` skill to call `pr_merge`. Use Watch until merged only after `pr_merge` refuses: report every failing gate and follow that skill's human-merge watch.
+After `green` or `no_checks`, call `merge_queue_enqueue {report_to: <your ListAgents name>}` and wait for the queue to report `merged` or `bounced`. If it returns a manual command, tell your user to run it.
 
 ## Triage
 

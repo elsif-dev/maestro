@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,6 +10,7 @@ import { address, enqueue, type AnnotationInput } from "../../src/ux/annotations
 import { createProxyServer } from "../../src/serve/proxy.ts";
 import { createLocalHandler } from "../../src/serve/proxy-routes.ts";
 import { liveOverlayScript } from "../../src/serve/live-overlay.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const input = (clientId: string, url = "/a", slug = "demo"): AnnotationInput => ({
   client_id: clientId, slug, kind: "element", url, title: "Demo",
@@ -20,7 +20,7 @@ const input = (clientId: string, url = "/a", slug = "demo"): AnnotationInput => 
 });
 
 function setup(pollMs = 20) {
-  const root = mkdtempSync(join(tmpdir(), "maestro-proxy-routes-"));
+  const root = tempDir("maestro-proxy-routes-");
   const store = openStore(":memory:");
   const target = new URL("http://127.0.0.1:65530/");
   const logLines: string[] = [];

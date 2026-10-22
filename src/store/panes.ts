@@ -9,7 +9,7 @@ export interface PaneRegistry {
     n: number,
     listLive: () => Promise<LivePane[]>,
     create: (screen: string) => Promise<LivePane>,
-    /** Hosts the new attempt in an already-live pane being reused; resolves to its (possibly new) ref. */
+    /** Hosts the attempt in the same live pane slot, without creating another pane. Omit when the mux cannot do that. */
     reuse?: (pane: LivePane) => Promise<LivePane>,
   ): Promise<LivePane>;
   release(mux: string, ref: unknown): void;
@@ -33,15 +33,17 @@ export function createPaneRegistry(store: Store): PaneRegistry {
             store.deletePane(mux, row.ref);
           }
         }
-        const reusable = rows.find((row) =>
-          row.ref !== null && liveByRef.has(key(row.ref)) && store.getRun(row.run_id)?.concluded_at !== undefined,
-        );
-        if (reusable) {
-          const pane = liveByRef.get(key(reusable.ref))!;
-          // Claim the row now so a concurrent claimer never picks the same live pane; its
-          // ref is updated below once the new attempt is actually running in it.
-          store.putPane({ mux, ref: pane.ref, screen: pane.screen, run_id: runId, n, claimed_at: snapshotStartedAt });
-          return { reuse: pane };
+        if (reuse) {
+          const reusable = rows.find((row) =>
+            row.ref !== null && liveByRef.has(key(row.ref)) && store.getRun(row.run_id)?.concluded_at !== undefined,
+          );
+          if (reusable) {
+            const pane = liveByRef.get(key(reusable.ref))!;
+            // Claim the row now so a concurrent claimer never picks the same live pane; its
+            // ref is updated below once the new attempt is actually running in it.
+            store.putPane({ mux, ref: pane.ref, screen: pane.screen, run_id: runId, n, claimed_at: snapshotStartedAt });
+            return { reuse: pane };
+          }
         }
 
         const occupancy = new Map<string, Set<string>>();
@@ -67,7 +69,7 @@ export function createPaneRegistry(store: Store): PaneRegistry {
       if ("reuse" in decision) {
         const base = decision.reuse;
         try {
-          const hosted = reuse ? await reuse(base) : base;
+          const hosted = await reuse!(base);
           if (key(hosted.ref) !== key(base.ref)) {
             store.tx(() => {
               store.deletePane(mux, base.ref);

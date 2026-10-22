@@ -1,18 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer, resolveDocsPath } from '../../src/serve/server.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
 test('serves docs and mockups with safe paths and feedback overlay', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-serve-'));
+  const root = tempDir('maestro-serve-');
   const docs = join(root, '.maestro/docs');
   const mockups = join(docs, 'features/demo/F1-x/mockups');
   mkdirSync(mockups, { recursive: true });

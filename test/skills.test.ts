@@ -81,6 +81,16 @@ test("pull-request skill reports the merge sha from pr_watch's result, not from 
   assert.doesNotMatch(body, /merge sha from\s*\n?\s*`git fetch origin`/);
 });
 
+test("pull-request skill enqueues after green checks", () => {
+  const body = read("pull-request/SKILL.md");
+  assert.match(body, /merge_queue_enqueue/);
+});
+
+test("pr-merge skill prefers the queue when it is needed", () => {
+  const body = read("pr-merge/SKILL.md");
+  assert.match(body, /merge_queue_enqueue/);
+});
+
 test("ux-review skill documents --live, maestro serve --proxy, ux follow under Monitor, ux_annotations, ux_address and the CSP note", () => {
   const body = read("ux-review/SKILL.md");
   assert.match(body, /--live/);

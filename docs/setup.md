@@ -16,6 +16,8 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
+`maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.
+
 ### Issue tracking
 
 With no `issue_tracker` key, Maestro uses GitHub and takes `owner/name` from the main checkout's `origin` remote; only github.com is supported. Set `repo: owner/name` to point at a different repo, or `issue_tracker: { kind: none }` to turn issue tracking off — the commands and tools below then report `issue tracking is off`. GitHub access goes through the `gh` CLI, which must be installed and logged in (`gh auth login`). Workers use `gh`'s stored login, or `GH_TOKEN` when included in the top-level `env_passthrough` setting in `.maestro/config.yml`.
@@ -142,7 +144,19 @@ verdict: approve
 
 Use `verdict: changes` when any finding must be fixed first. Approval applies only to the exact tree reviewed; a later edit or merge from main requires a new reviewer approval.
 
-The controller finish flow is: watch checks until `green` or `no_checks`, run `pr_merge`, and, if it refuses, report the failing gate details and wait for a human merge with `pr_watch {until: "merged"}`. Completion means merged, not merely green. The behavior described here is implemented in `src/pr/merge.ts`, `src/pr/gates.ts`, `src/feature/surface.ts`, `src/config/schema.ts` and `src/worktree/coordination.ts`.
+The controller finish flow is: watch checks until `green` or `no_checks`, then hand the PR to the merge queue (below), which runs `pr_merge`. If a bounce names a gate the controller cannot fix, it reports the gate details and waits for a human merge with `pr_watch {until: "merged"}`. Completion means merged, not merely green. The behavior described here is implemented in `src/pr/merge.ts`, `src/pr/gates.ts`, `src/feature/surface.ts`, `src/config/schema.ts` and `src/worktree/coordination.ts`.
+
+### Merge queue
+
+The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order, so parallel controllers do not have to coordinate merges by hand. After `pr_watch` reports `green` or `no_checks`, a controller calls `merge_queue_enqueue {report_to: <session name>}`. Maestro starts or wakes the repo's singleton queue session; the controller then waits for it to report `merged` (with the merge SHA) or `bounced` (with a reason and next step). After fixing a bounce, review the fix and enqueue again.
+
+The queue integrates `origin/main` into the owner's worktree, runs the configured test command, gets reviewer approval for the integrated tree, waits for PR checks, then calls `pr_merge`. It never bypasses any `pr_merge` gate. Only trivial conflicts are resolved automatically: regenerated lockfiles, pure appends to append-only lists kept in main-then-branch order, import-list unions, and docs ordering. It never edits application logic; if a conflict is unclear, it bounces the PR with the conflicting paths.
+
+GitHub PR labels mirror queue state: `merge-queue` marks queued PRs (and stays on merged PRs), while `merge-queue:on-deck` marks the PR currently being integrated and merged. The store remains authoritative. Queue operation v1 supports GitHub only and requires a PR created from the worktree.
+
+Use `merge_queue_status` to inspect entries and the session lock, `merge_queue_dequeue` to remove an entry (not while it is merging), `merge_queue_next` to claim the next entry, and `merge_queue_update` to record its progress. The CLI mirrors these as `maestro queue status`, `dequeue`, `next`, and `update`; enqueue with `maestro queue enqueue --report-to <session>`. If Maestro cannot start a queue session through the multiplexer, enqueue still succeeds and returns a command to start it manually.
+
+The queue flow is implemented in `src/queue/`, exposed by `src/mcp/tools.ts` and `src/cli/main.ts`, and described for the queue session in `plugin/skills/merge-queue/SKILL.md`.
 
 ## Feature workflow
 

@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
@@ -11,9 +10,10 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { muxFor } from "../../src/mux/select.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
-  const dir = mkdtempSync(join(tmpdir(), "maestro-herdr-"));
+  const dir = tempDir("maestro-herdr-");
   const fake = fakeHerdr(join(dir, "bin"));
   const store = openStore(join(dir, "maestro.db"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, ...extraEnv };
@@ -104,7 +104,8 @@ async function host(x: ReturnType<typeof setup>, id: string, argv = SLEEP, env: 
   return x.mux.host({ runId: id, n: 1, argv, env, cwd: x.dir, label: id }) as Promise<HerdrRef>;
 }
 async function until(fn: () => boolean): Promise<void> {
-  for (let i = 0; i < 100; i++) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
   assert.fail("timed out waiting for runner");
 }
 
@@ -186,10 +187,14 @@ test("creates and reuses fallback workspace, including when caller workspace was
 
 test("alive becomes false after the runner exits naturally", async () => {
   const x = setup();
-  const ref = await host(x, "r1", [process.execPath, "-e", "setTimeout(()=>{},150)"]);
+  const release = join(x.dir, "release-runner");
+  const runner = "const fs=require('fs');const cap=setTimeout(()=>process.exit(1),30000);const tick=setInterval(()=>{if(fs.existsSync(process.argv[1])){clearInterval(tick);clearTimeout(cap)}},10)";
+  const ref = await host(x, "r1", [process.execPath, "-e", runner, release]);
   assert.equal(await x.mux.alive(ref), true);
+  await (await import("node:fs/promises")).writeFile(release, "");
   let alive = true;
-  for (let i = 0; i < 50 && alive; i++) {
+  const deadline = Date.now() + 15_000;
+  while (alive && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 20));
     alive = await x.mux.alive(ref);
   }
@@ -209,14 +214,27 @@ test("a concluded run with a live pane starts the next runner in a new pane", as
   assert.notEqual(next.terminal, old.terminal);
   assert.notEqual(next.pane, old.pane);
   const rows = x.store.paneRows(`herdr:default:${old.workspace}`);
+  assert.deepEqual(rows.find(r => r.run_id === "r1")?.ref, old);
   assert.deepEqual(rows.find(r => r.run_id === "r2")?.ref, next);
   assert.equal(await x.mux.alive(old), true);
   assert.equal(await x.mux.alive(next), true);
   await x.mux.close(old); await x.mux.close(next);
 });
 
+test("#30: a concluded run's live pane on a full screen does not push it past four panes", async () => {
+  const x = setup();
+  const full = [await host(x, "r1"), await host(x, "r2"), await host(x, "r3"), await host(x, "r4")];
+  assert.ok(full.every(ref => ref.tab === full[0]!.tab));
+  assert.equal(x.store.casRun("r1", { concluded_at: undefined }, { concluded_at: Date.now(), status: "done" }), true);
+  const next = await host(x, "r5");
+  assert.equal(x.fake.state().panes.filter(p => p.tab === full[0]!.tab).length, 4);
+  assert.notEqual(next.tab, full[0]!.tab);
+  assert.equal(await x.mux.alive(full[0]!), true);
+  for (const ref of [...full, next]) await x.mux.close(ref);
+});
+
 test("launch script quotes every word, has mode 0600, deletes itself and hides env values", async () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-herdr-runs-"));
+  const root = tempDir("maestro-herdr-runs-");
   const runsDir = join(root, "it's runs");
   mkdirSync(runsDir);
   const x = setup({}, runsDir);

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { prClient } from "../../src/pr/github-pr.ts";
 import { poll } from "../../src/pr/poll.ts";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
-  const dir = mkdtempSync(join(tmpdir(), "pr-poll-gh-"));
+  const dir = tempDir("pr-poll-gh-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = fakeGh(dir, init);
   const client = prClient({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: fake.bin });
@@ -26,7 +26,7 @@ function fakeClock() {
 }
 
 function logDirFixture(t: { after: (fn: () => void) => void }) {
-  const dir = mkdtempSync(join(tmpdir(), "pr-poll-log-"));
+  const dir = tempDir("pr-poll-log-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -348,7 +348,7 @@ test("a failing log download still yields red, without a log, and does not retry
 });
 
 test("missing gh binary is a fatal error, not retried", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "pr-poll-missing-gh-"));
+  const dir = tempDir("pr-poll-missing-gh-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const client = prClient({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: join(dir, "no-such-gh") });
   const clock = fakeClock();

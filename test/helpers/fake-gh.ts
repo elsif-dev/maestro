@@ -11,6 +11,7 @@ export type FakeGhPull = {
   number: number; head: string; base: string; title: string; body: string;
   state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null; mergeSha?: string | null;
   draft?: boolean; mergeable?: boolean | null; mergeable_state?: string;
+  labels?: string[];
   threads?: { resolved: boolean; path?: string }[];
 };
 export type FakeGhCheckRun = {
@@ -108,6 +109,23 @@ function route(s) {
   const status = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/status$/.exec(path || '');
   if (status && method === 'GET') return ok({ statuses: (s.statuses && s.statuses[status[1]]) || [] });
   const pullJson = p => ({ number: p.number, html_url: 'https://github.com/' + repo[1] + '/' + repo[2] + '/pull/' + p.number, state: p.state, merged: p.merged, merge_commit_sha: p.mergeSha ?? null, draft: p.draft ?? false, mergeable: p.mergeable === undefined ? true : p.mergeable, mergeable_state: p.mergeable_state ?? 'clean', head: { sha: p.sha, ref: p.head }, base: { ref: p.base }, title: p.title, body: p.body });
+  const issueLabels = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/labels(?:\/([^/]+))?$/.exec(path || '');
+  if (issueLabels) {
+    const number = Number(issueLabels[1]), pull = (s.pulls || []).find(p => p.number === number), issue = s.issues.find(i => i.number === number);
+    if (!pull && !issue) return notFound();
+    const labels = pull ? (pull.labels ||= []) : issue.labels;
+    if (!issueLabels[2] && method === 'GET') return ok(labels.map(name => ({ name })));
+    if (!issueLabels[2] && method === 'POST') {
+      for (const name of body().labels || []) if (!labels.some(l => same(l, name))) labels.push(name);
+      return ok(labels.map(name => ({ name })));
+    }
+    if (issueLabels[2] && method === 'DELETE') {
+      const name = decodeURIComponent(issueLabels[2]);
+      if (!labels.some(l => same(l, name))) return fail(1, 'gh: Label does not exist (HTTP 404)');
+      if (pull) pull.labels = labels.filter(l => !same(l, name)); else issue.labels = labels.filter(l => !same(l, name));
+      return { silent: true };
+    }
+  }
   if (path === root + '/pulls' && method === 'POST') {
     const b = body(), number = s.nextNumber++;
     const pull = { number, head: b.head, base: b.base, title: b.title, body: b.body || '', state: 'open', merged: false, sha: 'sha-' + number, review_decision: null, draft: b.draft ?? false };
@@ -224,10 +242,15 @@ function route(s) {
   }
   if (path === 'search/issues' && method === 'GET') {
     const q = field('q') || ''; s.lastSearch = q;
-    const state = /\bstate:(open|closed)\b/i.exec(q)?.[1];
-    const label = /\blabel:"([^"]+)"/i.exec(q)?.[1];
+    const isPr = /\bis:pr\b/i.test(q);
+    const state = /\bstate:(open|closed)\b/i.exec(q)?.[1] || (/\bis:open\b/i.test(q) ? 'open' : /\bis:closed\b/i.test(q) ? 'closed' : undefined);
+    const label = /\blabel:"([^"]+)"/i.exec(q)?.[1] || /\blabel:(\S+)/i.exec(q)?.[1];
     const type = /\btype:"([^"]+)"/i.exec(q)?.[1];
-    const words = q.replace(/\b(?:repo|org|user|state|label|type):(?:"[^"]+"|\S+)/gi, '').replace(/\bis:issue\b/gi, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (isPr) {
+      const items = (s.pulls || []).filter(p => (!state || p.state === state) && (!label || (p.labels || []).some(l => same(l, label)))).slice(0, Number(field('per_page') || 10)).map(p => ({ number: p.number }));
+      return ok({ items });
+    }
+    const words = q.replace(/\b(?:repo|org|user|state|label|type):(?:"[^"]+"|\S+)/gi, '').replace(/\bis:\w+\b/gi, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     const items = s.issues.filter(i => (!state || i.state === state) && (!label || i.labels.some(l => same(l,label))) && (!type || (i.type && same(i.type,type))) && words.every(w => (i.title + ' ' + i.body).toLowerCase().includes(w))).slice(0, Number(field('per_page') || 10)).map(json);
     return ok({ items });
   }

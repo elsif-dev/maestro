@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { check } from "../../src/ux/check.ts";
 import { UxError, uxPaths } from "../../src/ux/paths.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -12,7 +12,7 @@ after(() => {
 });
 
 function setup(uxMd: string) {
-  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  const root = tempDir("maestro-ux-");
   roots.push(root);
   const paths = uxPaths(root, "s");
   mkdirSync(join(paths.mockups, "assets"), { recursive: true });
@@ -104,7 +104,7 @@ test("Changes from current app left as none is fine when not settling", () => {
 
 test("a symlinked ux.md is a finding at line 1, not read through", () => {
   const { root, paths } = setup(COMPLETE);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "other.md"), "not the real ux.md");
   rmSync(paths.ux);
@@ -117,7 +117,7 @@ test("a symlinked ux.md is a finding at line 1, not read through", () => {
 
 test("a referenced mockup that is a symlink is a finding, not treated as existing", () => {
   const { root, paths } = setup(COMPLETE);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "evil.html"), "<html>evil</html>");
   rmSync(join(paths.mockups, "a.html"));
@@ -129,7 +129,7 @@ test("a referenced mockup that is a symlink is a finding, not treated as existin
 
 test("a referenced mockup under a symlinked subdirectory is a finding", () => {
   const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/sub/a.html"));
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(outside, "a.html"), "<html>evil</html>");
@@ -140,7 +140,7 @@ test("a referenced mockup under a symlinked subdirectory is a finding", () => {
 
 test("a symlinked mockups/ dir is a single finding at line 1, not read through", () => {
   const { root, paths } = setup(COMPLETE);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "a.html"), "<html>evil</html>");
   rmSync(paths.mockups, { recursive: true, force: true });
@@ -152,9 +152,9 @@ test("a symlinked mockups/ dir is a single finding at line 1, not read through",
 });
 
 test("check refuses when .maestro/docs/ux is symlinked to outside", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  const root = tempDir("maestro-ux-");
   roots.push(root);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "sentinel.txt"), "keep");
   mkdirSync(join(root, ".maestro", "docs"), { recursive: true });

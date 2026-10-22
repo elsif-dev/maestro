@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { prClient } from "../../src/pr/github-pr.ts";
 import { fakeGh, type FakeGhState } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function fixture(t: { after: (fn: () => void) => void }, init?: Partial<FakeGhState>) {
-  const dir = mkdtempSync(join(tmpdir(), "github-pr-"));
+  const dir = tempDir("github-pr-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = fakeGh(dir, init);
   const client = prClient({ repo: "o/r", env: { PATH: process.env.PATH ?? "" }, bin: fake.bin });
@@ -141,6 +141,33 @@ test("rerunFailed posts", async t => {
   const { fake, client } = fixture(t);
   await client.rerunFailed(456);
   assert.deepEqual(fake.state().reruns, [456]);
+});
+
+test("addLabels and removeLabel round-trip through labels", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 12, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc", labels: [] }],
+  });
+  await client.addLabels(12, ["merge-queue", "merge-queue:on-deck"]);
+  assert.deepEqual(await client.labels(12), ["merge-queue", "merge-queue:on-deck"]);
+  await client.removeLabel(12, "merge-queue:on-deck");
+  assert.deepEqual(await client.labels(12), ["merge-queue"]);
+});
+
+test("labelledPrs finds open PRs with the merge-queue label", async t => {
+  const { client } = fixture(t, {
+    pulls: [
+      { number: 20, head: "feat-a", base: "main", title: "a", body: "", state: "open", merged: false, sha: "a", labels: ["merge-queue"] },
+      { number: 21, head: "feat-b", base: "main", title: "b", body: "", state: "open", merged: false, sha: "b", labels: [] },
+      { number: 22, head: "feat-c", base: "main", title: "c", body: "", state: "closed", merged: true, sha: "c", labels: ["merge-queue"] },
+    ],
+  });
+  assert.deepEqual(await client.labelledPrs(), [20]);
+});
+
+test("ensureLabel tolerates an existing label", async t => {
+  const { client, fake } = fixture(t, { labels: [{ name: "merge-queue", color: "0e8a16", description: "queued" }] });
+  await client.ensureLabel("merge-queue", "0e8a16", "queued");
+  assert.equal(fake.state().labels.length, 1);
 });
 
 test("defaultBranch", async t => {

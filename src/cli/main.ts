@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ConfigError } from "../config/schema.ts";
+import { findMainCheckout } from "../config/checkout.ts";
+import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.ts";
 import { loadConfig } from "../config/load.ts";
-import { openStore } from "../store/sqlite.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
@@ -28,7 +29,11 @@ import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
+import { openStore } from "../store/sqlite.ts";
+import type { Store } from "../store/store.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
@@ -188,8 +193,28 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     return configCheck(io);
   }
 
+  if (cmd === "configure") {
+    if (pos.length !== 1 || pos[0] !== "check" || (v.json && v.hook)) throw new UsageError("usage: maestro configure check [--json] [--hook]");
+    if (v.hook) {
+      try {
+        const main = findMainCheckout(io.cwd);
+        if (!inMainCheckout(io.cwd, main)) return OK;
+        const report = configureCheck(io.cwd);
+        if (report.block === "current" && !report.conflicts.length) return OK;
+        const line = hookLine(report);
+        json(io, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: line }, systemMessage: line });
+      } catch { /* Hooks must stay silent on configuration and filesystem errors. */ }
+      return OK;
+    }
+    const report = configureCheck(io.cwd);
+    if (v.json) json(io, report);
+    else io.stdout.write(`${report.file}: ${report.block}; ${report.missing.length} missing rules, ${report.removed.length} removed rules, ${report.conflicts.length} conflicts\n`);
+    return OK;
+  }
+
   const cwd = typeof v.cwd === "string" ? resolve(io.cwd, v.cwd) : io.cwd;
   let ctx: Ctx | undefined;
+  let runStore: Store | undefined;
   try {
     if (cmd === "mcp") {
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
@@ -504,6 +529,42 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }));
         return OK;
       }
+      case "queue": {
+        const sub = pos[0];
+        if (pos.length !== 1 || (sub !== "enqueue" && sub !== "status" && sub !== "dequeue" && sub !== "next" && sub !== "update")) {
+          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]");
+        }
+        ctx = buildCtx(cwd, io.env);
+        if (sub === "enqueue") {
+          if (typeof v["report-to"] !== "string") throw new UsageError("maestro queue enqueue needs --report-to S");
+          json(io, await queueEnqueue(ctx, { cwd, reportTo: v["report-to"] }));
+          return OK;
+        }
+        if (sub === "status") {
+          const out = queueStatus(ctx);
+          if (v.json === true) json(io, out);
+          else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          return OK;
+        }
+        if (sub === "dequeue") {
+          const pr = typeof v.pr === "string" ? Number(v.pr) : undefined;
+          json(io, await queueDequeue(ctx, { pr, cwd }));
+          return OK;
+        }
+        if (sub === "next") {
+          if (typeof v.session !== "string") throw new UsageError("maestro queue next needs --session S");
+          json(io, await queueNext(ctx, { session: v.session }));
+          return OK;
+        }
+        if (typeof v.pr !== "string") throw new UsageError("maestro queue update needs --pr N");
+        if (typeof v.state !== "string") throw new UsageError("maestro queue update needs --state S");
+        json(io, await queueUpdate(ctx, {
+          pr: Number(v.pr), state: v.state as QueueState,
+          ...(typeof v["tested-tree"] === "string" ? { tested_tree: v["tested-tree"] } : {}),
+          ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
+        }));
+        return OK;
+      }
       case "_pr-poll": {
         if (typeof v.repo !== "string" || typeof v.pr !== "string" || typeof v.head !== "string" ||
           typeof v.interval !== "string" || typeof v.appear !== "string" || typeof v["log-prefix"] !== "string") {
@@ -696,11 +757,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const slash = spec.lastIndexOf("/");
         const n = Number(spec.slice(slash + 1));
         if (pos.length !== 1 || slash < 1 || !Number.isInteger(n) || n < 1) throw new UsageError("usage: maestro _run <run>/<n>");
-        ctx = buildCtx(cwd, io.env, "none"); // the runner only needs the store, whatever mux hosted it
+        // Just the store, not the full Ctx: loadConfig() would make the runner fail on any config
+        // or dist/agents skew, killing a run that config has nothing to do with.
+        runStore = openStore(join(findMainCheckout(cwd), ".maestro", "maestro.db"));
         const runId = spec.slice(0, slash);
-        if (!ctx.store.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
+        if (!runStore.getAttempt(runId, n)) throw new UsageError(`no such attempt ${spec}`);
         const view = (io.stdout as { isTTY?: boolean }).isTTY || io.env.MAESTRO_VIEW === "1" ? io.stdout : undefined;
-        const code = await runAttempt({ store: ctx.store, runId, n, now: ctx.now, ...(view ? { view } : {}) });
+        const code = await runAttempt({ store: runStore, runId, n, now: Date.now, ...(view ? { view } : {}) });
         return code === 0 ? OK : ERROR;
       }
       case "_agent-event": {
@@ -740,6 +803,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     }
   } finally {
     ctx?.store.close();
+    runStore?.close();
   }
 }
 

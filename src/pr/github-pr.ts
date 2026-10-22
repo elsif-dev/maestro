@@ -140,5 +140,37 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
     async rerunFailed(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun-failed-jobs`]);
     },
+    async ensureLabel(label: string, color: string, description: string): Promise<void> {
+      try {
+        await call(["--method", "POST", `${base}/labels`, "--input", "-"], { name: label, color, description });
+      } catch (error) {
+        const e = error as Error & { stdout?: string };
+        let alreadyExists = false;
+        try { alreadyExists = JSON.parse(e.stdout ?? "{}").errors?.some((item: { code?: string }) => item.code === "already_exists") ?? false; } catch {}
+        if (!alreadyExists) throw error;
+      }
+    },
+    async addLabels(n: number, names: string[]): Promise<void> {
+      await call(["--method", "POST", `${base}/issues/${n}/labels`, "--input", "-"], { labels: names });
+    },
+    async removeLabel(n: number, label: string): Promise<void> {
+      try {
+        await call(["--method", "DELETE", `${base}/issues/${n}/labels/${encodeURIComponent(label)}`]);
+      } catch (error) {
+        if (!/HTTP 404/.test((error as Error).message)) throw error;
+      }
+    },
+    async labels(n: number): Promise<string[]> {
+      const result = await call([`${base}/issues/${n}/labels`]) as { name: string }[];
+      return result.map(label => label.name);
+    },
+    async labelledPrs(): Promise<number[]> {
+      const result = await call([
+        "--method", "GET", "search/issues",
+        "-f", `q=repo:${o.repo} is:pr is:open label:merge-queue`,
+        "-F", "per_page=100",
+      ]) as { items: { number: number }[] };
+      return result.items.map(item => item.number);
+    },
   };
 }

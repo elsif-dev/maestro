@@ -45,19 +45,25 @@ Ask for the project's test command and set `workflow.test_command` in committed 
 
 ## AGENTS.md instructions
 
-After config validation, check the main checkout's `AGENTS.md`. If it does not exist, use `CLAUDE.md` when present, unless that file imports `@AGENTS.md`; in that case use `AGENTS.md`. If the target file does not exist, propose a new `AGENTS.md` with a `# <project name>` heading and the block.
+After config validation, call the `configure_check` MCP tool (fall back to `maestro configure check --json` when the tool is unavailable) to get a Report for the main checkout's `AGENTS.md` or `CLAUDE.md`.
 
-Render the expected block from the fenced content of `agents-block.md` next to this skill: exclude the fence lines, include the lines from `<!-- maestro:begin` through `<!-- maestro:end -->` inclusive, and end with a newline. When `issue_tracker` kind is `none`, delete the paragraph starting `Track tasks` and the blank line after it. Compare exactly after normalizing CRLF to LF:
+Use the Report's `block` classification:
 
-- **current**: exactly one `<!-- maestro:begin` line is followed by exactly one `<!-- maestro:end -->` line, and the block matches. Report it; make no edit.
-- **outdated**: exactly one begin line is followed by exactly one end line, but the block differs.
-- **broken**: one marker is missing, either marker is duplicated, or the markers are in the wrong order.
-- **legacy**: no markers exist, but a `## Dynamic ports` section exists from an older configure run.
+- **current**: report it; make no edit.
+- **outdated**: the block differs from what the current rules and facts render.
+- **broken**: a marker is missing, duplicated, or the markers are in the wrong order.
+- **legacy**: no markers exist, but an old `## Dynamic ports` section does.
 - **missing**: no markers or legacy section exist.
 
-For outdated, broken, missing or legacy content, show the exact proposed change as a unified-diff-style preview, or the full content when creating a file. Ask with the host's question tool (`AskUserQuestion`): "Add/Update the Maestro block (Recommended)" or "Leave AGENTS.md unchanged" (substitute `CLAUDE.md` in the latter label when it is the target). Write only if the user chooses Add/Update.
+For anything but current, show the block diff built from the Report's `proposed` against the file's current content. Explain each entry in `missing` and `removed` with its `since` (and, for `removed`, that the rule no longer applies); call out `edited` when set, meaning the block was hand-edited since it was last stamped. List each entry in `conflicts` as `line N: text → suggestion`.
 
-For outdated content, replace only the lines from `<!-- maestro:begin` through `<!-- maestro:end -->`, inclusive. For broken content, remove every Maestro begin/end marker line and all content between each begin line and its following end line. For legacy content, also remove the old `## Dynamic ports` section, from its heading through the line before the next `#` or `##` heading or EOF. For broken, missing or legacy content, append the fresh block at EOF, separated from existing content by a blank line. Never duplicate the block, change other content, or commit.
+Ask with the host's question tool (`AskUserQuestion`), recommended option first:
+
+- **Apply the block update (Recommended)** — write `proposed` for the block only.
+- **Apply block + selected suggestions** — write `proposed`, then ask a follow-up multiSelect over `conflicts` and make a targeted line edit for each one selected.
+- **Leave unchanged** — make no edit.
+
+Never edit outside the block unless the user selected that conflict's suggestion. Show the change with `git diff` from the main checkout. Never commit. If the SessionStart hook's nudge brought you here, mention that it fired because the block is out of date or has conflicts.
 
 ## Edit and validate
 

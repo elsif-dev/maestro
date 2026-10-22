@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 type Reply = { status: number; body: string };
 
@@ -30,7 +30,7 @@ function close(server: ReturnType<typeof createDocsServer>): Promise<void> {
 }
 
 test('feedback writes validated lines to the target folder and events stream doc changes', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'maestro-feedback-'));
+  const root = tempDir('maestro-feedback-');
   const docs = join(root, '.maestro/docs');
   const feature = join(docs, 'features/demo/F1-cart');
   mkdirSync(feature, { recursive: true });

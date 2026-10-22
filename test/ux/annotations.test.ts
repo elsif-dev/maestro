@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import { openStore } from "../../src/store/sqlite.ts";
 import { AnnotationInput, address, enqueue, takeQueued, listAnnotations, changedSince, pendingCount } from "../../src/ux/annotations.ts";
 import { UxError } from "../../src/ux/paths.ts";
 import { pending } from "../../src/ux/feedback.ts";
 import { init } from "../../src/ux/init.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const dirs: string[] = [];
 after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
-function temp(prefix: string): string { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; }
+function temp(prefix: string): string { const d = tempDir(prefix); dirs.push(d); return d; }
 function input(over: Record<string, unknown> = {}) {
   return { client_id: "client-1", slug: "review", kind: "element", url: "/page", title: "Page", viewport: { w: 800, h: 600, dpr: 1, scrollX: 0, scrollY: 0 }, target: { selector: "#thing", snippet: "Thing", box: { x: 1, y: 2, w: 3, h: 4 } }, text: "Please adjust this", ...over };
 }

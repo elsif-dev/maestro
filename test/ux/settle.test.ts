@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { settle } from "../../src/ux/settle.ts";
 import { uxPaths } from "../../src/ux/paths.ts";
 import { UxError } from "../../src/ux/paths.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -44,7 +44,7 @@ function gitEnv(root: string): Record<string, string> {
 }
 
 function setup(uxMd: string) {
-  const root = mkdtempSync(join(tmpdir(), "maestro-ux-"));
+  const root = tempDir("maestro-ux-");
   roots.push(root);
   execFileSync("git", ["init", "-q", root]);
   const paths = uxPaths(root, "s");
@@ -84,7 +84,7 @@ test("a failing check throws and leaves Status Draft", () => {
 
 test("settle refuses when ux.md is a symlink, before rewriting or committing anything", () => {
   const { root, paths, env } = setup(COMPLETE);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "other.md"), "not the real ux.md");
   const headBefore = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
@@ -101,7 +101,7 @@ test("settle refuses when ux.md is a symlink, before rewriting or committing any
 
 test("settle refuses when mockups/ is a symlink, before rewriting or committing anything", () => {
   const { root, paths, env } = setup(COMPLETE);
-  const outside = mkdtempSync(join(tmpdir(), "maestro-ux-outside-"));
+  const outside = tempDir("maestro-ux-outside-");
   roots.push(outside);
   writeFileSync(join(outside, "a.html"), "<html>evil</html>");
   const headBefore = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();

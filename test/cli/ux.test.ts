@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname, join } from "node:path";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { pending } from "../../src/ux/feedback.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { AnnotationInput, enqueue } from "../../src/ux/annotations.ts";
 
@@ -49,8 +49,7 @@ test("ux annotations from a linked worktree reads the main checkout store", asyn
   rmSync(join(p.root, ".maestro", "maestro.db"), { force: true });
   commitInit(p.root);
   const store = openStore(join(p.root, ".maestro", "maestro.db"));
-  const worktree = join(mkdtempSync(join(tmpdir(), "maestro-ux-worktree-")), "linked");
-  roots.push(dirname(worktree));
+  const worktree = join(tempDir("maestro-ux-worktree-"), "linked");
   execFileSync("git", ["-C", p.root, "worktree", "add", "--detach", worktree, "HEAD"]);
   const checkout = realpathSync(worktree);
   assert.equal(existsSync(join(worktree, ".maestro", "maestro.db")), false, "fixture starts without a worktree database");
@@ -297,7 +296,7 @@ test("CLI --json and MCP structuredContent agree on shape for versions and check
 });
 
 test("ux commands outside a git repository fail cleanly", async () => {
-  const bare = mkdtempSync(join(tmpdir(), "maestro-ux-nogit-"));
+  const bare = tempDir("maestro-ux-nogit-");
   roots.push(bare);
   const out = await new Promise<Out>((resolve, reject) => {
     const c = spawn(process.execPath, [MAIN, "ux", "init", "whatever", "--json"], { cwd: bare, env: process.env as Record<string, string>, stdio: ["pipe", "pipe", "pipe"] });

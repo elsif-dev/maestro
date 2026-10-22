@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,6 +13,7 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -357,7 +357,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   const git = (...a: string[]) => execFileSync("git", ["-C", p.root, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8" });
   git("add", "-A");
   git("commit", "-q", "-m", "init");
-  const wt = join(mkdtempSync(join(tmpdir(), "maestro-wt-")), "wt");
+  const wt = join(tempDir("maestro-wt-"), "wt");
   git("worktree", "add", "-q", wt, "-b", "side");
 
   p.store.insertRun(run("r1"));

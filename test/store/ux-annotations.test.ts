@@ -1,13 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
 import type { UxAnnotationRow, UxAnnotationState } from "../../src/store/store.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
-function dbPath(): string { return join(mkdtempSync(join(tmpdir(), "maestro-ux-annotations-")), "db.sqlite"); }
+function dbPath(): string { return join(tempDir("maestro-ux-annotations-"), "db.sqlite"); }
 
 function row(over: Partial<UxAnnotationRow> = {}): UxAnnotationRow {
   const base: UxAnnotationRow = {
@@ -169,6 +168,7 @@ test("migration id 2026-10-21-ux-annotations is last and earlier ids are unchang
     "2026-10-16-task-trees",
     "2026-10-20-runs-tier-reason",
     "2026-10-21-attempts-tree",
+    "2026-10-21-merge-queue",
   ]);
 
   store.close();
