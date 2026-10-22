@@ -35,7 +35,7 @@ test("UX prompt describes mockups and resumed feedback", () => {
   const text = prompt("ux-designer");
   assert.match(text, /<folder>\/ux\.md/);
   assert.match(text, /mockups\//);
-  assert.match(text, /feedback\.jsonl/);
+  assert.match(text, /round.s proxy annotations and chat text/);
   assert.match(text, /self-contained HTML/);
   assert.match(text, /no external URLs/);
   for (const section of ["Flows", "Screens and states", "Accessibility"]) {

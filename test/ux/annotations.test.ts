@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { rmSync, symlinkSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { openStore } from "../../src/store/sqlite.ts";
 import { AnnotationInput, address, enqueue, takeQueued, listAnnotations, changedSince, pendingCount } from "../../src/ux/annotations.ts";
 import { UxError } from "../../src/ux/paths.ts";
-import { pending } from "../../src/ux/feedback.ts";
 import { init } from "../../src/ux/init.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -17,31 +16,15 @@ function input(over: Record<string, unknown> = {}) {
 }
 function setup() { return { root: temp("maestro-ux-root-"), store: openStore(":memory:") }; }
 
-test("enqueue deduplicates client_id and appends one feedback entry readable by pending", () => {
+test("enqueue deduplicates client_id in the annotation store", () => {
   const { root, store } = setup();
   init(root, "review", { sourceSha: "test" });
   const first = enqueue({ store, root, checkout: "/checkout", input: AnnotationInput.parse(input()), now: 1000 });
   const again = enqueue({ store, root, checkout: "/checkout", input: AnnotationInput.parse(input()), now: 2000 });
   assert.equal(first.id, again.id);
   assert.equal(first.seq, again.seq);
-  const result = pending(root, "review");
-  assert.equal(result.entries.length, 1);
-  assert.deepEqual(result.entries[0], { at: new Date(1000).toISOString(), page: "/page", text: "Please adjust this", selector: "#thing", snippet: "Thing", source: "live", annotation: first.id });
-  store.close();
-});
-
-test("enqueue queues but logs when slug dir is missing or symlinked", () => {
-  const { root, store } = setup();
-  const logs: string[] = [];
-  const input1 = AnnotationInput.parse(input());
-  const one = enqueue({ store, root, checkout: "co", input: input1, now: 1, log: (line) => logs.push(line) });
-  assert.equal(one.state, "queued");
-  assert.equal(logs.length, 1);
-  const outside = temp("maestro-ux-outside-");
-  symlinkSync(outside, join(root, ".maestro"));
-  const two = enqueue({ store, root, checkout: "co", input: AnnotationInput.parse(input({ client_id: "client-2" })), now: 2, log: (line) => logs.push(line) });
-  assert.equal(two.state, "queued");
-  assert.equal(logs.length, 2);
+  assert.equal(listAnnotations({ store, checkout: "/checkout", slug: "review" }).length, 1);
+  assert.equal(existsSync(join(root, ".maestro/docs/ux/review/feedback.jsonl")), false);
   store.close();
 });
 
