@@ -179,6 +179,20 @@ test("rate limits are detected even after step_start", () => {
   assert.equal(p.errorKind, "rate_limited");
 });
 
+test("mid-task rate limit keeps completed-step tokens", () => {
+  const jsonl = [
+    { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+    { type: "tool_use", sessionID: "ses_x", part: { type: "tool", tool: "read", state: { input: { path: "src/main.ts" } } } },
+    { type: "step_finish", sessionID: "ses_x", part: { type: "step-finish", tokens: { input: 120, output: 25, cache: { read: 30, write: 5 } } } },
+    { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+    { type: "error", sessionID: "ses_x", error: { type: "provider.quota", message: "Rate limit exceeded. Please try again later.", status: 429, response: { body: '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}' } } },
+  ].map((event) => JSON.stringify(event)).join("\n");
+  const p = opencode.parse(jsonl);
+  assert.equal(p.isError, true);
+  assert.equal(p.errorKind, "rate_limited");
+  assert.deepEqual(p.tokens, { input: 120, output: 25, cache_read: 30, cache_write: 5 });
+});
+
 test("context overflow is context_exceeded, never model_unavailable", () => {
   const p = opencode.parse('{"type":"error","sessionID":"s","error":{"data":{"message":"Context size has been exceeded."}}}\n');
   assert.equal(p.errorKind, "context_exceeded");
