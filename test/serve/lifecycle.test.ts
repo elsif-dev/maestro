@@ -6,18 +6,17 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
+import { netProbe } from '../../src/ports/probe.ts';
 import { proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
-
-const freePorts = { isFree: async () => true };
 
 function fixture(branch: string, config = CONFIG) {
   const project = makeProject(config);
   commitInit(project.root);
   const root = join(project.root, 'linked');
   execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', branch, root]);
-  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
   return { project, root, ctx, record: recordPath(project.root, branch) };
 }
 
@@ -64,7 +63,12 @@ test('serve from main gets its own port, serves landing, reuses and stops its re
   const f = fixture('feat/serve-main');
   const branch = execFileSync('git', ['-C', f.project.root, 'branch', '--show-current'], { encoding: 'utf8' }).trim();
   const path = recordPath(f.project.root, branch);
-  t.after(async () => { await stopServe(f.ctx, { cwd: f.project.root }); f.project.store.close(); });
+  t.after(async () => {
+    try {
+      try { await stopServe(f.ctx, { cwd: f.project.root }); }
+      finally { await stopServe(f.ctx, { cwd: f.root }); }
+    } finally { f.project.store.close(); }
+  });
   const worktree = await serve(f.ctx, { cwd: f.root });
   const first = await serve(f.ctx, { cwd: f.project.root });
   assert.equal(first.started, true);

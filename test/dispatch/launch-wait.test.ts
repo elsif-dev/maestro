@@ -153,7 +153,7 @@ test("a failed fallback host sends the finish notice through the latest hosted a
   const p = makeProject();
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
-    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+    byArgs: { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
   });
   const fake = fakeCmux(join(p.root, "cmuxbin"), { retainDeadTabs: true });
   const runtimeDir = join(p.root, "cmux-runtime");
@@ -274,7 +274,7 @@ test("S46: a pane that refuses a rerun ends the attempt with that refusal as its
   const p = makeProject();
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
-    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+    byArgs: { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
   });
   const inner = noneMux({ runsDir: p.runsDir, store: p.store });
   const mux: typeof inner = {
@@ -298,7 +298,7 @@ test("S17/S23: model unavailable on the first model reruns on the tier's next mo
   const p = makeProject();
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
-    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+    byArgs: { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
   });
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
@@ -322,7 +322,7 @@ test("S17/S23: model unavailable on the first model reruns on the tier's next mo
 test("rate-limited OpenCode attempt falls back and remains clear in the report", async () => {
   const p = makeProject();
   const limited = '{"type":"step_start","timestamp":1792612223261,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1792612223313,"sessionID":"ses_x","error":{"type":"provider.quota","message":"Rate limit exceeded. Please try again later.","status":429,"response":{"body":"{\\"type\\":\\"error\\",\\"error\\":{\\"type\\":\\"FreeUsageLimitError\\",\\"message\\":\\"Rate limit exceeded. Please try again later.\\"}}"}}}';
-  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: limited, status: 1 } } });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: limited, status: 1 } } });
   const ctx = p.ctx();
   const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }));
   const r = p.store.getRun(id)!.report as Report;
@@ -334,12 +334,13 @@ test("rate-limited OpenCode attempt falls back and remains clear in the report",
 test("provider error reruns with a partial-edit note and retains the original brief", async () => {
   const p = makeProject();
   const provider = ['{"type":"step_start","sessionID":"s"}', '{"type":"error","sessionID":"s","error":{"type":"provider.unknown","message":"Provider reported an error (finish_reason: error)","status":200}}'].join("\n");
-  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: provider, status: 1 } } });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: provider, status: 1 } } });
   const ctx = p.ctx();
   const r = await dispatch(ctx, { role: "explorer", brief: "Fix the provider bug.", cwd: p.root, detach: false }) as Report;
   assert.equal(r.status, "done");
   assert.equal(r.fell_back_reason, "provider_error");
   assert.equal(r.attempts[0]?.outcome, "provider_error");
+  assert.deepEqual(r.attempts.map((a) => [a.model, a.outcome]), [["opencode/big-pickle", "provider_error"], ["opencode/nemotron-free", "done"]]);
   const retry = p.store.getAttempt(r.run_id, 2)!;
   assert.equal(retry.fallback_reason, "provider_error");
   assert.ok(retry.argv.at(-1)?.includes("Note: an earlier attempt of this run (free-cloud/opencode/big-pickle) ended mid-task with provider_error."));
@@ -348,7 +349,7 @@ test("provider error reruns with a partial-edit note and retains the original br
 
 test("model-unavailable reruns do not add a partial-edit note", async () => {
   const p = makeProject();
-  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } } });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } } });
   const r = await dispatch(p.ctx(), { role: "explorer", brief: "Fix the provider bug.", cwd: p.root, detach: false }) as Report;
   assert.equal(r.status, "done");
   const retry = p.store.getAttempt(r.run_id, 2)!;
@@ -360,7 +361,7 @@ test("model-unavailable reruns do not add a partial-edit note", async () => {
 test("provider error note reaches a retry whose brief is passed by file", async () => {
   const p = makeProject();
   const provider = ['{"type":"step_start","sessionID":"s"}', '{"type":"error","sessionID":"s","error":{"type":"provider.unknown","message":"Provider reported an error","status":200}}'].join("\n");
-  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: provider, status: 1 } } });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: provider, status: 1 } } });
   const brief = "b".repeat(100_001);
   const r = await dispatch(p.ctx(), { role: "explorer", brief, cwd: p.root, detach: false }) as Report;
   assert.equal(r.status, "done");
@@ -369,6 +370,56 @@ test("provider error note reaches a retry whose brief is passed by file", async 
   assert.ok(readFileSync(file, "utf8").startsWith("Note: an earlier attempt"));
   assert.ok(readFileSync(file, "utf8").endsWith(brief));
   assert.equal(readFileSync(p.store.getRun(r.run_id)!.brief_path, "utf8"), brief);
+});
+
+const midTaskRateLimit = [
+  { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+  { type: "tool_use", sessionID: "ses_x", part: { type: "tool", tool: "read", state: { input: { path: "src/main.ts" } } } },
+  { type: "step_finish", sessionID: "ses_x", part: { type: "step-finish", tokens: { input: 120, output: 25 } } },
+  { type: "step_start", sessionID: "ses_x", part: { type: "step-start" } },
+  { type: "error", sessionID: "ses_x", error: { type: "provider.quota", message: "Rate limit exceeded. Please try again later.", status: 429, response: { body: '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}' } } },
+].map((event) => JSON.stringify(event)).join("\n");
+
+test("mid-task OpenCode rate limit falls back to another model", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 } } });
+  const report = await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  assert.equal(report.fell_back, true);
+  assert.equal(report.fell_back_reason, "rate_limited");
+  assert.equal(report.attempts[0]?.model, "opencode/big-pickle");
+  assert.equal(report.attempts[0]?.outcome, "rate_limited");
+  assert.equal(report.attempts[1]?.model, "opencode/nemotron-free");
+  assert.equal(report.attempts[1]?.outcome, "done");
+});
+
+test("a new unpinned dispatch skips the recently rate-limited free-cloud model", async () => {
+  const p = makeProject(CONFIG.replace("default_tier: free-cloud", "models: [free-cloud]"));
+  const clock = fakeClock();
+  const now = clock.now();
+  p.store.insertRun({
+    id: "seed-nemotron", role: "explorer", requested_tier: "free-cloud", label: "", tags: {},
+    brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now + 60_000,
+    created_at: now - 2000, status: "done",
+  });
+  p.store.insertAttempt({
+    run_id: "seed-nemotron", n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/nemotron-free",
+    argv: [], env: {}, mux: "none", log_path: join(p.runsDir, "seed-nemotron.jsonl"),
+    launched_at: now - 2000, ended_at: now - 1000, exit_code: 0,
+  });
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 } } });
+  const ctx = p.ctx({ now: clock.now });
+  const first = await dispatch(ctx, { role: "explorer", brief: "first", cwd: p.root, detach: false }) as Report;
+  assert.deepEqual(first.attempts.map((a) => [a.model, a.outcome]), [
+    ["opencode/big-pickle", "rate_limited"],
+    ["opencode/nemotron-free", "done"],
+  ]);
+  const usage = p.store.modelUsage(now - 24 * 60 * 60 * 1000);
+  assert.equal(usage.find((u) => u.model === "opencode/big-pickle")?.attempts, 1);
+  assert.equal(usage.find((u) => u.model === "opencode/nemotron-free")?.attempts, 2);
+  const second = await dispatch(ctx, { role: "explorer", brief: "second", cwd: p.root, detach: false }) as Report;
+  assert.equal(second.attempts[0]?.model, "opencode/nemotron-free");
+  assert.match(second.tier_reason!, /cooling down: free-cloud opencode\/big-pickle \(rate limited\)/);
 });
 
 test("rate-limited top-tier attempt with no remaining model ends as a rate_limited error", async () => {
@@ -422,7 +473,7 @@ test("S22: a recorded but unhosted attempt is hosted exactly once by the next wa
   const p = makeProject();
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
-    byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
+    byArgs: { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } },
   });
   const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
   const ctx = p.ctx({ mux });
@@ -744,14 +795,14 @@ function slowLadder(ctx: Ctx, healthy: boolean, delayMs: number): Pick<Ctx, "cfg
   return { cfg: { ...ctx.cfg, tiers }, probe };
 }
 
-const MU = { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } };
+const MU = { "-m opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } };
 
 test("fix 1a: a waiter whose rerun lookup failed does not conclude over another waiter's rerun", async () => {
   const p = makeProject();
   // Attempt 2 runs for 1.5 s, so it is still running when B finishes looking (4 rungs x 100 ms).
   p.bin("opencode", {
     stdout: fixture("opencode", "success"),
-    byArgs: { ...MU, "opencode/nemotron-free": { stdout: fixture("opencode", "success"), sleep: 1500 } },
+    byArgs: { ...MU, "-m opencode/nemotron-free": { stdout: fixture("opencode", "success"), sleep: 1500 } },
   });
   const mux = countingMux(noneMux({ runsDir: p.runsDir, store: p.store }));
   const ctxA = p.ctx({ mux });
