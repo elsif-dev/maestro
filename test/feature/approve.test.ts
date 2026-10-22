@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
 import { featureApprove } from "../../src/feature/surface.ts";
+import { changedSinceApproval } from "../../src/feature/history.ts";
+import { deriveStage } from "../../src/feature/stage.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -99,4 +101,24 @@ test("re-approving an unchanged approved doc is a no-op", async () => {
   assert.equal(second.commit, first.commit);
   assert.equal(second.mirror, "skipped");
   assert.equal(git(root, "rev-list", "--count", "HEAD"), "2");
+});
+
+test("re-approving an approved doc whose edit is already committed records approval for the committed content", async () => {
+  const { root, path } = repo();
+  await approve({ root, path: rel, ref, roles: ["dev"], env });
+  writeFileSync(path, readFileSync(path, "utf8").replace("| — |\n", "| #12 |\n"));
+  git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "fill issue column");
+  assert.equal(changedSinceApproval(root, rel, "prd", ref.key, env), true);
+  writeFileSync(join(root, "staged.txt"), "staged\n");
+  git(root, "add", "staged.txt");
+  const result = await approve({ root, path: rel, ref, roles: ["dev"], env });
+  assert.equal(result.commit, git(root, "rev-parse", "HEAD"));
+  assert.equal(git(root, "log", "-1", "--pretty=%s"), "prd: approve demo");
+  assert.equal(git(root, "show", "--pretty=format:", "--name-only"), "");
+  assert.equal(git(root, "diff", "--cached", "--name-only"), "staged.txt");
+  assert.equal(changedSinceApproval(root, rel, "prd", ref.key, env), false);
+  writeFileSync(join(root, rel.replace(/\.md$/, ".notes.md")), "# Notes\n");
+  assert.equal(deriveStage(root, { ...ref, prdPath: path }, "HEAD", env).stage, "merge");
+  const again = await approve({ root, path: rel, ref, roles: ["dev"], env });
+  assert.equal(again.commit, result.commit);
 });

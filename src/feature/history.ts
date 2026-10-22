@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { parseDoc, type DocType } from './doc.ts';
 import { approvalMessage } from './stages.ts';
 
+// Not path-limited: re-approving already committed content leaves an empty marker commit.
 export function approvalCommit(root: string, relPath: string, type: DocType, key: string, env: Record<string, string>): string | null {
   const message = approvalMessage(type, key);
-  const commits = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', `--grep=${message}`, '--', relPath], { encoding: 'utf8', env });
+  const commits = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', `--grep=${message}`], { encoding: 'utf8', env });
   for (const line of commits.split('\n')) {
     const separator = line.indexOf('\0');
     if (separator >= 0 && line.slice(separator + 1) === message) return line.slice(0, separator);
