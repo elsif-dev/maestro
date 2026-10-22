@@ -3,7 +3,7 @@ import { UsageError } from "../dispatch/launch.ts";
 import type { MuxName } from "../mux/mux.ts";
 
 export const USAGE = `usage: maestro <command> [options]
-  start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME]
+  start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME] [--reopen]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]]
   feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
@@ -56,7 +56,7 @@ export const USAGE = `usage: maestro <command> [options]
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 
 const SPECS: Record<string, Spec> = {
-  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" } },
+  start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" }, reopen: { type: "boolean" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" } },
   feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, "report-to": { type: "string" } },

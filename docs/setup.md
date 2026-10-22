@@ -83,6 +83,8 @@ Roles with `grants: {issues: true}` can use the eight worker `issue_*` tools: se
 
 Start each task, feature or bug with `maestro start` (or the MCP `start_work` tool). It creates a named worktree and starts a Claude controller session there with the prompt; when the configured multiplexer cannot host it, the result includes a command to run manually. Maestro appends a short section telling the controller to coordinate with parallel worktrees and their sessions. Pass `--report-to NAME` (or MCP `report_to`) to name the main session that should receive its completion report. The controller dispatches its workers from its worktree.
 
+Pass `--reopen` (or MCP `reopen: true`) to recover a worktree whose controller is not running. When the branch's named worktree already exists, Maestro opens a workspace for it on the multiplexer and starts a controller there with the prompt, or returns the manual command. It keeps the worktree's recorded links and issue, does not claim the issue again, and returns `reopened: true`. Without `--reopen`, an existing worktree is an error. Maestro cannot tell whether a controller is already running, so do not reopen while one is live.
+
 ```sh
 maestro start feat/my-change --prompt "Implement my change and review it."
 maestro start --issue '#42'
@@ -165,7 +167,7 @@ Two skills shipped in the plugin run a gated, idea-to-merge workflow: `/prd <ide
 Two tracks:
 
 - **PRD track** (`/prd`): discover, draft, review, approve, backlog, merge, on branch `prd/<slug>`. The approved PRD lands on main with its issues linked.
-- **Feature track** (`/feature-start`): design, ux, hld, qa-plan, plan, build, verify, finish, on branch `feat/<prd>-f<n>-<slug>`. From the main checkout, `maestro feature start REF` resolves the ref, starts the controller, claims the feature's issue through `start_work` (assigns the current `gh` user, adds `status:in-progress` and `stage:design`, comments the branch) and starts the worktree server. A task issue (`T<n>`) takes the short path qa-plan → finish, with automated scenarios only and no user sign-off.
+- **Feature track** (`/feature-start`): design, ux, hld, qa-plan, plan, build, verify, finish, on branch `feat/<prd>-f<n>-<slug>`. From the main checkout, `maestro feature start REF` resolves the ref, starts the controller, claims the feature's issue through `start_work` (assigns the current `gh` user, adds `status:in-progress` and `stage:design`, comments the branch) and starts the worktree server. A task issue (`T<n>`) takes the short path qa-plan → finish, with automated scenarios only and no user sign-off. If the feature's worktree already exists, `maestro feature start REF` returns `controller: "existing"`; use `maestro start <branch> --reopen` to start a controller there if none is running.
 
 ```
 maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | finish [REF]

@@ -16,7 +16,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
-import { MuxUnavailable } from "../mux/mux.ts";
+import { MuxUnavailable, type Multiplexer } from "../mux/mux.ts";
 import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
@@ -63,6 +63,8 @@ export type IO = {
   env: Record<string, string>;
   cwd: string;
   ports?: PortProbe;
+  /** A ready multiplexer for `feature start` and `finish`, in place of the configured one (tests). */
+  mux?: Multiplexer;
   /** Where `--brief -` reads; defaults to process.stdin. */
   stdin?: NodeJS.ReadableStream;
 };
@@ -236,7 +238,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const roles = Object.keys(loadConfig(cwd).roles);
         let out: unknown;
         if (sub === "start" && pos.length === 2) {
-          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await startFeature(ctx, { cwd, ref: pos[1]!, ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}) });
         }
         else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
@@ -257,7 +259,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ctx = buildCtx(cwd, io.env, undefined, io.ports);
           out = await featureSignoffOpen(ctx, { cwd, ref: pos[1] });
         } else if (sub === "finish" && pos.length <= 2) {
-          ctx = buildCtx(cwd, io.env, "none", io.ports);
+          ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
         } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
         json(io, out);
@@ -621,6 +623,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(mux !== undefined ? { mux } : {}),
           ...((v.service as string[] | undefined) !== undefined ? { services: v.service as string[] } : {}),
           ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}),
+          ...(v.reopen === true ? { reopen: true } : {}),
         }));
         return OK;
       }
