@@ -154,3 +154,46 @@ test("controller Stop is always silent", () => {
   assert.equal(pendingReminder(store, controller(store), { now: 200, checkout: "/c", event: "Stop" }), undefined);
   store.close();
 });
+
+function annotate(store: Store, checkout: string, id: string, at: number): void {
+  store.uxAnnotations.insert({
+    id, client_id: `c-${id}`, checkout, slug: "review", state: "queued", payload: "{}", reply: null,
+    created_at: at, delivered_at: null, addressed_at: null, reminded_at: null, updated_at: at,
+  });
+}
+
+test("controller reminds once about new UI annotations, then stays silent", () => {
+  const store = run("r1", "/checkout");
+  annotate(store, "/checkout", "a1", 100);
+  annotate(store, "/checkout", "a2", 110);
+  const r1 = pendingReminder(store, controller(store), { now: 200, checkout: "/checkout", event: "PostToolUse" });
+  assert.equal(r1?.text, "Maestro: 2 new UI annotations; call the maestro `ux_annotations` tool.");
+  assert.equal(r1?.blockStop, false);
+  assert.equal(pendingReminder(store, controller(store), { now: 300, checkout: "/checkout", event: "PostToolUse" }), undefined);
+  store.close();
+});
+
+test("controller appends UI annotations to pending messages", () => {
+  const store = run("r1", "/checkout");
+  askQuestion(store, worker(store, "r1"), "which?", undefined, 100, "/tmp");
+  annotate(store, "/checkout", "a1", 100);
+  const r = pendingReminder(store, controller(store), { now: 200, checkout: "/checkout", event: "UserPromptSubmit" });
+  assert.equal(r?.text, "Maestro: 1 pending message from your workers (1 question from r1). Call the maestro `inbox` tool, then `answer` any questions. 1 new UI annotation; call the maestro `ux_annotations` tool.");
+  store.close();
+});
+
+test("controller ignores another checkout's UI annotations", () => {
+  const store = run("r1", "/checkout");
+  annotate(store, "/other", "a1", 100);
+  assert.equal(pendingReminder(store, controller(store), { now: 200, checkout: "/checkout", event: "PostToolUse" }), undefined);
+  assert.equal(store.uxAnnotations.get("a1")?.reminded_at, null);
+  store.close();
+});
+
+test("controller Stop leaves UI annotations unreminded", () => {
+  const store = run("r1", "/checkout");
+  annotate(store, "/checkout", "a1", 100);
+  assert.equal(pendingReminder(store, controller(store), { now: 200, checkout: "/checkout", event: "Stop" }), undefined);
+  assert.equal(store.uxAnnotations.get("a1")?.reminded_at, null);
+  store.close();
+});

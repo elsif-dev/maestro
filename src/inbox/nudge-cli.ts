@@ -2,7 +2,7 @@ import type { Store } from "../store/store.ts";
 import type { Who } from "./inbox.ts";
 import { pendingReminder } from "./nudge.ts";
 import { openStore } from "../store/sqlite.ts";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
@@ -118,7 +118,7 @@ export async function runInboxPending(args: string[], io: NudgeIo): Promise<0> {
     }
 
     // 7. Determine checkout for controller
-    const checkout = parsed.controller ? paths.toplevel : undefined;
+    const checkout = parsed.controller ? realpathSync(paths.toplevel) : undefined;
 
     // 8. Open store and call pendingReminder
     const store = io.openStore ?? openStore;

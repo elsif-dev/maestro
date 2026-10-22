@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -408,6 +408,43 @@ test("_inbox-pending loads neither main.ts nor zod, yaml or the MCP SDK", () => 
   for (const heavy of ["/cli/main.ts", "/zod/", "/yaml/", "@modelcontextprotocol"]) {
     assert.equal(result.find((u) => u.includes(heavy)), undefined, `${heavy} loaded`);
   }
+});
+
+test("_inbox-pending --controller reminds about UI annotations without loading zod", () => {
+  const record = `import { registerHooks } from "node:module"; const seen = []; registerHooks({ resolve(s, c, next) { const r = next(s, c); seen.push(r.url); return r; } }); process.on("exit", () => process.stderr.write(JSON.stringify(seen)));`;
+  const { root, store } = tmpGitRepo();
+  store.uxAnnotations.insert({
+    id: "a1", client_id: "c1", checkout: realpathSync(root), slug: "review", state: "queued", payload: "{}", reply: null,
+    created_at: 1, delivered_at: null, addressed_at: null, reminded_at: null, updated_at: 1,
+  });
+  store.close();
+  const started = performance.now();
+  const r = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(record)}`, BIN, "_inbox-pending", "--event", "PostToolUse", "--controller"], {
+    cwd: root, input: JSON.stringify({ cwd: root }), encoding: "utf8", env: { ...process.env, MAESTRO_RUN_TOKEN: "" },
+  });
+  const elapsed = performance.now() - started;
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, "Maestro: 1 new UI annotation; call the maestro `ux_annotations` tool.");
+  const urls = JSON.parse(r.stderr) as string[];
+  assert.ok(urls.some((u) => u.endsWith("/annotations-count.ts")), "the annotation count ran");
+  for (const heavy of ["/cli/main.ts", "/zod/", "/yaml/", "@modelcontextprotocol", "/ux/annotations.ts"]) {
+    assert.equal(urls.find((u) => u.includes(heavy)), undefined, `${heavy} loaded`);
+  }
+  assert.ok(elapsed < 2000, `_inbox-pending took ${Math.round(elapsed)} ms`);
+});
+
+test("--controller ignores another checkout's UI annotations", async () => {
+  const { root, store } = tmpGitRepo();
+  store.uxAnnotations.insert({
+    id: "a1", client_id: "c1", checkout: join(realpathSync(root), "other"), slug: "review", state: "queued", payload: "{}", reply: null,
+    created_at: 1, delivered_at: null, addressed_at: null, reminded_at: null, updated_at: 1,
+  });
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: root }), root);
+  io.stdout.write = (s: string) => { stdout += s; return s.length; };
+  assert.equal(await runInboxPending(["--event", "PostToolUse", "--controller"], io), 0);
+  assert.equal(stdout, "");
+  store.close();
 });
 
 function spawnSyncUrls(cwd: string, record: string): string[] {

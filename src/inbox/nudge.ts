@@ -1,4 +1,5 @@
 import type { Delivery, Message, Store } from "../store/store.ts";
+import { pendingCount } from "../ux/annotations-count.ts";
 import { expireOverdue, type Who } from "./inbox.ts";
 
 export type Reminder = { text: string; blockStop: boolean };
@@ -48,8 +49,8 @@ function pendingFor(store: Store, who: Who, checkout: string | undefined): Pendi
 
 /**
  * What an inbox hook should tell `who`, or undefined to stay silent. PostToolUse and
- * UserPromptSubmit remind once per new message and stamp `reminded_at`; Stop (workers
- * only) blocks while a fix-request or stop is unread and stamps nothing.
+ * UserPromptSubmit remind once per new message or controller UI annotation and stamp
+ * `reminded_at`; Stop (workers only) blocks while a fix-request or stop is unread and stamps nothing.
  */
 export function pendingReminder(
   store: Store, who: Who, o: { now: number; checkout?: string; event: "PostToolUse" | "UserPromptSubmit" | "Stop" },
@@ -62,8 +63,18 @@ export function pendingReminder(
       if (!pending.some((d) => d.message.kind === "fix-request" || d.message.kind === "stop")) return undefined;
       return { text: `${workerText(pending)} Do this before you finish.`, blockStop: true };
     }
-    if (!pending.some((d) => d.reminded_at === undefined)) return undefined;
-    for (const d of pending) store.casDelivery(d.message_id, d.recipient, [d.state], { reminded_at: o.now });
-    return { text: who.kind === "worker" ? workerText(pending) : controllerText(pending), blockStop: false };
+    const newMessages = pending.some((d) => d.reminded_at === undefined);
+    const newAnnotations = who.kind === "controller" && o.checkout !== undefined
+      ? pendingCount({ store, checkout: o.checkout, now: o.now })
+      : 0;
+    if (!newMessages && newAnnotations === 0) return undefined;
+    if (newMessages) {
+      for (const d of pending) store.casDelivery(d.message_id, d.recipient, [d.state], { reminded_at: o.now });
+    }
+    const annotationText = `${plural(newAnnotations, "new UI annotation")}; call the maestro \`ux_annotations\` tool.`;
+    const text = newMessages
+      ? `${who.kind === "worker" ? workerText(pending) : controllerText(pending)}${newAnnotations > 0 ? ` ${annotationText}` : ""}`
+      : `Maestro: ${annotationText}`;
+    return { text, blockStop: false };
   });
 }
