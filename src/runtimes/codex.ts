@@ -92,6 +92,10 @@ export const codex: RuntimeAdapter = {
       "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config",
       "--enable", "hooks", "--dangerously-bypass-hook-trust",
       ...(spec.agentEvent ? ["-c", `hooks.SubagentStart=[{hooks=[{type="command",command=${q(shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]))}}]}]`] : []),
+      ...(spec.inboxNudge ? [
+        "-c", `hooks.PostToolUse=[{hooks=[{type="command",command=${q(shellQuoteArgv([...spec.inboxNudge, "--event", "PostToolUse"]))}}]}]`,
+        "-c", `hooks.Stop=[{hooks=[{type="command",command=${q(shellQuoteArgv([...spec.inboxNudge, "--event", "Stop"]))}}]}]`,
+      ] : []),
       "-",
     ];
     const brief = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;

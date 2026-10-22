@@ -14,7 +14,8 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): string {
   const config: Json = {};
-  if (spec.agentEvent) {
+  const hasPlugin = spec.agentEvent || spec.inboxNudge;
+  if (hasPlugin) {
     const moduleDir = dirname(fileURLToPath(import.meta.url));
     const plugin = resolve(moduleDir, basename(dirname(moduleDir)) === "src" ? "../../dist/runtimes/opencode-plugin" : "opencode-plugin");
     if (exists(plugin)) config.plugin = [plugin];
@@ -70,7 +71,11 @@ export const opencode: RuntimeAdapter & {
   command(spec: CommandSpec, exists: (path: string) => boolean = existsSync): Command {
     const argv = ["opencode", "run", "--standalone", "--format", "json", "-m", spec.model, "--auto"];
     if (spec.resumeSession) argv.push("-s", spec.resumeSession);
-    const env = { OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists), ...(spec.agentEvent ? { MAESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}) };
+    const env = {
+      OPENCODE_CONFIG_CONTENT: permissionJson(spec, exists),
+      ...(spec.agentEvent ? { MAESTRO_AGENT_EVENT: JSON.stringify(spec.agentEvent) } : {}),
+      ...(spec.inboxNudge ? { MAESTRO_INBOX_NUDGE: JSON.stringify(spec.inboxNudge) } : {}),
+    };
     const prompt = [spec.prompt, ...(spec.inbox ? [ROLE_PREAMBLE, EXECUTE_HINT] : []), ...(spec.task ? [taskPreamble(spec.task.id)] : [])].join("\n\n");
     if (spec.briefFile) {
       // `--` ends flag parsing (verified): the message is never a flag and -f cannot swallow it.

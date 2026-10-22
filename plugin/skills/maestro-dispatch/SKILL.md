@@ -39,6 +39,8 @@ wait     {ids: [run_id, ...], for?}                               ->  {reports, 
 - `status {ids?, active?}` shows where runs stand without blocking.
 - A worker can block on a question mid-run. When `wait` returns a non-empty `questions` (each `{id, body, run_id, ...}`), the run is `input_required`, not done: `answer {id, text}` each one, then `wait` again on the same ids. Use `send {run_id, kind: "fix-request", text}` to push a correction without waiting to be asked, or `send {run_id, kind: "stop", text}` to end a run early.
 
+The controller gets a one-time reminder after a tool call or prompt when runs checked out to this worktree have questions or messages waiting; respond with `inbox` and `answer`. Workers are reminded of your `send`s, and a worker with an unread fix-request or stop is asked once to read it before finishing.
+
 ## Reading a report
 
 Each report has `status` (`done`, `error`, ...), `result` (the worker's final message), `tier`, `model`, `tokens`, `cost_usd`, `session_id`, `log` and `tier_reason`.

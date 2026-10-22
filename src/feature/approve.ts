@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { checkPath } from "./check.ts";
+import { approvalCommit, changedSinceApproval } from "./history.ts";
 import { docType, parseDoc, setStatus, type DocType } from "./doc.ts";
 import { approvalMessage } from "./stages.ts";
 import { FeatureError, type FeatureRef } from "./ref.ts";
@@ -24,8 +25,11 @@ export async function approve(o: { root: string; path: string; ref: FeatureRef; 
   const parsed = parseDoc(o.path, text);
   const message = approvalMessage(type, o.ref.key);
   if (parsed.status === "Approved" && git(o.root, o.env, "status", "--porcelain", "--", o.path) === "") {
-    const latest = git(o.root, o.env, "log", "-1", "--format=%H%x00%s", "--", o.path).split("\0");
-    if (latest[1] === message) return mirrorResult(o, type, latest[0]!);
+    const existing = approvalCommit(o.root, o.path, type, o.ref.key, o.env);
+    if (existing && !changedSinceApproval(o.root, o.path, type, o.ref.key, o.env)) return mirrorResult(o, type, existing);
+    // The approved content is already committed, so record approval with an empty marker commit.
+    git(o.root, o.env, "commit", "--only", "--allow-empty", "-m", message);
+    return mirrorResult(o, type, git(o.root, o.env, "rev-parse", "HEAD"));
   }
 
   writeFileSync(`${o.root}/${o.path}`, setStatus(text, "Approved"));

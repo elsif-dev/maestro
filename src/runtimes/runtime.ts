@@ -24,6 +24,8 @@ export type CommandSpec = {
   task?: { tree: string; id?: string };
   /** Fixed argv prefix for this attempt's `_agent-event` command. */
   agentEvent?: string[];
+  /** Fixed argv prefix for this attempt's `_inbox-pending` command. */
+  inboxNudge?: string[];
 };
 
 /** Quote fixed argv for a hook command run by `sh -c`; payloads never enter this string. */

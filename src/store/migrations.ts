@@ -273,6 +273,7 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  { id: "2026-10-21-deliveries-reminded", sql: "ALTER TABLE deliveries ADD COLUMN reminded_at INTEGER;" },
   {
     id: "2026-10-21-ux-annotations",
     sql: `

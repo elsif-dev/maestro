@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
-import type { Message, Run, TokenRow } from "../../src/store/store.ts";
+import type { Message, Run, TokenRow, Delivery } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string { return join(tempDir("maestro-inbox-"), "db.sqlite"); }
@@ -63,4 +63,19 @@ test("tokens round-trip, revoke, and dataVersion observes another connection", (
   b.revokeTokens("r1", 9);
   assert.ok(a.dataVersion() > version);
   assert.deepEqual(a.findToken(token.hash), { ...token, revoked_at: 9 });
+});
+
+test("reminded_at round-trips through casDelivery and deliveries()", () => {
+  const store = openStore(tmpDb());
+  store.insertRun(run("r1"));
+  store.insertMessage(msg("m_000000000001", 2), ["r1"]);
+  // A fresh delivery has reminded_at === undefined
+  const fresh = store.deliveries({ recipient: "r1" })[0];
+  assert.equal(fresh.reminded_at, undefined);
+  // casDelivery with reminded_at works
+  assert.equal(store.casDelivery("m_000000000001", "r1", ["sent"], { reminded_at: 5 }), true);
+  // And it comes back through deliveries()
+  const reminded = store.deliveries({ recipient: "r1" })[0];
+  assert.equal(reminded.reminded_at, 5);
+  store.close();
 });

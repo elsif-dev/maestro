@@ -1,3 +1,5 @@
 {"hooks":{
-  "SessionStart":[{"hooks":[{"type":"command","command":"maestro configure check --hook 2>/dev/null || true","timeout":5}]}]
+  "SessionStart":[{"hooks":[{"type":"command","command":"maestro configure check --hook 2>/dev/null || true","timeout":5}]}],
+  "PostToolUse":[{"hooks":[{"type":"command","command":"maestro _inbox-pending --controller --event PostToolUse 2>/dev/null || true","timeout":10}]}],
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"maestro _inbox-pending --controller --event UserPromptSubmit 2>/dev/null || true","timeout":10}]}]
 }}

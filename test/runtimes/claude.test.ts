@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
+import { shellQuoteArgv } from "../../src/runtimes/runtime.ts";
 import type { CommandSpec } from "../../src/runtimes/runtime.ts";
 
 const fixture = (n: string) => readFileSync(new URL(`../fixtures/runtimes/claude/${n}.jsonl`, import.meta.url), "utf8");
@@ -51,6 +52,29 @@ test("SubagentStart hook shell-quotes its fixed argv and reads detail from stdin
   assert.equal(execFileSync("sh", ["-c", command], { encoding: "utf8" }).trim(),
     "/tmp/a b'c _agent-event r/1 SubagentStart --detail-from-stdin");
   assert.ok(!command.includes("agent_type"));
+});
+
+test("inboxNudge adds PostToolUse and Stop hooks alongside SubagentStart", () => {
+  const nudge = ["/usr/bin/node", "/b.js", "_inbox-pending", "--run", "r1"];
+  const settings = settingsOf(claude.command({ ...base, agentEvent: ["/bin/echo", "_agent-event", "r/1"], inboxNudge: nudge }).argv);
+  // SubagentStart still present
+  assert.ok(settings.hooks.SubagentStart);
+  assert.equal(settings.hooks.SubagentStart[0].hooks[0].type, "command");
+  // PostToolUse added
+  assert.ok(settings.hooks.PostToolUse);
+  assert.equal(settings.hooks.PostToolUse[0].hooks[0].type, "command");
+  assert.equal(settings.hooks.PostToolUse[0].hooks[0].command, shellQuoteArgv([...nudge, "--event", "PostToolUse"]));
+  // Stop added
+  assert.ok(settings.hooks.Stop);
+  assert.equal(settings.hooks.Stop[0].hooks[0].type, "command");
+  assert.equal(settings.hooks.Stop[0].hooks[0].command, shellQuoteArgv([...nudge, "--event", "Stop"]));
+});
+
+test("without inboxNudge there are no PostToolUse or Stop hooks", () => {
+  const settings = settingsOf(claude.command({ ...base, agentEvent: ["/bin/echo", "_agent-event", "r/1"] }).argv);
+  assert.ok(settings.hooks.SubagentStart);
+  assert.equal(settings.hooks.PostToolUse, undefined);
+  assert.equal(settings.hooks.Stop, undefined);
 });
 
 test("fresh write run: exact argv, brief on stdin", () => {
