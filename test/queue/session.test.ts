@@ -21,6 +21,8 @@ function fakeMux(o: {
   alive?: (ref: unknown) => Promise<boolean>;
   controller?: boolean;
   startController?: (ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }) => Promise<unknown>;
+  findController?: (o: { cwd: string; label: string }) => Promise<unknown | undefined>;
+  created?: boolean;
 } = {}): FakeMux {
   const opens: unknown[] = [];
   const starts: Array<{ ref: unknown; cwd: string; argv: string[] }> = [];
@@ -41,7 +43,7 @@ function fakeMux(o: {
   return {
     ...base,
     async openWorkspace(): Promise<unknown> {
-      const ref = { session: null, workspace: `w${opens.length}`, created: true };
+      const ref = { session: null, workspace: `w${opens.length}`, created: o.created ?? true };
       opens.push(ref);
       return ref;
     },
@@ -49,6 +51,7 @@ function fakeMux(o: {
       starts.push({ ref, cwd: opts.cwd, argv: opts.argv });
       return { session: null, workspace: (ref as { workspace: string }).workspace, tab: "t1", pane: "p1", terminal: "term_queue" };
     }),
+    ...(o.findController ? { findController: o.findController } : {}),
   } as unknown as FakeMux;
 }
 
@@ -65,28 +68,62 @@ test("no lock starts a session and writes the lock", async () => {
   assert.equal(lock!.workspace, JSON.stringify(QUEUE_PANE));
 });
 
-test("queue creates its own workspace without touching the main checkout workspace", async () => {
+test("findController recovers a live queue pane before opening a workspace", async () => {
+  const project = makeProject();
+  const mux = fakeMux({ findController: async o => {
+    assert.deepEqual(o, { cwd: project.root, label: "merge-queue" });
+    return QUEUE_PANE;
+  } });
+  const active = project.store.mergeQueue.insert({
+    pr: 1, branch: "b1", worktree: "/w/1", report_to: "controller", enqueued_at: 1_000,
+    state: "testing", updated_at: 1_000,
+  });
+  assert.deepEqual(await ensureQueueSession(project.ctx({ mux, now: () => 1_000 })), { status: "running" });
+  assert.deepEqual(mux.opens, []);
+  assert.deepEqual(mux.starts, []);
+  assert.equal(project.store.mergeQueue.get(active.id)!.state, "testing");
+  assert.deepEqual(project.store.mergeQueue.lock(), { heartbeat_at: 1_000, workspace: JSON.stringify(QUEUE_PANE) });
+});
+
+test("unavailable controller discovery falls through to starting the queue", async () => {
+  const project = makeProject();
+  const mux = fakeMux({ findController: async () => { throw new MuxUnavailable("down"); } });
+  assert.deepEqual(await ensureQueueSession(project.ctx({ mux })), { status: "started" });
+  assert.equal(mux.opens.length, 1);
+});
+
+test("failed start in a reused workspace never closes it", async () => {
+  const project = makeProject();
+  const mux = fakeMux({ created: false, startController: async () => { throw new Error("boom"); } });
+  assert.equal((await ensureQueueSession(project.ctx({ mux }))).status, "manual");
+  assert.equal(mux.opens.length, 1);
+  assert.deepEqual(mux.closes, []);
+});
+
+test("queue reuses the main checkout workspace through a new tab", async () => {
   const project = makeProject();
   const fake = fakeHerdr(join(project.root, "herdr-bin"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
   const mux = herdrMux({ env, store: project.store, runsDir: project.root, bin: fake.bin });
-  const existing = await mux.openWorktree!({ path: project.root, mainCheckout: project.root, label: "main" });
-  const original = fake.state().panes.find(p => p.workspace === (existing as { workspace: string }).workspace)!;
+  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", project.root, "--no-focus"], { env, encoding: "utf8" }).status, 0);
+  fake.reuseWorkspaceFor(project.root);
+  const original = fake.state().panes[0]!;
   assert.equal(spawnSync(fake.bin, ["pane", "report-agent", original.id, "--source", "maestro", "--agent", "claude", "--state", "working"], { env, encoding: "utf8" }).status, 0);
   const before = fake.calls().length;
   const ctx = project.ctx({ mux });
   assert.deepEqual(await ensureQueueSession(ctx), { status: "started" });
   const pane = JSON.parse(project.store.mergeQueue.lock()!.workspace!) as HerdrRef;
   assert.notEqual(pane.pane, original.id);
-  assert.notEqual(pane.workspace, original.workspace);
+  assert.equal(pane.workspace, original.workspace);
   assert.equal(fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
   const calls = fake.calls().slice(before).map(c => c.argv);
-  assert.deepEqual(calls[0], ["workspace", "create", "--label", "merge-queue", "--cwd", project.root, "--no-focus"]);
-  assert.equal(calls.some(argv => argv[0] === "worktree" || argv[0] === "tab"), false);
+  assert.deepEqual(calls[0], ["tab", "list"]);
+  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create"), true);
   assert.equal(calls.some(argv => argv[0] === "pane" && ["run", "close"].includes(argv[1]!) && argv[2] === original.id), false);
   assert.equal(calls.some(argv => argv[0] === "workspace" && argv[1] === "close" && argv[2] === original.workspace), false);
   assert.deepEqual(calls.findLast(argv => argv[0] === "pane" && argv[1] === "run")?.slice(0, 3), ["pane", "run", pane.pane]);
-  assert.equal(fake.state().tabs.find(t => t.id === pane.tab)?.number, 1);
+  assert.equal(fake.state().tabs.find(t => t.id === pane.tab)?.number, 2);
+  assert.equal(fake.state().workspaces.find(w => w.id === original.workspace)?.label, "main");
   assert.equal(fake.state().agents[original.terminal]?.state, "working");
   assert.equal(project.store.mergeQueue.lock()?.workspace, JSON.stringify(pane));
 });
@@ -96,8 +133,9 @@ test("failed queue start does not close an existing main checkout workspace", as
   const fake = fakeHerdr(join(project.root, "herdr-bin"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
   const mux = herdrMux({ env, store: project.store, runsDir: project.root, bin: fake.bin });
-  const existing = await mux.openWorktree!({ path: project.root, mainCheckout: project.root, label: "main" });
-  const workspace = (existing as { workspace: string }).workspace;
+  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", project.root, "--no-focus"], { env, encoding: "utf8" }).status, 0);
+  fake.reuseWorkspaceFor(project.root);
+  const workspace = "w1";
   const original = fake.state().panes.find(p => p.workspace === workspace)!;
   const before = fake.calls().length;
   fake.failRunOnce();
@@ -105,11 +143,10 @@ test("failed queue start does not close an existing main checkout workspace", as
   assert.equal(fake.state().workspaces.some(w => w.id === workspace), true);
   assert.equal(fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
   const calls = fake.calls().slice(before).map(c => c.argv);
-  assert.equal(calls.some(argv => argv[0] === "worktree" || argv[0] === "tab"), false);
+  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create"), true);
   assert.equal(calls.some(argv => argv[0] === "pane" && ["run", "close"].includes(argv[1]!) && argv[2] === original.id), false);
-  const newWorkspace = calls.find(argv => argv[0] === "pane" && argv[1] === "run")?.[2]?.split(":")[0];
-  assert.ok(newWorkspace && newWorkspace !== workspace);
-  assert.deepEqual(calls.filter(argv => argv[0] === "workspace" && argv[1] === "close"), [["workspace", "close", newWorkspace]]);
+  assert.equal(calls.some(argv => argv[0] === "workspace" && argv[1] === "close"), false);
+  assert.equal(fake.state().workspaces.find(w => w.id === workspace)?.label, "main");
 });
 
 test("legacy workspace lock is never alive even with a recent heartbeat", async () => {

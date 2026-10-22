@@ -51,7 +51,7 @@ test("openWorktree passes path, cwd, label and --no-focus as argv", async () => 
   assert.ok(x.fake.calls().every(c => Object.keys(c.env).every(k => !k.startsWith("HERDR_"))));
 });
 
-test("openWorkspace always creates an unfocused workspace with its own root pane", async () => {
+test("openWorkspace identifies newly created workspaces", async () => {
   const x = setup();
   const first = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" }) as { workspace: string; root: string; created: boolean };
   const second = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" }) as { workspace: string; root: string; created: boolean };
@@ -60,9 +60,76 @@ test("openWorkspace always creates an unfocused workspace with its own root pane
   assert.equal(second.created, true);
   assert.equal(first.root, x.fake.state().panes.find(p => p.workspace === first.workspace)?.terminal);
   assert.deepEqual(x.fake.calls().map(c => c.argv), [
+    ["workspace", "list"],
     ["workspace", "create", "--label", "merge-queue", "--cwd", x.dir, "--no-focus"],
+    ["workspace", "list"],
     ["workspace", "create", "--label", "merge-queue", "--cwd", x.dir, "--no-focus"],
   ]);
+});
+
+test("openWorkspace marks checkout reuse and restores its prior label", async () => {
+  const x = setup();
+  const existing = { workspace: "w1" };
+  assert.equal(x.call("workspace", "create", "--label", "main", "--cwd", x.dir, "--no-focus").status, 0);
+  x.fake.reuseWorkspaceFor(x.dir);
+  const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" });
+  assert.deepEqual(ref, { session: null, workspace: existing.workspace, created: false });
+  assert.equal(x.fake.state().workspaces.find(w => w.id === existing.workspace)?.label, "main");
+  assert.deepEqual(x.fake.calls().slice(-3).map(c => c.argv), [
+    ["workspace", "list"],
+    ["workspace", "create", "--label", "merge-queue", "--cwd", x.dir, "--no-focus"],
+    ["workspace", "rename", existing.workspace, "main"],
+  ]);
+});
+
+test("startController runs only in a new tab when openWorkspace reuses a checkout", async () => {
+  const x = setup();
+  const existing = { workspace: "w1" };
+  assert.equal(x.call("workspace", "create", "--label", "main", "--cwd", x.dir, "--no-focus").status, 0);
+  const original = x.fake.state().panes.find(p => p.workspace === existing.workspace)!;
+  x.fake.reuseWorkspaceFor(x.dir);
+  const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "merge-queue" });
+  const pane = await x.mux.startController!(ref, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {}, label: "merge-queue" }) as HerdrRef;
+  assert.notEqual(pane.pane, original.id);
+  assert.equal(x.fake.state().tabs.find(t => t.id === pane.tab)?.label, "merge-queue");
+  assert.equal(x.fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
+  assert.deepEqual(x.fake.calls().findLast(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", pane.pane]);
+});
+
+test("startController labels the root tab of a new workspace", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "queue workspace" });
+  const pane = await x.mux.startController!(ref, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {}, label: "merge-queue" }) as HerdrRef;
+  assert.equal(x.fake.state().tabs.find(t => t.id === pane.tab)?.label, "merge-queue");
+});
+
+test("findController requires a labelled tab, agent, and matching cwd", async () => {
+  const x = setup({ HERDR_SESSION: "s1" });
+  const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "queue" }) as { workspace: string };
+  const shell = x.call("--session", "s1", "tab", "create", "--workspace", ref.workspace, "--label", "merge-queue", "--cwd", x.dir, "--no-focus");
+  assert.equal(shell.status, 0);
+  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  const other = x.call("--session", "s1", "tab", "create", "--workspace", ref.workspace, "--label", "merge-queue", "--cwd", join(x.dir, "other"), "--no-focus");
+  const otherPane = JSON.parse(other.stdout).result.root_pane.pane_id as string;
+  assert.equal(x.call("--session", "s1", "pane", "report-agent", otherPane, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
+  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  const wrongLabel = x.fake.state().panes.find(p => p.workspace === ref.workspace)!;
+  assert.equal(x.call("--session", "s1", "pane", "report-agent", wrongLabel.id, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
+  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  const foundPane = JSON.parse(shell.stdout).result.root_pane.pane_id as string;
+  assert.equal(x.call("--session", "s1", "pane", "report-agent", foundPane, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
+  assert.deepEqual(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), {
+    session: "s1", workspace: ref.workspace, tab: `${ref.workspace}:t2`, pane: foundPane,
+    terminal: x.fake.state().panes.find(p => p.id === foundPane)?.terminal,
+  });
+});
+
+test("findController distinguishes a herdr call error from an unavailable server", async () => {
+  const x = setup();
+  x.fake.malformedOnce();
+  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  x.fake.freeze();
+  await assert.rejects(x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), MuxUnavailable);
 });
 
 test("openTab creates an unfocused tab in the worktree workspace and runs its root pane", async () => {
