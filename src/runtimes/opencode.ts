@@ -97,6 +97,7 @@ export const opencode: RuntimeAdapter & {
     let errorMessage = "";
     let errorBeforeStep = false;
     let rateLimited = false;
+    let providerError = false;
     const tokens: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
     for (const line of jsonl.split("\n")) {
       if (!line.trim()) continue;
@@ -139,6 +140,7 @@ export const opencode: RuntimeAdapter & {
           const m = obj(err?.data)?.message ?? err?.message;
           if (typeof m === "string") errorMessage = m;
           rateLimited ||= err?.status === 429 || err?.type === "provider.quota" || (typeof m === "string" && RATE_LIMITED.test(m));
+          providerError ||= err?.type === "provider.unknown" || (typeof m === "string" && /finish_reason:?\s*error/i.test(m));
           break;
         }
       }
@@ -151,6 +153,7 @@ export const opencode: RuntimeAdapter & {
       if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
       else if (rateLimited || RATE_LIMITED.test(result)) errorKind = "rate_limited";
       else if (errorBeforeStep) errorKind = "model_unavailable";
+      else if (providerError) errorKind = "provider_error";
     }
     const out: Parsed = { isError, result, tokens };
     if (sessionId !== undefined) out.sessionId = sessionId;

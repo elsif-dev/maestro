@@ -331,6 +331,46 @@ test("rate-limited OpenCode attempt falls back and remains clear in the report",
   assert.equal(r.attempts[0]?.outcome, "rate_limited");
 });
 
+test("provider error reruns with a partial-edit note and retains the original brief", async () => {
+  const p = makeProject();
+  const provider = ['{"type":"step_start","sessionID":"s"}', '{"type":"error","sessionID":"s","error":{"type":"provider.unknown","message":"Provider reported an error (finish_reason: error)","status":200}}'].join("\n");
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: provider, status: 1 } } });
+  const ctx = p.ctx();
+  const r = await dispatch(ctx, { role: "explorer", brief: "Fix the provider bug.", cwd: p.root, detach: false }) as Report;
+  assert.equal(r.status, "done");
+  assert.equal(r.fell_back_reason, "provider_error");
+  assert.equal(r.attempts[0]?.outcome, "provider_error");
+  const retry = p.store.getAttempt(r.run_id, 2)!;
+  assert.equal(retry.fallback_reason, "provider_error");
+  assert.ok(retry.argv.at(-1)?.includes("Note: an earlier attempt of this run (free-cloud/opencode/big-pickle) ended mid-task with provider_error."));
+  assert.ok(retry.argv.at(-1)?.endsWith("Fix the provider bug."));
+});
+
+test("model-unavailable reruns do not add a partial-edit note", async () => {
+  const p = makeProject();
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: fixture("opencode", "model_unavailable"), status: 1 } } });
+  const r = await dispatch(p.ctx(), { role: "explorer", brief: "Fix the provider bug.", cwd: p.root, detach: false }) as Report;
+  assert.equal(r.status, "done");
+  const retry = p.store.getAttempt(r.run_id, 2)!;
+  assert.equal(retry.fallback_reason, "model_unavailable");
+  assert.ok(retry.argv.at(-1)?.endsWith("Fix the provider bug."));
+  assert.ok(!retry.argv.at(-1)?.includes("earlier attempt"));
+});
+
+test("provider error note reaches a retry whose brief is passed by file", async () => {
+  const p = makeProject();
+  const provider = ['{"type":"step_start","sessionID":"s"}', '{"type":"error","sessionID":"s","error":{"type":"provider.unknown","message":"Provider reported an error","status":200}}'].join("\n");
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "opencode/big-pickle": { stdout: provider, status: 1 } } });
+  const brief = "b".repeat(100_001);
+  const r = await dispatch(p.ctx(), { role: "explorer", brief, cwd: p.root, detach: false }) as Report;
+  assert.equal(r.status, "done");
+  const retry = p.store.getAttempt(r.run_id, 2)!;
+  const file = retry.argv[retry.argv.indexOf("-f") + 1]!;
+  assert.ok(readFileSync(file, "utf8").startsWith("Note: an earlier attempt"));
+  assert.ok(readFileSync(file, "utf8").endsWith(brief));
+  assert.equal(readFileSync(p.store.getRun(r.run_id)!.brief_path, "utf8"), brief);
+});
+
 test("rate-limited top-tier attempt with no remaining model ends as a rate_limited error", async () => {
   const p = makeProject();
   p.bin("claude", { stdout: JSON.stringify({ type: "result", is_error: true, result: "Claude AI usage limit reached|1760000000" }), status: 1 });
