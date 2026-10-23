@@ -1,6 +1,6 @@
 # Headless merge queue
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Headless merge queue (#63)
 **PRD:** .maestro/docs/prd/2026-10-23-headless-merge-queue.md@200d3fe
 **User-visible:** yes — owners receive a durable PR outcome through `merge_queue_wait`, and observers see one reusable queue tab or an explicit headless status.
