@@ -1,316 +1,170 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { dirname, join } from "node:path";
-import { fakeClock, makeProject } from "../helpers/project.ts";
-import { fakeHerdr } from "../helpers/fake-herdr.ts";
-import { herdrMux, type HerdrRef } from "../../src/mux/herdr.ts";
-import { MuxUnavailable } from "../../src/mux/mux.ts";
-import type { Multiplexer } from "../../src/mux/mux.ts";
-import { ensureQueueSession, heartbeat, STALE_MS } from "../../src/queue/session.ts";
+import { makeProject } from "../helpers/project.ts";
+import { createFakeQueue } from "../helpers/fake-queue.ts";
+import { ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
+import type { Ctx } from "../../src/dispatch/launch.ts";
+import type { Report } from "../../src/dispatch/report.ts";
 
-const QUEUE_PANE = { session: null, workspace: "w0", tab: "t1", pane: "p1", terminal: "term_queue" };
+// Driver tests inject spawnDriver/processAlive/dispatch/wait/out; createFakeQueue supplies only the store, clock, probe and mux.
 
-type FakeMux = Multiplexer & {
-  opens: unknown[];
-  starts: Array<{ ref: unknown; cwd: string; argv: string[] }>;
-  closes: unknown[];
-};
-
-function fakeMux(o: {
-  alive?: (ref: unknown) => Promise<boolean>;
-  controller?: boolean;
-  startController?: (ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }) => Promise<unknown>;
-  findController?: (o: { cwd: string; label: string }) => Promise<unknown | undefined>;
-  created?: boolean;
-} = {}): FakeMux {
-  const opens: unknown[] = [];
-  const starts: Array<{ ref: unknown; cwd: string; argv: string[] }> = [];
-  const closes: unknown[] = [];
-  const base = {
-    name: "none" as const,
-    capabilities: new Set<never>(),
-    async host(): Promise<unknown> { throw new Error("not used"); },
-    alive: o.alive ?? (async () => true),
-    async close(): Promise<"closed" | "gone"> { return "closed"; },
-    async label(): Promise<void> {},
-    async closeWorktree(ref: unknown): Promise<"closed" | "gone"> { closes.push(ref); return "closed"; },
-    opens,
-    starts,
-    closes,
-  };
-  if (o.controller === false) return base as unknown as FakeMux;
-  return {
-    ...base,
-    async openWorkspace(): Promise<unknown> {
-      const ref = { session: null, workspace: `w${opens.length}`, created: o.created ?? true };
-      opens.push(ref);
-      return ref;
-    },
-    startController: o.startController ?? (async (ref: unknown, opts: { cwd: string; argv: string[]; env: Record<string, string> }) => {
-      starts.push({ ref, cwd: opts.cwd, argv: opts.argv });
-      return { session: null, workspace: (ref as { workspace: string }).workspace, tab: "t1", pane: "p1", terminal: "term_queue" };
-    }),
-    ...(o.findController ? { findController: o.findController } : {}),
-  } as unknown as FakeMux;
+function context(project: ReturnType<typeof makeProject>, queue: ReturnType<typeof createFakeQueue>): Ctx {
+  return { ...project.ctx({ mux: queue.mux, now: queue.clock.now }), store: queue.store, cfg: queue.cfg, probe: queue.probe };
 }
 
-test("no lock starts a session and writes the lock", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux();
-  const ctx = project.ctx({ mux, now: clock.now });
-  const result = await ensureQueueSession(ctx);
-  assert.deepEqual(result, { status: "started" });
-  assert.equal(mux.starts.length, 1);
-  const lock = project.store.mergeQueue.lock();
-  assert.ok(lock);
-  assert.equal(lock!.workspace, JSON.stringify(QUEUE_PANE));
-});
-
-test("findController recovers a live queue pane before opening a workspace", async () => {
-  const project = makeProject();
-  const mux = fakeMux({ findController: async o => {
-    assert.deepEqual(o, { cwd: project.root, label: "merge-queue" });
-    return QUEUE_PANE;
-  } });
-  const active = project.store.mergeQueue.insert({
-    pr: 1, branch: "b1", worktree: "/w/1", report_to: "controller", enqueued_at: 1_000,
-    state: "testing", updated_at: 1_000,
-  });
-  assert.deepEqual(await ensureQueueSession(project.ctx({ mux, now: () => 1_000 })), { status: "running" });
-  assert.deepEqual(mux.opens, []);
-  assert.deepEqual(mux.starts, []);
-  assert.equal(project.store.mergeQueue.get(active.id)!.state, "testing");
-  assert.deepEqual(project.store.mergeQueue.lock(), { heartbeat_at: 1_000, workspace: JSON.stringify(QUEUE_PANE) });
-});
-
-test("unavailable controller discovery falls through to starting the queue", async () => {
-  const project = makeProject();
-  const mux = fakeMux({ findController: async () => { throw new MuxUnavailable("down"); } });
-  assert.deepEqual(await ensureQueueSession(project.ctx({ mux })), { status: "started" });
-  assert.equal(mux.opens.length, 1);
-});
-
-test("failed start in a reused workspace never closes it", async () => {
-  const project = makeProject();
-  const mux = fakeMux({ created: false, startController: async () => { throw new Error("boom"); } });
-  assert.equal((await ensureQueueSession(project.ctx({ mux }))).status, "manual");
-  assert.equal(mux.opens.length, 1);
-  assert.deepEqual(mux.closes, []);
-});
-
-test("queue reuses the main checkout workspace through a new tab", async () => {
-  const project = makeProject();
-  const fake = fakeHerdr(join(project.root, "herdr-bin"));
-  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
-  const mux = herdrMux({ env, store: project.store, runsDir: project.root, bin: fake.bin });
-  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", project.root, "--no-focus"], { env, encoding: "utf8" }).status, 0);
-  fake.reuseWorkspaceFor(project.root);
-  const original = fake.state().panes[0]!;
-  assert.equal(spawnSync(fake.bin, ["pane", "report-agent", original.id, "--source", "maestro", "--agent", "claude", "--state", "working"], { env, encoding: "utf8" }).status, 0);
-  const before = fake.calls().length;
-  const ctx = project.ctx({ mux });
-  assert.deepEqual(await ensureQueueSession(ctx), { status: "started" });
-  const pane = JSON.parse(project.store.mergeQueue.lock()!.workspace!) as HerdrRef;
-  assert.notEqual(pane.pane, original.id);
-  assert.equal(pane.workspace, original.workspace);
-  assert.equal(fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
-  const calls = fake.calls().slice(before).map(c => c.argv);
-  assert.deepEqual(calls.slice(0, 2).map(argv => argv.join(" ")).sort(), ["pane list", "tab list"]);
-  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create"), true);
-  assert.equal(calls.some(argv => argv[0] === "pane" && ["run", "close"].includes(argv[1]!) && argv[2] === original.id), false);
-  assert.equal(calls.some(argv => argv[0] === "workspace" && argv[1] === "close" && argv[2] === original.workspace), false);
-  assert.deepEqual(calls.findLast(argv => argv[0] === "pane" && argv[1] === "run")?.slice(0, 3), ["pane", "run", pane.pane]);
-  assert.equal(fake.state().tabs.find(t => t.id === pane.tab)?.number, 2);
-  assert.equal(fake.state().workspaces.find(w => w.id === original.workspace)?.label, "main");
-  assert.equal(fake.state().agents[original.terminal]?.state, "working");
-  assert.equal(project.store.mergeQueue.lock()?.workspace, JSON.stringify(pane));
-});
-
-test("failed queue start does not close an existing main checkout workspace", async () => {
-  const project = makeProject();
-  const fake = fakeHerdr(join(project.root, "herdr-bin"));
-  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
-  const mux = herdrMux({ env, store: project.store, runsDir: project.root, bin: fake.bin });
-  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", project.root, "--no-focus"], { env, encoding: "utf8" }).status, 0);
-  fake.reuseWorkspaceFor(project.root);
-  const workspace = "w1";
-  const original = fake.state().panes.find(p => p.workspace === workspace)!;
-  const before = fake.calls().length;
-  fake.failRunOnce();
-  assert.equal((await ensureQueueSession(project.ctx({ mux }))).status, "manual");
-  assert.equal(fake.state().workspaces.some(w => w.id === workspace), true);
-  assert.equal(fake.state().panes.find(p => p.id === original.id)?.typed.length, 0);
-  const calls = fake.calls().slice(before).map(c => c.argv);
-  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create"), true);
-  assert.equal(calls.some(argv => argv[0] === "pane" && ["run", "close"].includes(argv[1]!) && argv[2] === original.id), false);
-  assert.equal(calls.some(argv => argv[0] === "workspace" && argv[1] === "close"), false);
-  assert.equal(fake.state().workspaces.find(w => w.id === workspace)?.label, "main");
-});
-
-test("legacy workspace lock is never alive even with a recent heartbeat", async () => {
-  const project = makeProject();
-  const mux = fakeMux();
-  project.store.mergeQueue.setLock({ workspace: JSON.stringify({ session: null, workspace: "w7Z", root: "term_65e466780d65c2" }), heartbeat_at: 1_000 });
-  assert.deepEqual(await ensureQueueSession(project.ctx({ mux, now: () => 1_000 })), { status: "started" });
-  assert.equal(mux.starts.length, 1);
-});
-
-test("an alive workspace returns running with the session name", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ alive: async () => true });
-  project.store.mergeQueue.setLock({ session: "controller-7", workspace: JSON.stringify(QUEUE_PANE), heartbeat_at: clock.now() });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const result = await ensureQueueSession(ctx);
-  assert.deepEqual(result, { status: "running", session: "controller-7" });
-  assert.equal(mux.starts.length, 0);
-});
-
-test("a dead workspace starts a new session and resets active entries", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ alive: async () => false });
-  project.store.mergeQueue.setLock({ session: "controller-7", workspace: JSON.stringify(QUEUE_PANE), heartbeat_at: clock.now() });
-  const active = project.store.mergeQueue.insert({
-    pr: 1, branch: "b1", worktree: "/w/1", report_to: "controller", enqueued_at: clock.now(),
-    state: "testing", updated_at: clock.now(),
-  });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const result = await ensureQueueSession(ctx);
-  assert.deepEqual(result, { status: "started" });
-  assert.equal(mux.starts.length, 1);
-  const entry = project.store.mergeQueue.get(active.id)!;
-  assert.equal(entry.state, "queued");
-});
-
-test("MuxUnavailable falls back to the heartbeat: fresh is running, stale (>15 min) starts", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ alive: async () => { throw new MuxUnavailable("down"); } });
-  project.store.mergeQueue.setLock({ session: "controller-7", workspace: JSON.stringify(QUEUE_PANE), heartbeat_at: clock.now() });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const fresh = await ensureQueueSession(ctx);
-  assert.deepEqual(fresh, { status: "running", session: "controller-7" });
-  assert.equal(mux.starts.length, 0);
-
-  clock.advance(STALE_MS + 1);
-  const stale = await ensureQueueSession(ctx);
-  assert.deepEqual(stale, { status: "started" });
-  assert.equal(mux.starts.length, 1);
-});
-
-test("a mux without startController returns a manual command", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ controller: false });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const result = await ensureQueueSession(ctx);
-  assert.equal(result.status, "manual");
-  assert.ok("command" in result && result.command.includes("claude"));
-});
-
-test("a mux with only openWorktree returns a manual command without opening it", async () => {
-  const project = makeProject();
-  const mux = fakeMux();
-  mux.openWorkspace = undefined;
-  let opened = false;
-  mux.openWorktree = async () => { opened = true; throw new Error("must not open the main checkout"); };
-  const result = await ensureQueueSession(project.ctx({ mux }));
-  assert.equal(result.status, "manual");
-  assert.equal(opened, false);
-});
-
-test("two ensureQueueSession calls in a row start once", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux();
-  const ctx = project.ctx({ mux, now: clock.now });
-  const [first, second] = await Promise.all([ensureQueueSession(ctx), ensureQueueSession(ctx)]);
-  const results = [first, second];
-  assert.equal(results.filter((r) => r.status === "started").length, 1);
-  assert.equal(results.filter((r) => r.status === "running").length, 1);
-  assert.equal(mux.starts.length, 1);
-});
-
-test("heartbeat records the session name", () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux();
-  project.store.mergeQueue.setLock({ workspace: JSON.stringify(QUEUE_PANE), heartbeat_at: clock.now() });
-  const ctx = project.ctx({ mux, now: clock.now });
-  clock.advance(500);
-  heartbeat(ctx, "controller-9");
-  const lock = project.store.mergeQueue.lock();
-  assert.equal(lock!.session, "controller-9");
-  assert.equal(lock!.heartbeat_at, 1_500);
-  assert.equal(lock!.workspace, JSON.stringify(QUEUE_PANE));
-});
-
-test("an unclaimed manual lock returns the manual command again", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ controller: false });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const first = await ensureQueueSession(ctx);
-  assert.equal(first.status, "manual");
-
-  clock.advance(1_000);
-  const second = await ensureQueueSession(ctx);
-  assert.equal(second.status, "manual");
-  const lock = project.store.mergeQueue.lock();
-  assert.equal(lock!.heartbeat_at, 2_000);
-});
-
-test("a manual lock becomes running once heartbeat records a session", async () => {
-  const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ controller: false });
-  const ctx = project.ctx({ mux, now: clock.now });
-  await ensureQueueSession(ctx);
-
-  clock.advance(1_000);
-  heartbeat(ctx, "controller-5");
-  const result = await ensureQueueSession(ctx);
-  assert.deepEqual(result, { status: "running", session: "controller-5" });
-});
-
-test("concurrent claims at the same millisecond start once", async () => {
-  const project = makeProject();
-  const now = () => 1_000;
-  let aliveCalls = 0;
-  let releaseGate: () => void;
-  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
-  const mux = fakeMux({
-    alive: async () => {
-      aliveCalls += 1;
-      if (aliveCalls === 2) releaseGate();
-      await gate;
-      return false;
+function deps(overrides: Record<string, unknown> = {}) {
+  const launches: unknown[] = [];
+  const dispatched: unknown[] = [];
+  const waiting: Array<{ ids: string[]; forSeconds: number }> = [];
+  return {
+    launches, dispatched, waiting,
+    spawnDriver: async (o: unknown) => { launches.push(o); return { pid: 41, start: "start-41" }; },
+    processAlive: async () => false,
+    dispatch: async (_ctx: Ctx, o: unknown) => { dispatched.push(o); return { run_id: "run_from_token" }; },
+    wait: async (_ctx: Ctx, ids: string[], forSeconds: number) => {
+      waiting.push({ ids, forSeconds });
+      return { reports: [] as Report[], pending: ids };
     },
-  });
-  // A lock that is already dead with no claimant: no workspace to invalidate and no
-  // session, at the exact millisecond `now()` still reports. A claim that only sets
-  // heartbeat_at to the same value a second caller already saw is, value-for-value,
-  // indistinguishable from no claim at all unless the heartbeat is forced to advance.
-  project.store.mergeQueue.setLock({ heartbeat_at: now() });
-  const ctx = project.ctx({ mux, now });
-  const [first, second] = await Promise.all([ensureQueueSession(ctx), ensureQueueSession(ctx)]);
-  const results = [first, second];
-  assert.equal(results.filter((r) => r.status === "started").length, 1);
-  assert.equal(results.filter((r) => r.status === "running").length, 1);
-  assert.equal(mux.starts.length, 1);
-});
+    out: () => {},
+    ...overrides,
+  };
+}
 
-test("a failed controller start closes the opened workspace", async () => {
+test("S9: simultaneous driver requests make one launch claim", async t => {
   const project = makeProject();
-  const clock = fakeClock(1_000);
-  const mux = fakeMux({ startController: async () => { throw new Error("boom"); } });
-  const ctx = project.ctx({ mux, now: clock.now });
-  const result = await ensureQueueSession(ctx);
-  assert.equal(result.status, "manual");
-  assert.equal(mux.opens.length, 1);
-  assert.deepEqual(mux.closes, [mux.opens[0]]);
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const fake = deps();
+  const [a, b] = await Promise.all([ensureQueueDriver(ctx, fake), ensureQueueDriver(ctx, fake)]);
+  assert.equal([a, b].filter(result => result.status === "started").length, 1);
+  assert.equal(fake.launches.length, 1);
 });
 
+test("S10: a launch barrier prevents a second driver while spawn is pending", async t => {
+  const project = makeProject();
+  let release!: () => void;
+  let entered!: () => void;
+  const atSpawn = new Promise<void>(resolve => { entered = resolve; });
+  const spawnGate = new Promise<void>(resolve => { release = resolve; });
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  let spawnCalls = 0;
+  const fake = deps({ spawnDriver: async () => { spawnCalls++; entered(); await spawnGate; return { pid: 41, start: "start-41" }; } });
+  const first = ensureQueueDriver(ctx, fake);
+  await atSpawn;
+  const second = await ensureQueueDriver(ctx, fake);
+  assert.equal(second.status, "pending");
+  release();
+  assert.equal((await first).status, "started");
+  assert.equal(spawnCalls, 1);
+});
+
+test("S11: unknown process liveness preserves the singleton claim", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.probe.setProcess(41, 41, "unknown");
+  const fake = deps({ processAlive: async () => queue.probe.process(41, 41) });
+  await ensureQueueDriver(ctx, fake);
+  const second = await ensureQueueDriver(ctx, fake);
+  assert.equal(second.status, "running");
+  assert.equal(fake.launches.length, 1);
+});
+
+test("S12: dispatched queue calls use the worker token's run identity", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now() } as any);
+  const fake = deps({ wait: async (_ctx: Ctx, ids: string[]) => { assert.deepEqual(ids, ["run_from_token"]); return { reports: [] as Report[], pending: [] }; } });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  assert.equal((queue.store.mergeQueue.lock() as unknown as { run_id?: string } | undefined)?.run_id, "run_from_token");
+});
+
+test("S15: a dead driver is recovered immediately without the stale heartbeat grace", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.insert({ pr: 43, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "reviewing", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-old", generation: 2, state: "running", run_id: "run-old", heartbeat_at: queue.clock.now() } as any);
+  queue.probe.setProcess(41, 41, "dead");
+  const fake = deps({ processAlive: async () => false });
+  const result = await ensureQueueDriver(ctx, fake);
+  assert.equal(result.status, "started");
+  assert.equal(fake.launches.length, 1);
+  assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
+});
+
+test("S18: deadline conclusion requeues active work and starts one continuation", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  Object.assign(queue.mux, { name: "herdr", capabilities: new Set(["tabs"]) });
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 5, state: "running", heartbeat_at: queue.clock.now() } as any);
+  queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "testing", updated_at: queue.clock.now() });
+  const fake = deps({ wait: async () => ({ reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
+  assert.equal(fake.dispatched.length, 1);
+  assert.equal((fake.dispatched[0] as { timeoutMin?: number }).timeoutMin, 120);
+});
+
+test("S19: null from a frozen allowlist refreshes and continues for newly queued work", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  Object.assign(queue.mux, { name: "herdr", capabilities: new Set(["host"]) });
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 2, state: "running", heartbeat_at: queue.clock.now() } as any);
+  queue.store.mergeQueue.insert({ pr: 45, branch: "late", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/late`, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  const fake = deps({ wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  assert.equal(fake.dispatched.length, 2);
+  assert.equal((fake.dispatched[1] as { tags?: Record<string, string> }).tags?.continuation, "true");
+});
+
+test("S23: no matching workspace starts detached and returns the durable log path", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  Object.assign(queue.mux, { name: "herdr", capabilities: new Set() });
+  t.after(() => { project.store.close(); queue.close(); });
+  const fake = deps();
+  const result = await ensureQueueDriver(context(project, queue), fake);
+  assert.equal(result.status, "headless");
+  assert.ok("log_path" in result && result.log_path.length > 0);
+  assert.equal(fake.launches.length, 1);
+});
+
+test("S28: unsupported tab primitives use the same headless fallback", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  Object.assign(queue.mux, { name: "herdr", capabilities: new Set() });
+  t.after(() => { project.store.close(); queue.close(); });
+  const fake = deps();
+  const result = await ensureQueueDriver(context(project, queue), fake);
+  assert.equal(result.status, "headless");
+  assert.ok("reason" in result && /tab|workspace/i.test(result.reason));
+  assert.equal(fake.launches.length, 1);
+});
+
+test("S45: uncertain launch identity stays pending until lease expiry and proven absence", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "launching-driver", generation: 1, state: "launching", launch_at: queue.clock.now(), heartbeat_at: queue.clock.now() } as any);
+  let liveness: boolean | "unknown" = "unknown";
+  const fake = deps({ processAlive: async () => liveness });
+  assert.equal((await ensureQueueDriver(ctx, fake)).status, "pending");
+  queue.clock.advance(30_001);
+  assert.equal((await ensureQueueDriver(ctx, fake)).status, "pending");
+  liveness = false;
+  assert.equal((await ensureQueueDriver(ctx, fake)).status, "started");
+  assert.equal(fake.launches.length, 1);
+});

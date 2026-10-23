@@ -81,3 +81,21 @@ test("setLock, lock and clearLock round-trip, including a null session", () => {
   assert.equal(store.mergeQueue.lock(), undefined);
   store.close();
 });
+
+test("S4: merged SHA and bounced/failed reasons persist after reopening the store", () => {
+  const path = tmpDb();
+  const store = openStore(path);
+  const merged = store.mergeQueue.insert(entry(41, 100));
+  const bounced = store.mergeQueue.insert(entry(42, 101));
+  const failed = store.mergeQueue.insert(entry(43, 102));
+  store.mergeQueue.cas(merged.id, {}, { state: "merged", merge_sha: "abc123" } as never);
+  store.mergeQueue.cas(bounced.id, {}, { state: "bounced", reason: "conflict" });
+  store.mergeQueue.cas(failed.id, {}, { state: "failed", reason: "checks failed" });
+  store.close();
+
+  const reopened = openStore(path);
+  assert.equal((reopened.mergeQueue.get(merged.id) as unknown as { merge_sha?: string }).merge_sha, "abc123");
+  assert.equal(reopened.mergeQueue.get(bounced.id)?.reason, "conflict");
+  assert.equal(reopened.mergeQueue.get(failed.id)?.reason, "checks failed");
+  reopened.close();
+});

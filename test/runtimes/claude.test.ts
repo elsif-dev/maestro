@@ -172,6 +172,32 @@ test("never bypasses permissions", () => {
   }
 });
 
+test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /tmp", () => {
+  const queueSpec = { ...base, role: "merge-queue", access: "write", checkout: "/main",
+    cwd: "/runs/merge-queue/runtime/run-1", runsDir: "/runs", queueWorktrees: ["/main/.maestro/worktrees/a", "/main/.maestro/worktrees/b"],
+    grants: { network: true, writable: [], hooks: false, queue: true } } as any;
+  const { argv } = claude.command(queueSpec);
+  const settings = settingsOf(argv);
+  assert.equal(settings.sandbox.enabled, true);
+  assert.equal(settings.sandbox.failIfUnavailable, true);
+  assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+  assert.deepEqual(settings.sandbox.filesystem.allowWrite, ["/main/.maestro/worktrees/a", "/main/.maestro/worktrees/b", "/tmp"]);
+  assert.deepEqual(settings.sandbox.filesystem.denyWrite, ["/runs"]);
+  assert.ok(!settings.sandbox.filesystem.allowWrite.includes("/main"));
+  assert.ok(!settings.sandbox.filesystem.allowWrite.includes(queueSpec.cwd));
+  assert.ok(!argv.some(arg => /dangerously-bypass|bypassPermissions|danger-full-access/.test(arg)));
+});
+
+test("S41: Claude queue role allowlists identity, queue operations, and child tools", () => {
+  const queueSpec = { ...base, role: "merge-queue", grants: { ...base.grants, queue: true },
+    inbox: { node: "/usr/bin/node", main: "/maestro/main.ts" } } as any;
+  const argv = claude.command(queueSpec).argv;
+  const allowed = argv[argv.indexOf("--allowedTools") + 1] ?? "";
+  for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"]) {
+    assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
+  }
+});
+
 test("large brief goes by file", () => {
   const c = claude.command({ ...base, brief: "x".repeat(200_000), briefFile: "/r/run.brief.md" });
   assert.equal(c.stdin, "Read your brief from /r/run.brief.md.");

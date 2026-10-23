@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
-import { makeProject, until, type Project } from "../helpers/project.ts";
+import { CONFIG, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
@@ -336,6 +336,121 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   } finally {
     await c.close();
   }
+});
+
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"];
+
+test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox", "ask", "send:controller"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(names.includes(name), `${name} missing`);
+    assert.equal((await c.call("merge_queue_identity", {})).result.structuredContent.run_id, "queue-run");
+    assert.equal((await c.call("merge_queue_next", { session: "queue-run" })).result.isError, undefined);
+  } finally { await c.close(); }
+});
+
+test("S2: worker without queue scope is refused every queue operation at the server boundary", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("plain-run"));
+  const token = mintScopedToken(p, "plain-run", ["inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(names.includes(name), `${name} missing from server`);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) {
+      const denied = await c.call(name, {});
+      assert.equal(denied.result?.isError, true, JSON.stringify(denied));
+      assert.equal(denied.result.content[0].text, "inbox: invalid or revoked token");
+    }
+  } finally { await c.close(); }
+});
+
+test("S3: queue child dispatch is restricted to qa/reviewer in the validated owner worktree and inbox remains available", async () => {
+  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n"));
+  const wt = join(p.root, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue" }));
+  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wt, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(names.includes("dispatch"), "queue token must expose dispatch");
+    assert.ok(names.includes("inbox"), "queue token must retain inbox");
+    assert.equal((await c.call("inbox", {})).result.isError, undefined);
+    for (const role of ["qa", "reviewer"]) {
+      const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt });
+      assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
+      assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^run_/);
+    }
+    for (const name of ["pr_watch", "pr_merge"]) {
+      const accepted = await c.call(name, { cwd: wt });
+      assert.equal(accepted.result?.isError, undefined, JSON.stringify(accepted));
+    }
+    const outside = await c.call("dispatch", { role: "qa", brief: "check", cwd: p.root });
+    assert.ok(outside.error || outside.result?.isError, JSON.stringify(outside));
+    const wrongRole = await c.call("dispatch", { role: "dev", brief: "check", cwd: p.root });
+    assert.ok(wrongRole.error || wrongRole.result?.isError, JSON.stringify(wrongRole));
+  } finally { await c.close(); }
+});
+
+test("S12: queue identity comes from the token and queue calls require that run as session", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("token-run"));
+  p.store.insertRun(run("other-run"));
+  const token = mintScopedToken(p, "token-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const identity = await c.call("merge_queue_identity", {});
+    assert.equal(identity.result?.structuredContent?.run_id, "token-run", JSON.stringify(identity));
+    const mismatched = await c.call("merge_queue_next", { session: "other-run" });
+    assert.ok(mismatched.error || mismatched.result?.isError, JSON.stringify(mismatched));
+  } finally { await c.close(); }
+});
+
+test("S13/S14: stale queue worker identity is rejected for next and update", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("old-run"));
+  const token = mintScopedToken(p, "old-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    for (const [name, args] of [
+      ["merge_queue_next", { session: "old-run" }],
+      ["merge_queue_update", { pr: 42, state: "testing", session: "old-run" }],
+    ] as const) {
+      const result = await c.call(name, args);
+      assert.ok(result.error || result.result?.isError, JSON.stringify(result));
+      assert.match(result.result?.content?.[0]?.text ?? result.error?.message ?? "", /stale_queue_run/);
+    }
+  } finally { await c.close(); }
+});
+
+test("S41: worker queue tools are visible only to queue-granted tokens", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("limited-run"));
+  const token = mintScopedToken(p, "limited-run", ["inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(!names.includes(name), `${name} leaked`);
+  } finally { await c.close(); }
 });
 
 test("a missing token gives a tool error with exactly the inbox refusal", async () => {

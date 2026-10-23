@@ -193,6 +193,59 @@ test("host with worktree workspace creates workers tab there without workspace c
   assert.equal(x.fake.calls().filter(c => c.argv.includes("workspace") && c.argv.includes("create")).length, 0);
 });
 
+test("S21/S39: queue host creates a merge-queue tab in the selected workspace without focus or rename", async () => {
+  const x = setup({ HERDR_SESSION: "s1" });
+  x.call("--session", "s1", "workspace", "create", "--label", "main", "--cwd", x.dir, "--no-focus");
+  const before = x.fake.state().workspaces.map(w => w.label);
+  const selected = { session: "s1", workspace: "w1" };
+  x.addRun("queue1");
+  const pane = await x.mux.host({ runId: "queue1", n: 1, argv: SLEEP, env: {}, cwd: x.dir, label: "queue1",
+    workspace: selected, screen: "merge-queue" } as any) as HerdrRef;
+  assert.equal(x.fake.state().tabs.find(t => t.id === pane.tab)?.label, "merge-queue");
+  assert.deepEqual(x.fake.state().workspaces.map(w => w.label), before);
+  assert.ok(x.fake.calls().some(c => c.argv.includes("--no-focus")));
+  assert.equal(x.fake.calls().some(c => c.argv[0] === "workspace" && c.argv[1] === "create"), false);
+});
+
+test("S24: main-checkout workspace lookup prefers current session then lexical session/workspace", async () => {
+  const x = setup({ HERDR_SESSION: "s2" });
+  for (const session of ["s2", "s1"]) {
+    const made = x.call("--session", session, "workspace", "create", "--label", `main-${session}`, "--cwd", x.dir, "--no-focus");
+    assert.equal(made.status, 0, made.stderr);
+    assert.equal(x.fake.state(session).panes[0]?.cwd, x.dir);
+  }
+  const lookup = (x.mux as any).findWorkspaceForCwd;
+  assert.equal(typeof lookup, "function", "herdr exposes read-only cwd workspace discovery");
+  const chosen = await lookup.call(x.mux, x.dir);
+  assert.deepEqual([chosen.session, chosen.workspace], ["s2", "w1"]);
+  assert.equal(x.fake.calls().some(c => c.argv[0] === "session" && c.argv[1] === "list"), true,
+    "workspace lookup enumerates sessions before inspecting their panes");
+
+  const noCurrentSession = herdrMux({ env: { ...x.env, HERDR_SESSION: "" }, store: x.store, runsDir: x.dir, bin: x.fake.bin });
+  const lexical = await (noCurrentSession as any).findWorkspaceForCwd(x.dir);
+  assert.deepEqual([lexical.session, lexical.workspace], ["s1", "w1"]);
+  assert.deepEqual(lexical, { session: "s1", workspace: "w1" }, "lookup reports the selected identifiers");
+  assert.equal(x.fake.calls().some(c => c.argv.includes("workspace") && c.argv.includes("create")), false);
+});
+
+test("S22/S25: queue pane reuse never writes to a foreign pane", async () => {
+  const x = setup();
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "main" }) as { workspace: string };
+  const foreign = x.fake.state().panes.find(p => p.workspace === workspace.workspace)!;
+  x.addRun("queue2");
+  await x.mux.host({ runId: "queue2", n: 1, argv: SLEEP, env: {}, cwd: x.dir, label: "queue2",
+    workspace: { session: null, workspace: workspace.workspace }, screen: "merge-queue" } as any);
+  assert.equal(x.fake.state().panes.find(p => p.id === foreign.id)?.typed.length, 0);
+  assert.equal(x.fake.calls().some(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === foreign.id), false);
+});
+
+test("S21/S24: queue host refuses to create a workspace when the selected ref is missing", async () => {
+  const x = setup(); x.addRun("queue-missing");
+  await assert.rejects(x.mux.host({ runId: "queue-missing", n: 1, argv: SLEEP, env: {}, cwd: x.dir, label: "queue",
+    screen: "merge-queue" } as any));
+  assert.equal(x.fake.calls().some(c => c.argv[0] === "workspace" && c.argv[1] === "create"), false);
+});
+
 test("closeWorktree returns closed then gone", async () => {
   const x = setup();
   const ref = await x.mux.openWorktree!({ path: join(x.dir, "linked"), mainCheckout: x.dir, label: "linked" });

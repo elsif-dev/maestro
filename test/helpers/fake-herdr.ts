@@ -15,6 +15,7 @@ export type FakeHerdrState = {
   removeOnNextSplit?: "pane" | "tab";
   malformedNext?: boolean;
   reuseWorkspaceCwd?: string;
+  sessions?: Record<string, Omit<FakeHerdrState, "sessions">>;
 };
 
 function locked<T>(path: string, fn: () => T): T {
@@ -28,7 +29,7 @@ function locked<T>(path: string, fn: () => T): T {
 
 export function fakeHerdr(dir: string): {
   bin: string; state(): FakeHerdrState; calls(): Array<{ argv: string[]; env: Record<string, string> }>;
-  move(paneId: string): string; listPaneFirst(paneId: string): void; freeze(): void; failRunOnce(): void; failRenameOnce(): void; removeOnNextSplit(kind: "pane" | "tab"): void; closeWorkspace(id: string): void; malformedOnce(): void; reuseWorkspaceFor(cwd: string): void;
+  move(paneId: string, session?: string): string; listPaneFirst(paneId: string, session?: string): void; freeze(): void; failRunOnce(): void; failRenameOnce(): void; removeOnNextSplit(kind: "pane" | "tab"): void; closeWorkspace(id: string, session?: string): void; malformedOnce(): void; reuseWorkspaceFor(cwd: string): void;
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "herdr"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock"), callsPath = statePath + ".calls";
@@ -41,6 +42,7 @@ function locked(fn) { const wait = new Int32Array(new SharedArrayBuffer(4)); whi
 function alive(pid) { if (!(pid > 0)) return false; try { return fs.readFileSync('/proc/' + pid + '/stat', 'utf8').split(')').pop().trim().split(' ')[0] !== 'Z'; } catch { try { process.kill(pid, 0); return true; } catch { return false; } } }
 function prune(s) { for (const p of [...s.panes]) if (p.pid && !alive(p.pid)) { s.panes = s.panes.filter(x => x !== p); delete s.agents[p.terminal]; } }
 const all = process.argv.slice(2);
+const session = all[0] === '--session' ? all[1] : undefined;
 const args = all[0] === '--session' ? all.slice(2) : all;
 const option = name => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
 const ok = result => ({ result });
@@ -59,6 +61,7 @@ function addTab(s, w, label, cwd) { const number = w.nextTab++; const t = { id: 
 function parseScript(command) { const match = /^exec sh '((?:[^']|'\\'')*)'$/.exec(command); return match ? match[1].replace(/'\\''/g, "'") : null; }
 function value(s) {
  const [scope, action, target] = args; const cwd = option('--cwd') || process.cwd();
+ if (scope === 'session' && action === 'list') return ok({ sessions: Object.keys(s.sessions || {}).map(session_id => ({ session_id })) });
  if (scope === 'workspace' && action === 'list') return ok({ workspaces: s.workspaces.map(workspaceJSON) });
  if (scope === 'workspace' && action === 'create') { if (option('--label') === undefined || option('--cwd') === undefined) return usage(); const existing = s.reuseWorkspaceCwd === cwd && s.panes.find(p => p.cwd === cwd); let w = existing && workspace(s, existing.workspace); const made = w ? { tab: tab(s, existing.tab), root: existing } : (() => { const created = newWorkspace(s, option('--label'), cwd); w = created.w; return created.made; })(); w.label = option('--label'); return ok({ type: 'workspace_created', workspace: workspaceJSON(w), tab: tabJSON(s, made.tab), root_pane: paneJSON(s, made.root) }); }
  if (scope === 'worktree' && action === 'open') { const path = option('--path'), label = option('--label'); if (!path || option('--cwd') === undefined || label === undefined || !args.includes('--no-focus')) return usage(); s.worktreeOpens ||= []; s.worktreeOpens.push({ path, cwd, label }); if (!s.workspaces.some(w => !w.worktreePath)) newWorkspace(s, cwd.split('/').at(-1), cwd); let w = s.workspaces.find(w => w.worktreePath === path); const already_open = !!w; let made; if (w) { w.label = label; const t = s.tabs.find(t => t.workspace === w.id); made = { tab: t, root: s.panes.find(p => p.tab === t.id) }; } else ({ w, made } = newWorkspace(s, label, path, path)); const worktree = { checkout_path: path, is_linked_worktree: true, open_workspace_id: w.id }; return ok({ type: 'worktree_opened', already_open, workspace: { ...workspaceJSON(w), worktree }, tab: tabJSON(s, made.tab), root_pane: paneJSON(s, made.root), worktree }); }
@@ -81,29 +84,37 @@ function value(s) {
  if (scope === 'notification' && action === 'show') { if (target === undefined || args[3] !== '--body' || args[4] === undefined || args[5] !== '--sound' || !['none', 'done', 'request'].includes(args[6])) return usage('unknown option: ' + (target || '')); s.notifications.push({ title: target, body: args[4], sound: args[6] }); return ok({ type: 'notification_show', shown: false, reason: 'disabled' }); }
  return usage();
 }
-try { const result = locked(s => { prune(s); fs.appendFileSync(callsPath, JSON.stringify({ argv: all, env: process.env }) + '\n'); if (s.frozen) return error('server_not_running', 'no herdr server is running', 'cli:' + args.slice(0, 2).join(':')); if (s.malformedNext) { s.malformedNext = false; return { malformed: true }; } return value(s); }); if (result.exit) { process.stderr.write(result.exit === 2 ? result.usage + '\n' : result.plain ? result.plain + '\n' : JSON.stringify({ error: result.error, id: result.id }) + '\n'); process.exitCode = result.exit; } else if (result.malformed) process.stdout.write('not-json\n'); else if (!result.silent) process.stdout.write(JSON.stringify(result) + '\n'); } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 1; }
+try { const result = locked(root => { const s = session === undefined ? root : (root.sessions ||= {})[session] ||= { frozen: false, nextId: 1, nextWorkspaceId: 1, workspaces: [], tabs: [], panes: [], agents: {}, notifications: [] }; prune(s); fs.appendFileSync(callsPath, JSON.stringify({ argv: all, env: process.env }) + '\n'); if (root.frozen || s.frozen) return error('server_not_running', 'no herdr server is running', 'cli:' + args.slice(0, 2).join(':')); if (root.malformedNext || s.malformedNext) { if (session === undefined) root.malformedNext = false; else s.malformedNext = false; return { malformed: true }; } return value(s); }); if (result.exit) { process.stderr.write(result.exit === 2 ? result.usage + '\n' : result.plain ? result.plain + '\n' : JSON.stringify({ error: result.error, id: result.id }) + '\n'); process.exitCode = result.exit; } else if (result.malformed) process.stdout.write('not-json\n'); else if (!result.silent) process.stdout.write(JSON.stringify(result) + '\n'); } catch (e) { process.stderr.write(String(e) + '\n'); process.exitCode = 1; }
 `;
   writeFileSync(bin, script); chmodSync(bin, 0o755);
-  const state = () => locked(lockPath, () => JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState);
-  const mutate = <T>(fn: (s: FakeHerdrState) => T): T => locked(lockPath, () => {
-    const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState;
-    const result = fn(s); writeFileSync(statePath, JSON.stringify(s)); return result;
+  const state = (session?: string) => locked(lockPath, () => {
+    const root = JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState;
+    const available = Object.keys(root.sessions ?? {});
+    const selected = session ?? (root.workspaces.length === 0 && available.length === 1 ? available[0] : undefined);
+    return (selected === undefined ? root : root.sessions?.[selected]) as FakeHerdrState;
+  });
+  const mutate = <T>(fn: (s: FakeHerdrState) => T, session?: string): T => locked(lockPath, () => {
+    const root = JSON.parse(readFileSync(statePath, "utf8")) as FakeHerdrState;
+    const available = Object.keys(root.sessions ?? {});
+    const selected = session ?? (root.workspaces.length === 0 && available.length === 1 ? available[0] : undefined);
+    const s = selected === undefined ? root : root.sessions?.[selected] as FakeHerdrState;
+    const result = fn(s); writeFileSync(statePath, JSON.stringify(root)); return result;
   });
   return {
     bin, state,
     calls: () => locked(lockPath, () => readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as { argv: string[]; env: Record<string, string> })),
-    move: (paneId) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }),
-    listPaneFirst: (paneId) => mutate(s => { const index = s.panes.findIndex(p => p.id === paneId); if (index < 0) throw new Error(`pane ${paneId} not found`); s.panes.unshift(s.panes.splice(index, 1)[0]!); }),
+    move: (paneId, session) => mutate(s => { const p = s.panes.find(p => p.id === paneId); if (!p) throw new Error(`pane ${paneId} not found`); const w = s.workspaces.find(w => w.id === p.workspace)!; p.id = `${w.id}:p${w.nextPane++}`; return p.id; }, session),
+    listPaneFirst: (paneId, session) => mutate(s => { const index = s.panes.findIndex(p => p.id === paneId); if (index < 0) throw new Error(`pane ${paneId} not found`); s.panes.unshift(s.panes.splice(index, 1)[0]!); }, session),
     freeze: () => mutate(s => { s.frozen = true; }),
     failRunOnce: () => mutate(s => { s.failNextRun = true; }),
     failRenameOnce: () => mutate(s => { s.failNextRename = true; }),
     removeOnNextSplit: (kind) => mutate(s => { s.removeOnNextSplit = kind; }),
     malformedOnce: () => mutate(s => { s.malformedNext = true; }),
     reuseWorkspaceFor: (cwd) => mutate(s => { s.reuseWorkspaceCwd = cwd; }),
-    closeWorkspace: (id) => mutate(s => {
+    closeWorkspace: (id, session) => mutate(s => {
       s.workspaces = s.workspaces.filter(w => w.id !== id);
       s.tabs = s.tabs.filter(t => t.workspace !== id);
       s.panes = s.panes.filter(p => p.workspace !== id);
-    }),
+    }, session),
   };
 }

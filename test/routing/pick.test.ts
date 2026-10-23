@@ -5,6 +5,7 @@ import type { Probe } from "../../src/routing/probe.ts";
 import { RoutingError } from "../../src/routing/resolve.ts";
 import type { Adapters } from "../../src/routing/settle.ts";
 import { pick } from "../../src/routing/pick.ts";
+import { after } from "../../src/routing/after.ts";
 import { expand } from "../../src/config/candidates.ts";
 import type { ModelUsage } from "../../src/store/store.ts";
 
@@ -263,4 +264,26 @@ test("pick: malformed billing behaves as no subscription", async () => {
   const c = cfg({ billing: "oops" });
   const p = await pick(c, r, { ...base, usage: [] });
   assert.ok(p.why.includes("(24h runs)"), p.why);
+});
+
+test("S27: merge-queue picks only sonnet then eligible opus", async () => {
+  const queue = withCandidates(["sonnet", "opus"], { name: "merge-queue", default_tier: "sonnet" });
+  const selected = await pick(cfg(), queue, { ...base, usage: [] });
+  assert.equal(selected.tier.name, "sonnet");
+  assert.deepEqual(queue.candidates?.map(candidate => candidate.tier), ["sonnet", "opus"]);
+  for (const runtime of ["codex", "opencode"] as Runtime[]) {
+    const ineligible = await pick(cfg(), queue, { ...base, usage: [], adapters: (name) => ({
+      canProvide: () => name !== runtime, promptCountsTowardContext: true,
+    }) });
+    assert.equal(ineligible.tier.runtime, "claude");
+  }
+});
+
+test("S27: after provider failure never falls through candidate exhaustion to non-candidate sol", async () => {
+  const queue = withCandidates(["sonnet", "opus"], { name: "merge-queue" });
+  const result = await after(cfg(), queue, {
+    tier: LADDER[3]!, model: "sonnet", errorKind: "provider_error",
+    tried: [{ tier: "sonnet", model: "sonnet" }, { tier: "opus", model: "opus-a" }, { tier: "opus", model: "opus-b" }],
+  }, 1, probe(), adapters());
+  assert.equal(result, null);
 });
