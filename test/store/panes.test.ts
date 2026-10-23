@@ -72,7 +72,7 @@ test("S22: queue claim reuses only a registered completed driver pane", async ()
   let created = 0;
   const claimed = await (store.panes.claim as any)("herdr:s:w", "new-driver", 1,
     async () => [foreign, owned], async (screen: string) => { created++; return { ref: { pane: "new" }, screen, createdAt: 3 }; },
-    async (pane: unknown) => pane, { screen: "merge-queue", driver: true, priorProcessAlive: async () => true });
+    async (pane: unknown) => pane, { screen: "merge-queue", driver: true, priorGone: async () => false });
   assert.deepEqual(claimed.ref, { pane: "new" }, "an ordinary concluded run is not a reusable queue driver");
   assert.equal(created, 1);
   store.close();

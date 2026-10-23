@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
@@ -94,13 +94,18 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     return (await panes(ref.session)).find(p => p.terminal_id === ref.terminal)?.pane_id ?? null;
   }
 
-  async function listLive(session: string | null, workspaceId: string): Promise<LivePane[]> {
+  async function listLive(session: string | null, workspaceId: string, screen?: string): Promise<LivePane[]> {
     const [tabsResult, allPanes] = await Promise.all([
       call(session, ["tab", "list", "--workspace", workspaceId]), panes(session, workspaceId),
     ]);
+    const tabRows = tabsResult.result.tabs as Array<{ tab_id: string; label: string; number: number }>;
+    const firstQueueTab = screen === "merge-queue"
+      ? tabRows.filter(tab => tab.label === screen).sort((a, b) => a.number - b.number)[0]?.tab_id
+      : undefined;
     const tabs = new Map<string, string>();
-    for (const tab of tabsResult.result.tabs as Array<{ tab_id: string; label: string }>) {
-      if (WORKER_TAB.test(tab.label)) tabs.set(tab.tab_id, tab.label);
+    for (const tab of tabRows) {
+      if (screen === "merge-queue" && tab.label === screen && tab.tab_id !== firstQueueTab) continue;
+      if (WORKER_TAB.test(tab.label) || tab.label === "merge-queue") tabs.set(tab.tab_id, tab.label);
     }
     return allPanes.flatMap(p => {
       const screen = tabs.get(p.tab_id);
@@ -129,10 +134,15 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
           }
         }
       }
+      if (!pane && screen === "merge-queue") throw new MuxUnavailable("merge-queue tab has no usable pane");
       pane ??= await newTab();
     } else {
       pane = await newTab();
     }
+    return runPane(session, pane, screen, h);
+  }
+
+  async function runPane(session: string | null, pane: any, screen: string, h: Parameters<Multiplexer["host"]>[0]): Promise<LivePane> {
     const ref: HerdrRef = { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
     const path = join(o.runsDir, `${h.runId}.${h.n}.launch.sh`);
     const words = [...Object.entries(h.env).map(([k, v]) => `${k}=${v}`), ...h.argv].map(shQuote);
@@ -180,6 +190,36 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         if (error instanceof HerdrCallError) return undefined;
         throw error;
       }
+    },
+    async findWorkspaceForCwd(cwd) {
+      let target: string;
+      try { target = realpathSync.native(cwd); } catch { return undefined; }
+      try {
+        const sessionsResult = await call(null, ["session", "list"]);
+        const listed = sessionsResult?.result?.sessions;
+        if (!Array.isArray(listed)) return undefined;
+        const sessions: Array<string | null> = [null, ...listed.map((item: any) => item?.session_id)
+          .filter((id: unknown): id is string => typeof id === "string" && id.length > 0)];
+        const matches: Array<{ session: string | null; workspace: string }> = [];
+        for (const session of sessions) {
+          const [workspacesResult, paneList] = await Promise.all([call(session, ["workspace", "list"]), panes(session)]);
+          const workspaces = workspacesResult?.result?.workspaces;
+          if (!Array.isArray(workspaces) || !Array.isArray(paneList)) return undefined;
+          const matching = new Set<string>();
+          for (const pane of paneList) {
+            if (typeof pane?.workspace_id !== "string" || typeof pane?.cwd !== "string") continue;
+            try { if (realpathSync.native(pane.cwd) === target) matching.add(pane.workspace_id); } catch { /* Unverifiable cwd is not a match. */ }
+          }
+          for (const workspace of workspaces) {
+            if (typeof workspace?.workspace_id === "string" && matching.has(workspace.workspace_id))
+              matches.push({ session, workspace: workspace.workspace_id });
+          }
+        }
+        const preferred = o.env.HERDR_SESSION || null;
+        matches.sort((a, b) => Number(b.session === preferred) - Number(a.session === preferred) ||
+          (a.session ?? "").localeCompare(b.session ?? "") || a.workspace.localeCompare(b.workspace));
+        return matches[0];
+      } catch { return undefined; }
     },
     async openTab({ cwd, label, command, workspace: value }) {
       if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
@@ -233,12 +273,23 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     },
     async host(h) {
       const worktree = isWorkspaceRef(h.workspace) ? h.workspace : null;
+      if (h.screen === "merge-queue" && !worktree) throw new MuxUnavailable("merge-queue requires an existing workspace ref");
       const session = worktree ? worktree.session : (o.env.HERDR_SESSION || null);
       try {
         const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
-          () => listLive(session, ws), screen => create(session, ws, screen, h));
+          () => listLive(session, ws, h.screen), screen => create(session, ws, screen, h),
+          h.screen === "merge-queue" ? async (live) => {
+            const ref = live.ref as HerdrRef;
+            const paneId = await resolvePane(ref);
+            if (!paneId) throw new MuxUnavailable("previous queue pane is gone");
+            return runPane(session, { workspace_id: ws, tab_id: ref.tab, pane_id: paneId, terminal_id: ref.terminal }, live.screen, h);
+          } : undefined,
+          h.screen === "merge-queue" ? { screen: h.screen, driver: true, priorGone: async (runId, n) => {
+            const attempt = o.store.getAttempt(runId, n);
+            return h.priorGone?.({ runId, n, pid: attempt?.pid, pidStart: attempt?.pid_start }) ?? "unknown";
+          } } : undefined);
         return pane.ref;
       } catch (error) {
         if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);

@@ -214,6 +214,7 @@ test("S24: main-checkout workspace lookup prefers current session then lexical s
     assert.equal(made.status, 0, made.stderr);
     assert.equal(x.fake.state(session).panes[0]?.cwd, x.dir);
   }
+  const before = x.fake.calls().length;
   const lookup = (x.mux as any).findWorkspaceForCwd;
   assert.equal(typeof lookup, "function", "herdr exposes read-only cwd workspace discovery");
   const chosen = await lookup.call(x.mux, x.dir);
@@ -225,7 +226,7 @@ test("S24: main-checkout workspace lookup prefers current session then lexical s
   const lexical = await (noCurrentSession as any).findWorkspaceForCwd(x.dir);
   assert.deepEqual([lexical.session, lexical.workspace], ["s1", "w1"]);
   assert.deepEqual(lexical, { session: "s1", workspace: "w1" }, "lookup reports the selected identifiers");
-  assert.equal(x.fake.calls().some(c => c.argv.includes("workspace") && c.argv.includes("create")), false);
+  assert.equal(x.fake.calls().slice(before).some(c => c.argv[0] === "workspace" && ["create", "rename"].includes(c.argv[1]!)), false);
 });
 
 test("S22/S25: queue pane reuse never writes to a foreign pane", async () => {
@@ -238,6 +239,28 @@ test("S22/S25: queue pane reuse never writes to a foreign pane", async () => {
   assert.equal(x.fake.state().panes.find(p => p.id === foreign.id)?.typed.length, 0);
   assert.equal(x.fake.calls().some(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === foreign.id), false);
 });
+
+for (const priorGone of [false, "unknown"] as const) {
+  test(`S22: an exited attempt does not prove its queue pane is free (${priorGone})`, async () => {
+    const x = setup();
+    const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "main" }) as { workspace: string };
+    const selected = { session: null, workspace: workspace.workspace };
+    x.addRun("old-driver");
+    assert.equal(x.store.casRun("old-driver", {}, { role: "merge-queue" }), true);
+    const old = await x.mux.host({ runId: "old-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
+      label: "old", workspace: selected, screen: "merge-queue" }) as HerdrRef;
+    assert.equal(x.store.casAttempt("old-driver", 1, {}, { exit_code: 0 }), true);
+    assert.equal(x.store.casRun("old-driver", {}, { concluded_at: Date.now(), status: "done" }), true);
+    x.addRun("new-driver");
+    let checked = 0;
+    const before = x.fake.calls().filter(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === old.pane).length;
+    await assert.rejects(x.mux.host({ runId: "new-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
+      label: "new", workspace: selected, screen: "merge-queue",
+      priorGone: async () => { checked++; return priorGone; } }), /still claimed/);
+    assert.equal(checked, 1);
+    assert.equal(x.fake.calls().filter(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === old.pane).length, before);
+  });
+}
 
 test("S21/S24: queue host refuses to create a workspace when the selected ref is missing", async () => {
   const x = setup(); x.addRun("queue-missing");
