@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
-import { ON_DECK, QUEUED } from "../../src/queue/labels.ts";
+import { ON_DECK, QUEUED, reconcile } from "../../src/queue/labels.ts";
+import { QueueError, resetActive } from "../../src/queue/queue.ts";
+import { prClient } from "../../src/pr/github-pr.ts";
+import { resolveRepo } from "../../src/pr/repo.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
 import { writePr } from "../../src/pr/state.ts";
@@ -33,6 +36,14 @@ function seedPr(f: ReturnType<typeof fixture>, number: number, branch = "main"):
   f.fake.set({ pulls: [...(f.fake.state().pulls ?? []), { number, head: branch, base: "main", title: "t", body: "", state: "open", merged: false, sha: "sha", labels: [] }] });
 }
 
+function seedRunningLock(f: ReturnType<typeof fixture>, paneRef?: unknown): void {
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [f.p.root], ...(paneRef === undefined ? {} : { pane_ref: paneRef }) });
+}
+
+function queueClient(f: ReturnType<typeof fixture>) {
+  return prClient({ repo: resolveRepo(f.ctx.cfg, f.p.root, f.ctx.env), env: f.ctx.env, bin: f.fake.bin });
+}
+
 test("enqueue without a PR is a usage error", async t => {
   const f = fixture(t);
   await assert.rejects(queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin }), UsageError);
@@ -59,66 +70,76 @@ test("enqueue while running returns notify with the session name", async t => {
   assert.equal(result.notify, "queue-session");
 });
 
-test("next from a new session reconciles stale labels then claims", async t => {
+test("recovery reconciles stale labels, then the fenced run claims", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   f.fake.set({ pulls: [...(f.fake.state().pulls ?? []).filter(p => p.number !== 1), { number: 1, head: "main", base: "main", title: "t", body: "", state: "open", merged: false, sha: "sha", labels: [] }, { number: 99, head: "stale", base: "main", title: "s", body: "", state: "open", merged: false, sha: "s", labels: [QUEUED, ON_DECK] }] });
   await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+  const client = queueClient(f);
+  const reconciled = await reconcile(client, f.p.store.mergeQueue.list({}), await client.labelledPrs());
+  seedRunningLock(f);
   const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   assert.equal(result.entry?.pr, 1);
   assert.equal(result.entry?.state, "integrating");
-  assert.ok(result.reconciled !== undefined);
+  assert.deepEqual(reconciled, []);
   assert.deepEqual(f.fake.state().pulls?.find(p => p.number === 99)?.labels, []);
   assert.deepEqual(f.fake.state().pulls?.find(p => p.number === 1)?.labels, [QUEUED, ON_DECK]);
   const lock = f.p.store.mergeQueue.lock();
-  assert.equal(lock?.session, "queue-session");
+  assert.equal(lock?.run_id, "queue-session");
 
   const second = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   assert.equal(second.entry, null);
   assert.equal(second.reconciled, undefined);
 });
 
-test("next from a new session resets a stale active entry and claims it", async t => {
+test("driver recovery requeues a stale active entry before the fenced run claims it", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   const inserted = f.p.store.mergeQueue.insert({
     pr: 1, branch: "main", worktree: f.p.root, report_to: "controller",
     enqueued_at: f.clock.now(), state: "testing", updated_at: f.clock.now(),
   });
+  resetActive(f.p.store, f.clock.now());
+  assert.equal(f.p.store.mergeQueue.get(inserted.id)?.state, "queued");
+  seedRunningLock(f);
   const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   assert.equal(result.entry?.id, inserted.id);
   assert.equal(result.entry?.state, "integrating");
 });
 
-test("next still claims when the label search fails", async t => {
+test("fenced next still claims when recovery label search fails", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
   f.fake.set({ failOnce: { path: "search/issues", stderr: "gh: Forbidden (HTTP 403)", exit: 1 } });
+  await assert.rejects(queueClient(f).labelledPrs());
+  seedRunningLock(f);
   const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   assert.equal(result.entry?.pr, 1);
   assert.equal(result.entry?.state, "integrating");
-  assert.ok(result.warnings.some(w => w.startsWith("reconcile:")));
+  assert.deepEqual(result.warnings, []);
 });
 
 test("update merged removes on-deck and keeps merge-queue", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+  seedRunningLock(f);
   await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   await queueUpdate(f.ctx, { pr: 1, state: "reviewing", session: "queue-session", bin: f.fake.bin });
   await queueUpdate(f.ctx, { pr: 1, state: "merging", session: "queue-session", bin: f.fake.bin });
-  const result = await queueUpdate(f.ctx, { pr: 1, state: "merged", session: "queue-session", bin: f.fake.bin });
+  const result = await queueUpdate(f.ctx, { pr: 1, state: "merged", merge_sha: "abc123", session: "queue-session", bin: f.fake.bin });
   assert.equal(result.entry.state, "merged");
   assert.deepEqual(f.fake.state().pulls?.find(p => p.number === 1)?.labels, [QUEUED]);
   const lock = f.p.store.mergeQueue.lock();
-  assert.equal(lock?.session, "queue-session");
+  assert.equal(lock?.run_id, "queue-session");
 });
 
 test("dequeue of the cwd's PR removes both labels", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+  seedRunningLock(f);
   await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   const result = await queueDequeue(f.ctx, { cwd: f.p.root, bin: f.fake.bin });
   assert.equal(result.entry.state, "dequeued");
@@ -161,13 +182,15 @@ test("enqueue maps a lost re-enqueue race to a usage error", async t => {
   await assert.rejects(queueEnqueue(losingCas(f), { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin }), UsageError);
 });
 
-test("next from a new session warns when resetting a stale entry loses a race", async t => {
+test("driver recovery leaves a stale active entry untouched when its reset loses a race", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   seedEntry(f, "integrating");
+  assert.throws(() => resetActive(losingCas(f).store, f.clock.now()), QueueError);
+  seedRunningLock(f);
   const result = await queueNext(losingCas(f), { session: "queue-session", bin: f.fake.bin });
   assert.equal(result.entry, null);
-  assert.ok(result.warnings.some(w => w.startsWith("reset: ")), result.warnings.join("\n"));
+  assert.equal(f.p.store.mergeQueue.open(1)?.state, "integrating");
 });
 
 type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; merge_sha?: string; reason?: string; next_step?: string };
@@ -201,8 +224,8 @@ test("S7: wait returns a dequeued entry immediately", async t => {
 });
 
 test("S8: re-enqueue after terminal and dequeued entries waits on the new pending entry", async t => {
-  const f = fixture(t);
   for (const [pr, terminal] of [[8, "merged"], [9, "dequeued"]] as const) {
+    const f = fixture(t);
     f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: terminal, updated_at: 1 });
     const current = f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
     const result = await queueWait(f, pr);
@@ -213,6 +236,9 @@ test("S8: re-enqueue after terminal and dequeued entries waits on the new pendin
 test("S20: wait binds once and observes the same entry through pending then terminal", async t => {
   const f = fixture(t);
   const entry = f.p.store.mergeQueue.insert({ pr: 20, branch: "b20", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const pending = queueWait(f, 20, 1);
+  f.clock.advance(1_000);
+  assert.deepEqual(await pending, { entry_id: entry.id, pr: 20, pending: true, state: "queued", position: 1 });
   const waiting = queueWait(f, 20, 1);
   f.clock.advance(250);
   f.p.store.mergeQueue.cas(entry.id, { state: "queued" }, { state: "bounced", reason: "needs changes" });
@@ -220,6 +246,16 @@ test("S20: wait binds once and observes the same entry through pending then term
   assert.equal(terminal.entry_id, entry.id);
   assert.equal(terminal.state, "bounced");
   assert.equal(terminal.reason, "needs changes");
+});
+
+test("wait accepts a 100-second bound beyond the 50-second default", async t => {
+  const f = fixture(t);
+  const entry = f.p.store.mergeQueue.insert({ pr: 21, branch: "b21", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const waiting = queueWait(f, 21, 100);
+  f.clock.advance(51_000);
+  await new Promise(resolve => setTimeout(resolve, 150));
+  f.p.store.mergeQueue.cas(entry.id, { state: "queued" }, { state: "bounced", reason: "needs changes" });
+  assert.equal((await waiting).state, "bounced");
 });
 
 test("S29: wait's terminal result matches the durable SHA or reason", async t => {
@@ -237,6 +273,7 @@ test("S13: stale queue run cannot claim work", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+  seedRunningLock(f);
   const before = f.p.store.mergeQueue.list({ all: true });
   const heartbeatBefore = f.p.store.mergeQueue.lock()?.heartbeat_at;
   await assert.rejects(queueNext(f.ctx, { session: "superseded-run", bin: f.fake.bin }), error =>
@@ -305,7 +342,7 @@ test("S16: enqueue after next returns null but before conclude selects continuat
   const f = fixture(t);
   seedPr(f, 16);
   seedPr(f, 16);
-  f.p.store.mergeQueue.setLock({ session: "run-16", heartbeat_at: 1 });
+  f.p.store.mergeQueue.setLock({ session: "run-16", heartbeat_at: 1, driver_id: "driver-16", generation: 4, state: "running", run_id: "run-16" } as never);
   assert.equal((await queueNext(f.ctx, { session: "run-16", bin: f.fake.bin })).entry, null);
   const conclude = (queueOps as unknown as { queueDriverConclude: (ctx: typeof f.ctx, o: { driverId: string; generation: number; runId: string }) => Promise<{ action: string }> }).queueDriverConclude;
   const ready = Promise.withResolvers<void>();
@@ -346,6 +383,7 @@ test("S30: terminal updates persist before sending the outcome notice", async t 
   f.ctx.mux.notify = async (_ref, notice) => { notices.push(notice); };
   seedPr(f, 1);
   const started = await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+  seedRunningLock(f, { pane: "queue" });
   await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
   await queueUpdate(f.ctx, { pr: 1, state: "failed", reason: "red checks", session: "queue-session", bin: f.fake.bin });
   assert.equal(f.p.store.mergeQueue.get(started.entry.id)?.reason, "red checks");
@@ -360,6 +398,7 @@ test("S31: missing or failing notification target cannot undo a durable terminal
     if (notifier === "throws") f.ctx.mux.notify = async () => { throw new Error("notification failed"); };
     const pr = notifier === "missing" ? 31 : 32;
     const started = await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
+    seedRunningLock(f, notifier === "throws" ? { pane: "queue" } : undefined);
     await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
     await assert.doesNotReject(queueUpdate(f.ctx, { pr, state: "failed", reason: "red checks", session: "queue-session", bin: f.fake.bin }));
     assert.equal(f.p.store.mergeQueue.get(started.entry.id)?.state, "failed");
