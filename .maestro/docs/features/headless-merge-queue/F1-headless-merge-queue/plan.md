@@ -1,6 +1,6 @@
 # Headless merge queue build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Headless merge queue (#63)
 **PRD:** .maestro/docs/prd/2026-10-23-headless-merge-queue.md@200d3fe
 **Architecture:** .maestro/docs/features/headless-merge-queue/F1-headless-merge-queue/architecture.md@e7113d9
