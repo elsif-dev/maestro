@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Status & Resume</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+.output { color: var(--fg); margin-top: 4px; }
+</style>
+</head>
+<body><pre><span class="section">=== merge_queue_status ===</span>
+<span class="json">{
+  "lock": {
+    "generation": 3,
+    "state": "running",
+    "driver_id": "abc123",
+    "driver_pid": 12345,
+    "driver_start": "2026-10-23T10:15:00.000Z",
+    "run_id": "run_xyz",
+    "pane_ref": "pane_7",
+    "heartbeat_at": 1771726500000
+  },
+  "queue": [
+    {"id":42,"pr":42,"state":"merged","merge_sha":"a1b2c3d"},
+    {"id":43,"pr":43,"state":"testing"},
+    {"id":44,"pr":44,"state":"queued"}
+  ]
+}</span>
+
+<span class="section">=== maestro queue resume (driver was dead) ===</span>
+<span class="output">[RESUME]  claimed generation 4; previous driver dead (no heartbeat 35s)</span>
+<span class="output">[RESUME]  requeued 2 in-flight entries</span>
+<span class="output">[RESUME]  launched driver def456 (run_uvw) in workspace herdr-1 tab merge-queue</span>
+
+<span class="section">=== maestro queue resume (driver alive) ===</span>
+<span class="output">[RESUME]  driver abc123 (gen 3) is alive; no action needed</span>
+
+<span class="section">=== maestro queue resume (no lock, queued work exists) ===</span>
+<span class="output">[RESUME]  no driver; claimed generation 5</span>
+<span class="output">[RESUME]  launched driver ghi789 (run_rst) in workspace herdr-1 tab merge-queue</span>
+
+<span class="section">=== maestro queue resume (no lock, queue empty) ===</span>
+<span class="output">[RESUME]  queue empty; nothing to resume</span></pre></body>
+</html>

@@ -1,0 +1,67 @@
+:root {
+  --bg: #1e1e1e;
+  --fg: #d4d4d4;
+  --accent: #4ec9b0;
+  --warn: #e3b341;
+  --error: #f47067;
+  --info: #6cb6ff;
+  --muted: #9da5b4;
+  --success: #4ec9b0;
+  --border: #3c3c3c;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ffffff;
+    --fg: #1e1e1e;
+    --accent: #0f766e;
+    --warn: #8a6d00;
+    --error: #c62828;
+    --info: #1a5fb4;
+    --muted: #5c5c5c;
+    --success: #0f766e;
+    --border: #d0d0d0;
+  }
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", "Monospace";
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 16px;
+  max-width: 100ch;
+  margin: 0 auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+.header { color: var(--accent); font-weight: bold; }
+.queued { color: var(--muted); }
+.integrating { color: var(--info); }
+.testing { color: var(--accent); }
+.reviewing { color: var(--warn); }
+.merging { color: var(--info); }
+.merged { color: var(--success); font-weight: bold; }
+.bounced { color: var(--warn); font-weight: bold; }
+.failed { color: var(--error); font-weight: bold; }
+.recovery { color: var(--warn); font-style: italic; }
+.deadline { color: var(--error); font-style: italic; }
+.continuation { color: var(--info); font-style: italic; }
+.queue-empty { color: var(--muted); font-style: italic; }
+.pr-num { color: var(--accent); }
+.branch { color: var(--info); }
+.run-id { color: var(--muted); }
+.sha { color: var(--success); }
+.reason { color: var(--warn); }
+/* Activity tail: indented "· " lines summarizing tool calls under a state line. */
+.tail { color: var(--muted); }
+.tail .outcome-ok { color: var(--success); }
+.tail .outcome-bad { color: var(--error); }
+.section { color: var(--accent); font-weight: bold; margin-top: 16px; }
+.json { color: var(--muted); }
+.info { color: var(--info); }
+.warn { color: var(--warn); }
+.err { color: var(--error); }
+.highlight { color: var(--warn); font-weight: bold; }
+.code { color: var(--info); }
+.diff-del { color: var(--error); }
+.diff-add { color: var(--success); }

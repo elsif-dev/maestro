@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Enqueue Results</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+.summary { color: var(--fg); margin-top: 4px; }
+</style>
+</head>
+<body><pre><span class="section">=== STARTED ===</span>
+<span class="json">{
+  "status": "started",
+  "entry_id": 42,
+  "position": 1,
+  "driver_id": "abc123",
+  "generation": 3,
+  "workspace": "herdr-1",
+  "tab": "merge-queue"
+}</span>
+<span class="summary">Started queue driver (gen 3) in workspace herdr-1 tab merge-queue; enqueued #42 at position 1</span>
+
+<span class="section">=== RUNNING ===</span>
+<span class="json">{
+  "status": "running",
+  "entry_id": 43,
+  "position": 2,
+  "driver_id": "abc123",
+  "generation": 3,
+  "workspace": "herdr-1",
+  "tab": "merge-queue"
+}</span>
+<span class="summary">Queue already running (gen 3, driver abc123); enqueued #43 at position 2</span>
+
+<span class="section">=== HEADLESS ===</span>
+<span class="json">{
+  "status": "headless",
+  "entry_id": 44,
+  "position": 1,
+  "log_path": "/home/user/.maestro/runs/merge-queue/run_xyz.log",
+  "reason": "no herdr workspace matched main checkout"
+}</span>
+<span class="summary">Enqueued #44 at position 1 (headless: no herdr workspace matched main checkout; log at /home/user/.maestro/runs/merge-queue/run_xyz.log)</span>
+
+<span class="section">=== PENDING ===</span>
+<span class="json">{
+  "status": "pending",
+  "entry_id": 45,
+  "position": 1,
+  "diagnostic": "launch claim held by pid 12345 but process not confirmed; lease expires in 25s"
+}</span>
+<span class="summary">Enqueued #45 at position 1 (pending: launch claim held by pid 12345 but process not confirmed; lease expires in 25s)</span>
+
+<span class="section">=== MANUAL ===</span>
+<span class="json">{
+  "status": "manual",
+  "entry_id": 46,
+  "position": 1,
+  "command": "cd /home/user/maestro && maestro queue resume --foreground"
+}</span>
+<span class="summary">No multiplexer configured. Run manually: cd /home/user/maestro && maestro queue resume --foreground</span></pre></body>
+</html>

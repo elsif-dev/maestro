@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Owner Coordination Text</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+.code { color: var(--info); }
+</style>
+</head>
+<body><pre><span class="section">## Coordinate with parallel work</span>  (unchanged)
+Other tasks may run in sibling worktrees under <code>.maestro/worktrees/</code>, each with its own Claude controller session.
+At the start and before merging, list worktrees with <code>git worktree list</code> and live sessions with <code>ListAgents</code>.
+Check for overlap in files or area using branch names, specs, and <code>git -C <worktree> diff --stat main...</code>.
+If work overlaps, use <code>SendMessage</code> to contact the session at its <code>ListAgents</code> address, agree who changes what, flag merge conflicts early, and tell your user.
+Never edit another worktree or act on another session's behalf beyond messaging.
+
+<span class="section">## When you finish</span>  (one paragraph changed — diff below, rest unchanged)
+The starting session is <span class="code"><target></span>.
+Before the PR, have the full suite run once by a light run instead of reading its log yourself: dispatch <code>qa</code> on the config's cheapest cloud tier, briefed to run the project's <code>workflow.test_command</code> once to completion (allow several minutes), edit nothing, and report pass/fail totals plus every failure's details. Send failures to <code>dev</code>, then repeat the check.
+When the work is reviewed and green, open a PR with the maestro:pull-request skill (<code>pr_create</code>).
+Watch it with <code>pr_watch</code> until green or no_checks, fixing red checks per the skill's triage. Then call <code>merge_queue_enqueue {report_to: <your ListAgents name>}</code>.
+
+<span class="section">--- diff: the only paragraph this feature changes ---</span>
+<span class="diff-del">- If it returns `notify`, SendMessage that session one line naming your PR. Then stay idle;</span>
+<span class="diff-del">- do not commit or push until the queue messages you. If it returns a manual command, tell your user to run it.</span>
+<span class="diff-add">+ If it returns a manual command, tell your user to run it. Call `merge_queue_wait {pr: <number>}`; while it returns</span>
+<span class="diff-add">+ `pending`, call it again. It blocks until the queue reports a terminal outcome: merged (with `merge_sha`), bounced</span>
+<span class="diff-add">+ (with reason and next step), failed (with reason), or dequeued.</span>
+
+<span class="section">New wording in place:</span>
+If it returns a manual command, tell your user to run it. Call <code>merge_queue_wait {pr: <number>}</code>; while it returns <code>pending</code>, call it again. It blocks until the queue reports a terminal outcome: merged (with <code>merge_sha</code>), bounced (with reason and next step), failed (with reason), or dequeued.
+
+On bounced, fix the reason, have the fix reviewed, and call <code>merge_queue_enqueue</code> again; it keeps your place.
+If a bounce names a gate you cannot fix yourself (for example signoff or an open blocker), send the starting session and your user its detail, then watch with <code>pr_watch {until: "merged"}</code> and a long <code>timeout_min</code> for a human merge. Done means merged, not green.
+If the PR is closed, the watch has an error or hits its timeout, or you abandon the work: message the starting session and your user, then stop.
+Once merged, send <span class="code"><target></span> one SendMessage with the branch, PR number and url, the queue's <code>merge_sha</code>, what landed, and test results.
+If that session is not listed by ListAgents, tell your user instead.
+As the very last action: <code>git fetch origin</code>, stop the worktree server if one is running (<code>maestro serve --stop</code>), and call <code>remove_worktree</code> on your own branch. It removes the worktree and branch first, then closes the workspace, which ends the session.</pre></body>
+</html>
