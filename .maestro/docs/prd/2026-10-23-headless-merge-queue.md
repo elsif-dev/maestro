@@ -1,6 +1,6 @@
 # Headless merge queue
 
-**Status:** Draft
+**Status:** Approved
 
 ## Problem
 
