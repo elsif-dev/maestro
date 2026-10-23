@@ -19,6 +19,10 @@ export type CommandSpec = {
   resumeSession?: string;
   docsPaths: string[];
   checkout: string;
+  /** Queue role only: this run's validated, realpath-checked owner worktrees, frozen for the drain. */
+  queueWorktrees?: string[];
+  /** Queue role only: the runs directory to deny-write, since its cwd is a read-only runtime dir under it. */
+  runsDir?: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
   inbox?: { node: string; main: string };
   task?: { tree: string; id?: string };

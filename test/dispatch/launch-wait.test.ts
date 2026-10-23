@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -446,6 +446,50 @@ test("S18/S21: last model unavailable climbs to the next usable rung, skipping u
   ]);
   assert.equal(r.runtime, "claude");
   assert.equal(r.fell_back_reason, "model_unavailable");
+});
+
+test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async () => {
+  const p = makeProject();
+  const ownerDir = join(p.root, ".maestro", "worktrees", "owner-a");
+  mkdirSync(ownerDir, { recursive: true });
+  p.bin("claude", { stdout: fixture("claude", "success"), byArgs: { "claude-sonnet-5": { stdout: fixture("claude", "model_unavailable"), status: 1 } } });
+  const ctx = p.ctx();
+  const r = await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root, detach: false, queueWorktrees: [ownerDir] }) as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((a) => a.model), ["claude-sonnet-5", "claude-opus-5-5"]);
+  const real = realpathSync(ownerDir);
+  for (const n of [1, 2]) {
+    const a = p.store.getAttempt(r.run_id, n)!;
+    const settings = JSON.parse(a.argv[a.argv.indexOf("--settings") + 1]!);
+    assert.deepEqual(settings.sandbox.filesystem.allowWrite, [real, "/tmp"], `attempt ${n}`);
+  }
+});
+
+test("merge-queue retry fails closed on a malformed queue_worktrees tag, never widening allowWrite", async () => {
+  const p = makeProject();
+  const ownerDir = join(p.root, ".maestro", "worktrees", "owner-a");
+  mkdirSync(ownerDir, { recursive: true });
+  p.bin("claude", { stdout: fixture("claude", "success"), byArgs: { "claude-sonnet-5": { stdout: fixture("claude", "model_unavailable"), status: 1 } } });
+  const outside = p.binDir; // real, but not under .maestro/worktrees/
+
+  for (const bad of [JSON.stringify([outside]), JSON.stringify("not-an-array"), "{not valid json"]) {
+    const ctx = p.ctx();
+    const id = runIdOf(await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root, detach: true, queueWorktrees: [ownerDir] }));
+    assert.ok(p.store.casRun(id, {}, { tags: { queue_worktrees: bad } }), bad);
+    const r = (await wait(ctx, [id])).reports[0] as Report;
+    assert.equal(r.run_id, id, bad);
+    assert.equal(r.status, "error", bad);
+    assert.equal(r.attempts.length, 1, bad);
+    assert.equal(r.attempts[0]?.outcome, "model_unavailable", bad);
+  }
+});
+
+test("dispatch rejects queueWorktrees for a non-queue role", async () => {
+  const p = makeProject();
+  await assert.rejects(
+    () => dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: true, queueWorktrees: [p.root] }),
+    UsageError,
+  );
 });
 
 test("S19: model unavailable at the top of the ladder ends in error", async () => {

@@ -7,7 +7,7 @@ import YAML from "yaml";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-test("agents/ ships eleven agents per the roster", () => {
+test("agents/ ships twelve agents per the roster", () => {
   const roster = {
     explorer: ["read", "light"],
     analyst: ["docs", "standard"],
@@ -20,6 +20,7 @@ test("agents/ ships eleven agents per the roster", () => {
     dev: ["write", "heavy"],
     reviewer: ["read", "heavy"],
     "tech-writer": ["docs", "light"],
+    "merge-queue": ["write", "heavy"],
   } as const;
   const agents = YAML.parse(readFileSync(join(root, "agents", "agents.yml"), "utf8")) as Record<string, Record<string, unknown>>;
   assert.deepEqual(Object.keys(agents).sort(), Object.keys(roster).sort());
@@ -32,7 +33,8 @@ test("agents/ ships eleven agents per the roster", () => {
     assert.equal(typeof agent.description, "string", name);
     assert.ok((agent.description as string).trim(), name);
     assert.equal(agent.floor, undefined, name);
-    assert.equal(agent.default_tier, undefined, name);
+    // merge-queue is the one role pinned to its own tier ladder, not the weight pool.
+    assert.equal(agent.default_tier, name === "merge-queue" ? "sonnet" : undefined, name);
     assert.equal(agent.prompt_file, `${name}.md`, name);
     assert.ok(readFileSync(join(root, "agents", `${name}.md`), "utf8").trim(), name);
   }

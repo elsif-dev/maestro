@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Config, Role, Tier } from "../config/schema.ts";
+import { MERGE_QUEUE_ROLE, type Config, type Role, type Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import { frame } from "../inbox/framing.ts";
 import { bindTask, validateTask } from "../tasks/tree.ts";
@@ -60,7 +60,48 @@ export type DispatchOpts = {
   mux?: MuxName;
   worktree?: boolean;
   task?: string;
+  /** Queue role only: this run's owner worktrees, realpath-validated against `<mainCheckout>/.maestro/worktrees/`. */
+  queueWorktrees?: string[];
 };
+
+/** `run.tags` key the validated queue worktree snapshot is persisted under, so every attempt (including retries) can read it back. */
+const QUEUE_WORKTREES_TAG = "queue_worktrees";
+
+/** `p`, realpath-resolved and required to sit under realpath-resolved `root`; throws on a missing path or a symlink escape. */
+function validateQueueWorktree(root: string, p: string): string {
+  let real: string;
+  try { real = realpathSync(p); }
+  catch (e) { throw new UsageError(`${p}: not a real path (${e instanceof Error ? e.message : String(e)})`); }
+  if (real !== root && !real.startsWith(root + sep)) {
+    throw new UsageError(`${p}: not an owner worktree under ${root}`);
+  }
+  return real;
+}
+
+/** `paths`, each realpath-resolved and required to sit under `<mainCheckout>/.maestro/worktrees/`; throws on a missing path or a symlink escape. */
+function validateQueueWorktrees(mainCheckout: string, paths: string[]): string[] {
+  const root = realpathSync(join(mainCheckout, ".maestro", "worktrees"));
+  return paths.map((p) => validateQueueWorktree(root, p));
+}
+
+/**
+ * The queue worktree allowlist a run persisted on dispatch, read back for every later
+ * attempt (retries, escalations) and revalidated the same way as at dispatch time, so a
+ * corrupted or hand-edited tag can only narrow or fail the retry, never widen `allowWrite`.
+ * Throws UsageError on malformed JSON, a non-array/non-string entry, or any path that is
+ * no longer a real owner worktree (including a symlink escape).
+ */
+export function queueWorktreesOf(run: Run, mainCheckout: string): string[] | undefined {
+  const raw = run.tags[QUEUE_WORKTREES_TAG];
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); }
+  catch (e) { throw new UsageError(`${run.id}: ${QUEUE_WORKTREES_TAG} tag is not valid JSON (${e instanceof Error ? e.message : String(e)})`); }
+  if (!Array.isArray(parsed) || !parsed.every((p): p is string => typeof p === "string")) {
+    throw new UsageError(`${run.id}: ${QUEUE_WORKTREES_TAG} tag is not an array of strings`);
+  }
+  return validateQueueWorktrees(mainCheckout, parsed);
+}
 
 /** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
 export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
@@ -117,10 +158,18 @@ export function buildAttempt(
   /** Which mux hosts this attempt; defaults to ctx.mux.name. A rerun inherits the attempt before it. */
   muxName?: string,
   briefFile?: string,
+  /** Queue role only: this run's realpath-validated owner worktrees, frozen for the drain. */
+  queueWorktrees?: string[],
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : [])]);
+  // Minted only for the built-in merge-queue role itself, never for a caller-supplied
+  // grant or a custom role that merely shares its name. If a project patches this role
+  // and drops grants.queue, isQueueRole stays true but role.grants.queue is false, so
+  // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
+  // detect that mismatch up front and report it as a configuration error, not dispatch.
+  const isQueueRole = role.name === MERGE_QUEUE_ROLE;
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
@@ -136,6 +185,7 @@ export function buildAttempt(
     agentEvent,
     inboxNudge,
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
+    ...(isQueueRole ? { queueWorktrees: queueWorktrees ?? [], runsDir: dir } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) {
@@ -269,6 +319,10 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   await sweepWorktrees(ctx);
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
+  if (o.queueWorktrees !== undefined && role.name !== MERGE_QUEUE_ROLE) {
+    throw new UsageError(`${o.role}: queueWorktrees is only accepted for the ${MERGE_QUEUE_ROLE} role`);
+  }
+  const queueWorktrees = role.name === MERGE_QUEUE_ROLE ? validateQueueWorktrees(cfg.mainCheckout, o.queueWorktrees ?? []) : undefined;
   const reviewId = o.tags?.reviews;
   const reviewRun = reviewId !== undefined ? store.getRun(reviewId) : undefined;
   const reviewAttempt = reviewRun !== undefined ? store.attempts(reviewRun.id).at(-1) : undefined;
@@ -304,7 +358,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     requested_tier: o.tier ?? place.requested,
     tier_reason: place.why,
     label: o.label ?? "",
-    tags: o.tags ?? {},
+    tags: { ...(o.tags ?? {}), ...(queueWorktrees ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueWorktrees) } : {}) },
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: runCheckout,
     cwd: runCwd,
@@ -319,7 +373,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     if (bound) run.task_tree = bound.tree_id;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
-    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux);
+    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
     writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);

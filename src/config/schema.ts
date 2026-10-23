@@ -21,7 +21,9 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean };
+/** The only role name `buildAttempt()` mints the `queue` token scope and Claude sandbox profile for. */
+export const MERGE_QUEUE_ROLE = "merge-queue";
 export type Candidate = { tier: string; model: string };
 export type Role = {
   name: string;
@@ -134,6 +136,7 @@ const GrantsSchema = z.strictObject({
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
   issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
+  queue: z.boolean(BOOL_MSG).optional(),
 });
 
 export const RoleObject = z.strictObject({

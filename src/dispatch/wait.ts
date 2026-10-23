@@ -14,7 +14,7 @@ import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { BRIEF_FILE_BYTES, buildAttempt, hostAttempt, resolveMux, runsDir, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, hostAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -187,6 +187,11 @@ function waiter(ctx: Ctx) {
     const tried = store.attempts(run.id).map((x) => ({ tier: x.tier, model: x.model }));
     const place = await after(cfg, role, { tier, model: a.model, errorKind, tried }, brief.length, ctx.probe);
     if (!place) return null;
+    // A corrupted or hand-edited tag fails the retry closed rather than silently narrowing
+    // or widening the queue role's write allowlist: the run concludes with its last error.
+    let queueWorktrees: string[] | undefined;
+    try { queueWorktrees = queueWorktreesOf(run, cfg.mainCheckout); }
+    catch { return null; }
     return store.tx(() => {
       if (store.getRun(run.id)?.concluded_at !== undefined) return null;
       // A stop on any attempt (e.g. one landing while the rerun was chosen) wins: no new attempt.
@@ -196,7 +201,7 @@ function waiter(ctx: Ctx) {
       const retryBrief = errorKind === "model_unavailable" ? brief : `Note: an earlier attempt of this run (${a.tier}/${a.model}) ended mid-task with ${errorKind}. It may have left partial edits in the working directory. Check \`git status\` and \`git diff\` before you start, then build on or correct that work rather than redoing it blindly.\n\n${brief}`;
       const retryFile = retryBrief !== brief && Buffer.byteLength(retryBrief, "utf8") > BRIEF_FILE_BYTES
         ? join(runsDir(cfg), `${run.id}.${a.n + 1}.brief.md`) : undefined;
-      const next = buildAttempt(ctx, run, a.n + 1, place, role, retryBrief, place.reason ?? undefined, undefined, a.mux, retryFile);
+      const next = buildAttempt(ctx, run, a.n + 1, place, role, retryBrief, place.reason ?? undefined, undefined, a.mux, retryFile, queueWorktrees);
       store.insertAttempt(next);
       return next;
     });

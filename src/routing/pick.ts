@@ -1,4 +1,4 @@
-import type { Config, Role, Tier } from "../config/schema.ts";
+import { MERGE_QUEUE_ROLE, type Config, type Role, type Tier } from "../config/schema.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Probe } from "./probe.ts";
 import { RoutingError, resolve } from "./resolve.ts";
@@ -31,6 +31,22 @@ function skipNote(skipped: { name: string; reason: string }[], chosenName: strin
 export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> {
   const missingNote = o.reviewsMissing !== undefined ? `; review target ${o.reviewsMissing} not found` : "";
   const adapters = o.adapters ?? runtimeFor;
+
+  // The merge-queue role picks only sonnet then eligible opus: one candidate per tier,
+  // never a per-model duplicate that could let the fallback selector wander off that allowlist.
+  if (role.name === MERGE_QUEUE_ROLE && role.candidates !== undefined) {
+    const seen = new Set<string>();
+    role.candidates = role.candidates.filter((c) => (seen.has(c.tier) ? false : (seen.add(c.tier), true)));
+  }
+
+  // An explicit --tier would otherwise bypass the candidate allowlist entirely (resolve()
+  // accepts any configured tier name), so the queue role rejects anything off its ladder.
+  if (role.name === MERGE_QUEUE_ROLE && o.requested !== undefined) {
+    const allowed = new Set((role.candidates ?? []).map((c) => c.tier));
+    if (!allowed.has(o.requested)) {
+      throw new RoutingError(`${role.name}: ${o.requested} is not one of its candidate tiers (${[...allowed].join(", ")})`);
+    }
+  }
 
   if (o.requested !== undefined || role.default_tier !== undefined) {
     const tier = resolve(cfg, role, o.requested);

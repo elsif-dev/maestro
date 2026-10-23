@@ -279,6 +279,16 @@ test("S27: merge-queue picks only sonnet then eligible opus", async () => {
   }
 });
 
+test("S27: merge-queue rejects an explicit --tier outside sonnet/opus", async () => {
+  const queue = withCandidates(["sonnet", "opus"], { name: "merge-queue", default_tier: "sonnet" });
+  for (const tier of ["sol", "luna"]) {
+    await assert.rejects(
+      () => pick(cfg(), queue, { ...base, usage: [], requested: tier }),
+      RoutingError,
+    );
+  }
+});
+
 test("S27: after provider failure never falls through candidate exhaustion to non-candidate sol", async () => {
   const queue = withCandidates(["sonnet", "opus"], { name: "merge-queue" });
   const result = await after(cfg(), queue, {
