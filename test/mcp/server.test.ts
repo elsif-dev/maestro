@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { main } from "../../src/cli/main.ts";
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -20,10 +21,10 @@ class Client {
   notes: Msg[] = [];
   private pending = new Map<number, (m: Msg) => void>();
   private nextId = 1;
-  constructor(p: Project) {
+  constructor(p: Project, stampPath?: string) {
     this.child = spawn(process.execPath, [ENTRY, p.root], {
       cwd: p.root,
-      env: { ...process.env, MCP_TEST_ENV: JSON.stringify(p.ctx().env) },
+      env: { ...process.env, MCP_TEST_ENV: JSON.stringify(p.ctx().env), ...(stampPath ? { MCP_TEST_STAMP_PATH: stampPath } : {}) },
     });
     let buf = "";
     this.child.stdout.on("data", (d: Buffer) => {
@@ -74,6 +75,22 @@ test("clampFor: default 50, cap 110, floor 0", () => {
   assert.equal(clampFor(30), 30);
   assert.equal(clampFor(-5), 0);
   assert.equal(clampFor(0), 0);
+});
+
+test("MCP tool calls fail after the build stamp changes", async (t) => {
+  const dir = tempDir("maestro-mcp-stamp-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "build-stamp.json");
+  writeFileSync(path, JSON.stringify({ id: "one" }));
+  const c = new Client(makeProject(), path);
+  try {
+    await c.init();
+    assert.equal((await c.call("configure_check", {})).isError, undefined);
+    writeFileSync(path, JSON.stringify({ id: "two" }));
+    const result = await c.call("configure_check", {});
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /Maestro was rebuilt since this MCP server started/);
+  } finally { await c.close(); }
 });
 
 test("tools/list returns the controller tools", async () => {

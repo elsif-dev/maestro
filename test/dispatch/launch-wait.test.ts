@@ -470,6 +470,21 @@ test("mid-task OpenCode rate limit falls back to another model", async () => {
   assert.equal(report.attempts[1]?.outcome, "done");
 });
 
+test("rate limit then mid-step model unavailable climbs to a paid tier", async () => {
+  const p = makeProject();
+  const unavailable = '{"type":"step_start","timestamp":1793029450600,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1793029450673,"sessionID":"ses_x","error":{"type":"provider.invalid-request","message":"Upstream request failed: Model is unavailable.","status":400,"response":{"body":"{\\"error\\":{\\"type\\":\\"server_error\\",\\"message\\":\\"Upstream request failed: Model is unavailable.\\"}}"}}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: {
+    "-m opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 },
+    "-m opencode/nemotron-free": { stdout: unavailable, status: 1 },
+  } });
+  p.bin("codex", { stdout: fixture("codex", "success") });
+  const report = await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  assert.equal(report.fell_back, true);
+  assert.equal(report.fell_back_reason, "model_unavailable");
+  assert.deepEqual(report.attempts.map((a) => a.outcome), ["rate_limited", "model_unavailable", "done"]);
+});
+
 test("a new unpinned dispatch skips the recently rate-limited free-cloud model", async () => {
   const p = makeProject(CONFIG.replace("default_tier: free-cloud", "models: [free-cloud]"));
   const clock = fakeClock();

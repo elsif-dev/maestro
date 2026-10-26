@@ -12,8 +12,9 @@ import { createProxyServer } from './proxy.ts';
 import { createLocalHandler } from './proxy-routes.ts';
 import { openStore } from '../store/sqlite.ts';
 import { validSlug } from '../ux/paths.ts';
+import { readBuildStamp } from '../build-stamp.ts';
 
-export type ServeRecord = { port: number; pid: number; started_at: number; root: string };
+export type ServeRecord = { port: number; pid: number; started_at: number; root: string; build?: string };
 
 export function recordPath(main: string, branch: string): string {
   return join(main, '.maestro', 'runs', 'serve', branch.replaceAll('/', '-') + '.json');
@@ -49,8 +50,9 @@ function readRecord(path: string): ServeRecord | undefined {
   return undefined;
 }
 
-async function healthy(record: ServeRecord, root: string): Promise<boolean> {
+async function healthy(record: ServeRecord, root: string, build = readBuildStamp()): Promise<boolean> {
   if (record.root !== root) return false;
+  if (build !== undefined && record.build !== build) return false;
   try {
     const response = await fetch(url(record.port) + '/__maestro', { signal: AbortSignal.timeout(500) });
     if (!response.ok) return false;
@@ -59,8 +61,9 @@ async function healthy(record: ServeRecord, root: string): Promise<boolean> {
   } catch { return false; }
 }
 
-async function healthyProxy(record: ProxyRecord, root: string, target: string): Promise<boolean> {
+async function healthyProxy(record: ProxyRecord, root: string, target: string, build = readBuildStamp()): Promise<boolean> {
   if (record.root !== root || record.target !== target) return false;
+  if (build !== undefined && record.build !== build) return false;
   try {
     const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
     if (!response.ok) return false;
@@ -178,7 +181,8 @@ async function startDetached<T extends ServeRecord>(o: {
   } finally { rmSync(o.lock, { force: true }); }
 }
 
-export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Promise<{ url: string; port: number; pid: number; started: boolean }> {
+export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number; build?: string }): Promise<{ url: string; port: number; pid: number; started: boolean }> {
+  const build = o.build ?? readBuildStamp();
   const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
   const main = realpathSync(findMainCheckout(root));
   const branch = currentBranch(root, ctx.env);
@@ -192,7 +196,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
   const started = await startDetached<ServeRecord>({
     path, lock, log, deadline,
     readOld: () => readRecord(path),
-    healthy: (record) => healthy(record, root),
+    healthy: (record) => healthy(record, root, build),
     stopStale,
     spawnArgs: async () => {
       const port = root === main && ctx.cfg.services.maestro === undefined
@@ -200,12 +204,13 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number }): Prom
         : (await assignPorts(ctx, { path: root, branch, services: ['maestro'] })).ports.maestro!;
       return { command: ctx.self[0]!, args: [...ctx.self.slice(1), '_serve', root, String(port)], options: { cwd: root, env: ctx.env, detached: true }, port };
     },
-    makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root }),
+    makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root, ...(build !== undefined ? { build } : {}) }),
   });
   return result(started.record, started.started);
 }
 
-export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; slug: string; waitMs?: number }): Promise<{ url: string; port: number; pid: number; started: boolean; target: string }> {
+export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; slug: string; waitMs?: number; build?: string }): Promise<{ url: string; port: number; pid: number; started: boolean; target: string }> {
+  const build = o.build ?? readBuildStamp();
   validSlug(o.slug);
   const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
   const main = realpathSync(findMainCheckout(root));
@@ -225,13 +230,13 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   const started = await startDetached<ProxyRecord>({
     path, lock, log, deadline,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
-    healthy: (record) => healthyProxy(record, root, targetString),
+    healthy: (record) => healthyProxy(record, root, targetString, build),
     stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
       return { command: ctx.self[0]!, args: [...ctx.self.slice(1), '_proxy', root, String(port), targetString, o.slug], options: { cwd: root, env: ctx.env, detached: true }, port };
     },
-    makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root, target: targetString, slug: o.slug }),
+    makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root, target: targetString, slug: o.slug, ...(build !== undefined ? { build } : {}) }),
   });
   return { ...result(started.record, started.started), target: targetString };
 }

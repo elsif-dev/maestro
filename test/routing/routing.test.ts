@@ -147,6 +147,19 @@ test("after: model_unavailable on the last model moves up a rung", async () => {
   assert.deepEqual([n?.tier.name, n?.model, n?.fellBack, n?.reason], ["luna", "luna", true, "model_unavailable"]);
 });
 
+test("after: model_unavailable skips tried models and honors untried role candidates", async () => {
+  const tried = await after(cfg(), role(), { tier: LADDER[1]!, model: "nemotron", errorKind: "model_unavailable", tried: [
+    { tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" },
+    { tier: "luna", model: "luna" },
+  ] }, 1, probe(), adapters());
+  assert.deepEqual([tried?.tier.name, tried?.model], ["sonnet", "sonnet"]);
+  const pool = role({ candidates: [{ tier: "free-local", model: "local/q" }, { tier: "free-cloud", model: "big-pickle" }] });
+  const candidate = await after(cfg(), pool, { tier: LADDER[1]!, model: "nemotron", errorKind: "model_unavailable", tried: [
+    { tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" },
+  ] }, 1, probe(), adapters());
+  assert.deepEqual([candidate?.tier.name, candidate?.model, candidate?.reason], ["free-local", "local/q", "model_unavailable"]);
+});
+
 // S19
 test("after: top of the ladder gives null", async () => {
   const last = { tier: LADDER[4]!, model: "opus-b" };

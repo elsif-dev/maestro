@@ -55,6 +55,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
+import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -231,7 +232,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       let configError: ConfigError | undefined;
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
-      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env);
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, staleBuildCheck({}));
       return OK;
     }
     switch (cmd) {
@@ -599,6 +600,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           now: pollCtx.now,
           sleep: (ms) => sleep(ms),
           emit: (line) => json(io, line),
+          stale: staleBuildCheck({ message: STALE_WATCH_MESSAGE }),
         });
         json(io, { type: "verdict", ...report });
         return report.verdict === "error" ? ERROR : OK;

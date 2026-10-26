@@ -12,6 +12,8 @@ npm run build
 npm link        # puts `maestro` on PATH
 ```
 
+`npm run build` writes `dist/build-stamp.json` after compilation completes. A long-lived `maestro mcp` server refuses tool calls after a rebuild; reconnect the server with `/mcp` to load the new build. `maestro serve` restarts a stale server the next time it is used.
+
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
