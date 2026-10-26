@@ -51,6 +51,7 @@ export async function poll(o: {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   emit: (line: object) => void;
+  stale?: () => string | undefined;
 }): Promise<VerdictReport> {
   const start = o.now();
   let backoff = o.intervalMs;
@@ -61,6 +62,8 @@ export async function poll(o: {
   }
 
   for (;;) {
+    const staleMessage = o.stale?.();
+    if (staleMessage) return { verdict: "error", pr: o.pr, url: "", head: o.head, checks: [], pending: [], review_decision: null, message: staleMessage };
     try {
       const pull = await o.client.get(o.pr);
       if (pull.merged) return await terminal("merged", pull, [], []);

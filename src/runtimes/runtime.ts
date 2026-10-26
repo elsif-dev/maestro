@@ -34,12 +34,16 @@ export type CommandSpec = {
   agentEvent?: string[];
   /** Fixed argv prefix for this attempt's `_inbox-pending` command. */
   inboxNudge?: string[];
+  /** Absolute path for this attempt's runtime agent definition. */
+  agentFile?: string;
+  /** Fixed argv prefix for the docs PreToolUse guard. */
+  toolGuard?: string[];
 };
 
 /** Quote fixed argv for a hook command run by `sh -c`; payloads never enter this string. */
 export const shellQuoteArgv = (argv: string[]): string => argv.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 
-export type Command = { argv: string[]; env: Record<string, string>; stdin?: string };
+export type Command = { argv: string[]; env: Record<string, string>; stdin?: string; files?: { path: string; content: string }[] };
 
 export type Parsed = {
   model?: string;

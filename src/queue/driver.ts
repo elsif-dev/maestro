@@ -11,6 +11,7 @@ import { queueDriverConclude } from "./ops.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
 import type { QueueLock } from "../store/store.ts";
 import { createQueueEventRenderer, redactQueueText, renderQueueTranscript } from "./render.ts";
+import { staleBuildCheck } from "../build-stamp.ts";
 
 type Alive = boolean | "unknown";
 const TRANSCRIPT_POLL_SECONDS = 1;
@@ -21,6 +22,7 @@ export type DriverDeps = {
   wait: (ctx: Ctx, ids: string[], forSeconds: number) => Promise<Pick<WaitResult, "reports" | "pending">>;
   out: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
+  staleCheck: () => string | undefined;
 };
 
 function defaults(ctx: Ctx): DriverDeps {
@@ -44,6 +46,7 @@ function defaults(ctx: Ctx): DriverDeps {
     wait: (c, ids, seconds) => waitRun(c, ids, seconds, { tasks: false }),
     out: line => { process.stdout.write(line + "\n"); },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    staleCheck: staleBuildCheck({}),
   };
 }
 
@@ -325,7 +328,9 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
     const emptySeenAt = ctx.store.mergeQueue.lock()?.empty_seen_at;
     const racedEntry = emptySeenAt === undefined ? undefined : ctx.store.mergeQueue.list({}).find(entry => entry.state === "queued" && entry.enqueued_at >= emptySeenAt);
     const before = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued").length;
-    const result = await queueDriverConclude(ctx, { driverId: o.driverId, generation, runId: run_id });
+    const staleMessage = deps.staleCheck();
+    const result = await queueDriverConclude(ctx, { driverId: o.driverId, generation, runId: run_id, stopAfterRun: staleMessage !== undefined });
+    if (staleMessage) { writeLine(`[STALE BUILD] ${staleMessage}; driver exiting for relaunch`); return; }
     if (result.action === "cleared") { writeLine("[QUEUE EMPTY]  driver exiting"); return; }
     if (timedOut && timedOutEntry) deadlineNotice = { runId: run_id, pr: timedOutEntry.pr };
     if (racedEntry) continuationNotice = { pr: racedEntry.pr };

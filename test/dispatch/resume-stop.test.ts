@@ -82,10 +82,22 @@ test("Important 2: an answer already returned to the worker via ask is excluded 
   assert.doesNotMatch(brief, /the answer/);
 });
 
-test("S41: resuming an unknown run throws; a resume that hits model unavailable is not rerun", async () => {
+test("S41: resuming an unknown run throws; unavailable model must be dispatched again", async () => {
   const p = makeProject();
   const ctx = p.ctx();
   await assert.rejects(() => resume(ctx, { runId: "nope", brief: "b", detach: true }), /unknown run/);
+  p.bin("claude", { stdout: fixture("claude", "model_unavailable"), status: 1 });
+  const first = (await dispatch(ctx, { role: "top", brief: "one", cwd: p.root, detach: false })) as Report;
+  assert.equal(first.attempts[0]!.outcome, "model_unavailable");
+  assert.equal(first.attempts.at(-1)!.outcome, "model_unavailable");
+  await assert.rejects(() => resume(ctx, { runId: first.run_id, brief: "again", detach: true }), /opus\/claude-opus-5-5.*dispatch again/i);
+  assert.equal(p.store.attempts(first.run_id).length, 1);
+  assert.equal(p.calls("claude").length, 1);
+});
+
+test("S41: a resume that hits model unavailable is not rerun", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
   const first = (await dispatch(ctx, { role: "explorer", brief: "one", cwd: p.root, detach: false })) as Report;
   p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
   const r = (await resume(ctx, { runId: first.run_id, brief: "again", detach: false })) as Report;

@@ -21,7 +21,7 @@
     "test:file": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4",
     "test:file:quiet": "node --test --test-global-setup=test/global-setup.ts --test-concurrency=4 --test-reporter=./scripts/quiet-reporter.ts --test-reporter-destination=stdout",
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p ."
+    "build": "tsc -p . && node scripts/build-stamp.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.3.1",

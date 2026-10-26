@@ -238,6 +238,18 @@ test("transient error backs off and retries", async t => {
   assert.equal(report.verdict, "green");
 });
 
+test("stale poll exits with an error verdict before another poll iteration", async t => {
+  const { client } = fixture(t);
+  const report = await poll({
+    client, pr: 9, head: "head9", intervalMs: 10, appearMs: 100,
+    logDir: logDirFixture(t), logPrefix: "run9", now: () => 0,
+    sleep: async () => {}, emit: () => {}, stale: () => "Maestro was rebuilt during this watch; run pr_watch again.",
+  });
+  assert.equal(report.verdict, "error");
+  assert.equal(report.message, "Maestro was rebuilt during this watch; run pr_watch again.");
+  assert.deepEqual(report.checks, []);
+});
+
 test("a transient error downloading the log in the red branch is non-fatal and does not retry the tick", async t => {
   const { client } = fixture(t, {
     pulls: [{ number: 11, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "head11" }],

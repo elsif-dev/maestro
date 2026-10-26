@@ -142,7 +142,7 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
 }
 
 export async function queueDriverConclude(
-  ctx: Ctx, o: { driverId: string; generation: number; runId: string },
+  ctx: Ctx, o: { driverId: string; generation: number; runId: string; stopAfterRun?: boolean },
 ): Promise<{ action: "continue" | "cleared" }> {
   return ctx.store.tx(() => {
     const lock = ctx.store.mergeQueue.lock();
@@ -150,7 +150,7 @@ export async function queueDriverConclude(
       throw new UsageError("stale_queue_run: queue driver no longer owns the lock");
     }
     resetActive(ctx.store, ctx.now());
-    if (ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
+    if (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
       ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
         run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
       return { action: "continue" };

@@ -14,6 +14,7 @@ export const USAGE = `usage: maestro <command> [options]
   stop <run>... [--reason R]
   status [<run>...] [--active]
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
+  balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
   inbox [--run R] [--all]
   answer <id> (--text T | --file F)
   send <run> --kind note|fix-request|stop (--text T | --file F)
@@ -92,6 +93,7 @@ const SPECS: Record<string, Spec> = {
     by: { type: "string" },
     json: { type: "boolean" },
   },
+  "balance-agents": { "dry-run": { type: "boolean" }, json: { type: "boolean" }, set: { type: "string", multiple: true }, clear: { type: "string", multiple: true } },
   ux: { summary: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
   config: {},
   configure: { json: { type: "boolean" }, hook: { type: "boolean" } },

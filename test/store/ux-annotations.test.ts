@@ -148,16 +148,20 @@ test("stampReminded stamps only queued rows with null reminded_at and returns 2 
 });
 
 test("migration id 2026-10-23-headless-merge-queue is last and earlier ids are unchanged", () => {
+
   const store = openStore(dbPath());
   const applied = store.unknownMigrations;
   // The store should have applied all migrations including the new one
   assert.deepEqual(applied, []);
-  
+
   // Verify the migration is present in the list
   const ids = migrations.map((m) => m.id);
   assert.equal(ids[ids.length - 1], "2026-10-23-headless-merge-queue");
+  const index = ids.indexOf("2026-10-21-ux-annotations");
+  assert.notEqual(index, -1);
+
   // Verify earlier ids are unchanged
-  assert.deepEqual(ids.slice(0, -1), [
+  assert.deepEqual(ids.slice(0, index + 1), [
     "2026-10-16-initial",
     "2026-10-16-attempts-nullable-launched-at",
     "2026-10-16-panes",

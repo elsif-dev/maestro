@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
@@ -71,8 +72,19 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, stale?: () => string | undefined): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+  if (stale) {
+    const registerTool = server.registerTool.bind(server);
+    server.registerTool = ((...args: Parameters<typeof server.registerTool>) => {
+      const handler = args[2] as (...handlerArgs: unknown[]) => unknown;
+      args[2] = ((...handlerArgs: unknown[]) => {
+        const message = stale();
+        return message ? fail(message) : handler(...handlerArgs);
+      }) as typeof args[2];
+      return registerTool(...args);
+    }) as typeof server.registerTool;
+  }
 
   server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
 
@@ -394,6 +406,14 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.since !== undefined) o.since = a.since;
     if (a.tags !== undefined) o.tags = a.tags;
     return { rows: costRows(c.cfg, c.store, o) };
+  }));
+
+  server.registerTool("balance_agents", {
+    description: "Refresh subscription runtime budgets and report current and proposed shares.",
+    inputSchema: z.object({ dry_run: z.boolean().optional(), set: z.record(z.string(), z.number()).optional(), clear: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return balance(c.cfg, c.store, { dryRun: a.dry_run, set: a.set, clear: a.clear, now: c.now() });
   }));
 
   server.registerTool("inbox", {

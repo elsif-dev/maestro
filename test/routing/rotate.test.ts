@@ -243,3 +243,49 @@ test("rotate: equal loads break first by ladder order, then by model order", () 
     ],
   );
 });
+
+test("S4: budget sort swaps only measured subscription slots and explains moved rates", () => {
+  const now = 1_792_620_000_000;
+  const free = tier("free", "opencode", ["free"], ZERO);
+  const codex = tier("codex", "codex", ["codex"]);
+  const unmeasured = tier("unmeasured", "opencode", ["unmeasured"]);
+  const claude = tier("claude", "claude", ["claude"]);
+  const tiers = [free, codex, unmeasured, claude];
+  const cands = tiers.map((t) => ({ tier: t, model: t.models[0]! }));
+  const budgets = { now, overrides: new Map<string, number>(), snapshots: new Map([
+    ["codex", { runtime: "codex", source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 168 * 3_600_000 }] }],
+    ["claude", { runtime: "claude", source: "cli" as const, at: now, windows: [{ name: "5h", usedPct: 0.1, resetsAt: now + 3600_000 }] }],
+  ]) };
+  const result = rotate(cands, [], new Set(["codex", "claude", "opencode"]), tiers, "rotation", budgets);
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["free", "claude", "unmeasured", "codex"]);
+  assert.match(result.why, /budget:.*claude.*5h.*codex.*7d/);
+});
+
+test("S4: equal sustainable rates keep load-order ties stable", () => {
+  const now = 1_792_620_000_000;
+  const codex = tier("codex", "codex", ["codex"]);
+  const claude = tier("claude", "claude", ["claude"]);
+  const tiers = [codex, claude];
+  const budgets = { now, overrides: new Map<string, number>(), snapshots: new Map(["codex", "claude"].map((runtime) => [runtime, {
+    runtime, source: "cli" as const, at: now, windows: [{ name: "5h", usedPct: 0.5, resetsAt: now + 3600_000 }],
+  }])) };
+  const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), [], new Set(["codex", "claude"]), tiers, "rotation", budgets);
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["codex", "claude"]);
+  assert.doesNotMatch(result.why, /budget:/);
+});
+
+test("S4: a free tier on a budgeted runtime is never measured, even with a snapshot for that runtime", () => {
+  const now = 1_792_620_000_000;
+  const free = tier("free-cloud", "opencode", ["free"], ZERO);
+  const paid = tier("opencode-paid", "opencode", ["paid"]);
+  const claude = tier("claude", "claude", ["claude"]);
+  const tiers = [free, paid, claude];
+  const cands = tiers.map((t) => ({ tier: t, model: t.models[0]! }));
+  const budgets = { now, overrides: new Map<string, number>(), snapshots: new Map([
+    ["opencode", { runtime: "opencode", source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 168 * 3_600_000 }] }],
+    ["claude", { runtime: "claude", source: "cli" as const, at: now, windows: [{ name: "5h", usedPct: 0.1, resetsAt: now + 3600_000 }] }],
+  ]) };
+  const result = rotate(cands, [], new Set(["opencode", "claude"]), tiers, "rotation", budgets);
+  assert.deepEqual(result.order.map((x) => x.tier.name), ["free-cloud", "claude", "opencode-paid"]);
+  assert.match(result.why, /budget:.*claude.*5h.*opencode.*7d/);
+});

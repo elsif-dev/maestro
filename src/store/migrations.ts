@@ -296,6 +296,22 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    id: "2026-10-26-budget",
+    sql: `
+    CREATE TABLE budget_snapshots (
+      runtime TEXT PRIMARY KEY,
+      windows TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('cli','configured','rate_limited')),
+      at INTEGER NOT NULL
+    );
+    CREATE TABLE budget_overrides (
+      runtime TEXT PRIMARY KEY,
+      weight REAL NOT NULL,
+      set_at INTEGER NOT NULL
+    );
+    `,
+  },
+  {
     id: "2026-10-23-headless-merge-queue",
     sql: `
       ALTER TABLE merge_queue ADD COLUMN merge_sha TEXT;

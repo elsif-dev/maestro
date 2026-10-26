@@ -94,6 +94,26 @@ test("S12: dispatched queue calls use the worker token's run identity", async t 
   assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "owned" });
 });
 
+test("stale build exits after a concluded run and clears the driver lock", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  const output: string[] = [];
+  const fake = deps({ out: line => output.push(line), staleCheck: () => "build changed",
+    wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  assert.equal(fake.dispatched.length, 1);
+  assert.equal(queue.store.mergeQueue.lock()?.driver_id, undefined);
+  assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
+  assert.ok(output.includes("[STALE BUILD] build changed; driver exiting for relaunch"));
+});
+
 test("S42: driver emits each observed queue transition before its activity tail", async t => {
   const project = makeProject();
   const queue = createFakeQueue();

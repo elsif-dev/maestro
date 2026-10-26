@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"generic-session"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1792632600,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.1,"resetsAt":1792632600},"seven_day":{"utilization":0.4,"resetsAt":1792623600}}}}
+{"type":"assistant","message":{"id":"generic-message","content":[]}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1792632600,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1792632600},"seven_day":{"utilization":0.68,"resetsAt":1792623600}}}}
+{"type":"result","subtype":"success","result":"","session_id":"generic-session"}

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +45,83 @@ test("queue sandbox protects the main checkout branch when origin/HEAD is absent
   const a = p.store.getAttempt(id, 1)!;
   const settings = JSON.parse(a.argv[a.argv.indexOf("--settings") + 1]!);
   assert.ok(settings.sandbox.filesystem.denyWrite.includes(join(p.root, ".git", "refs", "heads", "main")));
+});
+
+test("grok buildAttempt writes a private per-attempt agent file for fresh, retry and resume", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const role = ctx.cfg.roles.explorer!;
+  const run = { id: "grok-run", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  for (const [n, session] of [[1, undefined], [2, undefined], [3, "resume-session"]] as const) {
+    const a = buildAttempt(ctx, run, n, { tier, model: "grok-4.7" }, role, "brief", undefined, session);
+    const file = join(p.runsDir, `${run.id}.${n}.agent.md`);
+    assert.equal(a.argv[a.argv.indexOf("--agent") + 1], file);
+    assert.ok(existsSync(file));
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.ok(file.startsWith(`${p.runsDir}/`));
+    const content = readFileSync(file, "utf8");
+    const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    assert.ok(match, content);
+    const front = parseYaml(match[1]!) as { mcpServers?: unknown[]; hooks?: Record<string, unknown> };
+    assert.ok(Array.isArray(front.mcpServers));
+    assert.ok(front.hooks?.PostToolUse && front.hooks?.Stop && front.hooks?.SubagentStart);
+    assert.match(match[2]!, /You explore/);
+    if (session) assert.equal(a.argv[a.argv.indexOf("-r") + 1], session);
+  }
+});
+
+test("grok agent-file write failure stops buildAttempt before a worker is hosted", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const run = { id: "blocked-file", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  mkdirSync(join(p.runsDir, "blocked-file.1.agent.md"));
+  assert.throws(() => buildAttempt(ctx, run, 1, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "brief"), /EISDIR|directory/i);
+  assert.equal(p.store.getAttempt(run.id, 1), undefined);
+});
+
+test("grok brief switches to --prompt-file only above the 100 KB boundary", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const run = { id: "boundary", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: join(p.runsDir, "boundary.brief.md"),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const short = buildAttempt(ctx, run, 1, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "x".repeat(100_000));
+  assert.equal(short.argv.includes("--prompt-file"), false);
+  assert.equal(short.argv[short.argv.indexOf("-p") + 1], "x".repeat(100_000));
+  const long = buildAttempt(ctx, run, 2, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "x".repeat(100_001));
+  assert.equal(long.argv[long.argv.indexOf("--prompt-file") + 1], run.brief_path);
+  assert.equal(long.argv.includes("-p"), false);
+});
+
+test("grok launch uses a fake binary and passes the written agent file to the worker", async () => {
+  const cfg = CONFIG.replace("roles:\n", `  - name: grok-test
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+roles:
+  grok-worker:
+    description: Writes code.
+    access: write
+    default_tier: grok-test
+    prompt: You write code.
+`);
+  const p = makeProject(cfg);
+  p.bin("grok", { stdout: fixture("grok", "success") });
+  const report = await dispatch(p.ctx(), { role: "grok-worker", brief: "Fix the bug.", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  const calls = readFileSync(join(p.binDir, "grok.calls"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  const file = call.argv[call.argv.indexOf("--agent") + 1];
+  assert.equal(file, join(p.runsDir, `${report.run_id}.1.agent.md`));
+  assert.ok(existsSync(file));
+  assert.equal(call.stdin, "");
+
 });
 
 test("buildAttempt mints issues scope only for a granted role", () => {
@@ -411,6 +489,21 @@ test("mid-task OpenCode rate limit falls back to another model", async () => {
   assert.equal(report.attempts[0]?.outcome, "rate_limited");
   assert.equal(report.attempts[1]?.model, "opencode/nemotron-free");
   assert.equal(report.attempts[1]?.outcome, "done");
+});
+
+test("rate limit then mid-step model unavailable climbs to a paid tier", async () => {
+  const p = makeProject();
+  const unavailable = '{"type":"step_start","timestamp":1793029450600,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1793029450673,"sessionID":"ses_x","error":{"type":"provider.invalid-request","message":"Upstream request failed: Model is unavailable.","status":400,"response":{"body":"{\\"error\\":{\\"type\\":\\"server_error\\",\\"message\\":\\"Upstream request failed: Model is unavailable.\\"}}"}}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: {
+    "-m opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 },
+    "-m opencode/nemotron-free": { stdout: unavailable, status: 1 },
+  } });
+  p.bin("codex", { stdout: fixture("codex", "success") });
+  const report = await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  assert.equal(report.fell_back, true);
+  assert.equal(report.fell_back_reason, "model_unavailable");
+  assert.deepEqual(report.attempts.map((a) => a.outcome), ["rate_limited", "model_unavailable", "done"]);
 });
 
 test("a new unpinned dispatch skips the recently rate-limited free-cloud model", async () => {
@@ -1110,6 +1203,16 @@ test("Task 6: a runtime that leaves no injection evidence reports inbox 'unavail
   assert.equal(r.inbox, "unavailable");
 });
 
+test("inboxOf detects grok injection from recorded MCP allow rule, not agent-file presence", () => {
+  const run = { id: "grok-report", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: "/c", cwd: "/c", timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const };
+  const attempt = { run_id: run.id, n: 1, tier: "grok", runtime: "grok" as const, model: "grok-4.7",
+    argv: ["grok", "--agent", "/nonexistent/agent.md"], env: { MAESTRO_RUN_TOKEN: "token" }, mux: "none" as const, log_path: "/nonexistent/log.jsonl" };
+  const parse = () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  assert.equal(buildReport(run, [attempt], parse, "/c", 0).inbox, "unavailable");
+  assert.equal(buildReport(run, [{ ...attempt, argv: [...attempt.argv, "--allow", "MCPTool(maestro__inbox)"] }], parse, "/c", 0).inbox, "ok");
+});
+
 test("Task 6: resume mints a fresh token", async () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -1265,4 +1368,108 @@ test("minor 3: a result never reads 'exit undefined'", () => {
   const a = { run_id: "r", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: "/c/x.jsonl" };
   const r = buildReport(run, [a], () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
   assert.doesNotMatch(r.result, /undefined/);
+});
+
+test("S6: concluded Claude attempt captures one budget snapshot in the once-only record path", async () => {
+  const p = makeProject(CONFIG + "billing: {claude: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-budget";
+  const log = join(p.runsDir, "budget-claude.jsonl");
+  writeFileSync(log, [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "generic-session" }),
+    JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+      five_hour: { utilization: 0.2, resetsAt: 1_792_632_600 }, seven_day: { utilization: 0.68, resetsAt: 1_792_623_600 },
+    } } }),
+    JSON.stringify({ type: "result", subtype: "success", result: "ok", session_id: "generic-session", usage: {
+      input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    } }),
+  ].join("\n") + "\n");
+  const now = 1_792_620_000_000;
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: now + 1000, created_at: now - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "claude-sonnet-5", argv: [], env: {}, mux: "none",
+    launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: log });
+  const ctx = p.ctx({ now: () => now });
+  try {
+    await wait(ctx, [id]);
+    assert.ok(p.store.getAttempt(id, 1)?.tokens, "existing record path parsed the ended attempt");
+    const first = (p.store as any).budget?.snapshots();
+    assert.deepEqual(first, [{ runtime: "claude", source: "cli", at: now, windows: [
+      { name: "5h", usedPct: 0.2, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.68, resetsAt: 1_792_623_600_000 },
+    ] }]);
+    await wait(ctx, [id]);
+    assert.deepEqual((p.store as any).budget.snapshots(), first);
+  } finally { p.store.close(); }
+});
+
+test("S6: concluded Codex attempt captures a snapshot from its launch-date rollout", async () => {
+  const p = makeProject(CONFIG + "billing: {codex: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-codex-budget";
+  const sessionId = "codex-budget-session";
+  const launchedAt = Date.UTC(2026, 9, 26, 10);
+  const log = join(p.runsDir, "budget-codex.jsonl");
+  writeFileSync(log, fixture("codex", "success").replace("01a0def7-433f-73e3-8812-1b823e13be3b", sessionId));
+  const codexHome = join(p.root, "codex-home");
+  const launched = new Date(launchedAt);
+  const dateDir = join(codexHome, "sessions", String(launched.getFullYear()), String(launched.getMonth() + 1).padStart(2, "0"), String(launched.getDate()).padStart(2, "0"));
+  mkdirSync(dateDir, { recursive: true });
+  const budgetFixture = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "budget", "codex.jsonl");
+  writeFileSync(join(dateDir, `rollout-2026-10-26-${sessionId}.jsonl`), readFileSync(budgetFixture));
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "luna", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: launchedAt + 1000, created_at: launchedAt - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "luna", runtime: "codex", model: "gpt-6-luna", argv: [], env: {}, mux: "none",
+    launched_at: launchedAt, ended_at: launchedAt + 1000, exit_code: 0, log_path: log });
+  const ctx = p.ctx({ cfg: { ...p.ctx().cfg, codexHome }, now: () => launchedAt + 1000 });
+  try {
+    await wait(ctx, [id]);
+    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: launchedAt + 1000, windows: [
+      { name: "5h", usedPct: 0.25, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.7, resetsAt: 1_792_623_600_000 },
+    ] }]);
+  } finally { p.store.close(); }
+});
+
+test("budget source failure does not prevent recording a concluded attempt", async () => {
+  const p = makeProject(CONFIG + "billing: {codex: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-codex-budget-error";
+  const sessionId = "codex-budget-error";
+  const launchedAt = Date.UTC(2026, 9, 26, 10);
+  const log = join(p.runsDir, "budget-codex-error.jsonl");
+  writeFileSync(log, fixture("codex", "success").replace("01a0def7-433f-73e3-8812-1b823e13be3b", sessionId));
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "luna", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: launchedAt + 1000, created_at: launchedAt - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "luna", runtime: "codex", model: "gpt-6-luna", argv: [], env: {}, mux: "none",
+    launched_at: launchedAt, ended_at: launchedAt + 1000, exit_code: 0, log_path: log });
+  const store = new Proxy(p.store, {
+    get(target, prop, receiver) {
+      if (prop === "budget") return new Proxy(target.budget, {
+        get(budget, key) {
+          if (key === "concludedAttempts") return () => { throw new Error("telemetry unavailable"); };
+          const value = Reflect.get(budget, key);
+          return typeof value === "function" ? value.bind(budget) : value;
+        },
+      });
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  try {
+    await wait(p.ctx({ store, cfg: { ...p.ctx().cfg, codexHome: p.root }, now: () => launchedAt + 1000 }), [id]);
+    assert.ok(p.store.getAttempt(id, 1)?.tokens, "attempt recording continues after capture throws");
+    assert.deepEqual(p.store.budget.snapshots(), []);
+  } finally { p.store.close(); }
+});
+
+test("dispatch uses subscription budget snapshots to choose a higher-rate runtime", async () => {
+  const config = CONFIG
+    .replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n")
+    .replace("default_tier: free-cloud\n    prompt: You explore.", "weight: heavy\n    prompt: You explore.")
+    + "billing: {codex: {mode: subscription}, claude: {mode: subscription}}\n";
+  const p = makeProject(config);
+  const now = Date.now();
+  p.store.budget.setSnapshot({ runtime: "codex", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.9, resetsAt: now + 3_600_000 }] });
+  p.store.budget.setSnapshot({ runtime: "claude", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.1, resetsAt: now + 3_600_000 }] });
+  try {
+    const report = await dispatch(p.ctx({ now: () => now }), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+    assert.equal(report.runtime, "claude");
+    assert.match(report.tier_reason!, /budget:/);
+  } finally { p.store.close(); }
 });

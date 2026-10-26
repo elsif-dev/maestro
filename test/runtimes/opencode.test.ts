@@ -163,14 +163,19 @@ test("S59: tokens are summed across multi_step", () => {
   assert.deepEqual(p.tokens, { input: 12716, output: 84, cache_read: 25200, cache_write: 100 });
 });
 
-test("S61: error before any step_start is model_unavailable; after one it is not", () => {
+test("S61: model unavailable is detected before or after step_start", () => {
   const p = opencode.parse(fixture("model_unavailable"));
   assert.equal(p.isError, true);
   assert.equal(p.errorKind, "model_unavailable");
   const later = opencode.parse(
-    '{"type":"step_start","sessionID":"s"}\n{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error."}}}\n');
+    '{"type":"step_start","timestamp":1793029450600,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1793029450673,"sessionID":"ses_x","error":{"type":"provider.invalid-request","message":"Upstream request failed: Model is unavailable.","status":400,"response":{"body":"{\\"error\\":{\\"type\\":\\"server_error\\",\\"message\\":\\"Upstream request failed: Model is unavailable.\\"}}"}}}');
   assert.equal(later.isError, true);
-  assert.equal(later.errorKind, undefined);
+  assert.equal(later.errorKind, "model_unavailable");
+  assert.equal(later.result, "Upstream request failed: Model is unavailable.");
+  const other = opencode.parse(
+    '{"type":"step_start","sessionID":"s"}\n{"type":"error","sessionID":"s","error":{"name":"UnknownError","data":{"message":"Unexpected server error."}}}\n');
+  assert.equal(other.isError, true);
+  assert.equal(other.errorKind, undefined);
 });
 
 test("rate limits are detected even after step_start", () => {

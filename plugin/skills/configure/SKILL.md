@@ -11,7 +11,7 @@ Configure `multiplexer`, `issue_tracker`, `services` and `workflow` in a project
 
 Run `git rev-parse --path-format=absolute --git-common-dir`. The parent of that directory is the main checkout root, including when called from a linked worktree. Use `<main>/.maestro/config.yml` for the committed config and `<main>/.maestro/config.local.yml` for gitignored machine overrides.
 
-If `config.yml` does not exist, ask for one tier's name, runtime (`claude`, `codex`, or `opencode`), model, context length in tokens, and price per million tokens for input, output, cache read, and cache write. Write this minimal YAML, replacing the example values with the user's choices:
+If `config.yml` does not exist, ask for one tier's name, runtime (`claude`, `codex`, `opencode`, or `grok`), model, context length in tokens, and price per million tokens for input, output, cache read, and cache write. Detect Grok Build with `grok` on PATH (`grok --version`); users can authenticate with `grok login` or `XAI_API_KEY`. For grok.com subscribers, set `billing.grok: {mode: subscription}`. Write this minimal YAML, replacing the example values with the user's choices:
 
 ```yaml
 version: 1
@@ -23,6 +23,16 @@ tiers:
     models: [example-model]
     context: 128000
     price: {input: 0, output: 0, cache_read: 0, cache_write: 0}
+```
+
+For example, an optional Grok Build tier could be:
+
+```yaml
+- name: grok
+  runtime: grok
+  models: [grok-4.7]
+  context: 256000
+  price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3} # placeholder prices per million tokens
 ```
 
 Set `multiplexer` to the chosen value when it belongs in `config.yml`; otherwise keep `none` there and write the chosen value in `config.local.yml`. When the tracker choice is `none`, write `issue_tracker: {kind: none}`. Include no roles. Every tier requires `name`, `runtime`, `models`, and `context`; the example also includes all four required price fields.
