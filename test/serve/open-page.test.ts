@@ -1,0 +1,234 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { MAIN_FILE } from '../../src/cli/context.ts';
+import { UsageError } from '../../src/dispatch/launch.ts';
+import { netProbe } from '../../src/ports/probe.ts';
+import { serve, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
+import { openPage } from '../../src/serve/open.ts';
+import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
+
+function fixture() {
+  const project = makeProject(CONFIG + '\ndocs_paths: ["docs/**"]\n');
+  const docs = join(project.root, '.maestro/docs');
+  const feature = join(docs, 'features/shop/F1-cart');
+  const ux = join(docs, 'ux/review-only');
+  for (const dir of [join(docs, 'prd'), feature, join(feature, 'mockups'), join(ux, 'mockups'), join(project.root, 'docs'), join(project.root, '.maestro/runs/ideas'), join(project.root, '.maestro/runs/issues')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(docs, 'prd/2026-01-01-shop.md'), '# Shop\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Cart | 2 |\n');
+  for (const name of ['architecture.md', 'qa-plan.md', 'plan.md']) writeFileSync(join(feature, name), `# ${name}`);
+  writeFileSync(join(feature, 'mockups/cart.html'), '<h1>Cart</h1>');
+  writeFileSync(join(ux, 'ux.md'), '# Review');
+  writeFileSync(join(ux, 'mockups/screen.html'), '<h1>Screen</h1>');
+  writeFileSync(join(project.root, 'docs/setup.md'), '# Setup');
+  writeFileSync(join(project.root, '.maestro/runs/ideas/concept.md'), '# Concept');
+  writeFileSync(join(project.root, '.maestro/runs/issues/batch.md'), '# Batch');
+  commitInit(project.root);
+  const cwd = join(project.root, 'linked');
+  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/open-page-test', cwd]);
+  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const opened: string[] = [];
+  const deps = { ctx, cwd, hasDisplay: true, opener: async (url: string) => { opened.push(url); return true; } };
+  return { project, cwd, deps, opened };
+}
+
+async function watchNavigate(base: string, eventsPath: string, ack: boolean) {
+  const response = await fetch(base + eventsPath);
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const readEvent = (async () => {
+    let data = '';
+    while (true) {
+      const chunk = await reader.read();
+      assert.equal(chunk.done, false);
+      data += new TextDecoder().decode(chunk.value);
+      const match = data.match(/event: navigate\ndata: (\{[^\n]+\})/);
+      if (!match) continue;
+      const payload = JSON.parse(match[1]!) as { id: string; url: string };
+      if (ack) {
+        const result = await fetch(`${base}/__maestro/navigated`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: payload.id }) });
+        assert.equal(result.status, 204);
+      }
+      return payload;
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout>;
+  const event = Promise.race([readEvent, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('navigate event timed out')), 4000); })]).finally(() => clearTimeout(timer));
+  return { event, close: () => reader.cancel() };
+}
+
+test('openPage resolves document kinds, repo docs, run files, and raw URLs', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const first = await openPage(f.deps, { path: '.maestro/docs/prd/2026-01-01-shop.md' });
+  const base = new URL(first.url).origin;
+  assert.deepEqual(first, { url: `${base}/docs/prd/2026-01-01-shop.md`, opened: true, via: 'browser' });
+  for (const [target, path] of [
+    [{ ref: 'shop', kind: 'prd' }, '/docs/prd/2026-01-01-shop.md'],
+    [{ ref: 'shop F1', kind: 'architecture' }, '/docs/features/shop/F1-cart/architecture.md'],
+    [{ ref: 'shop F1', kind: 'qa-plan' }, '/docs/features/shop/F1-cart/qa-plan.md'],
+    [{ ref: 'shop F1', kind: 'plan' }, '/docs/features/shop/F1-cart/plan.md'],
+    [{ ref: 'review-only', kind: 'ux' }, '/ux/review-only/'],
+    [{ ref: 'review-only', kind: 'mockup', file: 'screen.html' }, '/ux/review-only/screen.html'],
+    [{ ref: 'shop F1', kind: 'mockup', file: 'cart.html' }, '/mockups/shop/F1-cart/cart.html'],
+    [{ ref: 'shop F1', kind: 'signoff' }, '/signoff/shop/F1-cart'],
+    [{ path: 'docs/setup.md' }, '/docs-repo/docs/setup.md'],
+    [{ path: join(f.project.root, '.maestro/runs/ideas/concept.md') }, '/runs/ideas/concept.md'],
+    [{ path: join(f.project.root, '.maestro/runs/issues/batch.md') }, '/runs/issues/batch.md'],
+  ] as const) {
+    const result = await openPage(f.deps, target);
+    assert.equal(result.url, base + path, JSON.stringify(target));
+  }
+  const raw = `${base}/docs/prd/2026-01-01-shop.md?view=1#heading`;
+  assert.equal((await openPage(f.deps, { url: raw })).url, raw);
+  const served = await serve(f.deps.ctx, { cwd: f.cwd });
+  assert.equal(served.started, false);
+  assert.equal(served.url, base);
+});
+
+test('openPage falls through to injected opener, handles no display and opener failure', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const target = { url: 'http://127.0.0.1:65530/doc?x=1#top' };
+  assert.deepEqual(await openPage(f.deps, target), { url: target.url, opened: true, via: 'browser' });
+  assert.deepEqual(f.opened, [target.url]);
+  const noDisplay = await openPage({ ...f.deps, hasDisplay: false }, target);
+  assert.equal(noDisplay.opened, false); assert.equal(noDisplay.url, target.url); assert.match(noDisplay.reason ?? '', /display/);
+  assert.deepEqual(f.opened, [target.url]);
+  for (const opener of [async () => false, async () => { throw new Error('failed'); }]) {
+    const result = await openPage({ ...f.deps, opener }, target);
+    assert.equal(result.opened, false); assert.equal(result.url, target.url); assert.match(result.reason ?? '', /opener/);
+  }
+});
+
+test('openPage rejects unsafe targets and disabled auto-open has no opener side effect', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  for (const target of [{ path: '../secret.md' }, { ref: 'missing', kind: 'prd' }, { url: 'javascript:alert(1)' }] as const) await assert.rejects(openPage(f.deps, target), UsageError);
+  const disabled = { ...f.deps, ctx: { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, open: false } } };
+  const result = await openPage(disabled, { url: 'http://127.0.0.1:65530/doc' });
+  assert.equal(result.url, 'http://127.0.0.1:65530/doc'); assert.equal(result.opened, false);
+  const served = await serve(f.deps.ctx, { cwd: f.cwd });
+  const original = globalThis.fetch;
+  const navigations: string[] = [];
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/__maestro/navigate')) navigations.push(String(input));
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const local = await openPage(disabled, { url: `${served.url}/docs/prd/2026-01-01-shop.md` });
+    assert.equal(local.opened, false);
+    assert.deepEqual(navigations, []);
+  } finally { globalThis.fetch = original; }
+  assert.deepEqual(f.opened, []);
+});
+
+test('an external raw URL never posts navigate to a non-Maestro origin', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const original = globalThis.fetch;
+  const navigations: string[] = [];
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/__maestro/navigate')) navigations.push(url);
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const result = await openPage(f.deps, { url: 'http://127.0.0.1:65530/doc' });
+    assert.equal(result.via, 'browser');
+    assert.deepEqual(navigations, []);
+  } finally { globalThis.fetch = original; }
+});
+
+test('openPage navigates an acknowledging docs tab and does not call the opener', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const started = await serve(f.deps.ctx, { cwd: f.cwd });
+  const stream = await fetch(`${started.url}/events`);
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
+  const seen = (async () => {
+    let data = '';
+    while (true) {
+      const next = await reader.read(); if (next.done) return;
+      data += new TextDecoder().decode(next.value);
+      const match = data.match(/event: navigate\ndata: (\{[^\n]+\})/);
+      if (match) {
+        const event = JSON.parse(match[1]!) as { id: string; url: string };
+        assert.equal(event.url, `${started.url}/docs/prd/2026-01-01-shop.md`);
+        const ack = await fetch(`${started.url}/__maestro/navigated`, { method: 'POST', headers: { Origin: started.url, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id }) });
+        assert.equal(ack.status, 204); return;
+      }
+    }
+  })();
+  try {
+    const original = globalThis.fetch;
+    const origins: string[] = [];
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith('/__maestro/navigate')) origins.push(new Headers(init?.headers).get('origin') ?? '');
+      return original(input, init);
+    }) as typeof fetch;
+    let result;
+    try { result = await openPage(f.deps, { ref: 'shop', kind: 'prd' }); }
+    finally { globalThis.fetch = original; }
+    assert.deepEqual(result, { url: `${started.url}/docs/prd/2026-01-01-shop.md`, opened: true, via: 'tab' });
+    assert.deepEqual(origins, [started.url]);
+    await seen;
+    assert.deepEqual(f.opened, []);
+  } finally { await reader.cancel(); }
+});
+
+test('openPage waits for an ack, falls back when none arrives, and accepts one ack from two tabs', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const started = await serve(f.deps.ctx, { cwd: f.cwd });
+  const silent = await watchNavigate(started.url, '/events', false);
+  try {
+    const fallback = await openPage(f.deps, { ref: 'shop', kind: 'prd' });
+    assert.equal(fallback.via, 'browser');
+    assert.equal((await silent.event).url, fallback.url);
+    assert.deepEqual(f.opened, [fallback.url]);
+    const second = await watchNavigate(started.url, '/events', true);
+    try {
+      const navigated = await openPage(f.deps, { ref: 'shop', kind: 'prd' });
+      assert.equal(navigated.via, 'tab');
+      assert.equal((await second.event).url, navigated.url);
+      assert.deepEqual(f.opened, [fallback.url]);
+    } finally { await second.close(); }
+  } finally { await silent.close(); }
+});
+
+test('openPage navigates a connected UX proxy tab and uses docs server without a proxy', async (t) => {
+  const f = fixture();
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
+  t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const proxy = await serveProxy(ctx, { cwd: f.cwd, target: 'app', slug: 'review-only' });
+  const tab = await watchNavigate(proxy.url, '/__maestro/events', true);
+  try {
+    const result = await openPage({ ...f.deps, ctx }, { ref: 'review-only', kind: 'mockup', file: 'screen.html' });
+    assert.deepEqual(result, { url: `${proxy.url}/ux/review-only/screen.html`, opened: true, via: 'tab' });
+    assert.equal((await tab.event).url, result.url);
+    assert.deepEqual(f.opened, []);
+  } finally { await tab.close(); }
+  await stopServe(ctx, { cwd: f.cwd });
+  const fallback = await openPage({ ...f.deps, ctx }, { ref: 'review-only', kind: 'ux' });
+  assert.match(fallback.url, /\/ux\/review-only\/$/);
+  assert.equal(fallback.via, 'browser');
+});
+
+test('a connected signoff page contains the SSE client and acknowledges navigation', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const started = await serve(f.deps.ctx, { cwd: f.cwd });
+  const page = await fetch(`${started.url}/signoff/shop/F1-cart`);
+  assert.equal(page.status, 200);
+  assert.equal((await page.text()).match(/new EventSource\("\/events"\)/g)?.length, 1);
+  const tab = await watchNavigate(started.url, '/events', true);
+  try {
+    const result = await openPage(f.deps, { ref: 'shop F1', kind: 'signoff' });
+    assert.deepEqual(result, { url: `${started.url}/signoff/shop/F1-cart`, opened: true, via: 'tab' });
+    assert.equal((await tab.event).url, result.url);
+    assert.deepEqual(f.opened, []);
+  } finally { await tab.close(); }
+});

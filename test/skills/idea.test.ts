@@ -72,6 +72,17 @@ test("resumes a parked concept in place", () => {
   }
 });
 
+test('Concept writes a Draft file after the branch check and before asking approval', () => {
+  const skill = readSkill();
+  const concept = skill.indexOf('6. **Concept:**');
+  const check = skill.indexOf('refs/heads/prd/<slug>', concept);
+  const draft = skill.indexOf('**Status:** Draft', concept);
+  const open = skill.indexOf('open_page', concept);
+  const question = skill.indexOf('AskUserQuestion', concept);
+  assert.ok(concept >= 0 && check > concept && draft > check && open > draft && question > open);
+  assert.ok(skill.indexOf('**Status:** Approved', question) > question);
+});
+
 test("reports a manual start command with the concept path", () => {
   const skill = readSkill();
   assert.ok(skill.includes("If the result has a `command`"));

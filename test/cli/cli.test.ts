@@ -57,12 +57,68 @@ test("serve --stop --json includes proxyStopped", async () => {
   } finally { p.store.close(); }
 });
 
-async function maestroWithPorts(p: Project, args: string[], cwd = p.root): Promise<Out> {
+test('open CLI accepts path, raw URL, and ref forms with the same result fields', async (t) => {
+  const p = makeProject(CONFIG + '\nopen: false\ndocs_paths: ["docs/**"]\n');
+  mkdirSync(join(p.root, 'docs'), { recursive: true });
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, 'docs/setup.md'), '# Setup');
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-01-01-shop.md'), '# Shop');
+  commitInit(p.root);
+  let started = false;
+  t.after(async () => { if (started) await maestroWithPorts(p, ['serve', '--stop']); p.store.close(); });
+  const path = await maestroWithPorts(p, ['open', 'docs/setup.md']);
+  started = path.code === 0;
+  assert.equal(path.code, 0, path.stderr);
+  assert.match(path.stdout, /\/docs-repo\/docs\/setup\.md/);
+  assert.match(path.stdout, /"opened":false/);
+  const raw = await maestroWithPorts(p, ['open', 'http://127.0.0.1:65530/doc?x=1#top']);
+  assert.equal(raw.code, 0, raw.stderr);
+  assert.match(raw.stdout, /http:\/\/127\.0\.0\.1:65530\/doc\?x=1#top/);
+  assert.match(raw.stdout, /"opened":false/);
+  const ref = await maestroWithPorts(p, ['open', '--ref', 'shop', '--kind', 'prd']);
+  assert.equal(ref.code, 0, ref.stderr);
+  assert.match(ref.stdout, /\/docs\/prd\/2026-01-01-shop\.md/);
+  assert.match(ref.stdout, /"opened":false/);
+});
+
+test('open CLI uses an injected fake opener and reports browser results for every target form', async (t) => {
+  const p = makeProject(CONFIG + '\ndocs_paths: ["docs/**"]\n');
+  mkdirSync(join(p.root, 'docs'), { recursive: true });
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, 'docs/setup.md'), '# Setup');
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-01-01-shop.md'), '# Shop');
+  commitInit(p.root);
+  t.after(async () => { await maestroWithPorts(p, ['serve', '--stop']); p.store.close(); });
+  const opened: string[] = [];
+  const openDeps = { opener: async (url: string) => { opened.push(url); return true; }, hasDisplay: true };
+  for (const [args, suffix] of [
+    [['open', 'docs/setup.md'], '/docs-repo/docs/setup.md'],
+    [['open', 'http://127.0.0.1:65530/doc'], 'http://127.0.0.1:65530/doc'],
+    [['open', '--ref', 'shop', '--kind', 'prd'], '/docs/prd/2026-01-01-shop.md'],
+  ] as const) {
+    const out = await maestroWithPorts(p, [...args], p.root, openDeps);
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(out.stdout.includes(suffix), out.stdout);
+    assert.match(out.stdout, /"opened":true/);
+    assert.match(out.stdout, /"via":"browser"/);
+  }
+  assert.equal(opened.length, 3);
+  assert.match(opened[0]!, /\/docs-repo\/docs\/setup\.md$/);
+  assert.equal(opened[1], 'http://127.0.0.1:65530/doc');
+  assert.match(opened[2]!, /\/docs\/prd\/2026-01-01-shop\.md$/);
+});
+
+test('CLI usage documents the open command and its ref form', () => {
+  assert.match(USAGE, /open <path\|url>/);
+  assert.match(USAGE, /open [^\n]*--ref REF --kind KIND/);
+});
+
+async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDeps?: { opener: (url: string) => Promise<boolean>; hasDisplay: boolean }): Promise<Out> {
   let stdout = "";
   let stderr = "";
   const stream = (write: (s: string) => void) => new Writable({ write(chunk, _encoding, done) { write(chunk.toString()); done(); } });
   const code = await main(args, {
-    cwd, env: p.ctx().env, ports: freePorts,
+    cwd, env: p.ctx().env, ports: freePorts, ...openDeps,
     stdout: stream((s) => { stdout += s; }),
     stderr: stream((s) => { stderr += s; }),
   });

@@ -56,6 +56,7 @@ test('index and sign-off page render workflow state and accept user verdicts', a
 
     const page = await call(port, '/signoff/shop/F1-cart');
     assert.equal(page.status, 200);
+    assert.equal(page.body.match(/new EventSource\("\/events"\)/g)?.length, 1);
     assert.match(page.body, /Add item/);
     assert.doesNotMatch(page.body, /Internal case/);
     assert.match(page.body, /Works/);

@@ -1,10 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { clampFor } from "../../src/mcp/tools.ts";
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { clampFor, createServer } from "../../src/mcp/tools.ts";
+import { MAIN_FILE } from '../../src/cli/context.ts';
+import { netProbe } from '../../src/ports/probe.ts';
+import { stopServe } from '../../src/serve/lifecycle.ts';
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -80,7 +84,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_status", "merge_queue_update", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
+      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_status", "merge_queue_update", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
@@ -104,6 +108,58 @@ test("tools list includes the five merge_queue tools", async () => {
   } finally {
     await c.close();
   }
+});
+
+test('open_page tool advertises every target and rejects conflicting targets', async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request('tools/list', {});
+    const tool = listed.result.tools.find((item: { name: string }) => item.name === 'open_page');
+    assert.ok(tool);
+    for (const key of ['path', 'url', 'ref', 'kind']) assert.ok(tool.inputSchema.properties[key], key);
+    assert.deepEqual(tool.inputSchema.properties.kind.enum, ['prd', 'architecture', 'ux', 'qa-plan', 'plan', 'signoff', 'mockup']);
+    const invalid = await c.call('open_page', { path: 'docs/setup.md', url: 'http://127.0.0.1:65530/' });
+    assert.equal(invalid.isError, true);
+  } finally { await c.close(); }
+});
+
+test('open_page passes a fake opener through createServer and returns the open result', async (t) => {
+  const p = makeProject();
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, '.maestro/docs/guide.md'), '# Guide');
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-01-01-shop.md'), '# Shop');
+  commitInit(p.root);
+  const calls: string[] = [];
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const server = createServer(() => ctx, p.root, ctx.env, { opener: async (url: string) => { calls.push(url); return true; }, hasDisplay: true });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (value: any) => void>();
+  clientTransport.onmessage = (message) => {
+    const id = 'id' in message ? Number(message.id) : -1;
+    pending.get(id)?.(message);
+  };
+  await server.connect(serverTransport);
+  await clientTransport.start();
+  t.after(async () => { await clientTransport.close(); await stopServe(ctx, { cwd: p.root }); p.store.close(); });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => {
+    const next = ++id;
+    return new Promise((resolve) => { pending.set(next, resolve); void clientTransport.send({ jsonrpc: '2.0', id: next, method, params }); });
+  };
+  const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  assert.ok(init.result);
+  await clientTransport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const result = await request('tools/call', { name: 'open_page', arguments: { url: 'http://127.0.0.1:65530/document' } });
+  assert.ok(result.result, JSON.stringify(result));
+  assert.deepEqual(result.result.structuredContent, { url: 'http://127.0.0.1:65530/document', opened: true, via: 'browser' });
+  const path = await request('tools/call', { name: 'open_page', arguments: { path: '.maestro/docs/guide.md' } });
+  assert.match(path.result.structuredContent.url, /\/docs\/guide\.md$/);
+  assert.equal(path.result.structuredContent.via, 'browser');
+  const ref = await request('tools/call', { name: 'open_page', arguments: { ref: 'shop', kind: 'prd' } });
+  assert.match(ref.result.structuredContent.url, /\/docs\/prd\/2026-01-01-shop\.md$/);
+  assert.equal(ref.result.structuredContent.via, 'browser');
+  assert.deepEqual(calls, ['http://127.0.0.1:65530/document', path.result.structuredContent.url, ref.result.structuredContent.url]);
 });
 
 test("bug report tools ignore the project's disabled issue tracker", async () => {
