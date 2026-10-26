@@ -57,7 +57,7 @@ Rejected: piping the worker's live view or all JSONL events into the tab; neithe
 
 Add `queue` to `Grants` and enable it by default on the built-in `merge-queue` role. Mint a `queue` token scope only for that role. Register `merge_queue_next`, `merge_queue_update`, `dispatch`, `wait`, `pr_watch`, and `pr_merge` in `src/mcp/worker.ts` only when the token has the queue scope, then re-check the scope on every call. The queue-scoped server constrains child dispatch to `qa` or `reviewer`, with `cwd` equal to the current entry's validated owner worktree; `pr_watch`/`pr_merge` use that same worktree. Add the six queue tool names plus `merge_queue_identity` to Claude `--allowedTools`. Set the role's default tier to `sonnet` and candidates to only `sonnet`/`opus`; enforce the same two-tier allowlist in the fallback selector, since the current `after()` can climb to intervening `sol` even if it is absent from role candidates. Neither Codex nor OpenCode is eligible. Review their adapters for grant schema compatibility, but do not expose a queue role there.
 
-Use `access: write` for the queue role with a new queue-specific Claude sandbox profile. Set worker cwd to `<runsDir>/merge-queue/runtime/<driverId>-g<generation>` (create it as a read-only working directory); the path is known before dispatch allocates its run ID and is not the main checkout. Owner worktrees live under `<main>/.maestro/worktrees/`. The driver constructs an immutable per-run allowlist from stored queued entries, verifies each real path is an owned git worktree under that root, and persists the list on the lock. The Claude `--settings` JSON for this role has this shape, substituting the validated absolute paths at launch:
+Use `access: write` for the queue role with a new queue-specific Claude sandbox profile. Set worker cwd to `<runsDir>/merge-queue/runtime/<driverId>-g<generation>` (create it as a read-only working directory); the path is known before dispatch allocates its run ID and is not the main checkout. Owner worktrees live under `<main>/.maestro/worktrees/`. The driver constructs an immutable per-run allowlist from stored queued entries, verifies each real path is an owned git worktree under that root, and persists the list on the lock. Linked-worktree git operations also need scoped writes in the main repository's common `.git` directory. Resolve `<common>`, each worktree's `<name>`, and `<default>` from the worktree `.git` file, `commondir`, and the common `HEAD`, without spawning git; reject missing, malformed, escaping, or ambiguous paths before dispatch. The Claude `--settings` JSON for this role has this shape, substituting validated absolute paths at launch (repeat the owner and per-worktree git entries for every owner in the snapshot):
 
 ```json
 {
@@ -66,15 +66,32 @@ Use `access: write` for the queue role with a new queue-specific Claude sandbox 
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "filesystem": {
-      "allowWrite": ["<main>/.maestro/worktrees/<owner-1>", "<main>/.maestro/worktrees/<owner-2>", "/tmp"],
-      "denyWrite": ["<runsDir>"]
+      "allowWrite": [
+        "<main>/.maestro/worktrees/<owner-1>",
+        "<common>/worktrees/<name>",
+        "<common>/objects",
+        "<common>/refs/heads",
+        "<common>/refs/remotes",
+        "<common>/logs/refs",
+        "/tmp"
+      ],
+      "denyWrite": [
+        "<runsDir>",
+        "<common>/refs/heads/<default>",
+        "<common>/logs/refs/heads/<default>",
+        "<common>/config",
+        "<common>/hooks",
+        "<common>/HEAD",
+        "<common>/index",
+        "<common>/info"
+      ]
     },
     "network": { "allowedDomains": ["*"], "allowLocalBinding": true }
   }
 }
 ```
 
-The owner entries repeat for all worktrees in that run's snapshot; omit them when no queued owner worktree exists. Do not include `cfg.mainCheckout` or the runtime cwd in `allowWrite`. The queue profile must override `claude.ts`'s normal write-access addition of `spec.checkout`, because git toplevel resolution from the runtime directory would otherwise select the main checkout. `merge_queue_next` only returns entries whose worktree is in this run's persisted allowlist; if the oldest queued entry was added later outside that set, it returns `null`, leaving the entry queued for a continuation with a refreshed allowlist. Do not use `denyWrite` on the parent main checkout because Claude's deny takes precedence over nested worktree allows. The queue role gets network access for git/GitHub and uses normal sandboxed commands. It may resolve trivial conflicts within owner worktrees but never edit main-checkout files. The runner and MCP server independently enforce their normal permissions; prompt instructions are additional guidance, not the boundary.
+The owner entries repeat for all worktrees in that run's snapshot; omit them when no queued owner worktree exists. The `refs/heads` and `refs/remotes` directory grants permit Git to create sibling `.lock` files; the listed `denyWrite` paths win over the broader grants. Do not include `cfg.mainCheckout` or the runtime cwd in `allowWrite`. The queue profile must override `claude.ts`'s normal write-access addition of `spec.checkout`, because git toplevel resolution from the runtime directory would otherwise select the main checkout. `merge_queue_next` only returns entries whose worktree is in this run's persisted allowlist; if the oldest queued entry was added later outside that set, it returns `null`, leaving the entry queued for a continuation with a refreshed allowlist. Do not use `denyWrite` on the parent main checkout because Claude's deny takes precedence over nested worktree allows. The queue role gets network access for git/GitHub and uses normal sandboxed commands. It may resolve trivial conflicts within owner worktrees but never edit main-checkout files. The runner and MCP server independently enforce their normal permissions; prompt instructions are additional guidance, not the boundary.
 
 Rejected: `read` plus `writable`, which the current schema forbids and Claude's read sandbox does not apply; ordinary `write` rooted at the main checkout, which would allow unwanted main-checkout edits; bypass flags, which are prohibited.
 
@@ -152,13 +169,13 @@ The final driver transaction both checks for queued work and clears its own lock
 
 ## Security and permissions
 
-The queue grant is attached to the built-in role and checked on every worker MCP call against the token. A token from another role cannot call queue tools. An authenticated queue worker still cannot dispatch arbitrary roles, choose another cwd for child tools, or claim an entry from a superseded run. Validate all worktree paths using real paths and ownership metadata before granting write access; reject symlink escapes. Do not pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions`, or `danger-full-access`. The main checkout remains outside the worker's write allowlist. The driver writes only lock/log/runtime state through Maestro's trusted code.
+The queue grant is attached to the built-in role and checked on every worker MCP call against the token. A token from another role cannot call queue tools. An authenticated queue worker still cannot dispatch arbitrary roles, choose another cwd for child tools, or claim an entry from a superseded run. Validate all worktree and common-git paths using real paths and ownership metadata before granting write access; reject symlink escapes and fail closed. Do not pass `--dangerously-bypass-approvals-and-sandbox`, `bypassPermissions`, or `danger-full-access`. The main checkout's files, default-branch ref and reflog, config, and hooks remain protected. The driver writes only lock/log/runtime state through Maestro's trusted code.
 
 ## Testing strategy
 
 Work test first. Deterministic tests use fake clocks, probes, muxes, and model processes, never real agent CLIs or cmux. Cover two simultaneous enqueue claims; enqueue during the `next=null`/conclusion gap; enqueue concurrent with the empty-and-clear transaction; stale run IDs for both `next` and `update`; dead driver and concluded-run recovery; uncertain mux liveness; launch lease; deadline continuation; out-of-allowlist `null` followed by a continuation that admits the entry; and latest-entry wait behavior including dequeued and re-enqueued PRs. Verify `configuration_error` still stores the entry but claims no driver. Test herdr workspace tie-break, one labelled tab, lock-owned pane reuse only after `priorGone`, and no pane run/rename on foreign panes. Test worker MCP scope checks and dynamic cwd restrictions, plus Claude sandbox flags and allowed tools; verify Codex/OpenCode remain ineligible. Render tab transcripts from checked-in Claude JSONL fixtures and assert event ordering, redaction, path-list truncation, notices, and no `pr_watch` run ID. Run targeted files with `npm run test:file -- <files>` and the full `npm run test:quiet` before PR.
 
-The build also needs a **documented manual smoke check** against a real Claude sandbox, separate from automated tests: launch a throwaway queue-profile Claude process with one throwaway owner worktree under `<main>/.maestro/worktrees/`; from its Bash tool, create and remove a marker inside that owner worktree, attempt markers in the main checkout root and an unlisted sibling worktree, and attempt a marker in its `<runsDir>` cwd. Only the listed owner-worktree write may succeed. Check that sandbox startup itself succeeds without approval bypass and that network access needed for the normal git/GitHub path is available. Record the generated settings JSON, outcomes, and Claude version in build verification. If confinement fails or cannot be verified, do not enable the queue role or start any drain, including the foreground manual path; return `pending` with a diagnostic and build a narrower command broker before shipping.
+S38's documented real-Claude sandbox smoke confirmed that a listed owner worktree is writable, the main root, unlisted sibling, and `runsDir` are denied, and network access works. Extend S38 with a throwaway linked owner worktree and local bare remote: verify `fetch`, `merge`, `commit`, and `push` succeed through the scoped common-git grants; verify `git update-ref` on `<default>`, a commit in the main checkout, and `git config` writes are denied. Keep this a documented manual verification step, separate from automated tests, and record the generated settings JSON, outcomes, and Claude version. If confinement fails or cannot be verified, do not enable the queue role or start any drain, including the foreground manual path; return `pending` with a diagnostic and build a narrower command broker before shipping.
 
 For user sign-off, seed one throwaway PR/worktree each for merge, bounce, failure, and dequeue; provide a fresh throwaway owner account/session and a main-checkout herdr workspace with a labelled queue tab plus a foreign pane. A test flag or fake git/GitHub service must make checks, reviewer verdicts, and a slow/dead worker deterministic; reset deletes temporary PRs, queue entries/lock, test tabs, logs, and credentials. A separate no-mux setup shows the `manual` command and durable wait result. The QA plan should make merged SHA, bounce/failure reason, queued/pending, workspace choice, and headless log path directly observable without production PRs.
 
@@ -176,7 +193,7 @@ Update `agents/agents.yml` and `agents/merge-queue.md` for one run per drain, `p
 
 ## Risks
 
-- **Permission confinement:** a writable owner worktree sits under the main checkout on this repository; verify Claude's exact allowlist behavior with a real sandbox smoke check before shipping. If it cannot confine writes to owner worktrees, block deployment of the queue role until a narrower command broker is implemented.
+- **Scoped git writes:** the worker can write non-default branch refs, remote-tracking refs, and add Git objects in the common repository. The main checkout's files, default branch, config, and hooks remain protected; `pr_merge` gates remain authoritative. S38 must verify the expanded profile before shipping.
 - **Duplicate external effects:** fencing protects store writes, not a git push already in flight. Recheck remote SHA and PR merge state before every retry and use `pr_merge` gates; ambiguous state bounces.
 - **Driver launch uncertainty:** a lost spawn response can leave a launch claim without a PID. The lease and process identity probe must avoid both permanent starvation and duplicate drivers; surface diagnostics.
 - **Tab API differences:** herdr may return incomplete cwd or pane metadata. Treat an unverified workspace as no match and run headless with a log rather than guessing.
@@ -184,4 +201,4 @@ Update `agents/agents.yml` and `agents/merge-queue.md` for one run per drain, `p
 
 ## Open questions
 
-No controller choice is required for the draft. Implementation must verify Claude sandbox confinement for nested worktrees and the exact herdr cwd metadata shape; the safe fallback in either case is to stop that route (permission failure) or run headless (display failure), respectively.
+No controller choice is required for the draft. S38 confirmed file confinement and network access; its expanded common-git checks and the exact herdr cwd metadata shape remain verification items. The safe fallback is to stop the queue route on a permission failure or run headless on a display failure.
