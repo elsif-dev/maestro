@@ -328,6 +328,18 @@ export const migrations: Migration[] = [
       ALTER TABLE merge_queue_lock ADD COLUMN empty_seen_at INTEGER;
     `,
   },
+  {
+    id: "2026-10-26-inbox-controller-scope",
+    sql: `
+      ALTER TABLE runs ADD COLUMN controller TEXT;
+      -- Legacy pending controller messages belong to the checkout recorded by their run.
+      UPDATE deliveries SET recipient = 'controller:' || COALESCE(runs.controller, runs.checkout)
+        FROM messages JOIN runs ON runs.id = messages.run_scope
+        WHERE deliveries.message_id = messages.id AND deliveries.recipient = 'controller' AND messages.recipient = 'controller';
+      UPDATE messages SET recipient = 'controller:' || COALESCE(runs.controller, runs.checkout)
+        FROM runs WHERE runs.id = messages.run_scope AND messages.recipient = 'controller';
+    `,
+  },
 ];
 
 /**

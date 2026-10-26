@@ -1,6 +1,6 @@
 import type { Delivery, Message, Store } from "../store/store.ts";
 import { pendingCount } from "../ux/annotations-count.ts";
-import { expireOverdue, type Who } from "./inbox.ts";
+import { controllerRecipient, expireOverdue, type Who } from "./inbox.ts";
 
 export type Reminder = { text: string; blockStop: boolean };
 
@@ -35,16 +35,10 @@ function controllerText(pending: Pending[]): string {
 function pendingFor(store: Store, who: Who, checkout: string | undefined): Pending[] {
   if (who.kind === "worker") return store.deliveries({ recipient: who.runId, states: ["sent"] });
   if (checkout === undefined) return [];
-  const all = [
-    ...store.deliveries({ recipient: "controller", states: ["sent"] }),
-    ...store.deliveries({ recipient: "controller", kind: "question", states: ["delivered"] }),
+  return [
+    ...store.deliveries({ recipient: controllerRecipient(checkout), states: ["sent"] }),
+    ...store.deliveries({ recipient: controllerRecipient(checkout), kind: "question", states: ["delivered"] }),
   ].sort((a, b) => a.message.created_at - b.message.created_at || a.message.id.localeCompare(b.message.id));
-  const mine = new Map<string, boolean>();
-  return all.filter((d) => {
-    const scope = d.message.run_scope;
-    if (!mine.has(scope)) mine.set(scope, store.getRun(scope)?.checkout === checkout);
-    return mine.get(scope);
-  });
 }
 
 /**

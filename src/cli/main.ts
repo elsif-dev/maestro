@@ -18,6 +18,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { controllerCheckout } from "../inbox/controller.ts";
 import { MuxUnavailable, type Multiplexer } from "../mux/mux.ts";
 import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
@@ -382,7 +383,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env);
         const store = ctx.store;
         const now = ctx.now();
-        const controller = { kind: "controller" as const };
+        const controller = { kind: "controller" as const, checkout: controllerCheckout(io.cwd) };
         let out: unknown;
         switch (operation) {
           case "tree new": out = createTree(store, { title: actual[0]!, worktree: cwd,
@@ -711,6 +712,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           brief,
           tags,
           cwd,
+          controllerCwd: io.cwd,
           detach: v.detach === true,
           ...(worktree !== undefined ? { worktree } : {}),
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
@@ -762,7 +764,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       case "inbox": {
         if (pos.length) throw new UsageError("usage: maestro inbox [--run R] [--all]");
         ctx = buildCtx(cwd, io.env);
-        const items = readInbox(ctx.store, { kind: "controller" }, ctx.now(), {
+        const items = readInbox(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, ctx.now(), {
           all: v.all === true,
           ...(typeof v.run === "string" ? { run: v.run } : {}),
         });
@@ -774,7 +776,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
-          json(io, answer(ctx.store, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
+          json(io, answer(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
           return OK;
         } catch (e) {
           if (e instanceof InboxError) {
@@ -793,7 +795,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
-          const out = send(ctx.store, { kind: "controller" }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
+          const out = send(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
           if (kind === "stop") await stop(ctx, [pos[0]!], text);
           json(io, out);
           return OK;
