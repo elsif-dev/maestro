@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"sample-error","model":"unknown-model"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"","errors":["Couldn't set model 'unknown-model': Invalid params: \"unknown model id\". Run 'grok models' to see available models."],"session_id":"sample-error"}
