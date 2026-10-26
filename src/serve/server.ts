@@ -201,9 +201,22 @@ function uxScreens(ux: string): { file: string; label: string }[] {
   return screens;
 }
 
+/** A well-formed `tasks/T<n>-<slug>` key for a standalone task folder that `listFeatures` can't see — it only walks PRD "Sub-features" tables, never bare task folders with no PRD. */
+const TASK_KEY_RE = /^tasks\/(t[1-9]\d*)-([a-z0-9][a-z0-9-]*)$/i;
+
 function featureRouteRef(root: string, featurePath: string): FeatureRef | undefined {
   const normalized = featurePath.replace(/^\/+|\/+$/g, '');
-  return listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+  const found = listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+  if (found) return found;
+  const match = TASK_KEY_RE.exec(normalized);
+  if (!match) return undefined;
+  const id = match[1]!.toUpperCase();
+  const slug = match[2]!;
+  const folder = `.maestro/docs/features/tasks/${id}-${slug}`;
+  const abs = join(root, folder);
+  if (!existsSync(abs) || isSymlinkPath(abs) || !statSync(abs).isDirectory()) return undefined;
+  return { kind: 'feature', prd: 'tasks', prdPath: '', id, title: slug.replaceAll('-', ' '), slug,
+    key: normalized, folder, branch: `feat/tasks-${id.toLowerCase()}-${slug}`, issue: `#${id.slice(1)}` };
 }
 
 export function signoffData(root: string, featurePath: string) {

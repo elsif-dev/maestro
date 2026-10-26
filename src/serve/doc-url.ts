@@ -2,7 +2,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveDocsPath, resolveRunsPath, resolveServedPage, resolveUxFile, signoffData } from './server.ts';
 import { resolveRepoDocPath } from './docs-index.ts';
-import { resolveRef } from '../feature/ref.ts';
+import type { FeatureRef } from '../feature/ref.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 
 export type DocKind = 'prd' | 'architecture' | 'ux' | 'qa-plan' | 'plan' | 'signoff' | 'mockup';
@@ -21,7 +21,7 @@ function isSymlinkPath(path: string): boolean {
 }
 
 /** True when `ref` is a slug with a real, non-symlinked UX review directory — the same check `resolveServedPage`'s `uxIndex` branch applies. */
-function isUxSlug(root: string, ref: string): boolean {
+export function isUxSlug(root: string, ref: string): boolean {
   let slug: string;
   try { slug = validSlug(ref); } catch { return false; }
   try { assertSafeUxDir(root, slug); } catch { return false; }
@@ -92,28 +92,27 @@ export function resolvePathToUrlPath(root: string, main: string, docsPaths: stri
   return repoPathToUrlPath(root, filePath) ?? runsPathToUrlPath(main, filePath) ?? repoDocPathToUrlPath(root, docsPaths, filePath);
 }
 
+/**
+ * Maps a `ref`/`kind` pair to the URL path the docs server actually serves, or `null` if it
+ * doesn't. For every kind except `'ux'` and a UX-slug `'mockup'`, `ref` must be an already-resolved
+ * `FeatureRef` (from `refFor`, see `src/feature/surface.ts`) — this function does no ref resolution
+ * of its own, since the sync `resolveRef` it used to call can't resolve task/issue refs or a key.
+ */
 export function refToUrlPath(
   root: string,
-  env: Record<string, string>,
-  ref: string,
+  ref: FeatureRef | string,
   kind: DocKind,
   extra?: { file?: string; version?: 'current' | `v${number}` | 'reference' },
 ): string | null {
-  if (kind === 'prd' || kind === 'architecture' || kind === 'qa-plan' || kind === 'plan') {
-    let featureRef;
-    try { featureRef = resolveRef(root, ref); } catch { return null; }
-    const urlPath = kind === 'prd'
-      ? `/docs/prd/${basename(featureRef.prdPath)}`
-      : featureRef.folder ? `/docs/${featureRef.folder.replace(/^\.maestro\/docs\//, '')}/${kind}.md` : null;
-    if (!urlPath) return null;
-    return resolveDocsPath(root, urlPath) ? urlPath : null;
+  if (kind === 'ux') {
+    if (typeof ref !== 'string') return null;
+    return isUxSlug(root, ref) ? `/ux/${encodeURIComponent(validSlug(ref))}/` : null;
   }
-
-  if (kind === 'ux') return isUxSlug(root, ref) ? `/ux/${encodeURIComponent(validSlug(ref))}/` : null;
 
   if (kind === 'mockup') {
     if (!extra?.file) return null;
-    if (isUxSlug(root, ref)) {
+    if (typeof ref === 'string') {
+      if (!isUxSlug(root, ref)) return null;
       const slug = validSlug(ref);
       const version = extra.version;
       const urlPath = !version || version === 'current'
@@ -123,19 +122,25 @@ export function refToUrlPath(
         : `/ux/${encodeURIComponent(slug)}/${version}/${extra.file}`;
       return resolveUxFile(root, urlPath) ? urlPath : null;
     }
-    let featureRef;
-    try { featureRef = resolveRef(root, ref); } catch { return null; }
-    if (featureRef.kind !== 'feature' || !featureRef.folder) return null;
-    const featurePath = featureRef.folder.replace(/^\.maestro\/docs\/features\//, '');
+    if (ref.kind !== 'feature' || !ref.folder) return null;
+    const featurePath = ref.folder.replace(/^\.maestro\/docs\/features\//, '');
     const urlPath = `/mockups/${featurePath}/${extra.file}`;
     return resolveServedPage(root, urlPath)?.kind === 'mockup' ? urlPath : null;
   }
 
+  if (typeof ref === 'string') return null;
+
+  if (kind === 'prd' || kind === 'architecture' || kind === 'qa-plan' || kind === 'plan') {
+    const urlPath = kind === 'prd'
+      ? `/docs/prd/${basename(ref.prdPath)}`
+      : ref.folder ? `/docs/${ref.folder.replace(/^\.maestro\/docs\//, '')}/${kind}.md` : null;
+    if (!urlPath) return null;
+    return resolveDocsPath(root, urlPath) ? urlPath : null;
+  }
+
   if (kind === 'signoff') {
-    let featureRef;
-    try { featureRef = resolveRef(root, ref); } catch { return null; }
-    if (featureRef.kind !== 'feature' || !featureRef.folder) return null;
-    const featurePath = featureRef.folder.replace(/^\.maestro\/docs\/features\//, '');
+    if (ref.kind !== 'feature' || !ref.folder) return null;
+    const featurePath = ref.folder.replace(/^\.maestro\/docs\/features\//, '');
     return signoffData(root, featurePath) ? `/signoff/${featurePath}` : null;
   }
 

@@ -3,17 +3,32 @@ import { randomUUID } from 'node:crypto';
 import { UsageError, type Ctx } from '../dispatch/launch.ts';
 import { findMainCheckout } from '../config/checkout.ts';
 import { git } from '../worktree/worktree.ts';
+import { refFor } from '../feature/surface.ts';
 import { findProxy, serve, serveProxy } from './lifecycle.ts';
-import { refToUrlPath, resolvePathToUrlPath, type DocKind } from './doc-url.ts';
+import { isUxSlug, refToUrlPath, resolvePathToUrlPath, type DocKind } from './doc-url.ts';
 import type { Opener } from './opener.ts';
 
 export type OpenTarget =
   | { path: string }
   | { url: string }
-  | { ref: string; kind: DocKind; file?: string; version?: 'current' | `v${number}` | 'reference' }
+  | { ref?: string; kind: DocKind; file?: string; version?: 'current' | `v${number}` | 'reference' }
   | { app: { service?: string; port?: number; path?: string; slug?: string } };
 
 export type OpenDeps = { ctx: Ctx; cwd: string; opener: Opener; hasDisplay: boolean; navigateTimeoutMs?: number };
+
+/** A standalone task's `key` field, `tasks/T<n>-<slug>` — the same id/slug shapes `src/feature/ref.ts` and `src/feature/tracker.ts` produce. */
+const TASK_KEY_RE = /^tasks\/(T[1-9]\d*)-[a-z0-9][a-z0-9-]*$/i;
+/** A PRD feature's `key` field, `<prd>/F<n>-<slug>`. */
+const FEATURE_KEY_RE = /^([^\s/]+)\/(F[1-9]\d*)-[a-z0-9][a-z0-9-]*$/i;
+
+/** Rewrites a `FeatureRef.key`-shaped ref (`tasks/T<n>-<slug>`, `<prd>/F<n>-<slug>`) to the space-separated form `refFor` already accepts; anything else passes through unchanged. */
+function normalizeFeatureKey(ref: string): string {
+  const task = TASK_KEY_RE.exec(ref);
+  if (task) return `tasks ${task[1]}`;
+  const feature = FEATURE_KEY_RE.exec(ref);
+  if (feature) return `${feature[1]} ${feature[2]}`;
+  return ref;
+}
 
 export type OpenResult = { url: string; opened: boolean; via?: 'tab' | 'browser'; reason?: string };
 
@@ -51,11 +66,12 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
     if (!urlPath) throw new UsageError(`cannot resolve path: ${target.path}`);
     serverBase = served.url;
     fullUrl = served.url + urlPath;
-  } else if ('ref' in target) {
+  } else if ('kind' in target) {
     const root = realpathSync(git(cwd, ctx.env, 'rev-parse', '--show-toplevel'));
-    const urlPath = refToUrlPath(root, ctx.env, target.ref, target.kind, { file: target.file, version: target.version });
-    if (!urlPath) throw new UsageError(`cannot resolve ${target.kind} ref: ${target.ref}`);
-    if (target.kind === 'mockup' || target.kind === 'ux') {
+    if (target.kind === 'ux' || (target.kind === 'mockup' && target.ref !== undefined && isUxSlug(root, target.ref))) {
+      if (!target.ref) throw new UsageError(`ref is required for kind: ${target.kind}`);
+      const urlPath = refToUrlPath(root, target.ref, target.kind, { file: target.file, version: target.version });
+      if (!urlPath) throw new UsageError(`cannot resolve ${target.kind} ref: ${target.ref}`);
       const proxy = await findProxy(ctx, { cwd, slug: target.ref });
       if (proxy) {
         serverBase = proxy.url;
@@ -65,7 +81,14 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
         serverBase = served.url;
         fullUrl = served.url + urlPath;
       }
+    } else if (target.kind === 'mockup' && target.ref === undefined) {
+      throw new UsageError('ref is required for kind: mockup');
     } else {
+      let featureRef;
+      try { featureRef = await refFor(cwd, ctx.env, target.ref !== undefined ? normalizeFeatureKey(target.ref) : undefined); }
+      catch { throw new UsageError(`cannot resolve ${target.kind} ref: ${target.ref ?? '(current branch)'}`); }
+      const urlPath = refToUrlPath(root, featureRef, target.kind, { file: target.file, version: target.version });
+      if (!urlPath) throw new UsageError(`cannot resolve ${target.kind} ref: ${target.ref ?? featureRef.key}`);
       const served = await serve(ctx, { cwd });
       serverBase = served.url;
       fullUrl = served.url + urlPath;

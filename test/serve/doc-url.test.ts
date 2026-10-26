@@ -6,6 +6,7 @@ import { tempDir } from '../helpers/tmp.ts';
 import { resolveDocsPath, signoffData } from '../../src/serve/server.ts';
 import { resolveRepoDocPath } from '../../src/serve/docs-index.ts';
 import { repoPathToUrlPath, repoDocPathToUrlPath, runsPathToUrlPath, resolvePathToUrlPath, refToUrlPath } from '../../src/serve/doc-url.ts';
+import { resolveRef } from '../../src/feature/ref.ts';
 
 function fixture() {
   const root = tempDir('maestro-doc-url-');
@@ -81,16 +82,22 @@ test('configured repo docs and main-checkout run files map to their served route
 
 test('refs use the actual PRD, UX, mockup, and signoff route rules', () => {
   const f = fixture();
-  assert.equal(refToUrlPath(f.root, {}, 'shop', 'prd'), '/docs/prd/2026-01-01-shop.md');
-  for (const kind of ['architecture', 'qa-plan', 'plan'] as const) assert.equal(refToUrlPath(f.root, {}, 'shop F1', kind), `/docs/features/shop/F1-cart/${kind}.md`);
-  assert.equal(refToUrlPath(f.root, {}, 'review-only', 'ux'), '/ux/review-only/');
-  assert.equal(refToUrlPath(f.root, {}, 'review-only', 'mockup', { file: 'screen.html', version: 'v2' }), '/ux/review-only/v2/screen.html');
-  assert.equal(refToUrlPath(f.root, {}, 'shop F1', 'mockup', { file: 'cart.html' }), '/mockups/shop/F1-cart/cart.html');
-  assert.equal(refToUrlPath(f.root, {}, 'shop F1', 'mockup', { file: 'data.txt' }), null);
+  const shop = resolveRef(f.root, 'shop');
+  const shopF1 = resolveRef(f.root, 'shop F1');
+  const shopF2 = resolveRef(f.root, 'shop F2');
+  assert.equal(refToUrlPath(f.root, shop, 'prd'), '/docs/prd/2026-01-01-shop.md');
+  for (const kind of ['architecture', 'qa-plan', 'plan'] as const) assert.equal(refToUrlPath(f.root, shopF1, kind), `/docs/features/shop/F1-cart/${kind}.md`);
+  assert.equal(refToUrlPath(f.root, 'review-only', 'ux'), '/ux/review-only/');
+  assert.equal(refToUrlPath(f.root, 'review-only', 'mockup', { file: 'screen.html', version: 'v2' }), '/ux/review-only/v2/screen.html');
+  assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'cart.html' }), '/mockups/shop/F1-cart/cart.html');
+  assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'data.txt' }), null);
   assert.ok(signoffData(f.root, 'shop/F1-cart'));
-  assert.equal(refToUrlPath(f.root, {}, 'shop F1', 'signoff'), '/signoff/shop/F1-cart');
+  assert.equal(refToUrlPath(f.root, shopF1, 'signoff'), '/signoff/shop/F1-cart');
   assert.equal(signoffData(f.root, 'shop/F2-empty'), null);
-  assert.equal(refToUrlPath(f.root, {}, 'shop F2', 'signoff'), null);
-  assert.equal(refToUrlPath(f.root, {}, 'missing', 'ux'), null);
-  assert.equal(refToUrlPath(f.root, {}, 'review-only', 'mockup', { file: '../secret.html' }), null);
+  assert.equal(refToUrlPath(f.root, shopF2, 'signoff'), null);
+  assert.equal(refToUrlPath(f.root, 'missing', 'ux'), null);
+  assert.equal(refToUrlPath(f.root, 'review-only', 'mockup', { file: '../secret.html' }), null);
+  // 'ux' and a non-slug 'mockup' ref reject a FeatureRef/plain-string mismatch respectively.
+  assert.equal(refToUrlPath(f.root, shopF1, 'ux'), null);
+  assert.equal(refToUrlPath(f.root, 'shop F1', 'signoff'), null);
 });

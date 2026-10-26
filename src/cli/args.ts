@@ -6,7 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME] [--reopen]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]]
-  open <path|url> | --ref REF --kind KIND [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
+  open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
   feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]

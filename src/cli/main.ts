@@ -300,21 +300,22 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const portRaw = v["app-port"] as string | undefined;
         const appPort = portRaw === undefined ? undefined : Number(portRaw);
         if (portRaw !== undefined && (!/^\d+$/.test(portRaw) || !Number.isInteger(appPort) || appPort! < 1 || appPort! > 65535)) throw new UsageError(`bad --app-port ${portRaw}; use a port from 1 to 65535`);
-        const selectors = [pos[0], v.ref, service, portRaw].filter(value => value !== undefined).length;
+        const selectors = [pos[0], v.kind, service, portRaw].filter(value => value !== undefined).length;
         const appSelector = service !== undefined || portRaw !== undefined;
-        if (selectors !== 1 || (v.ref !== undefined) !== (v.kind !== undefined) || (service !== undefined && portRaw !== undefined)
-          || ((v.file !== undefined || v.version !== undefined) && v.ref === undefined)
+        if (selectors !== 1 || (v.ref !== undefined && v.kind === undefined) || (service !== undefined && portRaw !== undefined)
+          || ((v.file !== undefined || v.version !== undefined) && v.kind === undefined)
+          || ((v.kind === "ux" || v.kind === "mockup") && v.ref === undefined)
           || ((v["app-path"] !== undefined || v["app-slug"] !== undefined) && !appSelector)) {
-          throw new UsageError("give exactly one of path or URL, --ref with --kind, --app-service or --app-port");
+          throw new UsageError("give exactly one of path or URL, --kind (with optional --ref), --app-service or --app-port");
         }
         let target: OpenTarget;
         if (pos[0] !== undefined) {
           try { new URL(pos[0]); target = { url: pos[0] }; }
           catch { target = { path: pos[0] }; }
-        } else if (v.ref !== undefined) {
+        } else if (v.kind !== undefined) {
           const kinds = ["prd", "architecture", "ux", "qa-plan", "plan", "signoff", "mockup"];
           if (!kinds.includes(String(v.kind))) throw new UsageError(`bad --kind ${String(v.kind)}; use ${kinds.join(", ")}`);
-          target = { ref: v.ref as string, kind: v.kind as "prd" | "architecture" | "ux" | "qa-plan" | "plan" | "signoff" | "mockup", ...(typeof v.file === "string" ? { file: v.file } : {}), ...(typeof v.version === "string" ? { version: v.version as "current" | `v${number}` | "reference" } : {}) };
+          target = { kind: v.kind as "prd" | "architecture" | "ux" | "qa-plan" | "plan" | "signoff" | "mockup", ...(typeof v.ref === "string" ? { ref: v.ref } : {}), ...(typeof v.file === "string" ? { file: v.file } : {}), ...(typeof v.version === "string" ? { version: v.version as "current" | `v${number}` | "reference" } : {}) };
         } else {
           target = { app: { ...(service !== undefined ? { service } : {}), ...(appPort !== undefined ? { port: appPort } : {}), ...(typeof v["app-path"] === "string" ? { path: v["app-path"] } : {}), ...(typeof v["app-slug"] === "string" ? { slug: v["app-slug"] } : {}) } };
         }

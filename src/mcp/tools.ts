@@ -249,17 +249,18 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       app_port: z.number().int().min(1).max(65535).optional(), app_path: z.string().optional(), app_slug: z.string().optional(),
     }),
   }, (a) => guarded(() => {
-    const selectors = [a.path, a.url, a.ref, a.app_service, a.app_port].filter(value => value !== undefined).length;
+    const selectors = [a.path, a.url, a.kind, a.app_service, a.app_port].filter(value => value !== undefined).length;
     const appSelector = a.app_service !== undefined || a.app_port !== undefined;
-    if (selectors !== 1 || (a.ref !== undefined) !== (a.kind !== undefined) || (a.app_service !== undefined && a.app_port !== undefined)
-      || ((a.file !== undefined || a.version !== undefined) && a.ref === undefined)
+    if (selectors !== 1 || (a.ref !== undefined && a.kind === undefined) || (a.app_service !== undefined && a.app_port !== undefined)
+      || ((a.file !== undefined || a.version !== undefined) && a.kind === undefined)
+      || ((a.kind === "ux" || a.kind === "mockup") && a.ref === undefined)
       || ((a.app_path !== undefined || a.app_slug !== undefined) && !appSelector)) {
-      throw new UsageError("give exactly one of path, url, ref with kind, app_service or app_port");
+      throw new UsageError("give exactly one of path, url, kind (with optional ref), app_service or app_port");
     }
     if (!openDeps) throw new UsageError("open_page is unavailable without opener dependencies");
     const target: OpenTarget = a.path !== undefined ? { path: a.path }
       : a.url !== undefined ? { url: a.url }
-      : a.ref !== undefined ? { ref: a.ref, kind: a.kind!, ...(a.file !== undefined ? { file: a.file } : {}), ...(a.version !== undefined ? { version: a.version as "current" | `v${number}` | "reference" } : {}) }
+      : a.kind !== undefined ? { kind: a.kind, ...(a.ref !== undefined ? { ref: a.ref } : {}), ...(a.file !== undefined ? { file: a.file } : {}), ...(a.version !== undefined ? { version: a.version as "current" | `v${number}` | "reference" } : {}) }
       : { app: { ...(a.app_service !== undefined ? { service: a.app_service } : {}), ...(a.app_port !== undefined ? { port: a.app_port } : {}), ...(a.app_path !== undefined ? { path: a.app_path } : {}), ...(a.app_slug !== undefined ? { slug: a.app_slug } : {}) } };
     const callCwd = a.cwd ?? cwd;
     return openPage({ ctx: getCtx(), cwd: callCwd, ...openDeps }, target);

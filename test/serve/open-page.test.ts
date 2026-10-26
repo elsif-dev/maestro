@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { netProbe } from '../../src/ports/probe.ts';
@@ -12,6 +12,7 @@ import { proxyRecordPath, serve, serveProxy, stopServe } from '../../src/serve/l
 import { assignPorts } from '../../src/ports/assign.ts';
 import { openPage } from '../../src/serve/open.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
+import { fakeGh } from '../helpers/fake-gh.ts';
 
 function fixture() {
   const project = makeProject(CONFIG + '\ndocs_paths: ["docs/**"]\n');
@@ -31,6 +32,25 @@ function fixture() {
   const cwd = join(project.root, 'linked');
   execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/open-page-test', cwd]);
   const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const opened: string[] = [];
+  const deps = { ctx, cwd, hasDisplay: true, opener: async (url: string) => { opened.push(url); return true; } };
+  return { project, cwd, deps, opened };
+}
+
+/** A standalone task (no PRD, resolved through the tracker) — the folder/branch/ticket shapes `refFor` must still handle. */
+function taskFixture() {
+  const project = makeProject(CONFIG + '\nissue_tracker: {kind: github, repo: o/r}\n');
+  const folder = join(project.root, '.maestro/docs/features/tasks/T66-demo-task');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'qa-plan.md'), '# QA plan\n**Status:** Approved\n| Id | Scenario | AC | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Works | AC1 | automated | n | t |\n');
+  writeFileSync(join(folder, 'plan.md'), '# Plan\n**Status:** Approved\n');
+  writeFileSync(join(folder, 'signoff.md'), '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
+  commitInit(project.root);
+  const gh = fakeGh(join(project.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
+  const cwd = join(project.root, 'linked');
+  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
+  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
   const opened: string[] = [];
   const deps = { ctx, cwd, hasDisplay: true, opener: async (url: string) => { opened.push(url); return true; } };
   return { project, cwd, deps, opened };
@@ -256,6 +276,41 @@ test('a connected signoff page contains the SSE client and acknowledges navigati
     assert.equal((await tab.event).url, result.url);
     assert.deepEqual(f.opened, []);
   } finally { await tab.close(); }
+});
+
+test('a task ref resolves plan and signoff through the tracker, matching a bare branch default and the signoff page itself', async (t) => {
+  const f = taskFixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const plan = await openPage(f.deps, { ref: 'T66', kind: 'plan' });
+  assert.match(plan.url, /\/docs\/features\/tasks\/T66-demo-task\/plan\.md$/);
+  const signoff = await openPage(f.deps, { ref: 'T66', kind: 'signoff' });
+  assert.match(signoff.url, /\/signoff\/tasks\/T66-demo-task$/);
+  const page = await fetch(signoff.url);
+  assert.equal(page.status, 200);
+  const synchronous = await openPage(f.deps, { ref: 'tasks T66', kind: 'plan' });
+  assert.equal(synchronous.url, plan.url);
+  const omitted = await openPage(f.deps, { kind: 'plan' });
+  assert.equal(omitted.url, plan.url);
+  const keyed = await openPage(f.deps, { ref: 'tasks/T66-demo-task', kind: 'plan' });
+  assert.equal(keyed.url, plan.url);
+  const keyedSignoff = await openPage(f.deps, { ref: 'tasks/T66-demo-task', kind: 'signoff' });
+  assert.equal(keyedSignoff.url, signoff.url);
+});
+
+test('a PRD feature key form resolves the same as its space-separated ref', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const spaced = await openPage(f.deps, { ref: 'shop F1', kind: 'architecture' });
+  assert.match(spaced.url, /\/docs\/features\/shop\/F1-cart\/architecture\.md$/);
+  const keyed = await openPage(f.deps, { ref: 'shop/F1-cart', kind: 'architecture' });
+  assert.equal(keyed.url, spaced.url);
+});
+
+test('a kind requiring a ref throws UsageError when ref is omitted', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  await assert.rejects(openPage(f.deps, { kind: 'ux' }), UsageError);
+  await assert.rejects(openPage(f.deps, { kind: 'mockup', file: 'screen.html' }), UsageError);
 });
 
 async function appServer(t: TestContext, port = 0) {
