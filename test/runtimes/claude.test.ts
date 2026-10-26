@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
@@ -176,7 +177,7 @@ test("never bypasses permissions", () => {
 
 test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /tmp", () => {
   const main = tempDir("maestro-queue-sandbox-");
-  execFileSync("git", ["init", "-q", main]);
+  initRepo(main);
   execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   execFileSync("git", ["-C", main, "branch", "-M", "main"]);
   execFileSync("git", ["-C", main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
