@@ -1,11 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { clampFor } from "../../src/mcp/tools.ts";
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { clampFor, createServer } from "../../src/mcp/tools.ts";
+import { MAIN_FILE } from '../../src/cli/context.ts';
+import { netProbe } from '../../src/ports/probe.ts';
+import { openPage } from '../../src/serve/open.ts';
+import { stopServe } from '../../src/serve/lifecycle.ts';
 import { main } from "../../src/cli/main.ts";
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
@@ -99,8 +104,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
-
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
@@ -124,6 +128,149 @@ test("tools list includes the five merge_queue tools", async () => {
   } finally {
     await c.close();
   }
+});
+
+test('open_page tool advertises every target and rejects conflicting targets', async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request('tools/list', {});
+    const tool = listed.result.tools.find((item: { name: string }) => item.name === 'open_page');
+    assert.ok(tool);
+    for (const key of ['path', 'url', 'ref', 'kind']) assert.ok(tool.inputSchema.properties[key], key);
+    assert.deepEqual(tool.inputSchema.properties.kind.enum, ['prd', 'architecture', 'ux', 'qa-plan', 'plan', 'signoff', 'mockup']);
+    const invalid = await c.call('open_page', { path: 'docs/setup.md', url: 'http://127.0.0.1:65530/' });
+    assert.equal(invalid.isError, true);
+    assert.equal((await c.call('open_page', { ref: 'shop' })).isError, true);
+    assert.equal((await c.call('open_page', { kind: 'ux' })).isError, true);
+    assert.equal((await c.call('open_page', { kind: 'mockup', file: 'x.html' })).isError, true);
+  } finally { await c.close(); }
+});
+
+test('open_page advertises app fields and rejects competing app target selectors', async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request('tools/list', {});
+    const tool = listed.result.tools.find((item: { name: string }) => item.name === 'open_page');
+    assert.ok(tool);
+    for (const key of ['app_service', 'app_port', 'app_path', 'app_slug']) assert.ok(tool.inputSchema.properties[key], key);
+    for (const args of [
+      { app_service: 'app', app_port: 4000 },
+      { app_service: 'app', url: 'http://127.0.0.1:4000/' },
+    ]) assert.equal((await c.call('open_page', args)).isError, true);
+  } finally { await c.close(); }
+});
+
+test('open_page app service and port return the same proxy fields as direct openPage', async (t) => {
+  const p = makeProject(CONFIG + '\nservices:\n  app: 5173\n');
+  commitInit(p.root);
+  const cwd = join(p.root, 'linked');
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/mcp-app-open', cwd]);
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const calls: string[] = [];
+  const opener = async (url: string) => { calls.push(url); return true; };
+  const server = createServer(() => ctx, cwd, ctx.env, { opener, hasDisplay: true });
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (value: any) => void>();
+  client.onmessage = (message) => { if ('id' in message) pending.get(Number(message.id))?.(message); };
+  await server.connect(transport);
+  await client.start();
+  t.after(async () => { await client.close(); await stopServe(ctx, { cwd }); p.store.close(); });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+    const next = ++id;
+    pending.set(next, resolve);
+    void client.send({ jsonrpc: '2.0', id: next, method, params });
+  });
+  assert.ok((await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })).result);
+  await client.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const service = await request('tools/call', { name: 'open_page', arguments: { cwd, app_service: 'app', app_path: '/demo', app_slug: 'mcp-app' } });
+  assert.ok(service.result, JSON.stringify(service));
+  const direct = await openPage({ ctx, cwd, opener, hasDisplay: true }, { app: { service: 'app', path: '/demo', slug: 'mcp-app' } });
+  assert.deepEqual(service.result.structuredContent, direct);
+  const proxy = new URL(direct.url).origin;
+  assert.equal(direct.url, `${proxy}/demo`);
+  assert.equal(direct.via, 'browser');
+  const port = ctx.store.ports.list('feat/mcp-app-open').find((row) => row.service === 'app')!.port;
+  assert.notEqual(proxy, `http://127.0.0.1:${port}`);
+  const explicit = await request('tools/call', { name: 'open_page', arguments: { cwd, app_port: port, app_path: '/demo', app_slug: 'mcp-app' } });
+  assert.deepEqual(explicit.result.structuredContent, direct);
+  assert.deepEqual(calls, [direct.url, direct.url, direct.url]);
+});
+
+test('open_page passes a fake opener through createServer and returns the open result', async (t) => {
+  const p = makeProject();
+  mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(p.root, '.maestro/docs/guide.md'), '# Guide');
+  writeFileSync(join(p.root, '.maestro/docs/prd/2026-01-01-shop.md'), '# Shop');
+  commitInit(p.root);
+  const calls: string[] = [];
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const server = createServer(() => ctx, p.root, ctx.env, { opener: async (url: string) => { calls.push(url); return true; }, hasDisplay: true });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (value: any) => void>();
+  clientTransport.onmessage = (message) => {
+    const id = 'id' in message ? Number(message.id) : -1;
+    pending.get(id)?.(message);
+  };
+  await server.connect(serverTransport);
+  await clientTransport.start();
+  t.after(async () => { await clientTransport.close(); await stopServe(ctx, { cwd: p.root }); p.store.close(); });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => {
+    const next = ++id;
+    return new Promise((resolve) => { pending.set(next, resolve); void clientTransport.send({ jsonrpc: '2.0', id: next, method, params }); });
+  };
+  const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  assert.ok(init.result);
+  await clientTransport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const result = await request('tools/call', { name: 'open_page', arguments: { url: 'http://127.0.0.1:65530/document' } });
+  assert.ok(result.result, JSON.stringify(result));
+  assert.deepEqual(result.result.structuredContent, { url: 'http://127.0.0.1:65530/document', opened: true, via: 'browser' });
+  const path = await request('tools/call', { name: 'open_page', arguments: { path: '.maestro/docs/guide.md' } });
+  assert.match(path.result.structuredContent.url, /\/docs\/guide\.md$/);
+  assert.equal(path.result.structuredContent.via, 'browser');
+  const ref = await request('tools/call', { name: 'open_page', arguments: { ref: 'shop', kind: 'prd' } });
+  assert.match(ref.result.structuredContent.url, /\/docs\/prd\/2026-01-01-shop\.md$/);
+  assert.equal(ref.result.structuredContent.via, 'browser');
+  assert.deepEqual(calls, ['http://127.0.0.1:65530/document', path.result.structuredContent.url, ref.result.structuredContent.url]);
+});
+
+test('open_page resolves a task ref through the tracker, the same key with an omitted ref, and requires ref for ux/mockup', async (t) => {
+  const p = makeProject(CONFIG + '\nissue_tracker: {kind: github, repo: o/r}\n');
+  const folder = join(p.root, '.maestro/docs/features/tasks/T66-demo-task');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'plan.md'), '# Plan\n**Status:** Approved\n');
+  commitInit(p.root);
+  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
+  const cwd = join(p.root, 'linked');
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
+  const server = createServer(() => ctx, cwd, ctx.env, { opener: async () => true, hasDisplay: true });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (value: any) => void>();
+  clientTransport.onmessage = (message) => {
+    const id = 'id' in message ? Number(message.id) : -1;
+    pending.get(id)?.(message);
+  };
+  await server.connect(serverTransport);
+  await clientTransport.start();
+  t.after(async () => { await clientTransport.close(); await stopServe(ctx, { cwd }); p.store.close(); });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => {
+    const next = ++id;
+    return new Promise((resolve) => { pending.set(next, resolve); void clientTransport.send({ jsonrpc: '2.0', id: next, method, params }); });
+  };
+  await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  await clientTransport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const task = await request('tools/call', { name: 'open_page', arguments: { cwd, ref: 'T66', kind: 'plan' } });
+  assert.match(task.result.structuredContent.url, /\/docs\/features\/tasks\/T66-demo-task\/plan\.md$/, JSON.stringify(task));
+  const omitted = await request('tools/call', { name: 'open_page', arguments: { cwd, kind: 'plan' } });
+  assert.equal(omitted.result.structuredContent.url, task.result.structuredContent.url);
+  const ux = await request('tools/call', { name: 'open_page', arguments: { cwd, kind: 'ux' } });
+  assert.equal(ux.result.isError, true);
 });
 
 test("bug report tools ignore the project's disabled issue tracker", async () => {

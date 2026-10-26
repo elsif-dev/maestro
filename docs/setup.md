@@ -207,6 +207,12 @@ If any QA scenario is user-facing, `qa-plan.md` needs `## Sign-off readiness` wi
 
 `maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs`, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
 
+Use `maestro open` or the `open_page` MCP tool to resolve a document or URL and open it. A document path or `--ref` target starts or reuses the worktree docs server. For example, `maestro open docs/setup.md` opens a file under `docs_paths`, while `maestro open --ref F12 --kind plan` opens a feature plan. Raw HTTP(S) URLs are accepted too: `maestro open https://example.test/guide`. For a running app, use `maestro open --app-service web --app-slug signoff-12` or `maestro open --app-port 3000 --app-slug signoff-12`; both go through the live proxy annotator, never directly to the app port. The slug names the annotation stream that `ux_annotations` reads; it defaults to the service name.
+
+`open_page` takes the corresponding `path`, `ref` plus `kind`, `url`, or `app_service`/`app_port` fields. It returns `{url, opened, via?, reason?}`. `url` is returned even when `opened` is false: `no display`, `opener failed`, and `auto-open disabled` are normal outcomes, not errors. When a connected Maestro tab acknowledges navigation, `via` is `tab`; otherwise Maestro tries the system browser (`$BROWSER`, `xdg-open`, or macOS `open`) and reports `via: browser` on success. Set `open: false` in `.maestro/config.yml` or `.maestro/config.local.yml` to disable automatic opening; it defaults to `true`.
+
+Approval gates in the idea, PRD, UX-review and feature skills open the concept, proposal or review document before asking. Sign-off and live-app gates also read `ux_annotations` before asking.
+
 Optional `workflow:` key in `.maestro/config.yml`:
 
 ```yaml

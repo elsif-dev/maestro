@@ -45,6 +45,8 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
 import { serve, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
+import { openPage, type OpenTarget } from "../serve/open.ts";
+import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
@@ -71,6 +73,9 @@ export type IO = {
   mux?: Multiplexer;
   /** Where `--brief -` reads; defaults to process.stdin. */
   stdin?: NodeJS.ReadableStream;
+  /** Injected browser dependencies for `open` (tests). */
+  opener?: (url: string) => Promise<boolean>;
+  hasDisplay?: boolean;
 };
 
 const OK = 0;
@@ -233,7 +238,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       let configError: ConfigError | undefined;
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
-      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, staleBuildCheck({}));
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
+        opener: systemOpener(io.env, process.platform),
+        hasDisplay: hasDisplay(io.env, process.platform),
+      }, staleBuildCheck({}));
       return OK;
     }
     switch (cmd) {
@@ -285,6 +293,36 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           const result = await stopServe(ctx, { cwd });
           json(io, v.json === true ? result : { stopped: result.stopped });
         } else json(io, await serve(ctx, { cwd }));
+        return OK;
+      }
+      case "open": {
+        if (pos.length > 1) throw new UsageError("usage: maestro open <path|url> | --ref REF --kind KIND | --app-service NAME | --app-port N");
+        const service = v["app-service"] as string | undefined;
+        const portRaw = v["app-port"] as string | undefined;
+        const appPort = portRaw === undefined ? undefined : Number(portRaw);
+        if (portRaw !== undefined && (!/^\d+$/.test(portRaw) || !Number.isInteger(appPort) || appPort! < 1 || appPort! > 65535)) throw new UsageError(`bad --app-port ${portRaw}; use a port from 1 to 65535`);
+        const selectors = [pos[0], v.kind, service, portRaw].filter(value => value !== undefined).length;
+        const appSelector = service !== undefined || portRaw !== undefined;
+        if (selectors !== 1 || (v.ref !== undefined && v.kind === undefined) || (service !== undefined && portRaw !== undefined)
+          || ((v.file !== undefined || v.version !== undefined) && v.kind === undefined)
+          || ((v.kind === "ux" || v.kind === "mockup") && v.ref === undefined)
+          || ((v["app-path"] !== undefined || v["app-slug"] !== undefined) && !appSelector)) {
+          throw new UsageError("give exactly one of path or URL, --kind (with optional --ref), --app-service or --app-port");
+        }
+        let target: OpenTarget;
+        if (pos[0] !== undefined) {
+          try { new URL(pos[0]); target = { url: pos[0] }; }
+          catch { target = { path: pos[0] }; }
+        } else if (v.kind !== undefined) {
+          const kinds = ["prd", "architecture", "ux", "qa-plan", "plan", "signoff", "mockup"];
+          if (!kinds.includes(String(v.kind))) throw new UsageError(`bad --kind ${String(v.kind)}; use ${kinds.join(", ")}`);
+          target = { kind: v.kind as "prd" | "architecture" | "ux" | "qa-plan" | "plan" | "signoff" | "mockup", ...(typeof v.ref === "string" ? { ref: v.ref } : {}), ...(typeof v.file === "string" ? { file: v.file } : {}), ...(typeof v.version === "string" ? { version: v.version as "current" | `v${number}` | "reference" } : {}) };
+        } else {
+          target = { app: { ...(service !== undefined ? { service } : {}), ...(appPort !== undefined ? { port: appPort } : {}), ...(typeof v["app-path"] === "string" ? { path: v["app-path"] } : {}), ...(typeof v["app-slug"] === "string" ? { slug: v["app-slug"] } : {}) } };
+        }
+        ctx = buildCtx(cwd, io.env, undefined, io.ports);
+        const result = await openPage({ ctx, cwd, opener: io.opener ?? systemOpener(ctx.env, process.platform), hasDisplay: io.hasDisplay ?? hasDisplay(ctx.env, process.platform) }, target);
+        json(io, result);
         return OK;
       }
       case "_serve": {

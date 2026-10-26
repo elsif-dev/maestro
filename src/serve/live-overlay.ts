@@ -400,6 +400,22 @@ export function liveOverlayScript(): string {
   }
 
   const events = new EventSource('/__maestro/events');
+  events.addEventListener('navigate', (event) => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch { return; }
+    const { id, url } = payload || {};
+    if (typeof id !== 'string' || typeof url !== 'string') return;
+    let target;
+    try { target = new URL(url, location.href); } catch { return; }
+    if (target.origin !== location.origin) return;
+    fetch('/__maestro/navigated', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+      keepalive: true,
+    }).catch(() => {});
+    location.href = target.href;
+  });
   events.onmessage = (event) => {
     try { updateFromEvent(JSON.parse(event.data)); } catch (error) { /* malformed event, ignore */ }
   };

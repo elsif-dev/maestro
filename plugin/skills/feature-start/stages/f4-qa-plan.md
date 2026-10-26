@@ -12,6 +12,8 @@ Run `maestro feature check <folder>/qa-plan.md` and review scenario coverage aga
 
 ## Gate
 
+Call `open_page` with `ref: <ref>, kind: 'qa-plan'` (or `maestro open --ref <ref> --kind qa-plan` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Approve this QA plan and its scenario coverage?” Options: “Approve QA plan (Recommended)”; “Request changes”.
 
 ## On changes

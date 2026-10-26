@@ -28,16 +28,28 @@ Use the `ux_init`, `ux_snapshot`, `ux_revert`, `ux_versions`, `ux_check`, and `u
 | U3 | Settle | Resume `ux-designer` in `mode: finalize`. Call `ux_check`; it must pass before the gate. |
 | U4 | Hand-off | Continue in this same session with `/prd <slug>` (P1 onward). |
 
+## Optional screenshots
+
+In U1, if `.maestro/config.yml` defines a service for the app and the session has a browser tool, ask once (AskUserQuestion) whether to capture the running app.
+On yes, call `open_page` with the app target (`app_service: <service>`, `app_slug: <slug>`) (or `maestro open --app-service <service> --app-slug <slug>` if MCP is unavailable), which starts or reuses the proxy and prints its URL — never a bare app port.
+Call `ux_annotations` for that slug.
+Address every pending annotation with `ux_address` before continuing.
+Capture each screen named in `ux.md` to `reference/<screen>.png` through the proxied page, and resume `ux-designer` with "compare your mockups against reference/". Without a configured service or a browser tool, proceed from source only; `ux.md` records that reference screenshots are no.
+
 ### U1 gate
 
+Call `open_page` with `ref: <slug>, kind: 'mockup', file: 'v0'` (or `maestro open --ref <slug> --kind mockup --file v0` if MCP is unavailable) and print the returned URL in the message.
 AskUserQuestion: "Does v0 match the current app?" Options: "Yes, start iterating (Recommended)"; "No, here's what's off". A mismatch becomes round feedback to `ux-designer` before any design change — do not treat it as a new feature request.
 
 ### U2 gate
 
-After every round, AskUserQuestion: "Keep iterating, compare, revert, or settle?" Options: "Keep iterating (Recommended while feedback is pending)"; "Compare two versions"; "Revert to a version"; "Settle this design". Link `http://127.0.0.1:<MAESTRO_PROXY_PORT>/ux/<slug>/compare?file=<screen>&a=v<i>&b=current` for a compare request. Only offer revert between rounds, never while `ux-designer` is still running.
+Call `open_page` with `ref: <slug>, kind: 'mockup', file: <screen>` (or `maestro open --ref <slug> --kind mockup --file <screen>` if MCP is unavailable) and print the returned URL in the message.
+After every round, AskUserQuestion: "Keep iterating, compare, revert, or settle?" Options: "Keep iterating (Recommended while feedback is pending)"; "Compare two versions"; "Revert to a version"; "Settle this design".
+For a compare request, call `open_page` with `url: http://127.0.0.1:<MAESTRO_PROXY_PORT>/ux/<slug>/compare?file=<screen>&a=v<i>&b=current` (or `maestro open <url>` if MCP is unavailable) and print the returned URL. Only offer revert between rounds, never while `ux-designer` is still running.
 
 ### U3 gate
 
+Call `open_page` with `ref: <slug>, kind: 'ux'` (or `maestro open --ref <slug> --kind ux` if MCP is unavailable) and print the returned URL in the message.
 AskUserQuestion: "Approve this design?" Options: "Approve and hand off to /prd (Recommended)"; "More changes first". Never call `ux_settle` without this explicit approval; on yes it sets `**Status:** Approved` and commits `ux: approve <slug>`.
 
 ## Round mechanics
@@ -47,10 +59,6 @@ Start `maestro ux follow <slug>` under Claude Code's Monitor tool so each printe
 Brief `revise` with the folder, round number, each annotation's url, selector, snippet, box, viewport and text verbatim, and any chat text verbatim. The url identifies the mockup page under `/ux/<slug>/`; a stale selector can be resolved from its snippet on that page. After `ux_snapshot`, call `ux_address` for each annotation with a one-line reply. Annotations arriving during revision remain for the next round.
 
 To revert, call `ux_revert` with the target version — it snapshots the current mockups first, so nothing is lost — then resume `ux-designer` with "the mockups were reverted to v<n>; continue from them" before the next round.
-
-## Optional screenshots
-
-In U1, if `.maestro/config.yml` defines a service for the app and the session has a browser tool, ask once (AskUserQuestion) whether to capture the running app. On yes, get its assigned port with the `ports` skill (never a hard-coded port), start the service, capture each screen named in `ux.md` to `reference/<screen>.png`, and resume `ux-designer` with "compare your mockups against reference/". Without a configured service or a browser tool, proceed from source only; `ux.md` records that reference screenshots are no.
 
 ## PRD hand-off
 
