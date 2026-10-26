@@ -12,6 +12,8 @@ npm run build
 npm link        # puts `maestro` on PATH
 ```
 
+`npm run build` writes `dist/build-stamp.json` after compilation completes. A long-lived `maestro mcp` server refuses tool calls after a rebuild; reconnect the server with `/mcp` to load the new build. `maestro serve` restarts a stale server the next time it is used.
+
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
@@ -152,15 +154,25 @@ The controller finish flow is: watch checks until `green` or `no_checks`, then h
 
 ### Merge queue
 
-The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order, so parallel controllers do not have to coordinate merges by hand. After `pr_watch` reports `green` or `no_checks`, a controller calls `merge_queue_enqueue {report_to: <session name>}`. Maestro starts or wakes the repo's singleton queue session; the controller then waits for it to report `merged` (with the merge SHA) or `bounced` (with a reason and next step). After fixing a bounce, review the fix and enqueue again.
+The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order. After `pr_watch` reports `green` or `no_checks`, enqueue the worktree's PR with `merge_queue_enqueue {report_to: <session name>}` or `maestro queue enqueue --report-to <session>`. Enqueue starts one headless driver if none is running; it does not start an interactive controller session. A driver can drain multiple queued PRs.
 
-The queue integrates `origin/main` into the owner's worktree, runs the configured test command, gets reviewer approval for the integrated tree, waits for PR checks, then calls `pr_merge`. It never bypasses any `pr_merge` gate. Only trivial conflicts are resolved automatically: regenerated lockfiles, pure appends to append-only lists kept in main-then-branch order, import-list unions, and docs ordering. It never edits application logic; if a conflict is unclear, it bounces the PR with the conflicting paths.
+When the main checkout is open in herdr, the driver output appears in a `merge-queue` tab in that existing workspace. With no matching workspace, or when using cmux, it runs detached and returns a `log_path`. The `merge-queue` tab's pane is reused for later drains and keeps its transcript between drains. Read the transcript, but do not type into the pane or start programs there: the next drain runs its command in that pane's shell. With no mux configured, enqueue returns a manual command; run it from the main checkout:
 
-GitHub PR labels mirror queue state: `merge-queue` marks queued PRs (and stays on merged PRs), while `merge-queue:on-deck` marks the PR currently being integrated and merged. The store remains authoritative. Queue operation v1 supports GitHub only and requires a PR created from the worktree.
+```sh
+maestro queue resume --foreground
+```
 
-Use `merge_queue_status` to inspect entries and the session lock, `merge_queue_dequeue` to remove an entry (not while it is merging), `merge_queue_next` to claim the next entry, and `merge_queue_update` to record its progress. The CLI mirrors these as `maestro queue status`, `dequeue`, `next`, and `update`; enqueue with `maestro queue enqueue --report-to <session>`. If Maestro cannot start a queue session through the multiplexer, enqueue still succeeds and returns a command to start it manually.
+The owner waits for the durable result with `merge_queue_wait {pr: <number>}` or `maestro queue wait --pr <number>`. Keep calling while the result is `pending`. A terminal result is `merged` with `merge_sha`, `bounced` with a `reason` and next step, `failed` with a `reason`, or `dequeued`. Fix a bounced PR, have the fix reviewed, then enqueue it again. `configuration_error` means the built-in `merge-queue` role is missing or lacks its queue grant; check the role configuration before resuming.
 
-The queue flow is implemented in `src/queue/`, exposed by `src/mcp/tools.ts` and `src/cli/main.ts`, and described for the queue session in `plugin/skills/merge-queue/SKILL.md`.
+Inspect the lock and entries with `merge_queue_status` or `maestro queue status [--json]`. Remove a PR with `merge_queue_dequeue` or `maestro queue dequeue [--pr N]`. Restart or recover the driver with `merge_queue_resume` or `maestro queue resume [--foreground] [--json]`. A dead driver is detected from process identity or a concluded run without a fresh heartbeat; resume requeues in-flight entries and starts a new driver. Enqueue and wait also detect a dead driver and can recover it. If launch identity is still uncertain, status reports `pending` with a diagnostic; retry resume after the launch can be confirmed dead.
+
+The built-in `merge-queue` role is enabled by default and uses Claude tiers only. Its Claude sandbox can write to validated owner worktrees and their Git metadata (worktree admin directory, objects and non-default branch refs). It cannot write to the main checkout, the default branch, `.git/config` or hooks. The headless merge-queue worker integrates `origin/main` into the owner's worktree, runs tests, gets reviewer approval, waits for PR checks, then calls `pr_merge` without bypassing its gates; the driver supervises this work. Queue operation supports GitHub PRs created from the worktree. The store is authoritative; GitHub labels mirror queue state.
+
+Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
+
+#### Verifying the queue
+
+Set up a disposable fixture with `bash scripts/qa/merge-queue-signoff.sh --reset --profile herdr|headless|none`. It uses fake `gh` and `claude` commands, creates no real PRs, and calls no model. To check the Claude sandbox, run `bash scripts/qa/merge-queue-sandbox-smoke.sh`. This makes one real `claude -p` call with the shipped sandbox settings and reports `S38 PASS` or exits nonzero.
 
 ## Feature workflow
 
@@ -280,6 +292,48 @@ With this, `claude`'s subscription tokens are balanced over 24 hours against `op
 
 The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); pools and the derived default in [`src/config/pools.ts`](../src/config/pools.ts), with role-pool derivation in [`src/config/load.ts`](../src/config/load.ts). Candidate ranking and billing classes are implemented in [`src/routing/rotate.ts`](../src/routing/rotate.ts); usage counts come from `Store.modelUsage` in [`src/store/store.ts`](../src/store/store.ts). See also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution), the [tier pools design](superpowers/specs/2026-10-20-maestro-tier-pools-design.md) and the [model rotation design](superpowers/specs/2026-10-21-maestro-model-rotation-design.md).
 
+### Balancing subscription runtimes by budget
+
+`maestro balance-agents` (or the MCP `balance_agents` tool) reports, and optionally nudges, how rotation splits work across subscription runtimes, so one runtime doesn't burn through its plan early while another sits unused:
+
+```
+maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
+```
+
+- `--dry-run` computes the table without writing anything — no refreshed snapshot, no persisted override — so you can probe `--set` hypotheticals or re-check repeatedly without changing state.
+- `--json` prints `{ runtimes, excluded }` instead of the table.
+- `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
+
+Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table. The `/maestro:balance-agents` skill walks through a dry run, explains the table and asks before applying changes.
+
+Each subscription runtime needs a way to measure its remaining budget:
+- `claude` reads the `rate_limit_event` recorded in the attempt's own log.
+- `codex` reads the Codex rollout file for the attempt's session, under `CODEX_HOME` (defaults to `~/.codex`).
+- Every other runtime — including `grok` — has no CLI-reported figure, so it needs a configured budget: `billing.<runtime>.budget: { tokens, window }`, `window` one of `"5h"` or `"7d"`. Maestro tracks usage itself (its own recorded tokens over a rolling window anchored to now) and compares it against `tokens`, usually in the git-ignored `.maestro/config.local.yml`:
+
+```yaml
+billing:
+  grok:
+    mode: subscription
+    budget: {tokens: 2000000, window: "7d"}
+  codex:
+    mode: subscription
+  claude:
+    mode: subscription
+```
+
+A runtime with no CLI signal and no configured `budget` shows `source: none` in the table and keeps its position in today's load-order rotation — it is never budget-ranked.
+
+The ranking metric, `R`, is each runtime's *share of budget left, divided by hours until that budget resets* — not just how much is left, but how fast it needs to be spent before the window closes, using whichever of a runtime's windows is tightest (the **binding window**). A runtime close to reset with headroom left ranks ahead of one with more headroom but days to go, since it has less time to use what it has.
+
+Worked example: grok is 5% used on a 7d window with 1 day (24h) left: `R = (1 - 0.05) / 24 ≈ 0.0396/h`. Codex is 50% used on a 7d window with 168h left: `R = 0.5 / 168 ≈ 0.00298/h`. Claude has two windows — 5h at 20% used with 2h left, and 7d at 68% used with 120h left — and takes the lower of the two: `min(0.8/2, 0.32/120) = min(0.4, 0.00267) ≈ 0.00267/h`, bound by its 7d window. Normalized against each other, grok ends up with roughly 88% of the proposed share, codex roughly 7%, claude roughly 6% — grok dominates even though it's the *least*-used of the three, because it's also the closest to losing its headroom. A runtime within `rotate()`'s existing rate-limit cooldown is treated as `R = 0` regardless of its windows, until the cooldown expires or the window resets.
+
+This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only the subscription runtimes that have a budget signal, trading places with each other by descending `R`. Free tiers and subscription runtimes with no signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget: ...` clause naming only the runtimes that actually moved.
+
+An override set with `--set` multiplies `R` directly (`--set codex=2` doubles codex's effective rate) and lives in the store, so it survives until `--clear`, not in `.maestro/config.yml`.
+
+The table's columns: `runtime`; `source` (`cli`, `configured`, `rate_limited`, or `none`); `window`, the binding window's name (e.g. `5h` or `7d`, including for a configured budget); `used`, that window's used fraction; `resets in`, hours or days until it resets (`rolling` for a configured budget, which has no fixed reset instant); `R %/day`, the rate as a daily percentage; `current share`, each runtime's share of the last 20 concluded picks among subscription runtimes; `new share`, the proposed share from `R` (`—` for `source: none`, excluded from normalization; `0` for a rate-limited runtime, which is included). Implemented in [`src/budget/balance.ts`](../src/budget/balance.ts), [`src/budget/effective.ts`](../src/budget/effective.ts) (`sustainableRate`), [`src/budget/sources/`](../src/budget/sources/) (`claude.ts`, `codex.ts`, `configured.ts`) and the budgeted reorder in [`src/routing/rotate.ts`](../src/routing/rotate.ts).
+
 ## Claude Code
 
 Load the plugin from this repo for a session (it registers the MCP server and the `maestro-dispatch` skill):
@@ -288,7 +342,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, `pull-request`, `prd` and `feature-start`. `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `balance-agents`, `idea`, `pull-request`, `prd` and `feature-start`. `balance-agents` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 
@@ -321,6 +375,67 @@ In `opencode.json`:
   }
 }
 ```
+
+## Grok Build
+
+Install the `grok` CLI and make it available on `PATH`. Maestro detects it with `grok --version` and checks runtime availability by probing `grok` on `PATH`. Authenticate with `grok login`, or provide `XAI_API_KEY` to the worker environment.
+
+For example, these tier entries match this repo's Grok models and context size. Grok Build does not report prices in the CLI, so the per-million token prices are placeholders for cost reporting:
+
+```yaml
+tiers:
+  - name: grok-fast
+    runtime: grok
+    models: [grok-4.7-build-fast]
+    context: 256000
+    price: {input: 6, output: 30, cache_read: 1.5, cache_write: 6}
+  - name: grok
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+```
+
+Set the billing mode when Grok uses a subscription:
+
+```yaml
+billing:
+  grok: {mode: subscription}
+```
+
+This makes Grok prepaid during rotation, like free tiers. When a subscription mode is configured, Maestro balances prepaid candidates by 24-hour token usage. Cost reports reflect the subscription billing mode; use `maestro costs --by runtime` to see usage and cost by runtime.
+
+Maestro launches Grok headlessly with `grok -p <brief>` or `--prompt-file <path>` when a prompt file is supplied. It requests `streaming-messages-json`, selects the configured model, and uses `--permission-mode dontAsk` with explicit allow rules for the worker's Maestro MCP tools. Each attempt gets an agent file in the run directory containing the role prompt, worker MCP server configuration and hooks. Retries and resumed attempts get their own file. Resume uses Grok's `-r <session>` option. The CLI does not read the prompt from stdin.
+
+### Confinement
+
+| Role access | Grok sandbox | Enforcement |
+| --- | --- | --- |
+| `read` | `--sandbox read-only` | Kernel sandbox; write tools are disallowed. |
+| `write` | `--sandbox workspace` | Kernel sandbox; workspace and temporary paths are writable. `network: false` is not enforced for workspace child processes. |
+| `docs` | `--sandbox workspace` | Maestro PreToolUse hook allows file writes only under configured `docs_paths`; shell commands, subagent spawning and image/workflow tools are denied. `network: false` is not enforced for workspace child processes. This is tool-level enforcement, not kernel-level confinement. |
+
+Grok cannot express all Maestro grants. `canProvide` refuses roles with `grants.writable` because the requested paths cannot be represented, and refuses `host_commands` because that capability is unsupported. For docs roles, literal paths and paths ending in `/**` are treated as directory roots; other glob patterns are matched by the guard. Paths containing `..` are refused. Maestro also refuses a docs launch if the guard is unavailable. The docs hook guards tool calls, while the workspace sandbox still allows writes to temporary paths.
+
+Maestro disables Grok's Claude and Cursor compatibility loading for each worker, so the worker does not inherit the user's Claude/Cursor hooks, MCP servers, agents, skills or rules:
+
+```text
+GROK_CLAUDE_HOOKS_ENABLED=0
+GROK_CLAUDE_MCPS_ENABLED=0
+GROK_CLAUDE_AGENTS_ENABLED=0
+GROK_CLAUDE_SKILLS_ENABLED=0
+GROK_CLAUDE_RULES_ENABLED=0
+GROK_CURSOR_HOOKS_ENABLED=0
+GROK_CURSOR_MCPS_ENABLED=0
+```
+
+Worker environment variables are opt-in. To pass the API key or a custom Grok home directory, add them to the top-level setting:
+
+```yaml
+env_passthrough: [XAI_API_KEY, GROK_HOME]
+```
+
+The unknown-model error wording is verified against the CLI. Rate-limit, authentication and context-window error wording has not been verified; Maestro's matching for those cases is based on generic patterns and may need adjustment as CLI output is confirmed. Grok's version check is `grok --version`.
 
 ## Check it works
 

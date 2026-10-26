@@ -7,6 +7,8 @@ export type ErrorKind = "model_unavailable" | "context_exceeded" | "rate_limited
 
 export const RATE_LIMITED = /rate[ _-]?limit|usage limit|hit your (usage )?limit|too many requests|quota exceeded|(?:error|status)\W{0,3}429\b/i;
 
+export type QueueGitPaths = { gitdir: string; common: string; defaultBranch: string };
+
 export type CommandSpec = {
   /** The role's system prompt. */
   prompt: string;
@@ -19,6 +21,12 @@ export type CommandSpec = {
   resumeSession?: string;
   docsPaths: string[];
   checkout: string;
+  /** Queue role only: this run's validated, realpath-checked owner worktrees, frozen for the drain. */
+  queueWorktrees?: string[];
+  /** Resolved linked-worktree Git metadata, validated with queueWorktrees at dispatch and retry. */
+  queueGitPaths?: QueueGitPaths[];
+  /** Queue role only: the runs directory to deny-write, since its cwd is a read-only runtime dir under it. */
+  runsDir?: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
   inbox?: { node: string; main: string };
   task?: { tree: string; id?: string };
@@ -26,12 +34,16 @@ export type CommandSpec = {
   agentEvent?: string[];
   /** Fixed argv prefix for this attempt's `_inbox-pending` command. */
   inboxNudge?: string[];
+  /** Absolute path for this attempt's runtime agent definition. */
+  agentFile?: string;
+  /** Fixed argv prefix for the docs PreToolUse guard. */
+  toolGuard?: string[];
 };
 
 /** Quote fixed argv for a hook command run by `sh -c`; payloads never enter this string. */
 export const shellQuoteArgv = (argv: string[]): string => argv.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 
-export type Command = { argv: string[]; env: Record<string, string>; stdin?: string };
+export type Command = { argv: string[]; env: Record<string, string>; stdin?: string; files?: { path: string; content: string }[] };
 
 export type Parsed = {
   model?: string;

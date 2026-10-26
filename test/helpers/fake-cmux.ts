@@ -5,7 +5,7 @@ export type FakeTab = { id: string; terminal: string; name: string; dead: boolea
 export type FakePane = { id: string; _screen: string; active_tab: string | null; tabs: FakeTab[] };
 export type FakeScreen = { id: string; workspace: string; name: string | null; panes: string[] };
 export type FakeCmuxState = {
-  frozen: boolean; nextId: number; retainDeadTabs: boolean; agentEventDelayMs: number;
+  frozen: boolean; nextId: number; retainDeadTabs: boolean;
   workspaces: Array<{ id: string; key: string; name: string }>;
   replay: Record<string, { workspace_id: string; screen_id?: string; pane_id?: string; tab_id?: string; terminal_id?: string; kind?: string }>;
   screenReplay: Record<string, { workspace_id: string; screen_id: string; pane_id: string; tab_id: string; terminal_id: string }>; screens: FakeScreen[]; panes: Record<string, FakePane>;
@@ -26,10 +26,10 @@ export function fakeCmux(dir: string, opts: { retainDeadTabs?: boolean; agentEve
 } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "cmux"), statePath = join(dir, "state.json"), lockPath = join(dir, "state.lock");
-  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, retainDeadTabs: opts.retainDeadTabs ?? false, agentEventDelayMs: opts.agentEventDelayMs ?? 0, workspaces: [], replay: {}, screenReplay: {}, screens: [], panes: {}, procs: {}, agents: {}, agentHistory: {}, notifications: [] }));
+  if (!existsSync(statePath)) writeFileSync(statePath, JSON.stringify({ frozen: false, nextId: 1, retainDeadTabs: opts.retainDeadTabs ?? false, workspaces: [], replay: {}, screenReplay: {}, screens: [], panes: {}, procs: {}, agents: {}, agentHistory: {}, notifications: [] }));
   const script = `#!/usr/bin/env node
 const fs=require('fs'), cp=require('child_process');
-const statePath=${JSON.stringify(statePath)}, lockPath=${JSON.stringify(lockPath)}, calls=${JSON.stringify(statePath + ".calls")};
+const statePath=${JSON.stringify(statePath)}, lockPath=${JSON.stringify(lockPath)}, calls=${JSON.stringify(statePath + ".calls")}, agentEventDelayMs=${JSON.stringify(opts.agentEventDelayMs ?? 0)};
 function locked(fn){const a=new Int32Array(new SharedArrayBuffer(4));while(true){try{fs.mkdirSync(lockPath);break}catch(e){if(e.code!=='EEXIST')throw e;Atomics.wait(a,0,0,10)}}try{const s=JSON.parse(fs.readFileSync(statePath,'utf8'));const r=fn(s);fs.writeFileSync(statePath,JSON.stringify(s));return r}finally{fs.rmSync(lockPath,{recursive:true,force:true})}}
 function alive(pid){if(!(pid>0))return false;try{return fs.readFileSync('/proc/'+pid+'/stat','utf8').split(')').pop().trim().split(' ')[0]!=='Z'}catch{return false}}
 function remove(s,term,force=false){const proc=s.procs[term];if(!proc)return;const pane=s.panes[proc.pane];if(force&&proc.pid>0)try{process.kill(proc.pid,'SIGHUP')}catch{};if(!force&&s.retainDeadTabs){proc.dead=true;const tab=pane?.tabs.find(t=>t.terminal===term);if(tab)tab.dead=true;return}delete s.procs[term];if(pane){pane.tabs=pane.tabs.filter(t=>t.terminal!==term);pane.active_tab=pane.tabs.at(-1)?.id||null}}
@@ -65,13 +65,10 @@ function value(s){const [scope,selector,action,...rest]=args;const cwd=get('--cw
  if(scope==='notification'&&selector==='create'){const title=get('--title'),body=get('--body'),level=get('--level')||'info';if(title===undefined||body===undefined||!['info','warning','error'].includes(level))return usage();const notice={id:id(s,'notification'),title,body,level,created_at_ms:Date.now()};s.notifications.push(notice);return mutation(notice)}
  if(scope==='notification'&&selector==='list')return s.notifications;
  return usage()}
-try{if(args[0]==='agent'&&args[1]==='hook'&&args[2]==='emit'){const delay=JSON.parse(fs.readFileSync(statePath,'utf8')).agentEventDelayMs;if(delay)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delay)}const result=locked(s=>{prune(s);fs.appendFileSync(calls,JSON.stringify({argv:all,env:process.env})+'\\n');if(args[0]==='server'&&args[1]==='ensure'){if(socket||args.includes('--socket'))return error('server.unavailable','the detached session owner did not become ready',3);const session=get('--session');if(!session||json)return usage();const uid=typeof process.getuid==='function'?process.getuid():0;const target=(process.env.XDG_RUNTIME_DIR||'/tmp')+'/cmux-tui-'+uid+'/'+session+'.sock';fs.mkdirSync(require('path').dirname(target),{recursive:true});fs.writeFileSync(target,'');s.frozen=false;return mutation({})}if(!socket||!json)return usage();if(s.frozen||!fs.existsSync(socket))return error('server.unavailable','cannot connect to session socket '+socket,3);return value(s)});if(result.error){process.stderr.write(JSON.stringify(result.error)+'\\n');process.exitCode=result.exit}else process.stdout.write(JSON.stringify(result)+'\\n')}catch(e){process.stderr.write(JSON.stringify({code:'internal.error',details:{},message:String(e),retryable:false})+'\\n');process.exitCode=1}
+try{if(args[0]==='agent'&&args[1]==='hook'&&args[2]==='emit'){if(agentEventDelayMs)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,agentEventDelayMs)}const result=locked(s=>{prune(s);fs.appendFileSync(calls,JSON.stringify({argv:all,env:process.env})+'\\n');if(args[0]==='server'&&args[1]==='ensure'){if(socket||args.includes('--socket'))return error('server.unavailable','the detached session owner did not become ready',3);const session=get('--session');if(!session||json)return usage();const uid=typeof process.getuid==='function'?process.getuid():0;const target=(process.env.XDG_RUNTIME_DIR||'/tmp')+'/cmux-tui-'+uid+'/'+session+'.sock';fs.mkdirSync(require('path').dirname(target),{recursive:true});fs.writeFileSync(target,'');s.frozen=false;return mutation({})}if(!socket||!json)return usage();if(s.frozen||!fs.existsSync(socket))return error('server.unavailable','cannot connect to session socket '+socket,3);return value(s)});if(result.error){process.stderr.write(JSON.stringify(result.error)+'\\n');process.exitCode=result.exit}else process.stdout.write(JSON.stringify(result)+'\\n')}catch(e){process.stderr.write(JSON.stringify({code:'internal.error',details:{},message:String(e),retryable:false})+'\\n');process.exitCode=1}
 `;
   writeFileSync(bin, script); chmodSync(bin, 0o755);
-  const state = () => lock(lockPath, () => {
-    const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeCmuxState;
-    writeFileSync(statePath, JSON.stringify(s)); return s;
-  });
+  const state = () => lock(lockPath, () => JSON.parse(readFileSync(statePath, "utf8")) as FakeCmuxState);
   return { bin, state,
     closePane: (paneId) => lock(lockPath, () => {
       const s = JSON.parse(readFileSync(statePath, "utf8")) as FakeCmuxState;

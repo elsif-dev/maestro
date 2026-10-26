@@ -4,7 +4,10 @@
 // Bootstrap: like main.ts's, one of the places the CLI reads process.env.
 const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
 const args = process.argv.slice(2);
-if (args[0] === "_inbox-pending") {
+if (args[0] === "_tool-guard") {
+  const { runToolGuard } = await import("../runtimes/tool-guard.ts");
+  process.exitCode = await runToolGuard(args.slice(1), process.stdin.isTTY ? (async function* () {})() : process.stdin, process.stdout);
+} else if (args[0] === "_inbox-pending") {
   const { runInboxPending } = await import("../inbox/nudge-cli.ts");
   // Hooks pipe their JSON in; a terminal would wait forever, so it reads as empty.
   const stdin = process.stdin.isTTY ? (async function* () {})() : process.stdin;

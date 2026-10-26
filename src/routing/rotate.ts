@@ -1,3 +1,5 @@
+import { sustainableRate } from "../budget/effective.ts";
+import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Tier } from "../config/schema.ts";
 import type { ModelUsage } from "../store/store.ts";
 
@@ -42,6 +44,7 @@ export function rotate(
   subs: Set<string>,
   tiers: Tier[],
   label: string,
+  budgets?: { snapshots: Map<string, BudgetSnapshot>; overrides: Map<string, number>; now: number },
 ): Ranking {
   const ladderIndex = new Map(tiers.map((t, i) => [t.name, i]));
   const modelIndex = (tier: Tier, model: string) => tier.models.indexOf(model);
@@ -110,6 +113,34 @@ export function rotate(
 
   const prepaid = classed.filter((c) => c.cls === "prepaid").sort(sortFn);
   const api = classed.filter((c) => c.cls === "api").sort(sortFn);
+
+  let budgetWhy = "";
+  if (budgets !== undefined) {
+    const measured = prepaid
+      .map((c, idx) => ({
+        idx,
+        rate: subs.has(c.tier.runtime) && !isFree(c.tier)
+          ? sustainableRate(c.tier.runtime, budgets.snapshots.get(c.tier.runtime), budgets.overrides.get(c.tier.runtime) ?? 1, usage, budgets.now)
+          : null,
+      }))
+      .filter((m): m is { idx: number; rate: NonNullable<(typeof m)["rate"]> } => m.rate !== null);
+    if (measured.length > 1) {
+      const originalOrder = measured.map((m) => m.idx);
+      const sorted = [...measured].sort((a, b) => b.rate.ratePerHour - a.rate.ratePerHour);
+      const before = originalOrder.map((idx) => prepaid[idx]!);
+      const after = sorted.map((m) => prepaid[m.idx]!);
+      originalOrder.forEach((idx, k) => { prepaid[idx] = after[k]!; });
+      const movedParts: string[] = [];
+      for (let k = 0; k < sorted.length; k++) {
+        if (before[k] !== after[k]) {
+          const win = sorted[k]!.rate.binding !== undefined ? ` (${sorted[k]!.rate.binding!.name})` : "";
+          movedParts.push(`${after[k]!.tier.runtime} ${sorted[k]!.rate.ratePerHour.toFixed(3)}/h${win}`);
+        }
+      }
+      if (movedParts.length > 0) budgetWhy = `; budget: ${movedParts.join(" vs ")}`;
+    }
+  }
+
   const ordered = [...prepaid, ...api];
   const head = ordered[0]!;
   const headClass = head.cls === "prepaid" ? prepaid : api;
@@ -127,7 +158,7 @@ export function rotate(
   const heldBack = api.length > 0 && head.cls === "prepaid"
     ? `; api held back: ${[...new Set(api.map((c) => c.tier.name))].join(", ")}`
     : "";
-  const why = `${label} (subscription, 24h tokens): ${head.tier.name} ${head.model}; ${runtimeWhy}${heldBack}`;
+  const why = `${label} (subscription, 24h tokens): ${head.tier.name} ${head.model}; ${runtimeWhy}${heldBack}${budgetWhy}`;
 
   return { order: ordered.map(({ tier, model, cls }) => ({ tier, model, cls })), why };
 }

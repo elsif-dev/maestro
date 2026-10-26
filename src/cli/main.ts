@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,8 @@ import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.t
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
+import { balanceTable } from "../budget/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
@@ -29,7 +31,8 @@ import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { openStore } from "../store/sqlite.ts";
@@ -53,6 +56,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
+import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -222,14 +226,14 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env });
+        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env, ctx });
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
       let configError: ConfigError | undefined;
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
-      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env);
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, staleBuildCheck({}));
       return OK;
     }
     switch (cmd) {
@@ -533,8 +537,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "queue": {
         const sub = pos[0];
-        if (pos.length !== 1 || (sub !== "enqueue" && sub !== "status" && sub !== "dequeue" && sub !== "next" && sub !== "update")) {
-          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]");
+        if (pos.length !== 1 || !["enqueue", "status", "dequeue", "next", "update", "resume", "wait"].includes(sub ?? "")) {
+          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | resume [--foreground] [--json] | wait --pr N [--for S] [--json]");
         }
         ctx = buildCtx(cwd, io.env);
         if (sub === "enqueue") {
@@ -546,6 +550,29 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           const out = queueStatus(ctx);
           if (v.json === true) json(io, out);
           else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          return OK;
+        }
+        if (sub === "resume") {
+          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true });
+          if (v.foreground === true && result.status === "started" && result.driver_id) {
+            await runQueueDriver(ctx, { driverId: result.driver_id,
+              ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {
+              appendFileSync(join(runsDir(ctx!.cfg), "merge-queue", `${result.driver_id}.log`), line + "\n");
+              io.stderr.write(line + "\n");
+            } });
+          }
+          if (v.json === true) json(io, result);
+          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}\n`);
+          return OK;
+        }
+        if (sub === "wait") {
+          const pr = Number(v.pr);
+          if (!Number.isInteger(pr) || pr <= 0) throw new UsageError("maestro queue wait needs --pr N");
+          const seconds = v.for === undefined ? undefined : Number(v.for);
+          if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) throw new UsageError("maestro queue wait needs nonnegative --for S");
+          const result = await queueWait(ctx, { pr, for: seconds });
+          if (v.json === true) json(io, result);
+          else io.stdout.write(JSON.stringify(result) + "\n");
           return OK;
         }
         if (sub === "dequeue") {
@@ -597,6 +624,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           now: pollCtx.now,
           sleep: (ms) => sleep(ms),
           emit: (line) => json(io, line),
+          stale: staleBuildCheck({ message: STALE_WATCH_MESSAGE }),
         });
         json(io, { type: "verdict", ...report });
         return report.verdict === "error" ? ERROR : OK;
@@ -755,6 +783,40 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else io.stdout.write(costTable(rows, ctx.cfg.billing) + "\n");
         return OK;
       }
+      case "_queue-drive": {
+        if (pos.length || typeof v.id !== "string") throw new UsageError("usage: maestro _queue-drive --id DRIVER_ID");
+        ctx = buildCtx(cwd, io.env);
+        let recovery: { count: number; reason: string } | undefined;
+        try {
+          const raw = ctx.env.MAESTRO_QUEUE_RECOVERY;
+          if (raw) {
+            const parsed = JSON.parse(raw) as { count?: unknown; reason?: unknown };
+            if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count > 0 && typeof parsed.reason === "string") {
+              recovery = { count: parsed.count, reason: parsed.reason };
+            }
+          }
+        } catch { /* malformed optional recovery metadata is ignored */ }
+        delete ctx.env.MAESTRO_QUEUE_RECOVERY;
+        await runQueueDriver(ctx, { driverId: v.id, ...(recovery ? { recovery } : {}) });
+        return OK;
+      }
+      case "balance-agents": {
+        if (pos.length) throw new UsageError("usage: maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...");
+        const set: Record<string, number> = Object.create(null) as Record<string, number>;
+        for (const item of (v.set as string[] | undefined) ?? []) {
+          const match = /^([^=]+)=([^=]+)$/.exec(item);
+          if (!match || match[2]!.trim() === "") throw new UsageError(`bad --set ${item}; use runtime=positive-weight`);
+          const weight = Number(match[2]);
+          if (!Number.isFinite(weight) || weight <= 0) throw new UsageError(`bad --set ${item}; use a positive number`);
+          set[match[1]!] = weight;
+        }
+        ctx = buildCtx(cwd, io.env);
+        const now = ctx.now();
+        const result = balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
+        if (v.json === true) json(io, result);
+        else io.stdout.write(balanceTable(result, now) + "\n");
+        return OK;
+      }
       case "_run": {
         const spec = pos[0] ?? "";
         const slash = spec.lastIndexOf("/");
@@ -778,7 +840,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (v["detail-from-stdin"] === true) {
           try {
             const payload = JSON.parse(await readAll(io.stdin ?? process.stdin));
-            detail = payload && typeof payload === "object" && typeof payload.agent_type === "string" ? payload.agent_type : "";
+            detail = payload && typeof payload === "object"
+              ? typeof payload.agent_type === "string" ? payload.agent_type
+                : typeof payload.subagentType === "string" ? payload.subagentType : ""
+              : "";
           } catch { detail = ""; }
         }
         ctx = buildCtx(cwd, io.env, "none");
@@ -787,8 +852,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (!found) return OK;
         const { mux, ref, attempt } = found;
         const tasks: Promise<void>[] = [];
-        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode")) {
-          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode", event: pos[1]! })));
+        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode" || attempt.runtime === "grok")) {
+          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode" | "grok", event: pos[1]! })));
         }
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;

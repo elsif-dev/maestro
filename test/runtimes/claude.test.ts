@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { tempDir } from "../helpers/tmp.ts";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
 import { shellQuoteArgv } from "../../src/runtimes/runtime.ts";
@@ -169,6 +171,48 @@ test("never bypasses permissions", () => {
   for (const access of ["read", "docs", "write"] as const) {
     const j = claude.command({ ...base, access }).argv.join(" ");
     assert.ok(!/bypass|dangerously/i.test(j));
+  }
+});
+
+test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /tmp", () => {
+  const main = tempDir("maestro-queue-sandbox-");
+  execFileSync("git", ["init", "-q", main]);
+  execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", main, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  const common = join(main, ".git");
+  const owners = ["a", "b"].map((name) => {
+    const wt = join(main, ".maestro", "worktrees", name);
+    mkdirSync(join(main, ".maestro", "worktrees"), { recursive: true });
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", "-b", name, wt]);
+    return wt;
+  });
+  const queueSpec: CommandSpec = { ...base, access: "write", checkout: main,
+    runsDir: "/runs", queueWorktrees: owners,
+    queueGitPaths: owners.map((_, n) => ({ gitdir: join(common, "worktrees", n === 0 ? "a" : "b"), common, defaultBranch: "main" })),
+    grants: { ...base.grants, network: true, queue: true } };
+  const { argv } = claude.command(queueSpec);
+  const settings = settingsOf(argv);
+  assert.equal(settings.sandbox.enabled, true);
+  assert.equal(settings.sandbox.failIfUnavailable, true);
+  assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+  assert.deepEqual(settings.sandbox.filesystem.allowWrite, [...owners, "/tmp",
+    join(common, "worktrees", "a"), join(common, "worktrees", "b"), join(common, "objects"),
+    join(common, "refs", "heads"), join(common, "refs", "remotes"), join(common, "logs", "refs")]);
+  assert.deepEqual(settings.sandbox.filesystem.denyWrite, ["/runs", join(common, "refs", "heads", "main"),
+    join(common, "refs", "heads", "main.lock"), join(common, "logs", "refs", "heads", "main"),
+    join(common, "config"), join(common, "hooks"), join(common, "HEAD"), join(common, "index"), join(common, "info")]);
+  assert.ok(!settings.sandbox.filesystem.allowWrite.includes(main));
+  assert.ok(!argv.some(arg => /dangerously-bypass|bypassPermissions|danger-full-access/.test(arg)));
+});
+
+test("S41: Claude queue role allowlists identity, queue operations, and child tools", () => {
+  const queueSpec = { ...base, role: "merge-queue", grants: { ...base.grants, queue: true },
+    inbox: { node: "/usr/bin/node", main: "/maestro/main.ts" } } as any;
+  const argv = claude.command(queueSpec).argv;
+  const allowed = argv[argv.indexOf("--allowedTools") + 1] ?? "";
+  for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"]) {
+    assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
 });
 

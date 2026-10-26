@@ -2,6 +2,7 @@ import type { Tokens } from "../costs/price.ts";
 import type { ErrorKind } from "../runtimes/runtime.ts";
 import type { PaneRegistry } from "./panes.ts";
 import type { WorktreeState } from "../worktree/state.ts";
+import type { BudgetSnapshot } from "../budget/source.ts";
 
 export type RunStatus =
   | "pending"
@@ -88,8 +89,8 @@ export type Delivery = { message_id: string; recipient: string; state: DeliveryS
 export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
-export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; updated_at: number };
-export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number };
+export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
+export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
@@ -134,6 +135,16 @@ export interface Store {
   tierUsage(since: number): Map<string, number>;
   /** Token load and attempt counts per runtime/tier/model at or after the given timestamp. */
   modelUsage(since: number): ModelUsage[];
+  budget: {
+    snapshots(): BudgetSnapshot[];
+    setSnapshot(s: BudgetSnapshot): void;
+    overrides(): Map<string, number>;
+    setOverride(runtime: string, weight: number, at: number): void;
+    clearOverride(runtime: string): void;
+    recentPicks(runtimes: string[], limit: number): string[];
+    /** The runtime's concluded attempts across all runs, newest first, capped at `limit`. */
+    concludedAttempts(runtime: string, limit: number): Attempt[];
+  };
   /** Compare-and-set. An `undefined` field in `where` means IS NULL. */
   casAttempt(run: string, n: number, where: Partial<Attempt>, set: Partial<Attempt>): boolean;
   casRun(id: string, where: Partial<Run>, set: Partial<Run>): boolean;
@@ -168,10 +179,11 @@ export interface Store {
     get(id: number): QueueEntry | undefined;
     /** The non-terminal entry for pr, if any. */
     open(pr: number): QueueEntry | undefined;
+    latest(pr: number): QueueEntry | undefined;
     /** ORDER BY enqueued_at, id; non-terminal only unless f.all. */
     list(f: { all?: boolean }): QueueEntry[];
-    cas(id: number, where: Partial<QueueEntry>, set: Partial<Omit<QueueEntry, "tested_tree" | "reason">> & {
-      tested_tree?: string | null; reason?: string | null;
+    cas(id: number, where: Partial<QueueEntry>, set: Partial<Omit<QueueEntry, "tested_tree" | "reason" | "merge_sha">> & {
+      tested_tree?: string | null; reason?: string | null; merge_sha?: string | null;
     }): boolean;
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;

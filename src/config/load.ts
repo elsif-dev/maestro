@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
@@ -10,6 +11,7 @@ import {
   ConfigError,
   ConfigSchema,
   LocalConfigSchema,
+  MERGE_QUEUE_ROLE,
   formatIssues,
   type Config,
   type Role,
@@ -146,7 +148,10 @@ export function loadConfig(cwd: string): Config {
     } else if (r.weight !== undefined && weights[r.weight] !== undefined) {
       role.pool = weights[r.weight];
     }
-    if (r.models !== undefined && r.default_tier === undefined) {
+    // A default_tier role is normally fixed and needs no candidate list. merge-queue is
+    // the one exception: pick()/after() enforce its sonnet/opus allowlist from candidates
+    // even though it also has a default_tier for its first, un-escalated pick.
+    if (r.models !== undefined && (r.default_tier === undefined || name === MERGE_QUEUE_ROLE)) {
       role.models = r.models;
       role.candidates = expand(r.models, tiers);
     } else if (role.pool !== undefined) {
@@ -170,6 +175,7 @@ export function loadConfig(cwd: string): Config {
     weights,
     roles,
     workflow: final.workflow,
+    codexHome: process.env.CODEX_HOME || (homedir() ? join(homedir(), ".codex") : undefined),
     mainCheckout,
     dir,
   };

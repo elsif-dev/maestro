@@ -4,18 +4,21 @@ import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
+import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { ensureQueueDriver } from "../queue/driver.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -30,8 +33,7 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 
-export const WAIT_DEFAULT_SEC = 50;
-export const WAIT_MAX_SEC = 110;
+export { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 export const PROGRESS_EVERY_SEC = 10;
 
 /** The `for` of an MCP `wait`: default 50 s, at most 110 s, never negative. */
@@ -70,8 +72,19 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, stale?: () => string | undefined): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+  if (stale) {
+    const registerTool = server.registerTool.bind(server);
+    server.registerTool = ((...args: Parameters<typeof server.registerTool>) => {
+      const handler = args[2] as (...handlerArgs: unknown[]) => unknown;
+      args[2] = ((...handlerArgs: unknown[]) => {
+        const message = stale();
+        return message ? fail(message) : handler(...handlerArgs);
+      }) as typeof args[2];
+      return registerTool(...args);
+    }) as typeof server.registerTool;
+  }
 
   server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
 
@@ -207,6 +220,16 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "List the merge queue's entries in FIFO order along with the singleton session's lock.",
     inputSchema: z.object({}),
   }, () => guarded(() => queueStatus(getCtx())));
+
+  server.registerTool("merge_queue_resume", {
+    description: "Resume or recover the singleton merge queue driver.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => ensureQueueDriver(getCtx())));
+
+  server.registerTool("merge_queue_wait", {
+    description: "Wait for the latest durable merge queue result for a PR.",
+    inputSchema: z.object({ pr: z.number().int().positive(), for: z.number().nonnegative().optional() }),
+  }, (a) => guarded(() => queueWait(getCtx(), { pr: a.pr, for: a.for })));
 
   server.registerTool("merge_queue_dequeue", {
     description: "Remove a PR from the merge queue and strip its labels.",
@@ -383,6 +406,14 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.since !== undefined) o.since = a.since;
     if (a.tags !== undefined) o.tags = a.tags;
     return { rows: costRows(c.cfg, c.store, o) };
+  }));
+
+  server.registerTool("balance_agents", {
+    description: "Refresh subscription runtime budgets and report current and proposed shares.",
+    inputSchema: z.object({ dry_run: z.boolean().optional(), set: z.record(z.string(), z.number()).optional(), clear: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return balance(c.cfg, c.store, { dryRun: a.dry_run, set: a.set, clear: a.clear, now: c.now() });
   }));
 
   server.registerTool("inbox", {

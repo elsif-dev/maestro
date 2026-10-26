@@ -295,6 +295,39 @@ export const migrations: Migration[] = [
     CREATE INDEX ux_annotations_pending ON ux_annotations (checkout, state, seq);
     `,
   },
+  {
+    id: "2026-10-26-budget",
+    sql: `
+    CREATE TABLE budget_snapshots (
+      runtime TEXT PRIMARY KEY,
+      windows TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('cli','configured','rate_limited')),
+      at INTEGER NOT NULL
+    );
+    CREATE TABLE budget_overrides (
+      runtime TEXT PRIMARY KEY,
+      weight REAL NOT NULL,
+      set_at INTEGER NOT NULL
+    );
+    `,
+  },
+  {
+    id: "2026-10-23-headless-merge-queue",
+    sql: `
+      ALTER TABLE merge_queue ADD COLUMN merge_sha TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE merge_queue_lock ADD COLUMN state TEXT NOT NULL DEFAULT 'legacy'
+        CHECK (state IN ('legacy', 'launching', 'running'));
+      ALTER TABLE merge_queue_lock ADD COLUMN driver_id TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN driver_pid INTEGER;
+      ALTER TABLE merge_queue_lock ADD COLUMN driver_start TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN run_id TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN pane_ref TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN launch_at INTEGER;
+      ALTER TABLE merge_queue_lock ADD COLUMN run_allowlist TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN empty_seen_at INTEGER;
+    `,
+  },
 ];
 
 /**

@@ -4,7 +4,7 @@ import { expand, parseEntry } from "./candidates.ts";
 import { normalizeWeights } from "./pools.ts";
 
 /** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
-export type Runtime = "claude" | "codex" | "opencode" | "watch";
+export type Runtime = "claude" | "codex" | "opencode" | "grok" | "watch";
 export type Price = {
   input: number;
   output: number;
@@ -21,7 +21,9 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean };
+/** The only role name `buildAttempt()` mints the `queue` token scope and Claude sandbox profile for. */
+export const MERGE_QUEUE_ROLE = "merge-queue";
 export type Candidate = { tier: string; model: string };
 export type Role = {
   name: string;
@@ -57,6 +59,7 @@ export type Config = {
   roles: Record<string, Role>;
   billing?: unknown;
   workflow: { test_command: string; signoff_url?: string };
+  codexHome?: string;
   mainCheckout: string;
   dir: string;
 };
@@ -70,7 +73,7 @@ export class ConfigError extends Error {
   }
 }
 
-export const RUNTIMES = ["claude", "codex", "opencode"] as const;
+export const RUNTIMES = ["claude", "codex", "opencode", "grok"] as const;
 export const ACCESS = ["read", "docs", "write"] as const;
 export const WEIGHTS = ["light", "standard", "heavy"] as const;
 export type Weight = (typeof WEIGHTS)[number];
@@ -134,6 +137,7 @@ const GrantsSchema = z.strictObject({
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
   issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
+  queue: z.boolean(BOOL_MSG).optional(),
 });
 
 export const RoleObject = z.strictObject({
@@ -180,6 +184,7 @@ export const BillingSchema = z.record(
     plan: z.string().optional(),
     fee: Rate.optional(),
     as_of: z.union([z.iso.date(), z.date()]).optional(),
+    budget: z.strictObject({ tokens: z.number().positive(), window: z.enum(["5h", "7d"]) }).optional(),
   }),
 );
 

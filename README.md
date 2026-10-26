@@ -1,6 +1,6 @@
 # Maestro
 
-Maestro dispatches coding-agent workers across Claude Code, Codex and OpenCode using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Maestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. A worker can also ask its controller a question mid-run and send it notes; interactive sessions with herdr and Shin migration are future specs.
+Maestro dispatches coding-agent workers across Claude Code, Codex, OpenCode and Grok Build using an ordered cost-tier ladder. Roles set each worker's access level and grants, while Maestro routes work, records reports and costs, and exposes the same dispatch operations through a CLI and an MCP server. A worker can also ask its controller a question mid-run and send it notes; interactive sessions with herdr and Shin migration are future specs.
 
 ## Install
 
@@ -23,7 +23,7 @@ version: 1
 reference_tier: sonnet             # optional; used for cost comparisons
 multiplexer: cmux                  # cmux, herdr or none; dispatch --mux overrides
 docs_paths: ["docs/**", "**/*.md"] # paths allowed to docs roles
-env_passthrough: [ANTHROPIC_API_KEY, OPENAI_API_KEY]
+env_passthrough: [ANTHROPIC_API_KEY, OPENAI_API_KEY, XAI_API_KEY]
 default_timeout_min: 60
 tiers:                             # cheapest first; models tried in listed order
   - name: free-cloud
@@ -36,6 +36,11 @@ tiers:                             # cheapest first; models tried in listed orde
     models: [claude-sonnet-5]
     context: 200000
     price: {input: 2.00, output: 10.00, cache_read: 0.20, cache_write: 2.50}
+  - name: grok
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3} # placeholder prices per million tokens
 roles:
   explorer:
     description: Read-only codebase questions.
@@ -53,7 +58,7 @@ roles:
     worktree: true                # optional; isolate this role's run
 ```
 
-Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. A role may also set `models`, a list of acceptable tiers (`tier`) or tier/model pairs (`tier/model`) that replaces its weight pool outright and rotates by model instead of falling back to `models[0]`; `floor` does not apply to it, but `default_tier` and an explicit `--tier` still win. See [docs/setup.md](docs/setup.md#built-in-agents) for rotation, billing classes and `costs --by runtime`. Grants default off: `network` allows network access, `issues` allows the worker issue search, get, create, update, link, unlink, comment and relations tools, `writable` lists additional relative writable paths (without `..`), `host_commands` lists Bash patterns such as `mix test *` that must reach host services like a localhost database (write access with `network: true` only), and `hooks` has no effect because Codex hooks are always enabled. On Linux a Claude sandboxed command's localhost is private, so Claude runs `host_commands` outside its sandbox with no filesystem or network limits; `config check` warns about it. Codex reaches host localhost through `network` alone. The `docs` access level uses `docs_paths`.
+Roles require a description, an access level (`read`, `docs`, or `write`), and exactly one of `prompt` or `prompt_file`. Optional `floor` and `default_tier` name tiers; the default cannot be below the floor. A role may also set `models`, a list of acceptable tiers (`tier`) or tier/model pairs (`tier/model`) that replaces its weight pool outright and rotates by model instead of falling back to `models[0]`; `floor` does not apply to it, but `default_tier` and an explicit `--tier` still win. See [docs/setup.md](docs/setup.md#built-in-agents) for rotation, billing classes and `costs --by runtime`. Grants default off: `network` allows network access, `issues` allows the worker issue search, get, create, update, link, unlink, comment and relations tools, `writable` lists additional relative writable paths (without `..`), `host_commands` lists Bash patterns such as `mix test *` that must reach host services like a localhost database (write access with `network: true` only), and `hooks` has no effect because Codex hooks are always enabled. On Linux a Claude sandboxed command's localhost is private, so Claude runs `host_commands` outside its sandbox with no filesystem or network limits; `config check` warns about it. Codex reaches host localhost through `network` alone. Grok uses kernel read-only confinement for `read` and a kernel workspace sandbox for `write`. For `docs`, it uses the workspace sandbox plus a Maestro PreToolUse guard that restricts file-writing tools to `docs_paths` and denies shell commands; this docs restriction is enforced at the tool level. The `docs` access level uses `docs_paths`.
 
 An optional, git-ignored `.maestro/config.local.yml` may override named fields on existing tiers and roles (nested maps such as `price` replace as a whole), add a tier with `after` or `before` placement, add complete roles, and set `reference_tier`, `multiplexer`, or `issue_tracker`. New tiers without placement are appended. It cannot move or remove tiers. Run `maestro config check` to validate the base and merged configuration and probe tier reachability.
 
@@ -102,7 +107,7 @@ For a worktree run, `worktree` reports its `branch`, `base`, commit and removal 
 
 ## MCP setup
 
-`maestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, and OpenCode registration.
+`maestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, OpenCode, and Grok Build registration.
 
 `maestro mcp --worker` is the other, per-run MCP server: Maestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)), so you never register or launch it by hand.
 
@@ -110,9 +115,9 @@ For a worktree run, `worktree` reports its `branch`, `base`, commit and removal 
 
 Choose `none`, `cmux` or `herdr` in `multiplexer`; `dispatch --mux` can override it. `none` runs the worker detached and writes output to `.maestro/runs/`. `cmux` support targets version 0.1.0 (protocol 9); it uses a durable `maestro` workspace and workers screen. `herdr` hosts each worker in a herdr pane. Started from a herdr pane (`HERDR_WORKSPACE_ID` set), the workers go into a `workers` tab of that workspace (further tabs `workers-2`, and so on, when it fills); otherwise they go into a `maestro` workspace, which Maestro creates if needed. Maestro never starts a herdr server: with none running, a herdr launch fails. A cmux failure while hosting a worker can fail that launch. During `wait`, liveness-check errors are treated as possibly alive, so Maestro keeps waiting on the run store instead of treating the worker as gone.
 
-Under `cmux` or `herdr` a worker is also a registered agent (under herdr, `herdr agent list` shows it as `claude`, `codex` or `opencode`, and it is released and its pane closed when the run ends). Its terminal shows the runtime (`claude`, `codex` or `opencode`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Maestro also raises cmux (or herdr) notifications: `maestro` when a worker starts, `maestro: <role> asks` (warning) when it asks a question, `maestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `maestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `maestro _agent-event` command is how runtime hooks report subagent starts.
+Under `cmux` or `herdr` a worker is also a registered agent (under herdr, `herdr agent list` shows it as `claude`, `codex`, `opencode` or `grok`, and it is released and its pane closed when the run ends). Its terminal shows the runtime (`claude`, `codex`, `opencode` or `grok`) and its state: `working` while it runs, `blocked` while one of its questions is open, and removed when it ends. Maestro also raises cmux (or herdr) notifications: `maestro` when a worker starts, `maestro: <role> asks` (warning) when it asks a question, `maestro: <role> <status>` when `wait` collects the concluded run (`error` level for any status but `done`), and `maestro: <role> spawned a subagent` when the worker starts its own native subagent. All of these are best effort; under `none` nothing is sent. The hidden `maestro _agent-event` command is how runtime hooks report subagent starts.
 
-Maestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Run `maestro config check` to see weaker-confinement warnings for configured roles and tiers.
+Maestro requests runtime-specific confinement. Claude Code uses its sandbox and tool permissions; its sandbox requires `bwrap` and `socat`. Codex uses read-only mode for `read`. For `docs`, when every `docs_paths` entry is expressible, it uses a permission profile that allows writes to those paths; otherwise it falls back to `workspace-write`, which permits writes across the workspace. OpenCode has no OS sandbox; its tool rules are the only confinement. Grok uses kernel read-only and workspace sandboxes; docs access uses the workspace sandbox plus a Maestro PreToolUse guard, so docs confinement is enforced at the tool level. Run `maestro config check` to see weaker-confinement warnings for configured roles and tiers.
 
 ## Inbox
 

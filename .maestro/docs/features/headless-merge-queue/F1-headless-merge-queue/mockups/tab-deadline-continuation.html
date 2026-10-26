@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Herdr Tab: Drain Deadline, Continuation and Exit Race</title>
+<link rel="stylesheet" href="assets/tokens.css">
+</head>
+<body><pre><span class="header">[MAESTRO QUEUE] gen=5 driver=ghi789 run=run_aaa model=sonnet ws=main session=herdr-1</span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-db fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-db merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_9 (cheapest cloud tier) → running</span>
+<span class="deadline">[DEADLINE] run_aaa hit 120 min; requeued #44; starting continuation run run_bbb</span>
+<span class="header">[MAESTRO QUEUE] gen=6 driver=ghi789 run=run_bbb model=sonnet ws=main session=herdr-1 (continuation of run_aaa)</span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-db fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-db merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_10 (cheapest cloud tier) → <span class="outcome-ok">passed, 212/212</span></span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="reviewing">[REVIEWING]</span>  tested_tree=1a2b3c4
+  <span class="tail">· dispatched reviewer run_rev_9 → <span class="outcome-ok">approve</span></span>
+  <span class="tail">· pr_watch run_pw_9 checks → <span class="outcome-ok">green</span></span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="merging">[MERGING]</span>
+  <span class="tail">· pr_merge → <span class="outcome-ok">merged</span></span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>  <span class="merged">[MERGED]</span>      sha=9f8e7d6
+<span class="continuation">[CONTINUATION] run_bbb saw #45 at conclusion: enqueued while run_aaa awaited null → conclusion (exit race); picked up here, not lost</span>
+<span class="pr-num">#45</span>  <span class="branch">feat/ui</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-ui fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-ui merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#45</span>  <span class="branch">feat/ui</span>  <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_11 (cheapest cloud tier) → <span class="outcome-ok">passed, 61/61</span></span>
+<span class="pr-num">#45</span>  <span class="branch">feat/ui</span>  <span class="reviewing">[REVIEWING]</span>  tested_tree=5d6e7f8
+  <span class="tail">· dispatched reviewer run_rev_10 → <span class="outcome-ok">approve</span></span>
+  <span class="tail">· pr_watch run_pw_10 checks → <span class="outcome-ok">green</span></span>
+<span class="pr-num">#45</span>  <span class="branch">feat/ui</span>  <span class="merging">[MERGING]</span>
+  <span class="tail">· pr_merge → <span class="outcome-ok">merged</span></span>
+<span class="pr-num">#45</span>  <span class="branch">feat/ui</span>  <span class="merged">[MERGED]</span>      sha=2b3c4d5
+<span class="queue-empty">[QUEUE EMPTY]  driver exiting</span></pre></body>
+</html>

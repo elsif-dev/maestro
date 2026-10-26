@@ -216,7 +216,25 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-10-21-ux-annotations", () => {
+test("last migration id is 2026-10-23-headless-merge-queue", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-10-21-ux-annotations");
+  assert.equal(last?.id, "2026-10-23-headless-merge-queue");
+});
+
+test("budget migration preserves the prior final migration id", () => {
+  const prior = migrations.findIndex((m) => /budget/.test(m.id));
+  assert.equal(migrations[prior === -1 ? migrations.length - 1 : prior - 1]?.id, "2026-10-21-ux-annotations");
+});
+
+test("S5: budget migration is appended and creates both latest-wins tables", () => {
+  const budget = migrations.find((m) => /budget/.test(m.id))!;
+  assert.match(budget.id, /budget/);
+  assert.equal(migrations.filter((m) => /budget/.test(m.id)).length, 1);
+  const db = new DatabaseSync(tmpDb());
+  try {
+    migrate(db, migrations);
+    assert.ok(hasTable(db, "budget_snapshots"));
+    assert.ok(hasTable(db, "budget_overrides"));
+    assert.deepEqual(appliedIds(db), migrations.map((m) => m.id).sort());
+  } finally { db.close(); }
 });

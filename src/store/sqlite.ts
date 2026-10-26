@@ -3,6 +3,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
+import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
@@ -33,7 +34,9 @@ const ATTEMPT_COLS = [
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
 const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by", "reminded_at"];
-const QUEUE_COLS = ["id", "pr", "branch", "worktree", "report_to", "enqueued_at", "state", "tested_tree", "reason", "updated_at"];
+const QUEUE_COLS = ["id", "pr", "branch", "worktree", "report_to", "enqueued_at", "state", "tested_tree", "reason", "merge_sha", "updated_at"];
+const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "state", "driver_id", "driver_pid", "driver_start", "run_id", "pane_ref", "launch_at", "run_allowlist", "empty_seen_at"];
+const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 
 function enc(v: unknown, json: boolean): Cell {
@@ -87,7 +90,15 @@ const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown a
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
 const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
 const queueEntryFromRow = (row: Row): QueueEntry => fromRow(row, new Set()) as unknown as QueueEntry;
-const queueLockFromRow = (row: Row): QueueLock => fromRow(row, new Set()) as unknown as QueueLock;
+function queueLockFromRow(row: Row): QueueLock {
+  const lock = fromRow(row, QUEUE_LOCK_JSON) as QueueLock;
+  delete (lock as QueueLock & { id?: number }).id;
+  if (lock.state === "legacy" && lock.generation === 0 && !lock.driver_id) {
+    delete lock.state;
+    delete lock.generation;
+  }
+  return lock;
+}
 
 function annotationFromRow(row: Row): UxAnnotationRow {
   const base = fromRow(row, new Set()) as UxAnnotationRow;
@@ -312,6 +323,38 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         ...(row.rate_limited_at === null ? {} : { rateLimitedAt: Number(row.rate_limited_at) }),
       }));
     },
+    budget: {
+      snapshots() {
+        return (db.prepare("SELECT runtime, windows, source, at FROM budget_snapshots ORDER BY runtime").all() as
+          Array<{ runtime: string; windows: string; source: BudgetSnapshot["source"] | "rate_limited"; at: number }>)
+          .map((row) => ({ runtime: row.runtime, windows: JSON.parse(row.windows), source: row.source, at: row.at }) as BudgetSnapshot);
+      },
+      setSnapshot(s) {
+        db.prepare(`INSERT INTO budget_snapshots (runtime, windows, source, at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (runtime) DO UPDATE SET windows = excluded.windows, source = excluded.source, at = excluded.at`)
+          .run(s.runtime, JSON.stringify(s.windows), s.source, s.at);
+      },
+      overrides() {
+        const rows = db.prepare("SELECT runtime, weight FROM budget_overrides ORDER BY runtime").all() as Array<{ runtime: string; weight: number }>;
+        return new Map(rows.map((row) => [row.runtime, row.weight]));
+      },
+      setOverride(runtime, weight, at) {
+        db.prepare(`INSERT INTO budget_overrides (runtime, weight, set_at) VALUES (?, ?, ?)
+          ON CONFLICT (runtime) DO UPDATE SET weight = excluded.weight, set_at = excluded.set_at`).run(runtime, weight, at);
+      },
+      clearOverride(runtime) { db.prepare("DELETE FROM budget_overrides WHERE runtime = ?").run(runtime); },
+      recentPicks(runtimes, limit) {
+        if (runtimes.length === 0 || limit <= 0) return [];
+        const rows = db.prepare(`SELECT runtime FROM attempts
+          WHERE runtime IN (${runtimes.map(() => "?").join(",")}) AND ended_at IS NOT NULL
+          ORDER BY launched_at DESC, rowid DESC LIMIT ?`).all(...runtimes, limit) as Array<{ runtime: string }>;
+        return rows.map((row) => row.runtime);
+      },
+      concludedAttempts(runtime, limit) {
+        return db.prepare("SELECT * FROM attempts WHERE runtime = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?")
+          .all(runtime, limit).map(attemptFromRow);
+      },
+    },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),
     casRun: (id, where, set) =>
@@ -436,6 +479,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         const row = db.prepare(`SELECT * FROM merge_queue WHERE pr = ? AND ${QUEUE_NON_TERMINAL}`).get(pr);
         return row ? queueEntryFromRow(row) : undefined;
       },
+      latest(pr) {
+        const row = db.prepare("SELECT * FROM merge_queue WHERE pr = ? ORDER BY id DESC LIMIT 1").get(pr);
+        return row ? queueEntryFromRow(row) : undefined;
+      },
       list(f) {
         const where = f.all ? "" : `WHERE ${QUEUE_NON_TERMINAL}`;
         return db.prepare(`SELECT * FROM merge_queue ${where} ORDER BY enqueued_at, id`).all().map(queueEntryFromRow);
@@ -443,14 +490,16 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       cas: (id, where, set) => cas("merge_queue", QUEUE_COLS, [["id", id]],
         toCells(where, new Set(), false), skipUndefined(set, new Set())),
       lock() {
-        const row = db.prepare("SELECT session, workspace, heartbeat_at FROM merge_queue_lock WHERE id = 1").get();
+        const row = db.prepare("SELECT * FROM merge_queue_lock WHERE id = 1").get();
         return row ? queueLockFromRow(row) : undefined;
       },
       setLock(l) {
-        db.prepare(
-          "INSERT INTO merge_queue_lock (id, session, workspace, heartbeat_at) VALUES (1, ?, ?, ?)" +
-          " ON CONFLICT (id) DO UPDATE SET session = excluded.session, workspace = excluded.workspace, heartbeat_at = excluded.heartbeat_at",
-        ).run(l.session ?? null, l.workspace ?? null, l.heartbeat_at);
+        const cells = toCells(l, QUEUE_LOCK_JSON, false);
+        for (const col of cells.keys()) if (!QUEUE_LOCK_COLS.includes(col)) throw new Error(`unknown column merge_queue_lock.${col}`);
+        const cols = [...cells.keys()];
+        db.prepare(`INSERT INTO merge_queue_lock (id, ${cols.join(",")}) VALUES (1, ${cols.map(() => "?").join(",")})`
+          + ` ON CONFLICT (id) DO UPDATE SET ${cols.map(col => `${col} = excluded.${col}`).join(",")}`)
+          .run(...cols.map(col => cells.get(col)!));
       },
       clearLock() { db.prepare("DELETE FROM merge_queue_lock WHERE id = 1").run(); },
     },
