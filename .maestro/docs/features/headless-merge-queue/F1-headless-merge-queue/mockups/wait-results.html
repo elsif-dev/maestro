@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wait Results</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+.dequeued { color: var(--muted); }
+.pending { color: var(--info); }
+.error { color: var(--error); font-weight: bold; }
+</style>
+</head>
+<body><pre><span class="section">=== MERGED ===</span>
+<span class="json">{
+  "entry_id": 42,
+  "pr": 42,
+  "state": "merged",
+  "merge_sha": "a1b2c3d4e5f6"
+}</span>
+
+<span class="section">=== BOUNCED ===</span>
+<span class="json">{
+  "entry_id": 42,
+  "pr": 42,
+  "state": "bounced",
+  "reason": "trivial conflict in package-lock.json",
+  "next_step": "fix, then merge_queue_enqueue again"
+}</span>
+
+<span class="section">=== FAILED ===</span>
+<span class="json">{
+  "entry_id": 42,
+  "pr": 42,
+  "state": "failed",
+  "reason": "pr_merge gate failed: required status check 'ci/build' not found"
+}</span>
+
+<span class="section">=== DEQUEUED ===</span>
+<span class="json">{
+  "entry_id": 42,
+  "pr": 42,
+  "state": "dequeued"
+}</span>
+
+<span class="section">=== PENDING (TIMEOUT) ===</span>
+<span class="json">{
+  "entry_id": 42,
+  "pr": 42,
+  "pending": true,
+  "state": "reviewing",
+  "position": 1
+}</span>
+
+<span class="section">=== USAGE ERROR ===</span>
+<span class="json">{
+  "error": "usage",
+  "message": "PR 999 has no queue entry"
+}</span>
+
+<span class="section">=== OWNER LOOP (PENDING → TERMINAL) ===</span>
+call merge_queue_wait {pr: 42} → <span class="json">{"entry_id":42,"pr":42,"pending":true,"state":"testing","position":1}</span>
+call merge_queue_wait {pr: 42} → <span class="json">{"entry_id":42,"pr":42,"pending":true,"state":"reviewing","position":1}</span>
+call merge_queue_wait {pr: 42} → <span class="json">{"entry_id":42,"pr":42,"state":"merged","merge_sha":"a1b2c3d4e5f6"}</span>  <span class="merged">(terminal, stop calling)</span></pre></body>
+</html>

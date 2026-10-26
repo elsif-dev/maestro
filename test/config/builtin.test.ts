@@ -9,7 +9,7 @@ import { BASE, repoWith } from "./helpers.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 const noRoles = BASE.slice(0, BASE.indexOf("roles:\n"));
-const names = ["explorer", "analyst", "pm", "ux-designer", "architect", "po", "qa", "triager", "dev", "reviewer", "tech-writer"];
+const names = ["explorer", "analyst", "pm", "ux-designer", "architect", "po", "qa", "triager", "dev", "reviewer", "tech-writer", "merge-queue"];
 
 function errors(config: string, local?: string): string[] {
   try { loadConfig(repoWith(config, local)); }
@@ -20,7 +20,7 @@ function errors(config: string, local?: string): string[] {
   assert.fail("expected ConfigError");
 }
 
-test("no roles and no agents loads all eleven with issue access for triage and epic priority", () => {
+test("no roles and no agents loads all twelve with issue access for triage and epic priority", () => {
   const roles = loadConfig(repoWith(noRoles)).roles;
   assert.deepEqual(Object.keys(roles), names);
   assert.equal(roles.triager?.grants.issues, true);

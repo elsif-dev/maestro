@@ -55,12 +55,16 @@ test("coordination finish flow keeps cleanup after the gated merge and human fal
   assert.ok(result.lastIndexOf("remove_worktree") > result.lastIndexOf("Once merged"));
 });
 
-test("coordination section enqueues instead of merging directly", () => {
+test("S44 coordination polls durable queue outcomes after enqueue", () => {
   const result = coordinationSection("x");
   assert.match(result, /merge_queue_enqueue/);
-  assert.match(result, /bounced/);
-  assert.match(result, /Then stay idle/);
-  assert.match(result, /do not commit or push until the queue messages you/);
+  assert.match(result, /merge_queue_wait\s*\{pr: <number>\}/);
+  assert.match(result, /while it returns\s+`pending`, call it again/);
+  assert.match(result, /manual command.*tell your user to run it/i);
+  assert.match(result, /merged.*merge_sha.*bounced.*reason.*next step.*failed.*reason.*dequeued/s);
+  assert.doesNotMatch(result, /until the queue messages you/i);
+  assert.doesNotMatch(result, /If it returns `notify`, SendMessage/i);
+  assert.match(result, /merge_queue_wait/);
   assert.ok(result.trimEnd().endsWith("which ends the session."));
 });
 
