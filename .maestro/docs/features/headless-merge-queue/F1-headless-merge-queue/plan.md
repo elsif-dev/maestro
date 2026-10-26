@@ -19,7 +19,7 @@
 
 ## Waves
 
-Wave 1 contains only Task 1. Wave 2 establishes durable data and independently prepares runtime permission and herdr hosting primitives. Wave 3 wires the worker tools. Wave 4 builds the driver on those tools. Wave 5 adds transcript rendering and owner-facing flow. Wave 6 prepares repeatable sign-off assets. Wave 7 prepares the sandbox smoke procedure and documentation. Wave 8 is the single full-suite QA gate. Dependencies, rather than the wave number alone, determine readiness.
+Wave 1 contains only Task 1. Wave 2 establishes durable data and independently prepares runtime permission and herdr hosting primitives. Wave 3 wires the worker tools. Wave 4 builds the driver on those tools. Wave 5 adds transcript rendering and owner-facing flow. Wave 6 prepares repeatable sign-off assets. Wave 7 prepares the sandbox smoke procedure and documentation. Wave 8 is the initial full-suite QA gate. Wave 9 corrects herdr discovery against the real CLI and reruns the QA gate and herdr sign-off readiness. Dependencies, rather than the wave number alone, determine readiness.
 
 ### Task 1. Write failing automated scenario tests and fakes
 
@@ -159,6 +159,17 @@ Document `merge_queue_enqueue`, `merge_queue_wait` polling to a durable outcome,
 **Files:** none
 **Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S39, S40, S41, S42, S43, S44, S45
 
-Before the driver is enabled or merged, the controller inventories interactive merge-queue controller sessions, stops any still running, and records that none remain; the QA agent edits nothing. Then run `npm run test:quiet` once after implementation and report total passed/failed and every failure detail. Keep S34–S38 as separate controller-run manual sign-off/smoke evidence; do not imply the full suite executes a real Claude CLI or real mux.
+Before the driver is enabled or merged, the controller inventories interactive merge-queue controller sessions, stops any still running, and records that none remain; the QA agent edits nothing. Run `npm run test:quiet` once after the initial implementation and report total passed/failed and every failure detail. Re-run this gate after Task 13 changes herdr discovery, and record the new output before claiming verification complete. Keep S34–S38 as separate controller-run manual sign-off/smoke evidence; do not imply the full suite executes a real Claude CLI or real mux.
 
-result: Draft; 8 waves, 12 tasks. Task 1 covers all 40 automated scenarios through five file-disjoint sub-briefs; Tasks 2–8 and 11 implement them; Task 9 supplies S34–S37 sign-off assets; Task 10 supplies the S38 manual gate; Task 12 verifies old controllers are stopped and runs the full suite once.
+### Task 13. Match findWorkspaceForCwd to real herdr session output
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 9
+**Depends on:** Task 4, Task 6
+**Files:** src/mux/herdr.ts, test/helpers/fake-herdr.ts, test/mux/herdr.test.ts
+**Covers:** S21, S22, S24, S34
+
+Work test first: capture representative real herdr JSON responses as fixtures in `test/helpers/fake-herdr.ts` for `session list --json`, `workspace list`, `pane list`, and `tab list`, and pin `test/mux/herdr.test.ts` to those shapes. The real session response is `{"sessions":[{"name","default","running","session_dir","socket_path"}]}`; the old fake's `session_id` shape is wrong. Add a regression with a running session and workspace pane whose cwd equals the main checkout: `findWorkspaceForCwd` must select it, and the herdr sign-off enqueue must no longer return `headless` for "no matching workspace or tab primitives". Fix `src/mux/herdr.ts` to call `herdr session list --json`, map `name`, consider only `running` sessions, and treat `default: true` as the `null` session (no `--session`) so it is not listed twice. Prefer the current session by matching `HERDR_SOCKET_PATH` to `socket_path`, then break ties lexicographically by session and workspace; real herdr sets `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, and `HERDR_TAB_ID`, not `HERDR_SESSION`. Audit every other herdr subcommand on the queue path against real `herdr <cmd> --help` and the captured output shapes; correct mismatches within the listed files. Run `npm run test:file -- test/mux/herdr.test.ts` and read its output. After this task, the controller re-runs Task 12's `npm run test:quiet` gate and the S21/S22/S34 herdr sign-off readiness in the throwaway herdr profile, recording workspace/tab/pane state before and after the fixture drains.
+
+result: Draft; 9 waves, 13 tasks. Task 13 fixes real herdr session discovery and fixture fidelity; after it, the controller re-runs Task 12's full-suite gate and S21/S22/S34 herdr sign-off readiness.
