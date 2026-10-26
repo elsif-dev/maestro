@@ -120,7 +120,7 @@ test('a standalone task (no PRD) resolves its own sign-off page, and a malformed
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Opens the browser | AC1 | manual | y | |\n');
   writeFileSync(join(folder, 'signoff.md'), '# Sign-off: T66\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Opens the browser | manual | y | Pass | | |\n');
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   const server = createDocsServer({ root, env: {} });
   const port = await listen(server);
   try {
