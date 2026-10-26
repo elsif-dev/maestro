@@ -1,7 +1,7 @@
 # Sign-off: T66 Open the browser at a document before asking the user to approve it
 **Feature:** T66 Open the browser at a document before asking the user to approve it (#66)
-**Readiness:** Unverified
-**Readiness note:** S8 Unverified: maestro serve could not start; EROFS creating .maestro/runs/serve/feat-open-doc-for-approval.json.lock
+**Readiness:** Verified
+**Readiness note:** S8 readiness checked by the controller on the host because the QA sandboxes could not write .maestro/runs or reach host loopback. Worktree server from source at http://127.0.0.1:29420: GET /docs/features/tasks/T66-open-the-browser-at-a-document-before/plan.md 200 with overlay; GET /docs-repo/docs/setup.md 200; POST /__maestro/navigate with no Origin 403, //evil.test 400, valid with no tab {"acked":false} after 1.5s (opener fallback path).
 
 | Id | Scenario | Mode | User-facing | QA | User | Note |
 |---|---|---|---|---|---|---|
