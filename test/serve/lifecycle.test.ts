@@ -139,6 +139,27 @@ test('foreground serve writes its shared record and health endpoint reports its 
   assert.deepEqual(await response.json(), { ok: true, root: f.root, pid: child.child.pid });
 });
 
+test('foreground serve exits promptly on SIGTERM with an open SSE connection', async (t) => {
+  const f = fixture('feat/foreground-sse-stop');
+  const child = foregroundChild(f);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  t.after(async () => {
+    await reader?.cancel().catch(() => undefined);
+    await terminateChild(child);
+    await stopServe(f.ctx, { cwd: f.root });
+    f.project.store.close();
+  });
+
+  const record = await foregroundRecord(f, child);
+  const response = await fetch(`http://127.0.0.1:${record.port}/events`);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  reader = response.body!.getReader();
+  await reader.read();
+
+  child.child.kill('SIGTERM');
+  assert.equal(await boundedExit(child.child, 2000), 0);
+});
+
 for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
   test(`foreground serve removes its record and exits on ${signal}`, async (t) => {
     const f = fixture(`feat/foreground-${signal.toLowerCase()}`);

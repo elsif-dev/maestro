@@ -43,7 +43,7 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
-import { serve, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
+import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
@@ -269,6 +269,14 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "serve": {
+        if (v.foreground === true) {
+          if (v.stop === true || v.proxy === true || v.slug !== undefined || v.json === true || pos.length > 1) {
+            throw new UsageError("usage: maestro serve --foreground [<root>]");
+          }
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          await serveForeground(ctx, { cwd, ...(pos[0] ? { root: pos[0] } : {}) });
+          return OK;
+        }
         if (v.proxy === true) {
           if (v.stop === true || pos.length > 1) throw new UsageError("usage: maestro serve --proxy [<service|url>] --slug <slug>");
           if (typeof v.slug !== "string") throw new UsageError("--slug is required with --proxy");
