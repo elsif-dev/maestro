@@ -358,10 +358,10 @@ Maestro launches Grok headlessly with `grok -p <brief>` or `--prompt-file <path>
 | Role access | Grok sandbox | Enforcement |
 | --- | --- | --- |
 | `read` | `--sandbox read-only` | Kernel sandbox; write tools are disallowed. |
-| `write` | `--sandbox workspace` | Kernel sandbox; workspace and temporary paths are writable. |
-| `docs` | `--sandbox workspace` | Maestro PreToolUse hook allows file writes only under configured `docs_paths`; shell commands, subagent spawning and image/workflow tools are denied. This is tool-level enforcement, not kernel-level confinement. |
+| `write` | `--sandbox workspace` | Kernel sandbox; workspace and temporary paths are writable. `network: false` is not enforced for workspace child processes. |
+| `docs` | `--sandbox workspace` | Maestro PreToolUse hook allows file writes only under configured `docs_paths`; shell commands, subagent spawning and image/workflow tools are denied. `network: false` is not enforced for workspace child processes. This is tool-level enforcement, not kernel-level confinement. |
 
-Grok cannot express all Maestro grants. `canProvide` refuses roles with `grants.writable` because the requested paths cannot be represented, and refuses `host_commands` because that capability is unsupported. For docs roles, `docs_paths` entries must be literal paths or end in `/**`; other glob forms cannot be safely resolved and are refused. Maestro also refuses a docs launch if the guard is unavailable. The docs hook guards tool calls, while the workspace sandbox still allows writes to temporary paths.
+Grok cannot express all Maestro grants. `canProvide` refuses roles with `grants.writable` because the requested paths cannot be represented, and refuses `host_commands` because that capability is unsupported. For docs roles, literal paths and paths ending in `/**` are treated as directory roots; other glob patterns are matched by the guard. Paths containing `..` are refused. Maestro also refuses a docs launch if the guard is unavailable. The docs hook guards tool calls, while the workspace sandbox still allows writes to temporary paths.
 
 Maestro disables Grok's Claude and Cursor compatibility loading for each worker, so the worker does not inherit the user's Claude/Cursor hooks, MCP servers, agents, skills or rules:
 
