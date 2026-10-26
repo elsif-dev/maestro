@@ -6,6 +6,7 @@ import { RATE_LIMITED, type Access, type Command, type CommandSpec, type ErrorKi
 import { toolLine } from "./view.ts";
 
 const CONTEXT_EXCEEDED = /context size has been exceeded/i;
+const MODEL_UNAVAILABLE = /model is unavailable|model (?:is )?not (?:found|available|supported)/i;
 const EXECUTE_HINT = "In OpenCode, call these tools through the execute tool, e.g. `await tools.maestro.ask({ body: \"...\" })`.";
 
 type Json = Record<string, unknown>;
@@ -152,7 +153,7 @@ export const opencode: RuntimeAdapter & {
     if (isError) {
       if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
       else if (rateLimited || RATE_LIMITED.test(result)) errorKind = "rate_limited";
-      else if (errorBeforeStep) errorKind = "model_unavailable";
+      else if (MODEL_UNAVAILABLE.test(result) || errorBeforeStep) errorKind = "model_unavailable";
       else if (providerError) errorKind = "provider_error";
     }
     const out: Parsed = { isError, result, tokens };
