@@ -1160,3 +1160,34 @@ test("minor 3: a result never reads 'exit undefined'", () => {
   const r = buildReport(run, [a], () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
   assert.doesNotMatch(r.result, /undefined/);
 });
+
+test("S6: concluded Claude attempt captures one budget snapshot in the once-only record path", async () => {
+  const p = makeProject(CONFIG + "billing: {claude: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-budget";
+  const log = join(p.runsDir, "budget-claude.jsonl");
+  writeFileSync(log, [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "generic-session" }),
+    JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+      five_hour: { utilization: 0.2, resetsAt: 1_792_632_600 }, seven_day: { utilization: 0.68, resetsAt: 1_792_623_600 },
+    } } }),
+    JSON.stringify({ type: "result", subtype: "success", result: "ok", session_id: "generic-session", usage: {
+      input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    } }),
+  ].join("\n") + "\n");
+  const now = 1_792_620_000_000;
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: now + 1000, created_at: now - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "claude-sonnet-5", argv: [], env: {}, mux: "none",
+    launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: log });
+  const ctx = p.ctx({ now: () => now });
+  try {
+    await wait(ctx, [id]);
+    assert.ok(p.store.getAttempt(id, 1)?.tokens, "existing record path parsed the ended attempt");
+    const first = (p.store as any).budget?.snapshots();
+    assert.deepEqual(first, [{ runtime: "claude", source: "cli", at: now, windows: [
+      { name: "5h", usedPct: 0.2, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.68, resetsAt: 1_792_623_600_000 },
+    ] }]);
+    await wait(ctx, [id]);
+    assert.deepEqual((p.store as any).budget.snapshots(), first);
+  } finally { p.store.close(); }
+});
