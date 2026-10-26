@@ -1,11 +1,22 @@
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
 import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
-import { mirror, reconcile } from "./labels.ts";
-import { claimNext, dequeueEntry, enqueueEntry, QueueError, resetActive, transition } from "./queue.ts";
-import { ensureQueueSession, heartbeat } from "./session.ts";
+import { mirror } from "./labels.ts";
+import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { ensureQueueDriver } from "./driver.ts";
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+function requireRun(ctx: Ctx, session: string | undefined): QueueLock {
+  const lock = ctx.store.mergeQueue.lock();
+  if (lock?.state !== "running" || !session || lock.run_id !== session) {
+    throw new UsageError("stale_queue_run: queue run no longer owns the lock");
+  }
+  return lock;
+}
 
 function validateReportTo(reportTo: string): void {
   if (!reportTo.trim() || /[\r\n\0]/.test(reportTo) || reportTo.length > 300) {
@@ -28,7 +39,7 @@ function clientFor(ctx: Ctx, worktree: string, bin?: string) {
 
 export async function queueEnqueue(
   ctx: Ctx, o: { cwd: string; reportTo: string; bin?: string },
-): Promise<{ entry: QueueEntry; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueSession>>; notify?: string; warnings: string[] }> {
+): Promise<{ entry: QueueEntry; entry_id: number; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueDriver>>; notify?: string; warnings: string[]; status: string }> {
   validateReportTo(o.reportTo);
   const worktree = worktreeOf(o.cwd, ctx.env);
   const state = readPr(ctx.store, worktree);
@@ -38,13 +49,14 @@ export async function queueEnqueue(
   }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
-  const queue = await ensureQueueSession(ctx);
-  const notify = queue.status === "running" ? queue.session : undefined;
-  return { entry, position, created, queue, ...(notify !== undefined ? { notify } : {}), warnings };
+  const queue = await ensureQueueDriver(ctx);
+  return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export function queueStatus(ctx: Ctx): { entries: QueueEntry[]; lock: QueueLock | null } {
-  return { entries: ctx.store.mergeQueue.list({}), lock: ctx.store.mergeQueue.lock() ?? null };
+export function queueStatus(ctx: Ctx): { entries: QueueEntry[]; queue: QueueEntry[]; lock: QueueLock | null } {
+  const entries = ctx.store.mergeQueue.list({ all: true });
+  const lock = ctx.store.mergeQueue.lock();
+  return { entries, queue: entries, lock: lock ?? null };
 }
 
 export async function queueDequeue(
@@ -66,41 +78,86 @@ export async function queueDequeue(
 export async function queueNext(
   ctx: Ctx, o: { session: string; bin?: string },
 ): Promise<{ entry: QueueEntry | null; reconciled?: string[]; warnings: string[] }> {
-  const lock = ctx.store.mergeQueue.lock();
-  const isNewSession = lock?.session === undefined || lock.session !== o.session;
-  heartbeat(ctx, o.session);
-  const warnings: string[] = [];
-  let reconciled: string[] | undefined;
-  if (isNewSession) {
-    try { resetActive(ctx.store, ctx.now()); }
-    catch (e) {
-      if (!(e instanceof QueueError)) throw e;
-      warnings.push(`reset: ${e.message}`);
-    }
-    try {
-      const client = clientFor(ctx, ctx.cfg.mainCheckout, o.bin);
-      const labelled = await client.labelledPrs();
-      reconciled = await reconcile(client, ctx.store.mergeQueue.list({}), labelled);
-      warnings.push(...reconciled);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      warnings.push(`reconcile: ${message.split(/\r?\n/, 1)[0]}`);
-    }
-  }
-  const entry = claimNext(ctx.store, ctx.now());
-  if (entry) {
-    const client = clientFor(ctx, entry.worktree, o.bin);
-    warnings.push(...await mirror(client, entry.pr, entry.state));
-  }
-  return { entry, ...(reconciled !== undefined ? { reconciled } : {}), warnings };
+  const entry = ctx.store.tx(() => {
+    const lock = requireRun(ctx, o.session);
+    const claimed = claimNext(ctx.store, ctx.now(), lock.run_allowlist ?? []);
+    const empty = ctx.store.mergeQueue.list({}).every(e => e.state === "bounced");
+    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: ctx.now(),
+      empty_seen_at: empty ? ctx.now() : undefined });
+    return claimed;
+  });
+  const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
+  return { entry, warnings };
 }
 
 export async function queueUpdate(
-  ctx: Ctx, o: { pr: number; state: QueueState; tested_tree?: string; reason?: string; session?: string; bin?: string },
+  ctx: Ctx, o: { pr: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; session?: string; bin?: string },
 ): Promise<{ entry: QueueEntry; warnings: string[] }> {
-  heartbeat(ctx, o.session);
-  const entry = withQueueErrors(() => transition(ctx.store, ctx.now(), o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason }));
+  const entry = withQueueErrors(() => ctx.store.tx(() => {
+    const lock = requireRun(ctx, o.session);
+    const updated = transition(ctx.store, ctx.now(), o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
+    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: ctx.now() });
+    return updated;
+  }));
   const client = clientFor(ctx, entry.worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
+  if (ctx.mux.notify && ["merged", "bounced", "failed"].includes(entry.state)) {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.pane_ref !== undefined) {
+      const notice = entry.state === "merged"
+        ? { title: `PR #${entry.pr} merged`, body: `${entry.branch} → main at ${entry.merge_sha}`, level: "info" as const }
+        : entry.state === "bounced"
+          ? { title: `PR #${entry.pr} bounced`, body: `${entry.reason}; fix, then merge_queue_enqueue again`, level: "warning" as const }
+          : { title: `PR #${entry.pr} failed`, body: entry.reason!, level: "error" as const };
+      try { await ctx.mux.notify(lock.pane_ref, notice); } catch { /* best effort */ }
+    }
+  }
   return { entry, warnings };
+}
+
+export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Promise<
+  { entry_id: number; pr: number; state: "merged"; merge_sha: string }
+  | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string }
+  | { entry_id: number; pr: number; state: "failed"; reason: string }
+  | { entry_id: number; pr: number; state: "dequeued" }
+  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number }
+> {
+  const selected = ctx.store.mergeQueue.latest(o.pr);
+  if (!selected) throw new UsageError(`no merge queue entry for pr ${o.pr}`);
+  const seconds = o.for === undefined || Number.isNaN(o.for) ? WAIT_DEFAULT_SEC : o.for;
+  const duration = Math.max(0, Math.min(seconds, WAIT_MAX_SEC)) * 1000;
+  const deadline = ctx.now() + duration;
+  for (;;) {
+    if (["queued", "integrating", "testing", "reviewing", "merging"].includes(ctx.store.mergeQueue.get(selected.id)?.state ?? "")) {
+      await ensureQueueDriver(ctx);
+    }
+    const entry = ctx.store.mergeQueue.get(selected.id)!;
+    if (entry.state === "merged") return { entry_id: entry.id, pr: entry.pr, state: "merged", merge_sha: entry.merge_sha! };
+    if (entry.state === "bounced") return { entry_id: entry.id, pr: entry.pr, state: "bounced", reason: entry.reason!, next_step: "fix, then merge_queue_enqueue again" };
+    if (entry.state === "failed") return { entry_id: entry.id, pr: entry.pr, state: "failed", reason: entry.reason! };
+    if (entry.state === "dequeued") return { entry_id: entry.id, pr: entry.pr, state: "dequeued" };
+    if (ctx.now() >= deadline) return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr) };
+    await sleep(100);
+  }
+}
+
+export async function queueDriverConclude(
+  ctx: Ctx, o: { driverId: string; generation: number; runId: string; stopAfterRun?: boolean },
+): Promise<{ action: "continue" | "cleared" }> {
+  return ctx.store.tx(() => {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== o.driverId || lock.generation !== o.generation || lock.run_id !== o.runId || lock.state !== "running") {
+      throw new UsageError("stale_queue_run: queue driver no longer owns the lock");
+    }
+    resetActive(ctx.store, ctx.now());
+    if (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
+      ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
+        run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
+      return { action: "continue" };
+    }
+    ctx.store.mergeQueue.clearLock();
+    ctx.store.mergeQueue.setLock({ state: "legacy", generation: lock.generation! + 1, heartbeat_at: ctx.now(),
+      pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
+    return { action: "cleared" };
+  });
 }

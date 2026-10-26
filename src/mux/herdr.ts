@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
@@ -94,13 +94,18 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     return (await panes(ref.session)).find(p => p.terminal_id === ref.terminal)?.pane_id ?? null;
   }
 
-  async function listLive(session: string | null, workspaceId: string): Promise<LivePane[]> {
+  async function listLive(session: string | null, workspaceId: string, screen?: string): Promise<LivePane[]> {
     const [tabsResult, allPanes] = await Promise.all([
       call(session, ["tab", "list", "--workspace", workspaceId]), panes(session, workspaceId),
     ]);
+    const tabRows = tabsResult.result.tabs as Array<{ tab_id: string; label: string; number: number }>;
+    const firstQueueTab = screen === "merge-queue"
+      ? tabRows.filter(tab => tab.label === screen).sort((a, b) => a.number - b.number)[0]?.tab_id
+      : undefined;
     const tabs = new Map<string, string>();
-    for (const tab of tabsResult.result.tabs as Array<{ tab_id: string; label: string }>) {
-      if (WORKER_TAB.test(tab.label)) tabs.set(tab.tab_id, tab.label);
+    for (const tab of tabRows) {
+      if (screen === "merge-queue" && tab.label === screen && tab.tab_id !== firstQueueTab) continue;
+      if (WORKER_TAB.test(tab.label) || tab.label === "merge-queue") tabs.set(tab.tab_id, tab.label);
     }
     return allPanes.flatMap(p => {
       const screen = tabs.get(p.tab_id);
@@ -129,15 +134,24 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
           }
         }
       }
+      if (!pane && screen === "merge-queue") throw new MuxUnavailable("merge-queue tab has no usable pane");
       pane ??= await newTab();
     } else {
       pane = await newTab();
     }
+    return runPane(session, pane, screen, h);
+  }
+
+  async function runPane(session: string | null, pane: any, screen: string, h: Parameters<Multiplexer["host"]>[0]): Promise<LivePane> {
     const ref: HerdrRef = { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
     const path = join(o.runsDir, `${h.runId}.${h.n}.launch.sh`);
     const words = [...Object.entries(h.env).map(([k, v]) => `${k}=${v}`), ...h.argv].map(shQuote);
-    writeFileSync(path, `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
-    try { await call(session, ["pane", "run", pane.pane_id, `exec sh ${shQuote(path)}`]); }
+    const keepTranscript = screen === "merge-queue";
+    mkdirSync(o.runsDir, { recursive: true });
+    writeFileSync(path, keepTranscript
+      ? `rm -- "$0"\nenv -i ${words.join(" ")}\nstatus=$?\nprintf '%s\\n' '[merge-queue] driver exited; transcript kept'\nexit "$status"\n`
+      : `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
+    try { await call(session, ["pane", "run", pane.pane_id, `${keepTranscript ? "" : "exec "}sh ${shQuote(path)}`]); }
     catch (error) { rmSync(path, { force: true }); throw error; }
     try { await call(session, ["pane", "rename", pane.pane_id, h.label === "--clear" ? " --clear" : h.label]); }
     catch { /* Pane naming is best effort. */ }
@@ -180,6 +194,41 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         if (error instanceof HerdrCallError) return undefined;
         throw error;
       }
+    },
+    async findWorkspaceForCwd(cwd) {
+      let target: string;
+      try { target = realpathSync.native(cwd); } catch { return undefined; }
+      try {
+        const sessionsResult = await call(null, ["session", "list", "--json"]);
+        const listed = sessionsResult?.sessions;
+        if (!Array.isArray(listed)) return undefined;
+        const running = (listed as Array<{ name?: unknown; default?: unknown; running?: unknown; socket_path?: unknown }>)
+          .filter((item): item is { name: string; default?: unknown; running: true; socket_path?: unknown } =>
+            item?.running === true && typeof item.name === "string" && item.name.length > 0);
+        const sessions: Array<string | null> = [...new Set(running.map(item => item.default === true ? null : item.name))];
+        const preferred = o.env.HERDR_SOCKET_PATH
+          ? running.find(item => item.socket_path === o.env.HERDR_SOCKET_PATH)
+          : undefined;
+        const preferredSession = preferred ? (preferred.default === true ? null : preferred.name) : undefined;
+        const matches: Array<{ session: string | null; workspace: string }> = [];
+        for (const session of sessions) {
+          const [workspacesResult, paneList] = await Promise.all([call(session, ["workspace", "list"]), panes(session)]);
+          const workspaces = workspacesResult?.result?.workspaces;
+          if (!Array.isArray(workspaces) || !Array.isArray(paneList)) return undefined;
+          const matching = new Set<string>();
+          for (const pane of paneList) {
+            if (typeof pane?.workspace_id !== "string" || typeof pane?.cwd !== "string") continue;
+            try { if (realpathSync.native(pane.cwd) === target) matching.add(pane.workspace_id); } catch { /* Unverifiable cwd is not a match. */ }
+          }
+          for (const workspace of workspaces) {
+            if (typeof workspace?.workspace_id === "string" && matching.has(workspace.workspace_id))
+              matches.push({ session, workspace: workspace.workspace_id });
+          }
+        }
+        matches.sort((a, b) => Number(b.session === preferredSession) - Number(a.session === preferredSession) ||
+          (a.session ?? "").localeCompare(b.session ?? "") || a.workspace.localeCompare(b.workspace));
+        return matches[0];
+      } catch { return undefined; }
     },
     async openTab({ cwd, label, command, workspace: value }) {
       if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
@@ -233,9 +282,21 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     },
     async host(h) {
       const worktree = isWorkspaceRef(h.workspace) ? h.workspace : null;
+      if (h.screen === "merge-queue" && !worktree) throw new MuxUnavailable("merge-queue requires an existing workspace ref");
       const session = worktree ? worktree.session : (o.env.HERDR_SESSION || null);
       try {
         const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
+        if (h.screen === "merge-queue") {
+          const prior = o.store.mergeQueue.lock();
+          const live = await listLive(session, ws, h.screen);
+          const owned = prior?.pane_ref === undefined ? undefined : live.find(p => JSON.stringify(p.ref) === JSON.stringify(prior.pane_ref));
+          if (owned && prior?.driver_pid && prior.driver_start &&
+            await h.priorGone?.({ runId: prior.driver_id ?? "", n: 0, pid: prior.driver_pid, pidStart: Number(prior.driver_start) }) === true) {
+            const ref = owned.ref as HerdrRef;
+            return (await runPane(session, { workspace_id: ws, tab_id: ref.tab, pane_id: ref.pane, terminal_id: ref.terminal }, h.screen, h)).ref;
+          }
+          return (await create(session, ws, h.screen, h)).ref;
+        }
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
           () => listLive(session, ws), screen => create(session, ws, screen, h));

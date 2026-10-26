@@ -58,6 +58,8 @@ export function applyBuiltins(
 ): { data: Obj; errors: string[] } {
   const errors: string[] = [];
   const known = Object.keys(builtins);
+  // merge-queue is enabled by default like every other built-in: enqueue must be able
+  // to start a drain without a project opting in first.
   const selected = data.agents === undefined ? known : Array.isArray(data.agents) ? data.agents : [];
   const enabled = new Set<string>();
   selected.forEach((name: unknown, index: number) => {

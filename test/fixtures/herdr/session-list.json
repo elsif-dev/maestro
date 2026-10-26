@@ -1,0 +1,1 @@
+{"sessions":[{"default":true,"name":"default","running":true,"session_dir":"/tmp/maestro-mq-signoff/herdr","socket_path":"/tmp/maestro-mq-signoff/herdr/herdr.sock"},{"default":false,"name":"fixture","running":false,"session_dir":"/tmp/maestro-mq-signoff/herdr/sessions/fixture","socket_path":"/tmp/maestro-mq-signoff/herdr/sessions/fixture/herdr.sock"}]}

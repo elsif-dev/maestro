@@ -19,12 +19,27 @@ function sandboxSettings(spec: CommandSpec): string {
   const denyWrite = (paths: string[]) => runsDir ? [...paths, runsDir] : paths;
   // A relative path in --settings has no settings file to anchor to, so anchor it here.
   const writable = spec.grants.writable.map((p) => resolve(spec.checkout, p));
+  const gitPaths = spec.queueGitPaths ?? [];
+  const gitdirs = gitPaths.map((p) => p.gitdir);
+  const repositories = [...new Map(gitPaths.map((p) => [p.common, p])).values()];
+  // The queue role's cwd is a read-only runtime dir under runsDir, not the main checkout:
+  // allow only its validated owner worktrees plus /tmp, overriding the ordinary write-access
+  // addition of spec.checkout, and deny the whole runs directory rather than the checkout.
   const filesystem: Record<string, string[]> =
-    spec.access === "write"
-      ? { allowWrite: [spec.checkout, ...writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
-      : spec.access === "docs"
-        ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
-        : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
+    spec.grants.queue
+      ? { allowWrite: [...(spec.queueWorktrees ?? []), "/tmp", ...gitdirs,
+        ...repositories.flatMap((p) => [resolve(p.common, "objects"), resolve(p.common, "refs/heads"),
+          resolve(p.common, "refs/remotes"), resolve(p.common, "logs/refs")])],
+        denyWrite: [...(spec.runsDir ? [spec.runsDir] : []), ...repositories.flatMap((p) => [
+          resolve(p.common, "refs/heads", p.defaultBranch), resolve(p.common, "refs/heads", `${p.defaultBranch}.lock`),
+          resolve(p.common, "logs/refs/heads", p.defaultBranch), resolve(p.common, "config"),
+          resolve(p.common, "hooks"), resolve(p.common, "HEAD"), resolve(p.common, "index"), resolve(p.common, "info"),
+        ])] }
+      : spec.access === "write"
+        ? { allowWrite: [spec.checkout, ...writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
+        : spec.access === "docs"
+          ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
+          : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
   const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
   // allowLocalBinding reaches host localhost on macOS only; on Linux a sandboxed
   // command's localhost is private, so host_commands run outside the sandbox
@@ -90,6 +105,14 @@ export const claude: RuntimeAdapter = {
       "--settings", sandboxSettings(spec), ...accessFlags(spec),
     ];
     if (spec.inbox) {
+      const allowedTools = [
+        "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
+        ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
+        ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
+        ...(spec.grants.queue
+          ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"].map((name) => `mcp__maestro__${name}`)
+          : []),
+      ];
       argv.push(
         "--mcp-config",
         JSON.stringify({
@@ -102,9 +125,10 @@ export const claude: RuntimeAdapter = {
           },
         }),
         "--strict-mcp-config",
-        "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
-        ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
-        ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
+        "--allowedTools",
+        // The queue role's allowlist is one comma-joined argument, like docs' Edit/Write
+        // list; other roles keep the historical one-tool-per-argv-item form.
+        ...(spec.grants.queue ? [allowedTools.join(",")] : allowedTools),
       );
     }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs
