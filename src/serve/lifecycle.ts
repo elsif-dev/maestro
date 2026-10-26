@@ -301,7 +301,9 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
   const build = readBuildStamp();
   const assigned = await assignPorts(ctx, { path: root, branch, services: ['maestro'] });
   const port = assigned.ports.maestro!;
-  const writeLine = (line: string) => { out.write(line + '\n'); };
+  const writeLine = (line: string) => {
+    try { out.write(line + '\n'); } catch { /* A closed terminal must not interrupt cleanup. */ }
+  };
   mkdirSync(join(main, '.maestro', 'runs', 'serve'), { recursive: true });
 
   const lockDeadline = Date.now() + 10_000;
@@ -345,7 +347,6 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
     const cleanup = () => {
       if (stopping) return;
       stopping = true;
-      for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) process.removeListener(name, onSignal);
       if (adopted) {
         const record = readRecord(path);
         if (ownsProcess(adopted!)) { try { process.kill(adopted!.pid, 'SIGTERM'); } catch { /* Already gone. */ } }
@@ -361,9 +362,9 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
       } else resolve();
     };
     const onSignal = () => cleanup();
-    process.once('SIGTERM', onSignal);
-    process.once('SIGHUP', onSignal);
-    process.once('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+    process.on('SIGHUP', onSignal);
+    process.on('SIGINT', onSignal);
     if (adopted) {
       const poll = async () => {
         while (!stopping) {
@@ -371,9 +372,6 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
             stopping = true;
             if (readRecord(path)?.pid === adopted!.pid) rmSync(path, { force: true });
             writeLine('adopted server exited');
-            process.removeListener('SIGTERM', onSignal);
-            process.removeListener('SIGHUP', onSignal);
-            process.removeListener('SIGINT', onSignal);
             resolve();
             return;
           }

@@ -172,6 +172,21 @@ for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
   });
 }
 
+test('foreground owner handles three back-to-back SIGHUPs', async (t) => {
+  const f = fixture('feat/foreground-repeat-hup');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await foregroundRecord(f, child);
+
+  child.child.kill('SIGHUP');
+  child.child.kill('SIGHUP');
+  child.child.kill('SIGHUP');
+  const code = await boundedExit(child.child, 3000);
+  assert.equal(code, 0, child.stderr());
+  assert.equal(existsSync(f.record), false);
+  assert.match(child.stdout(), /stopped/);
+});
+
 test('foreground serve adopts a healthy recorded server without replacing its record or listener', async (t) => {
   const f = fixture('feat/foreground-adopt');
   const server = await serve(f.ctx, { cwd: f.root });
@@ -194,6 +209,23 @@ test('signal while adopted stops the adopted server and removes its record', asy
   assert.equal(result.code, 0, child.stderr());
   assert.equal(alive(server.pid), false);
   assert.equal(existsSync(f.record), false);
+});
+
+test('adopted foreground waiter handles three back-to-back SIGHUPs', async (t) => {
+  const f = fixture('feat/foreground-adopt-repeat-hup');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+
+  child.child.kill('SIGHUP');
+  child.child.kill('SIGHUP');
+  child.child.kill('SIGHUP');
+  const code = await boundedExit(child.child, 3000);
+  assert.equal(code, 0, child.stderr());
+  assert.equal(alive(server.pid), false);
+  assert.equal(existsSync(f.record), false);
+  assert.match(child.stdout(), /stopped/);
 });
 
 test('signal while adopted preserves a replacement record but stops the adopted pid', async (t) => {
