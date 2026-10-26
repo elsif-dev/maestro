@@ -1,7 +1,8 @@
-import { RATE_LIMIT_COOLDOWN_MS } from "../routing/pick.ts";
 import type { ModelUsage } from "../store/store.ts";
 import { windowHours } from "./source.ts";
 import type { BudgetSnapshot, BudgetWindow } from "./source.ts";
+
+export const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 
 export function withinCooldown(usage: ModelUsage[], runtime: string, now: number): boolean {
   return usage.some((u) => u.runtime === runtime && u.rateLimitedAt !== undefined && now - u.rateLimitedAt < RATE_LIMIT_COOLDOWN_MS);

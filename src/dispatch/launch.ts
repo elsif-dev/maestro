@@ -280,6 +280,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     now: ctx.now(),
     briefChars: o.brief.length,
     probe: ctx.probe,
+    budgets: { snapshots: new Map(store.budget.snapshots().map((s) => [s.runtime, s])), overrides: store.budget.overrides() },
   });
 
   const now = ctx.now();
