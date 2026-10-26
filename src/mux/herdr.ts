@@ -277,19 +277,20 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       const session = worktree ? worktree.session : (o.env.HERDR_SESSION || null);
       try {
         const ws = worktree?.workspace ?? await workspace(session, o.env.HERDR_WORKSPACE_ID, h.cwd);
+        if (h.screen === "merge-queue") {
+          const prior = o.store.mergeQueue.lock();
+          const live = await listLive(session, ws, h.screen);
+          const owned = prior?.pane_ref === undefined ? undefined : live.find(p => JSON.stringify(p.ref) === JSON.stringify(prior.pane_ref));
+          if (owned && prior?.driver_pid && prior.driver_start &&
+            await h.priorGone?.({ runId: prior.driver_id ?? "", n: 0, pid: prior.driver_pid, pidStart: Number(prior.driver_start) }) === true) {
+            const ref = owned.ref as HerdrRef;
+            return (await runPane(session, { workspace_id: ws, tab_id: ref.tab, pane_id: ref.pane, terminal_id: ref.terminal }, h.screen, h)).ref;
+          }
+          return (await create(session, ws, h.screen, h)).ref;
+        }
         const namespace = `herdr:${session ?? "default"}:${ws}`;
         const pane = await o.store.panes.claim(namespace, h.runId, h.n,
-          () => listLive(session, ws, h.screen), screen => create(session, ws, screen, h),
-          h.screen === "merge-queue" ? async (live) => {
-            const ref = live.ref as HerdrRef;
-            const paneId = await resolvePane(ref);
-            if (!paneId) throw new MuxUnavailable("previous queue pane is gone");
-            return runPane(session, { workspace_id: ws, tab_id: ref.tab, pane_id: paneId, terminal_id: ref.terminal }, live.screen, h);
-          } : undefined,
-          h.screen === "merge-queue" ? { screen: h.screen, driver: true, priorGone: async (runId, n) => {
-            const attempt = o.store.getAttempt(runId, n);
-            return h.priorGone?.({ runId, n, pid: attempt?.pid, pidStart: attempt?.pid_start }) ?? "unknown";
-          } } : undefined);
+          () => listLive(session, ws), screen => create(session, ws, screen, h));
         return pane.ref;
       } catch (error) {
         if (error instanceof HerdrCallError && error.kind === "gone") throw new MuxUnavailable(error.message);

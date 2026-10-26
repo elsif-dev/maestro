@@ -1,0 +1,229 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdirSync, openSync, realpathSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import { dispatch as launch, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
+import { wait as waitRun, type WaitResult } from "../dispatch/wait.ts";
+import { procStart } from "../runner/procs.ts";
+import { MuxUnavailable } from "../mux/mux.ts";
+import { resetActive } from "./queue.ts";
+import { queueDriverConclude } from "./ops.ts";
+import { HEARTBEAT_MS, LAUNCH_LEASE_MS } from "./session.ts";
+import type { QueueLock } from "../store/store.ts";
+
+type Alive = boolean | "unknown";
+export type DriverDeps = {
+  spawnDriver: (o: { argv: string[]; cwd: string; logPath: string; env: Record<string, string> }) => Promise<{ pid: number; start: string }>;
+  processAlive: (pid: number, start: string) => Promise<Alive>;
+  dispatch: (ctx: Ctx, o: DispatchOpts) => Promise<{ run_id: string }>;
+  wait: (ctx: Ctx, ids: string[], forSeconds: number) => Promise<Pick<WaitResult, "reports" | "pending">>;
+  out: (line: string) => void;
+  sleep: (ms: number) => Promise<void>;
+};
+
+function defaults(ctx: Ctx): DriverDeps {
+  return {
+    async spawnDriver(o) {
+      mkdirSync(join(runsDir(ctx.cfg), "merge-queue"), { recursive: true });
+      const fd = openSync(o.logPath, "a", 0o600);
+      try {
+        const child = spawn(o.argv[0]!, o.argv.slice(1), { cwd: o.cwd, env: o.env, detached: true, stdio: ["ignore", fd, fd] });
+        await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
+        child.unref();
+        return { pid: child.pid!, start: procStart(child.pid!) ?? "" };
+      } finally { closeSync(fd); }
+    },
+    async processAlive(pid, start) {
+      if (process.platform !== "linux") return "unknown";
+      const actual = procStart(pid);
+      return actual === null ? false : actual === start;
+    },
+    dispatch: async (c, o) => launch(c, o) as Promise<{ run_id: string }>,
+    wait: (c, ids, seconds) => waitRun(c, ids, seconds, { tasks: false }),
+    out: line => { process.stdout.write(line + "\n"); },
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  };
+}
+
+function driverEnv(env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^MAESTRO_(?:.*_)?(?:TOKEN|SECRET|CREDENTIAL|AUTH|KEY)(?:_|$)/.test(key)));
+}
+
+function manualCommand(ctx: Ctx): string {
+  return `cd '${ctx.cfg.mainCheckout.replaceAll("'", "'\\''")}' && maestro queue resume --foreground`;
+}
+
+function observed(lock: QueueLock, status: "pending" | "running", diagnostic?: string) {
+  return { status, driver_id: lock.driver_id, generation: lock.generation, run_id: lock.run_id,
+    pane_ref: lock.pane_ref, recovered: 0, ...(diagnostic ? { diagnostic } : {}) };
+}
+
+export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean } = {}) {
+  const deps = { ...defaults(ctx), ...injected };
+  const role = ctx.cfg.roles["merge-queue"];
+  if (!role || !role.grants.queue) return { status: "configuration_error" as const, diagnostic: "merge-queue role is missing or lacks the queue grant" };
+  const prior = ctx.store.mergeQueue.lock();
+  if (prior?.driver_id && prior.state !== "legacy") {
+    let alive: Alive = prior.driver_pid && prior.driver_start ? await deps.processAlive(prior.driver_pid, prior.driver_start)
+      : injected?.processAlive ? await deps.processAlive(0, "") : "unknown";
+    if (prior.pane_ref !== undefined) {
+      try { if (!await ctx.mux.alive(prior.pane_ref)) alive = false; }
+      catch (e) { if (!(e instanceof MuxUnavailable)) alive = "unknown"; }
+    }
+    const run = prior.run_id ? ctx.store.getRun(prior.run_id) : undefined;
+    if (run && !["pending", "running"].includes(run.status) && ctx.now() - prior.heartbeat_at >= 30_000) alive = false;
+    if (prior.state === "launching" && (ctx.now() - (prior.launch_at ?? prior.heartbeat_at) < LAUNCH_LEASE_MS || alive !== false)) {
+      return observed(prior, "pending", "driver launch identity is not yet disproved");
+    }
+    if (prior.state === "running" && alive !== false) return observed(prior, "running");
+  }
+  if (ctx.mux.name === "none" && !options.foreground && !injected?.spawnDriver) {
+    return { status: "manual" as const, command: manualCommand(ctx) };
+  }
+  const claimed = ctx.store.tx(() => {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== prior?.driver_id || lock?.generation !== prior?.generation || lock?.state !== prior?.state) return undefined;
+    const generation = (lock?.generation ?? 0) + 1;
+    const driver_id = randomUUID();
+    const recovered = resetActive(ctx.store, ctx.now()).length;
+    ctx.store.mergeQueue.clearLock();
+    ctx.store.mergeQueue.setLock({ driver_id, generation, state: "launching", heartbeat_at: ctx.now(), launch_at: ctx.now(),
+      pane_ref: lock?.pane_ref, driver_pid: lock?.driver_pid, driver_start: lock?.driver_start });
+    return { driver_id, generation, recovered };
+  });
+  if (!claimed) return observed(ctx.store.mergeQueue.lock()!, "pending", "another caller claimed the driver");
+  const log_path = join(runsDir(ctx.cfg), "merge-queue", `${claimed.driver_id}.log`);
+  if (options.foreground) {
+    mkdirSync(join(runsDir(ctx.cfg), "merge-queue"), { recursive: true });
+    writeFileSync(log_path, "", { flag: "a", mode: 0o600 });
+    return { status: "started" as const, ...claimed, log_path };
+  }
+  let workspace: { session: string | null; workspace: string } | undefined;
+  try { workspace = await ctx.mux.findWorkspaceForCwd?.(ctx.cfg.mainCheckout); } catch { /* display is optional */ }
+  let reason = workspace && ctx.mux.name === "herdr" ? undefined : "no matching workspace or tab primitives";
+  const env = driverEnv(ctx.env);
+  try {
+    if (!reason && !injected?.spawnDriver) {
+      try {
+        const pane = await ctx.mux.host({ runId: claimed.driver_id, n: claimed.generation, argv: [...ctx.self, "_queue-drive", "--id", claimed.driver_id],
+          cwd: ctx.cfg.mainCheckout, env, label: "merge-queue", screen: "merge-queue", workspace,
+          priorGone: async () => prior?.driver_pid && prior.driver_start
+            ? deps.processAlive(prior.driver_pid, prior.driver_start) : "unknown" });
+        ctx.store.tx(() => {
+          const lock = ctx.store.mergeQueue.lock();
+          if (lock?.driver_id === claimed.driver_id && lock.generation === claimed.generation ||
+            lock?.state === "legacy" && !lock.driver_id && lock.generation === claimed.generation + 1) {
+            ctx.store.mergeQueue.setLock({ ...lock, pane_ref: pane });
+          }
+        });
+        return { status: "started" as const, ...claimed, workspace: workspace!.workspace, tab: "merge-queue", pane_ref: pane };
+      } catch (e) { reason = `queue tab unavailable: ${String(e)}`; }
+    }
+    const launched = await deps.spawnDriver({ argv: [...ctx.self, "_queue-drive", "--id", claimed.driver_id], cwd: ctx.cfg.mainCheckout, env, logPath: log_path });
+    ctx.store.tx(() => {
+      const lock = ctx.store.mergeQueue.lock();
+      if (lock?.driver_id === claimed.driver_id && lock.generation === claimed.generation && lock.state === "launching") {
+        ctx.store.mergeQueue.setLock({ ...lock, state: "running", driver_pid: launched.pid, driver_start: launched.start });
+      }
+    });
+    return reason && ctx.mux.name !== "none" ? { status: "headless" as const, ...claimed, log_path, reason }
+      : { status: "started" as const, ...claimed, ...(workspace ? { workspace: workspace.workspace, tab: "merge-queue" } : {}), log_path };
+  } catch (error) {
+    ctx.store.tx(() => {
+      const lock = ctx.store.mergeQueue.lock();
+      if (lock?.driver_id !== claimed.driver_id || lock.generation !== claimed.generation) return;
+      ctx.store.mergeQueue.clearLock();
+      ctx.store.mergeQueue.setLock({ state: "legacy", generation: lock.generation + 1, heartbeat_at: ctx.now(),
+        pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
+    });
+    return { status: "manual" as const, command: manualCommand(ctx), diagnostic: String(error) };
+  }
+}
+
+function allowlist(ctx: Ctx): string[] {
+  const queued = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued");
+  if (!queued.length) return [];
+  const root = realpathSync(join(ctx.cfg.mainCheckout, ".maestro", "worktrees"));
+  return [...new Set(queued.map(e => {
+    const path = realpathSync(e.worktree);
+    if (!path.startsWith(root + sep)) throw new Error(`${path}: not an owned queue worktree`);
+    return path;
+  }))];
+}
+
+export async function runQueueDriver(ctx: Ctx, o: { driverId: string }, injected?: Partial<DriverDeps>): Promise<void> {
+  const deps = { ...defaults(ctx), ...injected };
+  ctx.store.tx(() => {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id === o.driverId) ctx.store.mergeQueue.setLock({ ...lock, driver_pid: process.pid, driver_start: procStart(process.pid) ?? undefined, heartbeat_at: ctx.now() });
+  });
+  let continuation = false;
+  let failures = 0;
+  for (;;) {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== o.driverId || !["launching", "running"].includes(lock.state ?? "")) return;
+    const generation = lock.generation!;
+    let paths: string[];
+    try { paths = allowlist(ctx); } catch (e) { deps.out(`[QUEUE ERROR] ${String(e)}`); return; }
+    const claimed = ctx.store.tx(() => {
+      const current = ctx.store.mergeQueue.lock();
+      if (current?.driver_id !== o.driverId || current.generation !== generation) return false;
+      ctx.store.mergeQueue.setLock({ ...current, state: "running", heartbeat_at: ctx.now(), run_allowlist: paths, empty_seen_at: undefined });
+      return true;
+    });
+    if (!claimed) return;
+    // Dispatch allocates the run ID internally, so use a fresh driver generation directory.
+    const runtimeRoot = join(runsDir(ctx.cfg), "merge-queue", "runtime");
+    mkdirSync(runtimeRoot, { recursive: true });
+    const runtime = join(runtimeRoot, `${o.driverId}-g${generation}`);
+    mkdirSync(runtime, { mode: 0o500, recursive: true });
+    let run_id: string;
+    try {
+      const result = await deps.dispatch(ctx, { role: "merge-queue", brief: ctx.cfg.roles["merge-queue"]?.prompt ?? "Drain the merge queue.",
+        cwd: runtime, detach: true, mux: "none", worktree: false, timeoutMin: 120, queueWorktrees: paths,
+        tags: continuation ? { continuation: "true" } : {} });
+      run_id = result.run_id;
+    } catch (e) {
+      failures++;
+      deps.out(`[QUEUE ERROR] dispatch: ${String(e)}`);
+      if (failures >= 3) {
+        ctx.store.tx(() => {
+          const current = ctx.store.mergeQueue.lock();
+          if (current?.driver_id !== o.driverId || current.generation !== generation) return;
+          resetActive(ctx.store, ctx.now());
+          ctx.store.mergeQueue.clearLock();
+          ctx.store.mergeQueue.setLock({ state: "legacy", generation: generation + 1, heartbeat_at: ctx.now(),
+            pane_ref: current.pane_ref, driver_pid: current.driver_pid, driver_start: current.driver_start });
+        });
+        return;
+      }
+      await deps.sleep(Math.min(1000 * 2 ** failures, 10_000));
+      continue;
+    }
+    if (!ctx.store.tx(() => {
+      const current = ctx.store.mergeQueue.lock();
+      if (current?.driver_id !== o.driverId || current.generation !== generation) return false;
+      ctx.store.mergeQueue.setLock({ ...current, state: "running", run_id, heartbeat_at: ctx.now(), run_allowlist: paths });
+      return true;
+    })) return;
+    deps.out(`[MAESTRO QUEUE] gen=${generation} driver=${o.driverId} run=${run_id}`);
+    for (;;) {
+      const result = await deps.wait(ctx, [run_id], HEARTBEAT_MS / 1000);
+      if (!ctx.store.tx(() => {
+        const current = ctx.store.mergeQueue.lock();
+        if (current?.driver_id !== o.driverId || current.generation !== generation || current.run_id !== run_id) return false;
+        ctx.store.mergeQueue.setLock({ ...current, heartbeat_at: ctx.now() });
+        return true;
+      })) return;
+      if (result.reports.some(r => r.run_id === run_id)) break;
+      if (!result.pending.includes(run_id)) await deps.sleep(250);
+    }
+    const before = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued").length;
+    const result = await queueDriverConclude(ctx, { driverId: o.driverId, generation, runId: run_id });
+    if (result.action === "cleared") { deps.out("[QUEUE EMPTY]  driver exiting"); return; }
+    const after = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued").length;
+    failures = after >= before ? failures + 1 : 0;
+    if (failures >= 2) { deps.out("[QUEUE PENDING] repeated drain without progress"); return; }
+    continuation = true;
+  }
+}

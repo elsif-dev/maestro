@@ -61,13 +61,13 @@ test("enqueue adds the merge-queue label and starts the session", async t => {
   assert.equal(result.queue.status, "manual");
 });
 
-test("enqueue while running returns notify with the session name", async t => {
+test("enqueue with no mux retains an existing legacy row but requests manual resume", async t => {
   const f = fixture(t);
   seedPr(f, 1);
   f.p.store.mergeQueue.setLock({ session: "queue-session", workspace: undefined, heartbeat_at: f.clock.now() });
   const result = await queueEnqueue(f.ctx, { cwd: f.p.root, reportTo: "controller", bin: f.fake.bin });
-  assert.equal(result.queue.status, "running");
-  assert.equal(result.notify, "queue-session");
+  assert.equal(result.queue.status, "manual");
+  assert.equal(result.notify, undefined);
 });
 
 test("recovery reconciles stale labels, then the fenced run claims", async t => {
@@ -163,7 +163,12 @@ test("status returns ordered entries and the lock", async t => {
   const status = queueStatus(f.ctx);
   assert.equal(status.entries.length, 1);
   assert.equal(status.entries[0]!.pr, 1);
-  assert.ok(status.lock !== null);
+  assert.equal(status.lock, null);
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), state: "legacy", generation: 3,
+    pane_ref: { pane: "retained" }, driver_pid: 41, driver_start: "start-41" });
+  const retained = queueStatus(f.ctx).lock;
+  assert.equal(retained?.state, "legacy");
+  assert.deepEqual(retained?.pane_ref, { pane: "retained" });
 });
 
 function losingCas(f: ReturnType<typeof fixture>) {
@@ -318,8 +323,8 @@ test("S9: concurrent enqueue claims one driver and returns running to the conten
     claimBarrier.resolve();
     const [a, b] = await Promise.all([aPromise, bPromise]);
     const statuses = [a, b].map(result => (result as unknown as { status: string }).status);
-    assert.equal(statuses.filter(status => status === "started").length, 1);
-    assert.equal(statuses.filter(status => status === "running" || status === "pending").length, 1);
+    assert.deepEqual(statuses, ["manual", "manual"]);
+    assert.equal(q.store.mergeQueue.lock(), undefined);
   } finally { q.close(); }
 });
 
@@ -353,6 +358,10 @@ test("S16: enqueue after next returns null but before conclude selects continuat
   continueConclude.resolve();
   const result = await resultPromise;
   assert.deepEqual(result, { action: "continue" });
+  assert.equal(f.p.store.mergeQueue.lock()?.generation, 5);
+  assert.equal(f.p.store.mergeQueue.lock()?.run_id, undefined);
+  await assert.rejects(queueNext(f.ctx, { session: "run-16", bin: f.fake.bin }), /stale_queue_run/);
+  await assert.rejects(queueUpdate(f.ctx, { pr: 16, state: "failed", reason: "stale", session: "run-16", bin: f.fake.bin }), /stale_queue_run/);
 });
 
 test("S17: enqueue racing final clear is continued or claims a new generation exactly once", async t => {
@@ -369,11 +378,15 @@ test("S17: enqueue racing final clear is continued or claims a new generation ex
   barrier.resolve();
   const [result, enqueueResult] = await Promise.all([concludeCall, enqueueCall]);
   assert.ok(result.action === "continue" || result.action === "cleared");
-  assert.ok(["started", "running", "pending"].includes((enqueueResult as unknown as { status: string }).status));
+  assert.ok(["manual", "running", "pending"].includes((enqueueResult as unknown as { status: string }).status));
   const rows = f.p.store.mergeQueue.list({ all: true }).filter(entry => entry.pr === 17);
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.state, "queued");
-  if (result.action === "continue") assert.equal((f.p.store.mergeQueue.lock() as unknown as { driver_id?: string })?.driver_id, "driver-17");
+  if (result.action === "continue") {
+    assert.equal((f.p.store.mergeQueue.lock() as unknown as { driver_id?: string })?.driver_id, "driver-17");
+    assert.equal(f.p.store.mergeQueue.lock()?.generation, 6);
+    assert.equal(f.p.store.mergeQueue.lock()?.run_id, undefined);
+  }
   if (result.action === "cleared") assert.notEqual((f.p.store.mergeQueue.lock() as unknown as { generation?: number })?.generation, 5);
 });
 

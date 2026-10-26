@@ -6,7 +6,7 @@ import { readPr, worktreeOf } from "../pr/state.ts";
 import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
-import { ensureQueueSession } from "./session.ts";
+import { ensureQueueDriver } from "./driver.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -39,7 +39,7 @@ function clientFor(ctx: Ctx, worktree: string, bin?: string) {
 
 export async function queueEnqueue(
   ctx: Ctx, o: { cwd: string; reportTo: string; bin?: string },
-): Promise<{ entry: QueueEntry; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueSession>>; notify?: string; warnings: string[] }> {
+): Promise<{ entry: QueueEntry; entry_id: number; position: number; created: boolean; queue: Awaited<ReturnType<typeof ensureQueueDriver>>; notify?: string; warnings: string[]; status: string }> {
   validateReportTo(o.reportTo);
   const worktree = worktreeOf(o.cwd, ctx.env);
   const state = readPr(ctx.store, worktree);
@@ -49,13 +49,14 @@ export async function queueEnqueue(
   }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
-  const queue = await ensureQueueSession(ctx);
-  const notify = queue.status === "running" ? queue.session : undefined;
-  return { entry, position, created, queue, ...(notify !== undefined ? { notify } : {}), warnings };
+  const queue = await ensureQueueDriver(ctx);
+  return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export function queueStatus(ctx: Ctx): { entries: QueueEntry[]; lock: QueueLock | null } {
-  return { entries: ctx.store.mergeQueue.list({}), lock: ctx.store.mergeQueue.lock() ?? null };
+export function queueStatus(ctx: Ctx): { entries: QueueEntry[]; queue: QueueEntry[]; lock: QueueLock | null } {
+  const entries = ctx.store.mergeQueue.list({ all: true });
+  const lock = ctx.store.mergeQueue.lock();
+  return { entries, queue: entries, lock: lock ?? null };
 }
 
 export async function queueDequeue(
@@ -127,6 +128,9 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   const duration = Math.max(0, Math.min(seconds, WAIT_MAX_SEC)) * 1000;
   const deadline = ctx.now() + duration;
   for (;;) {
+    if (["queued", "integrating", "testing", "reviewing", "merging"].includes(ctx.store.mergeQueue.get(selected.id)?.state ?? "")) {
+      await ensureQueueDriver(ctx);
+    }
     const entry = ctx.store.mergeQueue.get(selected.id)!;
     if (entry.state === "merged") return { entry_id: entry.id, pr: entry.pr, state: "merged", merge_sha: entry.merge_sha! };
     if (entry.state === "bounced") return { entry_id: entry.id, pr: entry.pr, state: "bounced", reason: entry.reason!, next_step: "fix, then merge_queue_enqueue again" };
@@ -147,10 +151,13 @@ export async function queueDriverConclude(
     }
     resetActive(ctx.store, ctx.now());
     if (ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
-      ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: ctx.now(), empty_seen_at: undefined });
+      ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
+        run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
       return { action: "continue" };
     }
     ctx.store.mergeQueue.clearLock();
+    ctx.store.mergeQueue.setLock({ state: "legacy", generation: lock.generation! + 1, heartbeat_at: ctx.now(),
+      pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
     return { action: "cleared" };
   });
 }

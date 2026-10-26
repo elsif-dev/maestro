@@ -249,18 +249,34 @@ for (const priorGone of [false, "unknown"] as const) {
     assert.equal(x.store.casRun("old-driver", {}, { role: "merge-queue" }), true);
     const old = await x.mux.host({ runId: "old-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
       label: "old", workspace: selected, screen: "merge-queue" }) as HerdrRef;
-    assert.equal(x.store.casAttempt("old-driver", 1, {}, { exit_code: 0 }), true);
-    assert.equal(x.store.casRun("old-driver", {}, { concluded_at: Date.now(), status: "done" }), true);
+    x.store.mergeQueue.setLock({ heartbeat_at: Date.now(), state: "legacy", generation: 1,
+      pane_ref: old, driver_pid: 41, driver_start: "41" });
     x.addRun("new-driver");
     let checked = 0;
     const before = x.fake.calls().filter(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === old.pane).length;
-    await assert.rejects(x.mux.host({ runId: "new-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
+    const next = await x.mux.host({ runId: "new-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
       label: "new", workspace: selected, screen: "merge-queue",
-      priorGone: async () => { checked++; return priorGone; } }), /still claimed/);
+      priorGone: async () => { checked++; return priorGone; } }) as HerdrRef;
     assert.equal(checked, 1);
+    assert.notEqual(next.pane, old.pane);
     assert.equal(x.fake.calls().filter(c => c.argv[0] === "pane" && c.argv[1] === "run" && c.argv[2] === old.pane).length, before);
   });
 }
+
+test("S22: a retained queue pane is reused only after proven driver exit", async () => {
+  const x = setup();
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "main" }) as { workspace: string };
+  const selected = { session: null, workspace: workspace.workspace };
+  const old = await x.mux.host({ runId: "old-driver", n: 1, argv: SLEEP, env: {}, cwd: x.dir,
+    label: "old", workspace: selected, screen: "merge-queue" }) as HerdrRef;
+  x.store.mergeQueue.setLock({ heartbeat_at: Date.now(), state: "legacy", generation: 1,
+    pane_ref: old, driver_pid: 41, driver_start: "41" });
+  let checks = 0;
+  const next = await x.mux.host({ runId: "new-driver", n: 2, argv: SLEEP, env: {}, cwd: x.dir,
+    label: "new", workspace: selected, screen: "merge-queue", priorGone: async () => { checks++; return true; } }) as HerdrRef;
+  assert.equal(checks, 1);
+  assert.equal(next.pane, old.pane);
+});
 
 test("S21/S24: queue host refuses to create a workspace when the selected ref is missing", async () => {
   const x = setup(); x.addRun("queue-missing");

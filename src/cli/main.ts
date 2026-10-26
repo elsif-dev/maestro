@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -29,7 +29,8 @@ import { prRerun } from "../pr/rerun.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { openStore } from "../store/sqlite.ts";
@@ -533,8 +534,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "queue": {
         const sub = pos[0];
-        if (pos.length !== 1 || (sub !== "enqueue" && sub !== "status" && sub !== "dequeue" && sub !== "next" && sub !== "update")) {
-          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]");
+        if (pos.length !== 1 || !["enqueue", "status", "dequeue", "next", "update", "resume", "wait"].includes(sub ?? "")) {
+          throw new UsageError("usage: maestro queue enqueue --report-to S | status [--json] | resume [--foreground] [--json] | wait --pr N [--for S] [--json]");
         }
         ctx = buildCtx(cwd, io.env);
         if (sub === "enqueue") {
@@ -546,6 +547,28 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           const out = queueStatus(ctx);
           if (v.json === true) json(io, out);
           else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          return OK;
+        }
+        if (sub === "resume") {
+          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true });
+          if (v.foreground === true && result.status === "started" && result.driver_id) {
+            await runQueueDriver(ctx, { driverId: result.driver_id }, { out: line => {
+              appendFileSync(join(runsDir(ctx!.cfg), "merge-queue", `${result.driver_id}.log`), line + "\n");
+              io.stderr.write(line + "\n");
+            } });
+          }
+          if (v.json === true) json(io, result);
+          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}\n`);
+          return OK;
+        }
+        if (sub === "wait") {
+          const pr = Number(v.pr);
+          if (!Number.isInteger(pr) || pr <= 0) throw new UsageError("maestro queue wait needs --pr N");
+          const seconds = v.for === undefined ? undefined : Number(v.for);
+          if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) throw new UsageError("maestro queue wait needs nonnegative --for S");
+          const result = await queueWait(ctx, { pr, for: seconds });
+          if (v.json === true) json(io, result);
+          else io.stdout.write(JSON.stringify(result) + "\n");
           return OK;
         }
         if (sub === "dequeue") {
@@ -753,6 +776,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         });
         if (v.json === true) json(io, rows);
         else io.stdout.write(costTable(rows, ctx.cfg.billing) + "\n");
+        return OK;
+      }
+      case "_queue-drive": {
+        if (pos.length || typeof v.id !== "string") throw new UsageError("usage: maestro _queue-drive --id DRIVER_ID");
+        ctx = buildCtx(cwd, io.env);
+        await runQueueDriver(ctx, { driverId: v.id });
         return OK;
       }
       case "_run": {
