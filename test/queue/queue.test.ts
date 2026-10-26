@@ -177,6 +177,22 @@ test("dequeue refuses while merging with code merging", () => {
   store.close();
 });
 
+test("terminal transitions require their result in the same write", () => {
+  const store = tmpStore();
+  for (const [pr, state] of [[1, "merged"], [2, "bounced"], [3, "failed"]] as const) {
+    enqueueEntry(store, 100 + pr, req(pr));
+    claimNext(store, 200 + pr);
+    if (state === "merged") {
+      transition(store, 300, pr, "reviewing");
+      transition(store, 301, pr, "merging");
+    }
+    assert.throws(() => transition(store, 302, pr, state), QueueError);
+    assert.notEqual(store.mergeQueue.open(pr)?.state, state);
+    transition(store, 303, pr, state, state === "merged" ? { merge_sha: `sha-${pr}` } : { reason: "checks" });
+  }
+  store.close();
+});
+
 test("resetActive returns active entries to queued with their position kept", () => {
   const store = tmpStore();
   enqueueEntry(store, 100, req(1));

@@ -66,3 +66,12 @@ tech-writer:
   weight: light
   worktree: false
   prompt_file: tech-writer.md
+merge-queue:
+  description: Drains the merge queue for one bounded headless run, integrating, testing, reviewing and merging queued PRs in order.
+  access: write
+  default_tier: sonnet
+  models: [sonnet, opus]
+  weight: heavy
+  grants: { queue: true, network: true }
+  worktree: false
+  prompt_file: merge-queue.md

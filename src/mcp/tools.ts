@@ -10,13 +10,15 @@ import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
+import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { ensureQueueDriver } from "../queue/driver.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -31,8 +33,7 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 
-export const WAIT_DEFAULT_SEC = 50;
-export const WAIT_MAX_SEC = 110;
+export { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 export const PROGRESS_EVERY_SEC = 10;
 
 /** The `for` of an MCP `wait`: default 50 s, at most 110 s, never negative. */
@@ -219,6 +220,16 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "List the merge queue's entries in FIFO order along with the singleton session's lock.",
     inputSchema: z.object({}),
   }, () => guarded(() => queueStatus(getCtx())));
+
+  server.registerTool("merge_queue_resume", {
+    description: "Resume or recover the singleton merge queue driver.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => ensureQueueDriver(getCtx())));
+
+  server.registerTool("merge_queue_wait", {
+    description: "Wait for the latest durable merge queue result for a PR.",
+    inputSchema: z.object({ pr: z.number().int().positive(), for: z.number().nonnegative().optional() }),
+  }, (a) => guarded(() => queueWait(getCtx(), { pr: a.pr, for: a.for })));
 
   server.registerTool("merge_queue_dequeue", {
     description: "Remove a PR from the merge queue and strip its labels.",

@@ -32,7 +32,10 @@ export const USAGE = `usage: maestro <command> [options]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
   pr merge [--dry-run] [--json]
-  queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]
+  queue enqueue --report-to S | status [--json] | dequeue [--pr N]
+  queue resume [--foreground] [--json]
+  queue wait --pr N [--for S] [--json]
+  merge_queue_wait {pr} is the owner tool for durable outcomes.
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -114,6 +117,7 @@ const SPECS: Record<string, Spec> = {
   queue: {
     "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
     state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
+    foreground: { type: "boolean" }, for: { type: "string" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
@@ -128,6 +132,7 @@ const SPECS: Record<string, Spec> = {
     top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
+  "_queue-drive": { id: { type: "string" } },
   _serve: {},
   _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
