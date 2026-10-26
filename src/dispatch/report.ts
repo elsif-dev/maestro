@@ -61,6 +61,8 @@ function inboxOf(a: Attempt): "ok" | "unavailable" {
       const servers = (parsed as { mcp?: { servers?: Record<string, unknown> } } | undefined)?.mcp?.servers;
       return servers !== undefined && Object.hasOwn(servers, "maestro") ? "ok" : "unavailable";
     }
+    case "grok":
+      return a.argv.some((arg, i) => arg === "--allow" && a.argv[i + 1] === "MCPTool(maestro__inbox)") ? "ok" : "unavailable";
     default:
       return "unavailable";
   }
