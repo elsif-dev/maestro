@@ -11,6 +11,7 @@ import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject, until } from "../helpers/project.ts";
+import { initRepo } from "../helpers/git.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const linkedConfig = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nworktree_links: [node_modules]\n");
@@ -448,7 +449,7 @@ test("remove deletes a branch squash-merged into origin/main while local main is
   const { p } = project();
   git(p.root, "branch", "-M", "main");
   const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   git(p.root, "remote", "add", "origin", originDir);
   git(p.root, "push", "-q", "-u", "origin", "main");
 
@@ -525,7 +526,7 @@ test("merge targets fall back to origin/HEAD when the main checkout's HEAD is de
   const { p } = project();
   git(p.root, "branch", "-M", "main");
   const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   execFileSync("git", ["-C", originDir, "symbolic-ref", "HEAD", "refs/heads/main"]);
   git(p.root, "remote", "add", "origin", originDir);
   git(p.root, "push", "-q", "origin", "main");

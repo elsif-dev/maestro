@@ -10,6 +10,7 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { initRepo } from "../helpers/git.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
@@ -383,7 +384,7 @@ test("pr create pushes the branch and opens a PR", async () => {
   commitInit(p.root);
   gitRoot("branch", "-M", "main");
   const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   gitRoot("remote", "add", "origin", originDir);
   gitRoot("push", "-q", "origin", "main");
   gitRoot("checkout", "-q", "-b", "feat/x");

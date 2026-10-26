@@ -9,6 +9,7 @@ import type { Store } from "../../src/store/store.ts";
 import { send, askQuestion } from "../../src/inbox/inbox.ts";
 import { commitInit } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 import { runInboxPending, type NudgeIo } from "../../src/inbox/nudge-cli.ts";
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "bin.ts");
@@ -19,7 +20,7 @@ function tmpDir(): string {
 
 function tmpGitRepo(): { root: string; store: Store } {
   const root = tmpDir();
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   // Add a file before committing
   writeFileSync(join(root, "README.md"), "# Test\n");
   commitInit(root);
@@ -283,7 +284,7 @@ test("silent in a non-git dir and in a repo without .maestro, and creates no DB"
 
   // Now test in a git repo but without .maestro
   const gitDir = tmpDir();
-  execFileSync("git", ["init", "-q", gitDir]);
+  initRepo(gitDir);
   writeFileSync(join(gitDir, "README.md"), "# Test\n");
   commitInit(gitDir);
   // No .maestro directory
