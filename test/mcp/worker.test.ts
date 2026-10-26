@@ -194,7 +194,7 @@ test("Important: ask {body} waits through waitAnswer, returning the framed answe
   try {
     const askPromise = c.call("ask", { body: "which approach?" });
     const q = await until(() => openQuestions(p.store, ["r1"], Date.now())[0]);
-    answer(p.store, q.id, "approach B", Date.now(), p.runsDir);
+    answer(p.store, { kind: "controller", checkout: "c" }, q.id, "approach B", Date.now(), p.runsDir);
 
     const asked = await askPromise;
     assert.equal(asked.result.structuredContent.status, "answered");
@@ -213,7 +213,7 @@ test("Important: ask {id} resuming an already-answered question returns the fram
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: "r1" }, "which approach?", undefined, Date.now(), p.runsDir);
-  answer(p.store, qid, "approach B", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: "c" }, qid, "approach B", Date.now(), p.runsDir);
 
   const c = workerClient(p, token);
   await c.init();
@@ -277,7 +277,7 @@ test("send creates a note to the controller", async () => {
   try {
     const sent = await c.call("send", { body: "halfway done" });
     assert.match(sent.result.structuredContent.id, /^m_[0-9a-f]{12}$/);
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.kind === "note" && m.body === "halfway done"), true);
   } finally {
     await c.close();
@@ -288,7 +288,7 @@ test("inbox returns framed messages addressed to this run", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
-  sendMessage(p.store, { kind: "controller" }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
+  sendMessage(p.store, { kind: "controller", checkout: p.root }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
   const c = workerClient(p, token);
   await c.init();
   try {
@@ -616,7 +616,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   try {
     const sent = await c.call("send", { body: "from the worktree" });
     assert.equal(sent.result.isError, undefined, JSON.stringify(sent.result));
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.body === "from the worktree"), true);
   } finally {
     await c.close();
