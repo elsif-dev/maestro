@@ -5,7 +5,7 @@ docs_paths: ["docs/**"]
 worktree_links: [node_modules]
 default_timeout_min: 60
 workflow: {test_command: npm run test:quiet}   # totals and failure details only; npm test stays verbose for humans
-weights: {light: [free-cloud, luna], standard: [free-cloud, luna, sonnet], heavy: [sonnet, sol]}
+weights: {light: [free-cloud, luna], standard: [free-cloud, luna, sonnet, grok-fast], heavy: [sonnet, sol, grok]}
 
 # Cheapest first. Prices are USD per million tokens.
 tiers:
@@ -40,17 +40,30 @@ tiers:
     models: [claude-opus-5-5]
     context: 200000
     price: {input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00, cache_write_1h: 8.00}
+  # Placeholder prices; the grok CLI reports none.
+  - name: grok-fast
+    runtime: grok
+    models: [grok-4.7-build-fast]
+    context: 256000
+    price: {input: 6, output: 30, cache_read: 1.5, cache_write: 6}
+  - name: grok
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+
+billing: {grok: {mode: subscription}}
 
 roles:
   explorer:
     floor: free-cloud
   reviewer:
     floor: luna
-    models: [free-cloud, luna, sonnet, sol]
+    models: [free-cloud, luna, sonnet, sol, grok-fast, grok]
     prompt_append_file: roles/reviewer.md
   dev:
     floor: luna
-    models: [free-cloud, luna, sonnet, sol]
+    models: [free-cloud, luna, sonnet, sol, grok-fast, grok]
     grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
     prompt_append_file: roles/dev.md
   qa:

@@ -220,7 +220,7 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
   const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
-  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "codex", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "grok", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
@@ -228,12 +228,15 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
       const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
+    const grok = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"],
+      { env, stdin: JSON.stringify({ subagentType: "general-purpose" }) });
+    assert.deepEqual([grok.code, grok.stdout, grok.stderr], [0, "", ""]);
     for (const stdin of ["", "{broken", "{}"] ) {
       const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
     assert.deepEqual(fake.state().notifications.map((n) => n.body),
-      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "", "", ""]);
+      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "general-purpose", "", "", ""]);
   } finally { await mux.close(ref); }
 });
 
@@ -736,6 +739,30 @@ test("config check reports reachability and weaker-confinement warnings", async 
   const bad = await maestro(p, ["config", "check"]);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /config\.yml/);
+});
+
+test("config check probes grok tier and reports docs confinement warnings", async () => {
+  const grokConfig = CONFIG.replace("roles:\n", `  - name: grok-test
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+roles:
+  grok-docs:
+    description: Writes documentation.
+    access: docs
+    default_tier: grok-test
+    prompt: Write docs.
+`);
+  const p = makeProject(grokConfig);
+  p.bin("grok", { stdout: "grok 1.0.70\n" });
+  const reachable = await maestro(p, ["config", "check"]);
+  assert.equal(reachable.code, 0, reachable.stderr);
+  assert.equal(reachable.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, true);
+  assert.ok(reachable.json.warnings.some((w: any) => w.runtime === "grok" && /tool|rule/i.test(w.message)));
+  const missing = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
+  assert.equal(missing.code, 0, missing.stderr);
+  assert.equal(missing.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, false);
 });
 
 test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", async () => {

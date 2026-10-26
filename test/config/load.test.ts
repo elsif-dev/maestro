@@ -280,7 +280,7 @@ test("S8: validation messages", () => {
       BASE.replace("prompt: You explore.", "prompt: x\n    grants: {network: true, host_commands: [\"mix test)\"]}").replace("access: read", "access: write"),
       'config.yml: roles.explorer.grants.host_commands[0]: must be a command pattern such as "mix test *"',
     ],
-    ["bad runtime", BASE.replace("runtime: opencode", "runtime: gpt"), "config.yml: tiers.free.runtime: unknown runtime gpt; known: claude, codex, opencode"],
+    ["bad runtime", BASE.replace("runtime: opencode", "runtime: gpt"), "config.yml: tiers.free.runtime: unknown runtime gpt; known: claude, codex, opencode, grok"],
     [
       "price pair",
       BASE.replace("price: {input: 0, output: 0, cache_read: 0, cache_write: 0}", "price: [1, 2]"),

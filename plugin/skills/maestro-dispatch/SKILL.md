@@ -5,7 +5,7 @@ description: Use when a task can be handed to a cheaper coding-agent worker (imp
 
 # Dispatching work through Maestro
 
-Maestro runs coding-agent workers (Claude Code, Codex, OpenCode) in the background on a ladder of cost tiers. You call it through the `maestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
+Maestro runs coding-agent workers (Claude Code, Codex, OpenCode, Grok Build) in the background on a ladder of cost tiers. You call it through the `maestro` MCP tools: `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, `send`.
 
 To open or land a pull request for a finished branch, use `pull-request` instead of dispatching these tools ad hoc. For design-led work on an existing UI, use `maestro:ux-review` instead of dispatching `ux-designer` directly.
 
@@ -57,7 +57,7 @@ To continue a finished run with the same session context, call `resume {run_id, 
 
 ## What the developer sees in cmux and herdr
 
-With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`maestro: <role> asks`), a run concluding (`maestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `herdr` the workers sit in a `workers` tab of the dispatcher's herdr workspace, each pane is a herdr agent (`claude`, `codex` or `opencode`) that is `working`, then `blocked` while a question is open, and the pane closes when the run ends; herdr notifications may be suppressed by the user's herdr settings or rate limits. Under `none` there is none of this.
+With the `cmux` multiplexer each worker's terminal is a registered agent named for its runtime (`claude`, `codex`, `opencode` or `grok`). The state is `working` while it runs and `blocked` while a question is open; it is removed when the worker ends. Notifications appear for a worker starting, a worker asking a question (`maestro: <role> asks`), a run concluding (`maestro: <role> <status>`, raised when `wait` collects the report) and a worker spawning its own native subagent. Keep questions short: the first line is the notification body. Under `herdr` the workers sit in a `workers` tab of the dispatcher's herdr workspace, each pane is a herdr agent (`claude`, `codex`, `opencode` or `grok`) that is `working`, then `blocked` while a question is open, and the pane closes when the run ends; herdr notifications may be suppressed by the user's herdr settings or rate limits. Under `none` there is none of this.
 
 ## Stopping
 
@@ -66,3 +66,5 @@ With the `cmux` multiplexer each worker's terminal is a registered agent named f
 ## Costs
 
 `costs {since?, tags?, by?}` groups spend by `tier` (default), `model`, `runtime` or `tag:<key>`. `costs by: runtime` also shows each runtime's share of runs. Tag dispatches (`tags: {task: "13"}`) to attribute cost.
+
+Grok emits Claude-style lifecycle events (`system/init`, `assistant`, `result`). Its `read` access uses a kernel read-only sandbox and `write` uses a kernel workspace sandbox. `docs` access uses the workspace sandbox plus a Maestro PreToolUse guard that restricts file-writing tools to `docs_paths` and denies shell commands; docs confinement is enforced at the tool level.
