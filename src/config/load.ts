@@ -160,6 +160,7 @@ export function loadConfig(cwd: string): Config {
   const cfg: Config = {
     version: 1,
     multiplexer: final.multiplexer,
+    serve_tab: final.serve_tab,
     pr: final.pr,
     services: final.services,
     ports: final.ports,

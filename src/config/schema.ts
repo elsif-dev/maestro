@@ -43,6 +43,7 @@ export type Config = {
   version: 1;
   reference_tier?: string;
   multiplexer: MuxName;
+  serve_tab: boolean;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   pr: PrConfig;
   services: Record<string, number>;
@@ -228,6 +229,7 @@ export const ConfigSchema = z
     version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
+    serve_tab: z.boolean(BOOL_MSG).default(true),
     issue_tracker: IssueTracker.optional(),
     pr: PrConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
@@ -337,6 +339,7 @@ export const LocalConfigSchema = z.strictObject({
   version: z.any().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
+  serve_tab: z.boolean(BOOL_MSG).optional(),
   issue_tracker: IssueTracker.optional(),
   tiers: z.array(LocalTierSchema).optional(),
   weights: WeightsSchema.optional(),

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
@@ -180,6 +180,26 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         if (error instanceof HerdrCallError) return undefined;
         throw error;
       }
+    },
+    async findTab({ cwd, label, workspace: value }) {
+      const scoped = isWorkspaceRef(value) ? value : undefined;
+      const session = scoped?.session ?? (o.env.HERDR_SESSION || null);
+      const workspaceId = scoped?.workspace;
+      const [tabsResult, allPanes] = await Promise.all([
+        call(session, workspaceId ? ["tab", "list", "--workspace", workspaceId] : ["tab", "list"]),
+        panes(session, workspaceId),
+      ]);
+      const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>)
+        .filter(tab => tab.label === label)
+        .map(tab => tab.tab_id));
+      const sameCwd = (paneCwd: unknown): boolean => {
+        if (typeof paneCwd !== "string") return false;
+        if (paneCwd === cwd) return true;
+        try { return realpathSync(paneCwd) === realpathSync(cwd); }
+        catch { return false; }
+      };
+      const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd));
+      return pane ? { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef : undefined;
     },
     async openTab({ cwd, label, command, workspace: value }) {
       if (!isWorkspaceRef(value)) throw new Error("malformed herdr workspace ref");
