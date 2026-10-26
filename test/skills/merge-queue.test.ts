@@ -34,14 +34,16 @@ test("skill lists the trivial conflict classes and says to bounce when unsure", 
   }
 });
 
-test("prompt names merge_queue_next with session", () => {
+test("prompt resolves its queue identity and names merge_queue_next with session", () => {
   assert.match(prompt, /merge_queue_next\s*\{session\}/);
-  assert.match(prompt, /ListAgents/);
+  assert.match(prompt, /merge_queue_identity/);
 });
 
 test("skill and prompt continue the queue after a failed entry", () => {
   assert.match(skill, /merged, bounced or failed entry, call `merge_queue_next` again/);
-  assert.match(skill, /`failed` with the error as `reason`, and you message `report_to`/);
+  assert.match(skill, /`failed` with the error as `reason`/);
+  assert.match(skill, /`merge_queue_update`[\s\S]*`failed`[\s\S]*`reason`/);
+  assert.match(skill, /After every merged, bounced or failed entry, call `merge_queue_next` again/);
   assert.match(prompt, /merged, bounced or failed entry/);
 });
 
