@@ -34,22 +34,22 @@ export function systemOpener(
       return await new Promise<boolean>(resolve => {
         let settled = false;
         let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        let child: ReturnType<typeof spawn> | undefined;
         const finish = (result: boolean) => {
           if (settled) return;
           settled = true;
           if (graceTimer !== undefined) clearTimeout(graceTimer);
           resolve(result);
+          child?.unref();
         };
 
         try {
-          const child = spawnFn(cmd, args, { detached: true, stdio: 'ignore' });
+          child = spawnFn(cmd, args, { detached: true, stdio: 'ignore' });
           child.once('error', () => finish(false));
           child.once('close', code => finish(code === 0));
           child.once('spawn', () => {
             graceTimer = setTimeout(() => finish(true), Math.max(0, graceMs));
-            graceTimer.unref?.();
           });
-          child.unref();
         } catch {
           finish(false);
         }
