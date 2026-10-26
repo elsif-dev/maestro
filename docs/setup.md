@@ -152,15 +152,25 @@ The controller finish flow is: watch checks until `green` or `no_checks`, then h
 
 ### Merge queue
 
-The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order, so parallel controllers do not have to coordinate merges by hand. After `pr_watch` reports `green` or `no_checks`, a controller calls `merge_queue_enqueue {report_to: <session name>}`. Maestro starts or wakes the repo's singleton queue session; the controller then waits for it to report `merged` (with the merge SHA) or `bounced` (with a reason and next step). After fixing a bounce, review the fix and enqueue again.
+The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order. After `pr_watch` reports `green` or `no_checks`, enqueue the worktree's PR with `merge_queue_enqueue {report_to: <session name>}` or `maestro queue enqueue --report-to <session>`. Enqueue starts one headless driver if none is running; it does not start an interactive controller session. A driver can drain multiple queued PRs.
 
-The queue integrates `origin/main` into the owner's worktree, runs the configured test command, gets reviewer approval for the integrated tree, waits for PR checks, then calls `pr_merge`. It never bypasses any `pr_merge` gate. Only trivial conflicts are resolved automatically: regenerated lockfiles, pure appends to append-only lists kept in main-then-branch order, import-list unions, and docs ordering. It never edits application logic; if a conflict is unclear, it bounces the PR with the conflicting paths.
+When the main checkout is open in herdr, the driver output appears in a `merge-queue` tab in that existing workspace. With no matching workspace, or when using cmux, it runs detached and returns a `log_path`. With no mux configured, enqueue returns a manual command; run it from the main checkout:
 
-GitHub PR labels mirror queue state: `merge-queue` marks queued PRs (and stays on merged PRs), while `merge-queue:on-deck` marks the PR currently being integrated and merged. The store remains authoritative. Queue operation v1 supports GitHub only and requires a PR created from the worktree.
+```sh
+maestro queue resume --foreground
+```
 
-Use `merge_queue_status` to inspect entries and the session lock, `merge_queue_dequeue` to remove an entry (not while it is merging), `merge_queue_next` to claim the next entry, and `merge_queue_update` to record its progress. The CLI mirrors these as `maestro queue status`, `dequeue`, `next`, and `update`; enqueue with `maestro queue enqueue --report-to <session>`. If Maestro cannot start a queue session through the multiplexer, enqueue still succeeds and returns a command to start it manually.
+The owner waits for the durable result with `merge_queue_wait {pr: <number>}` or `maestro queue wait --pr <number>`. Keep calling while the result is `pending`. A terminal result is `merged` with `merge_sha`, `bounced` with a `reason` and next step, `failed` with a `reason`, or `dequeued`. Fix a bounced PR, have the fix reviewed, then enqueue it again. `configuration_error` means the built-in `merge-queue` role is missing or lacks its queue grant; check the role configuration before resuming.
 
-The queue flow is implemented in `src/queue/`, exposed by `src/mcp/tools.ts` and `src/cli/main.ts`, and described for the queue session in `plugin/skills/merge-queue/SKILL.md`.
+Inspect the lock and entries with `merge_queue_status` or `maestro queue status [--json]`. Remove a PR with `merge_queue_dequeue` or `maestro queue dequeue [--pr N]`. Restart or recover the driver with `merge_queue_resume` or `maestro queue resume [--foreground] [--json]`. A dead driver is detected from process identity or a concluded run without a fresh heartbeat; resume requeues in-flight entries and starts a new driver. Enqueue and wait also detect a dead driver and can recover it. If launch identity is still uncertain, status reports `pending` with a diagnostic; retry resume after the launch can be confirmed dead.
+
+The built-in `merge-queue` role is enabled by default and uses Claude tiers only. Its Claude sandbox can write to validated owner worktrees and their Git metadata (worktree admin directory, objects and non-default branch refs). It cannot write to the main checkout, the default branch, `.git/config` or hooks. The headless merge-queue worker integrates `origin/main` into the owner's worktree, runs tests, gets reviewer approval, waits for PR checks, then calls `pr_merge` without bypassing its gates; the driver supervises this work. Queue operation supports GitHub PRs created from the worktree. The store is authoritative; GitHub labels mirror queue state.
+
+Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
+
+#### Verifying the queue
+
+Set up a disposable fixture with `bash scripts/qa/merge-queue-signoff.sh --reset --profile herdr|headless|none`. It uses fake `gh` and `claude` commands, creates no real PRs, and calls no model. To check the Claude sandbox, run `bash scripts/qa/merge-queue-sandbox-smoke.sh`. This makes one real `claude -p` call with the shipped sandbox settings and reports `S38 PASS` or exits nonzero.
 
 ## Feature workflow
 
