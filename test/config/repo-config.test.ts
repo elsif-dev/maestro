@@ -26,21 +26,21 @@ test("this repo's .maestro/config.yml loads with the built-in agents", () => {
     ["free-local", "free-cloud", "luna", "sonnet", "sol", "opus", "grok-fast", "grok"]);
   assert.deepEqual(cfg.tiers.filter((t) => t.runtime === "grok").map((t) => [t.name, t.models[0], t.context]),
     [["grok-fast", "grok-4.7-build-fast", 256000], ["grok", "grok-4.7", 256000]]);
-  assert.deepEqual(cfg.roles.dev!.pool, ["sonnet", "sol"]);
+  assert.deepEqual(cfg.roles.dev!.pool, ["sonnet", "sol", "grok"]);
   assert.deepEqual(cfg.roles.dev!.models, ["free-cloud", "luna", "sonnet", "sol", "grok-fast", "grok"]);
   assert.equal(cfg.roles.dev!.floor, "luna");
   assert.deepEqual(cfg.roles.dev!.candidates?.[0], { tier: "free-cloud", model: "opencode/big-pickle" });
   assert.deepEqual(cfg.roles.reviewer!.candidates?.[0], { tier: "free-cloud", model: "opencode/big-pickle" });
   assert.equal(cfg.roles.dev!.grants.network, true);
   assert.equal(cfg.roles.qa!.grants.network, true);
-  assert.deepEqual(cfg.roles.reviewer!.pool, ["sonnet", "sol"]);
+  assert.deepEqual(cfg.roles.reviewer!.pool, ["sonnet", "sol", "grok"]);
   assert.deepEqual(cfg.roles.reviewer!.models, ["free-cloud", "luna", "sonnet", "sol", "grok-fast", "grok"]);
   assert.equal((cfg.billing as { grok?: { mode?: string } })?.grok?.mode, "subscription");
   assert.equal(cfg.roles.reviewer!.floor, "luna");
   assert.deepEqual(cfg.roles.explorer!.pool, ["free-cloud", "luna"]);
   assert.deepEqual(cfg.roles["tech-writer"]!.pool, ["free-cloud", "luna"]);
-  assert.deepEqual(cfg.roles.pm!.pool, ["sonnet", "sol"]);
-  assert.deepEqual(cfg.roles.analyst!.pool, ["free-cloud", "luna", "sonnet"]);
+  assert.deepEqual(cfg.roles.pm!.pool, ["sonnet", "sol", "grok"]);
+  assert.deepEqual(cfg.roles.analyst!.pool, ["free-cloud", "luna", "sonnet", "grok-fast"]);
   assert.match(cfg.roles.dev!.prompt, /Amelia/);
   assert.match(cfg.roles.dev!.prompt, /erasable TypeScript/);
   assert.deepEqual(cfg.worktree_links, ["node_modules"]);
