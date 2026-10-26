@@ -19,12 +19,22 @@ function sandboxSettings(spec: CommandSpec): string {
   const denyWrite = (paths: string[]) => runsDir ? [...paths, runsDir] : paths;
   // A relative path in --settings has no settings file to anchor to, so anchor it here.
   const writable = spec.grants.writable.map((p) => resolve(spec.checkout, p));
+  const gitPaths = spec.queueGitPaths ?? [];
+  const gitdirs = gitPaths.map((p) => p.gitdir);
+  const repositories = [...new Map(gitPaths.map((p) => [p.common, p])).values()];
   // The queue role's cwd is a read-only runtime dir under runsDir, not the main checkout:
   // allow only its validated owner worktrees plus /tmp, overriding the ordinary write-access
   // addition of spec.checkout, and deny the whole runs directory rather than the checkout.
   const filesystem: Record<string, string[]> =
     spec.grants.queue
-      ? { allowWrite: [...(spec.queueWorktrees ?? []), "/tmp"], ...(spec.runsDir ? { denyWrite: [spec.runsDir] } : {}) }
+      ? { allowWrite: [...(spec.queueWorktrees ?? []), "/tmp", ...gitdirs,
+        ...repositories.flatMap((p) => [resolve(p.common, "objects"), resolve(p.common, "refs/heads"),
+          resolve(p.common, "refs/remotes"), resolve(p.common, "logs/refs")])],
+        denyWrite: [...(spec.runsDir ? [spec.runsDir] : []), ...repositories.flatMap((p) => [
+          resolve(p.common, "refs/heads", p.defaultBranch), resolve(p.common, "refs/heads", `${p.defaultBranch}.lock`),
+          resolve(p.common, "logs/refs/heads", p.defaultBranch), resolve(p.common, "config"),
+          resolve(p.common, "hooks"), resolve(p.common, "HEAD"), resolve(p.common, "index"), resolve(p.common, "info"),
+        ])] }
       : spec.access === "write"
         ? { allowWrite: [spec.checkout, ...writable], ...(runsDir ? { denyWrite: [runsDir] } : {}) }
         : spec.access === "docs"

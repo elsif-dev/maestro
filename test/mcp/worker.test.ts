@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
+import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
 import { CONFIG, makeProject, until, type Project } from "../helpers/project.ts";
@@ -397,9 +398,14 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   const wt = join(p.root, ".maestro", "worktrees", "owner");
   mkdirSync(dirname(wt), { recursive: true });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
   execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
   const wtReal = realpathSync(wt);
-  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: { queue_worktrees: JSON.stringify([wtReal]) } }));
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
   p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
   p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
   const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
@@ -431,7 +437,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     const wrongRole = await c.call("dispatch", { role: "dev", brief: "check", cwd: wt });
     assert.equal(wrongRole.result?.isError, true, JSON.stringify(wrongRole));
     assert.match(wrongRole.result.content[0].text, /qa or reviewer/, JSON.stringify(wrongRole));
-    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify([]) } });
+    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify([]), queue_git_paths: JSON.stringify([]) } });
     const unlisted = await c.call("dispatch", { role: "qa", brief: "check", cwd: wt });
     assert.equal(unlisted.result?.isError, true, JSON.stringify(unlisted));
     assert.match(unlisted.result.content[0].text, /allowlist/, JSON.stringify(unlisted));

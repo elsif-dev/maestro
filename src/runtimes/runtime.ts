@@ -7,6 +7,8 @@ export type ErrorKind = "model_unavailable" | "context_exceeded" | "rate_limited
 
 export const RATE_LIMITED = /rate[ _-]?limit|usage limit|hit your (usage )?limit|too many requests|quota exceeded|(?:error|status)\W{0,3}429\b/i;
 
+export type QueueGitPaths = { gitdir: string; common: string; defaultBranch: string };
+
 export type CommandSpec = {
   /** The role's system prompt. */
   prompt: string;
@@ -21,6 +23,8 @@ export type CommandSpec = {
   checkout: string;
   /** Queue role only: this run's validated, realpath-checked owner worktrees, frozen for the drain. */
   queueWorktrees?: string[];
+  /** Resolved linked-worktree Git metadata, validated with queueWorktrees at dispatch and retry. */
+  queueGitPaths?: QueueGitPaths[];
   /** Queue role only: the runs directory to deny-write, since its cwd is a read-only runtime dir under it. */
   runsDir?: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
