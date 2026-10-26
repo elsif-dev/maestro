@@ -46,12 +46,27 @@ function setup(cfg: FakeConfig, over: { run?: Partial<Run>; attempt?: Partial<At
 const calls = (s: Setup) =>
   readFileSync(join(s.dir, "fake.calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-async function until<T>(fn: () => T | undefined | false, ms = 5000): Promise<T> {
-  const end = Date.now() + ms;
+/** Polls fn() until truthy. bound is a ms budget (default 5000), or a worker lifecycle promise to poll against with no wall-clock budget. */
+async function until<T>(fn: () => T | undefined | false, bound: number | Promise<unknown> = 5000): Promise<T> {
+  if (typeof bound === "number") {
+    const end = Date.now() + bound;
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() > end) throw new Error("condition not met in time");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+  let settled = false;
+  bound.then(() => { settled = true; }, () => { settled = true; });
   for (;;) {
     const v = fn();
     if (v) return v;
-    if (Date.now() > end) throw new Error("condition not met in time");
+    if (settled) {
+      const v2 = fn();
+      if (v2) return v2;
+      throw new Error("worker ended before condition was met");
+    }
     await new Promise((r) => setTimeout(r, 20));
   }
 }
@@ -383,7 +398,8 @@ test("a herdr attempt sends runner lifecycle events through the fake herdr", asy
   const dir = tempDir("maestro-runner-herdr-");
   const store = openStore(join(dir, "maestro.db"));
   const fake = fakeHerdr(join(dir, "bin"));
-  fakeBin(dir, "fake", { sleep: 1200 });
+  const release = join(dir, "release");
+  fakeBin(dir, "fake", { waitFor: release });
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir };
   store.insertRun({
     id: "r1", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md",
@@ -402,15 +418,18 @@ test("a herdr attempt sends runner lifecycle events through the fake herdr", asy
   const child = spawn(process.execPath, [join(import.meta.dirname, "harness.ts"), join(dir, "maestro.db"), "r1", "1"], { env, stdio: "ignore" });
   const exited = new Promise<number | null>(resolve => child.on("exit", resolve));
   try {
-    await until(() => states().includes("working"));
+    await until(() => states().includes("working"), exited);
     const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), dir);
-    await until(() => states().includes("blocked"));
+    await until(() => states().includes("blocked"), exited);
     answer(store, id, "a", Date.now(), dir);
+    await until(() => states().filter(s => s === "working").length >= 2, exited);
+    writeFileSync(release, "");
     assert.equal(await exited, 0);
     await until(() => fake.calls().some(c => c.argv.includes("release-agent")));
     assert.deepEqual(states(), ["idle", "working", "blocked", "working"]);
     assert.equal(store.getAttempt("r1", 1)?.exit_code, 0);
   } finally {
+    writeFileSync(release, "");
     child.kill("SIGKILL");
     await mux.close(ref);
   }
@@ -440,15 +459,15 @@ for (const runtime of ["claude", "codex", "opencode"] as const) {
       : ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"];
     try {
       const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, env: s.cmuxEnv });
-      await until(() => s.fake.state().agents[terminal]?.state === "working");
+      await until(() => s.fake.state().agents[terminal]?.state === "working", done);
       assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
       const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
-      await until(() => s.fake.state().agents[terminal]?.state === "blocked");
+      await until(() => s.fake.state().agents[terminal]?.state === "blocked", done);
       answer(s.store, id, "a", Date.now(), s.dir);
-      await until(() => s.agentCalls().length >= 4);
+      await until(() => s.agentCalls().length >= 4, done);
       writeFileSync(join(s.dir, "release"), "");
       assert.equal(await done, 0);
-      await until(() => s.fake.state().agents[terminal] === undefined);
+      assert.equal(s.fake.state().agents[terminal], undefined);
       assert.deepEqual(s.agentCalls(), events.map((event) => ({ source: runtime, event })));
       assert.deepEqual(s.fake.state().agentHistory[terminal], ["idle", "working", "blocked", "working", "deleted"]);
     } finally { writeFileSync(join(s.dir, "release"), ""); s.fake.closePane((s.ref as { pane: string }).pane); }
