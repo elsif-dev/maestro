@@ -370,3 +370,29 @@ test('an app service with no assignable port fails before proxy startup', async 
   assert.equal(existsSync(proxyRecordPath(f.project.root, 'feat/open-page-test')), false);
   assert.deepEqual(f.opened, []);
 });
+
+test('app path rejects a double leading slash and any backslash before starting a proxy', async (t) => {
+  const f = fixture();
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
+  t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  for (const path of ['//evil.com', '/\\evil', '/foo\\bar']) {
+    await assert.rejects(openPage({ ...f.deps, ctx }, { app: { service: 'app', path } }), UsageError);
+    assert.equal(existsSync(record), false);
+  }
+  assert.deepEqual(f.opened, []);
+});
+
+test('openPage rejects an app service that is no longer configured despite a stale port assignment', async (t) => {
+  const f = fixture();
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: {} } };
+  t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
+  await assignPorts(ctx, { path: f.cwd, branch: 'feat/open-page-test', services: ['removed-app'] });
+  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  await assert.rejects(
+    openPage({ ...f.deps, ctx }, { app: { service: 'removed-app' } }),
+    (error) => error instanceof UsageError && /unknown service removed-app/.test((error as Error).message),
+  );
+  assert.equal(existsSync(record), false);
+  assert.deepEqual(f.opened, []);
+});

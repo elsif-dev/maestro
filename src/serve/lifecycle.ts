@@ -59,8 +59,8 @@ async function healthy(record: ServeRecord, root: string): Promise<boolean> {
   } catch { return false; }
 }
 
-async function healthyProxy(record: ProxyRecord, root: string, target: string): Promise<boolean> {
-  if (record.root !== root || record.target !== target) return false;
+async function healthyProxy(record: ProxyRecord, root: string, target: string, slug: string): Promise<boolean> {
+  if (record.root !== root || record.target !== target || record.slug !== slug) return false;
   try {
     const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
     if (!response.ok) return false;
@@ -225,7 +225,7 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   const started = await startDetached<ProxyRecord>({
     path, lock, log, deadline,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
-    healthy: (record) => healthyProxy(record, root, targetString),
+    healthy: (record) => healthyProxy(record, root, targetString, o.slug),
     stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
@@ -242,7 +242,7 @@ export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Pro
   const branch = currentBranch(root, ctx.env);
   const record = readRecord(proxyRecordPath(main, branch)) as ProxyRecord | undefined;
   if (!record || typeof record.target !== 'string' || record.slug !== o.slug ||
-    !await healthyProxy(record, root, record.target)) return undefined;
+    !await healthyProxy(record, root, record.target, o.slug)) return undefined;
   return { url: url(record.port), port: record.port };
 }
 
