@@ -543,12 +543,12 @@ test("feature_signoff records QA verdicts in the token run cwd and probes readin
   const branch = execFileSync("git", ["-C", p.root, "branch", "--show-current"], { encoding: "utf8" }).trim();
   const signoffPath = join(p.root, ".maestro", "signoff", `${branch.replaceAll("/", "-")}.md`);
   mkdirSync(dirname(signoffPath), { recursive: true });
-  writeFileSync(signoffPath, `# Sign-off: ${branch}\n**Feature:** ${branch}\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | home works | manual | y | Unverified |  |  |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://127.0.0.1:${1}/ | Open | none | none |\n`);
+  writeFileSync(signoffPath, `# Sign-off: ${branch}\n**Feature:** ${branch}\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | home works | manual | y | Unverified |  |  |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | \`http://127.0.0.1:\${PORT}/x\` | Open | none | none |\n`);
   const http = createServer((_req, res) => { res.writeHead(200); res.end("ok"); });
   await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
   const address = http.address();
   assert.ok(address && typeof address !== "string");
-  writeFileSync(signoffPath, readFileSync(signoffPath, "utf8").replace("127.0.0.1:1", `127.0.0.1:${address.port}`));
+  writeFileSync(join(p.root, ".env.worktree"), `PORT=${address.port}\n`);
   const token = mintScopedToken(p, "signoff-record", ["signoff"]);
   const c = workerEntryClient(p, token);
   try {
@@ -580,6 +580,11 @@ test("feature_signoff refuses Verified when a loopback readiness probe fails", a
   const c = workerEntryClient(p, token);
   try {
     await c.init();
+    writeFileSync(path, readFileSync(path, "utf8").replace("http://127.0.0.1:1/", "http://[::1"));
+    const malformed = await c.call("feature_signoff", { readiness: "Verified" });
+    assert.equal(malformed.result.isError, true);
+    assert.match(malformed.result.content[0].text, /S1.*http:\/\/\[::1/);
+    writeFileSync(path, readFileSync(path, "utf8").replace("http://[::1", "http://127.0.0.1:1/"));
     const failed = await c.call("feature_signoff", { readiness: "Verified" });
     assert.equal(failed.result.isError, true);
     assert.match(failed.result.content[0].text, /readiness probes failed/);

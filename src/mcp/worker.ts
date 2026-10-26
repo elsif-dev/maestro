@@ -328,9 +328,13 @@ function registerSignoffTools(server: McpServer, d: Deps): void {
       const items: { label: string; url: string; probe: boolean }[] = [];
       for (const row of context.rows.filter(row => row.userFacing)) {
         const readiness = readinessFor(plan, row.id);
-        const expanded = readiness ? expandEnvFile(readiness.url, context.root) : "n/a";
+        const normalized = (readiness?.url ?? "n/a").trim().replace(/^`+|`+$/g, "").trim();
+        const expanded = expandEnvFile(normalized, context.root);
         let parsed: URL | undefined;
         try { parsed = new URL(expanded); } catch { /* Placeholder or absent URL. */ }
+        if (!parsed && /^https?:\/\//i.test(expanded)) {
+          throw new UsageError(`${row.id}: invalid readiness URL ${expanded}`);
+        }
         const probe = parsed !== undefined && isLoopbackUrl(parsed);
         items.push({ label: row.id, url: expanded, probe });
       }
