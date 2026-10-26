@@ -264,6 +264,8 @@ roles:
     floor: luna
     grants: {network: true}
     prompt_append_file: roles/dev.md
+  qa:
+    grants: {signoff: true}   # host-side serve and QA sign-off tools
   reviewer:
     prompt_append: "Also check the project's review rules."
 ```

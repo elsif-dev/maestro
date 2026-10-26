@@ -21,3 +21,8 @@ test("serve_tab defaults on and accepts false", () => {
   assert.equal(ConfigSchema.parse(parse(BASE)).serve_tab, true);
   assert.equal(ConfigSchema.parse(parse(`${BASE}\nserve_tab: false\n`)).serve_tab, false);
 });
+
+test("role config accepts the signoff worker grant", () => {
+  const root = makeRepo({ "config.yml": BASE.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: write\n    default_tier: sonnet\n    prompt: Verify\n    grants: {signoff: true}\n") });
+  assert.equal(loadConfig(root).roles.qa?.grants.signoff, true);
+});

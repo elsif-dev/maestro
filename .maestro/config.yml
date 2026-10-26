@@ -67,6 +67,6 @@ roles:
     grants: {network: true}   # tests bind localhost (health-probe and MCP stdio tests); Codex blocks it otherwise
     prompt_append_file: roles/dev.md
   qa:
-    grants: {network: true}   # QA tests bind localhost
+    grants: {network: true, signoff: true}   # QA tests bind localhost; host-side worktree readiness
   tech-writer:
     prompt_append_file: roles/tech-writer.md
