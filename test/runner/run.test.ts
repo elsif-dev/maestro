@@ -46,30 +46,40 @@ function setup(cfg: FakeConfig, over: { run?: Partial<Run>; attempt?: Partial<At
 const calls = (s: Setup) =>
   readFileSync(join(s.dir, "fake.calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 
-/** Polls fn() until truthy. bound is a ms budget (default 5000), or a worker lifecycle promise to poll against with no wall-clock budget. */
+/** Hard cap on a wait bounded by a worker lifecycle promise, in case the runner itself stalls. */
+const LIFECYCLE_WAIT_MS = 60_000;
+
+/** Polls fn() until truthy. bound is a ms budget, or a worker lifecycle promise: fail once it settles, capped at LIFECYCLE_WAIT_MS. */
 async function until<T>(fn: () => T | undefined | false, bound: number | Promise<unknown> = 5000): Promise<T> {
-  if (typeof bound === "number") {
-    const end = Date.now() + bound;
-    for (;;) {
-      const v = fn();
-      if (v) return v;
-      if (Date.now() > end) throw new Error("condition not met in time");
-      await new Promise((r) => setTimeout(r, 20));
-    }
-  }
   let settled = false;
-  bound.then(() => { settled = true; }, () => { settled = true; });
+  const deadline = Date.now() + (typeof bound === "number" ? bound : LIFECYCLE_WAIT_MS);
+  if (typeof bound !== "number") bound.then(() => { settled = true; }, () => { settled = true; });
   for (;;) {
     const v = fn();
     if (v) return v;
     if (settled) {
-      const v2 = fn();
-      if (v2) return v2;
+      const afterSettle = fn();
+      if (afterSettle) return afterSettle;
       throw new Error("worker ended before condition was met");
     }
+    if (Date.now() > deadline) throw new Error("condition not met in time");
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+
+test("until applies a hard deadline to an unsettled lifecycle promise", async () => {
+  const originalNow = Date.now;
+  let now = 0;
+  Date.now = () => (now += 30_000);
+  try {
+    await assert.rejects(
+      until(() => false, new Promise(() => {})),
+      { message: "condition not met in time" },
+    );
+  } finally {
+    Date.now = originalNow;
+  }
+});
 
 const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch { return false; }
