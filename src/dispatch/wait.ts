@@ -6,8 +6,10 @@ import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyFinished } from "../mux/agent-notify.ts";
 import { openQuestions, type OpenQuestion } from "../inbox/inbox.ts";
 import { after } from "../routing/after.ts";
+import { subscriptions } from "../routing/rotate.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
+import { budgetSourceFor } from "../budget/registry.ts";
 import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
@@ -104,12 +106,22 @@ function waiter(ctx: Ctx) {
       let tokens = parsed.tokens;
       if (parsed.needsExport && parsed.sessionId) tokens = exported(run, a, parsed.sessionId) ?? tokens;
       const price = a.tier === WATCH_TIER ? WATCH_PRICE : cfg.tiers.find((t) => t.name === a.tier)?.price;
-      store.casAttempt(run.id, a.n, { tokens: undefined }, {
+      const recorded = store.casAttempt(run.id, a.n, { tokens: undefined }, {
         tokens,
         cost_usd: cost(tokens, price) ?? undefined,
         session_id: parsed.sessionId,
         error_kind: parsed.isError ? (parsed.errorKind ?? "other") : undefined,
       });
+      if (recorded && subscriptions(cfg.billing).has(a.runtime)) {
+        try {
+          const snapshot = budgetSourceFor(a.runtime, cfg.billing).capture(
+            store, a.env ?? {}, cfg.codexHome, ctx.now(),
+          );
+          if (snapshot) store.budget.setSnapshot(snapshot);
+        } catch {
+          // Budget telemetry is best-effort and must not prevent attempt recording.
+        }
+      }
     }
     return parsed;
   };

@@ -12,6 +12,8 @@ npm run build
 npm link        # puts `maestro` on PATH
 ```
 
+`npm run build` writes `dist/build-stamp.json` after compilation completes. A long-lived `maestro mcp` server refuses tool calls after a rebuild; reconnect the server with `/mcp` to load the new build. `maestro serve` restarts a stale server the next time it is used.
+
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
@@ -279,6 +281,48 @@ billing:
 With this, `claude`'s subscription tokens are balanced over 24 hours against `opencode`'s free tiers before anything on `codex` runs, since `codex` stays billed per token. `tier_reason` on each report names the class, the metric and the comparison, for example `rotation (subscription, 24h tokens): luna gpt-6-luna; codex 1.2M vs claude 3.4M, opencode 0.3M; api held back: sol`. Track spend and the rotation's actual split per runtime with `maestro costs --by runtime` (or the MCP `costs` tool with `by: "runtime"`).
 
 The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents.yml). Selection and built-in patching are implemented in [`src/config/builtin.ts`](../src/config/builtin.ts); field validation is in [`src/config/schema.ts`](../src/config/schema.ts), and overlay merging is in [`src/config/merge.ts`](../src/config/merge.ts). Tier selection and floor behavior are implemented in [`src/routing/resolve.ts`](../src/routing/resolve.ts); pools and the derived default in [`src/config/pools.ts`](../src/config/pools.ts), with role-pool derivation in [`src/config/load.ts`](../src/config/load.ts). Candidate ranking and billing classes are implemented in [`src/routing/rotate.ts`](../src/routing/rotate.ts); usage counts come from `Store.modelUsage` in [`src/store/store.ts`](../src/store/store.ts). See also the [built-in agents design](superpowers/specs/2026-10-20-maestro-bmad-agents-design.md#tier-resolution), the [tier pools design](superpowers/specs/2026-10-20-maestro-tier-pools-design.md) and the [model rotation design](superpowers/specs/2026-10-21-maestro-model-rotation-design.md).
+
+### Balancing subscription runtimes by budget
+
+`maestro balance-agents` (or the MCP `balance_agents` tool) reports, and optionally nudges, how rotation splits work across subscription runtimes, so one runtime doesn't burn through its plan early while another sits unused:
+
+```
+maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
+```
+
+- `--dry-run` computes the table without writing anything — no refreshed snapshot, no persisted override — so you can probe `--set` hypotheticals or re-check repeatedly without changing state.
+- `--json` prints `{ runtimes, excluded }` instead of the table.
+- `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
+
+Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table.
+
+Each subscription runtime needs a way to measure its remaining budget:
+- `claude` reads the `rate_limit_event` recorded in the attempt's own log.
+- `codex` reads the Codex rollout file for the attempt's session, under `CODEX_HOME` (defaults to `~/.codex`).
+- Every other runtime — including `grok` — has no CLI-reported figure, so it needs a configured budget: `billing.<runtime>.budget: { tokens, window }`, `window` one of `"5h"` or `"7d"`. Maestro tracks usage itself (its own recorded tokens over a rolling window anchored to now) and compares it against `tokens`, usually in the git-ignored `.maestro/config.local.yml`:
+
+```yaml
+billing:
+  grok:
+    mode: subscription
+    budget: {tokens: 2000000, window: "7d"}
+  codex:
+    mode: subscription
+  claude:
+    mode: subscription
+```
+
+A runtime with no CLI signal and no configured `budget` shows `source: none` in the table and keeps its position in today's load-order rotation — it is never budget-ranked.
+
+The ranking metric, `R`, is each runtime's *share of budget left, divided by hours until that budget resets* — not just how much is left, but how fast it needs to be spent before the window closes, using whichever of a runtime's windows is tightest (the **binding window**). A runtime close to reset with headroom left ranks ahead of one with more headroom but days to go, since it has less time to use what it has.
+
+Worked example: grok is 5% used on a 7d window with 1 day (24h) left: `R = (1 - 0.05) / 24 ≈ 0.0396/h`. Codex is 50% used on a 7d window with 168h left: `R = 0.5 / 168 ≈ 0.00298/h`. Claude has two windows — 5h at 20% used with 2h left, and 7d at 68% used with 120h left — and takes the lower of the two: `min(0.8/2, 0.32/120) = min(0.4, 0.00267) ≈ 0.00267/h`, bound by its 7d window. Normalized against each other, grok ends up with roughly 88% of the proposed share, codex roughly 7%, claude roughly 6% — grok dominates even though it's the *least*-used of the three, because it's also the closest to losing its headroom. A runtime within `rotate()`'s existing rate-limit cooldown is treated as `R = 0` regardless of its windows, until the cooldown expires or the window resets.
+
+This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only the subscription runtimes that have a budget signal, trading places with each other by descending `R`. Free tiers and subscription runtimes with no signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget: ...` clause naming only the runtimes that actually moved.
+
+An override set with `--set` multiplies `R` directly (`--set codex=2` doubles codex's effective rate) and lives in the store, so it survives until `--clear`, not in `.maestro/config.yml`.
+
+The table's columns: `runtime`; `source` (`cli`, `configured`, `rate_limited`, or `none`); `window`, the binding window's name (e.g. `5h` or `7d`, including for a configured budget); `used`, that window's used fraction; `resets in`, hours or days until it resets (`rolling` for a configured budget, which has no fixed reset instant); `R %/day`, the rate as a daily percentage; `current share`, each runtime's share of the last 20 concluded picks among subscription runtimes; `new share`, the proposed share from `R` (`—` for `source: none`, excluded from normalization; `0` for a rate-limited runtime, which is included). Implemented in [`src/budget/balance.ts`](../src/budget/balance.ts), [`src/budget/effective.ts`](../src/budget/effective.ts) (`sustainableRate`), [`src/budget/sources/`](../src/budget/sources/) (`claude.ts`, `codex.ts`, `configured.ts`) and the budgeted reorder in [`src/routing/rotate.ts`](../src/routing/rotate.ts).
 
 ## Claude Code
 

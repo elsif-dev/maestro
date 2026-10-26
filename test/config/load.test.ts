@@ -458,3 +458,21 @@ test("ports config rejects invalid services and ranges", () => {
     assert.throws(() => loadConfig(repoWith(BASE + input)), (e) => e instanceof ConfigError && pattern.test(e.message));
   }
 });
+
+test("S12: loadConfig resolves Codex home once from the environment", () => {
+  const prior = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = "/tmp/maestro-injected-codex-home";
+  try { assert.equal(loadConfig(repoWith(BASE)).codexHome, "/tmp/maestro-injected-codex-home"); }
+  finally {
+    if (prior === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prior;
+  }
+});
+
+test("S1: subscription budget config accepts supported positive windows and rejects invalid values", () => {
+  const cfg = loadConfig(repoWith(BASE + "billing: {codex: {mode: subscription, budget: {tokens: 1000, window: 7d}}}\n"));
+  assert.deepEqual((cfg.billing as any).codex.budget, { tokens: 1000, window: "7d" });
+  for (const budget of ["{tokens: 0, window: 5h}", "{tokens: 100, window: 1d}"]) {
+    assert.ok(errors(BASE + `billing: {codex: {mode: subscription, budget: ${budget}}}\n`).some((e) => e.includes("billing.codex.budget")));
+  }
+});
