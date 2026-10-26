@@ -1,0 +1,5 @@
+{"pr":42,"steps":["testing","reviewing","merging","merged"],"checks":"success","review":"approved"}
+{"pr":43,"steps":["testing","reviewing","bounced"],"checks":"success","review":"changes_requested"}
+{"pr":44,"steps":["testing","reviewing","merging","merged"],"checks":"success","review":"approved"}
+{"pr":45,"steps":["testing","reviewing","merging","merged"],"checks":"success","review":"approved"}
+{"pr":46,"steps":["failed"],"checks":"failure","review":"not_run"}
