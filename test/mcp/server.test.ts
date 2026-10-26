@@ -8,6 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { clampFor, createServer } from "../../src/mcp/tools.ts";
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { netProbe } from '../../src/ports/probe.ts';
+import { openPage } from '../../src/serve/open.ts';
 import { stopServe } from '../../src/serve/lifecycle.ts';
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
@@ -122,6 +123,58 @@ test('open_page tool advertises every target and rejects conflicting targets', a
     const invalid = await c.call('open_page', { path: 'docs/setup.md', url: 'http://127.0.0.1:65530/' });
     assert.equal(invalid.isError, true);
   } finally { await c.close(); }
+});
+
+test('open_page advertises app fields and rejects competing app target selectors', async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request('tools/list', {});
+    const tool = listed.result.tools.find((item: { name: string }) => item.name === 'open_page');
+    assert.ok(tool);
+    for (const key of ['app_service', 'app_port', 'app_path', 'app_slug']) assert.ok(tool.inputSchema.properties[key], key);
+    for (const args of [
+      { app_service: 'app', app_port: 4000 },
+      { app_service: 'app', url: 'http://127.0.0.1:4000/' },
+    ]) assert.equal((await c.call('open_page', args)).isError, true);
+  } finally { await c.close(); }
+});
+
+test('open_page app service and port return the same proxy fields as direct openPage', async (t) => {
+  const p = makeProject(CONFIG + '\nservices:\n  app: 5173\n');
+  commitInit(p.root);
+  const cwd = join(p.root, 'linked');
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/mcp-app-open', cwd]);
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const calls: string[] = [];
+  const opener = async (url: string) => { calls.push(url); return true; };
+  const server = createServer(() => ctx, cwd, ctx.env, { opener, hasDisplay: true });
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (value: any) => void>();
+  client.onmessage = (message) => { if ('id' in message) pending.get(Number(message.id))?.(message); };
+  await server.connect(transport);
+  await client.start();
+  t.after(async () => { await client.close(); await stopServe(ctx, { cwd }); p.store.close(); });
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+    const next = ++id;
+    pending.set(next, resolve);
+    void client.send({ jsonrpc: '2.0', id: next, method, params });
+  });
+  assert.ok((await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } })).result);
+  await client.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const service = await request('tools/call', { name: 'open_page', arguments: { cwd, app_service: 'app', app_path: '/demo', app_slug: 'mcp-app' } });
+  assert.ok(service.result, JSON.stringify(service));
+  const direct = await openPage({ ctx, cwd, opener, hasDisplay: true }, { app: { service: 'app', path: '/demo', slug: 'mcp-app' } });
+  assert.deepEqual(service.result.structuredContent, direct);
+  const proxy = new URL(direct.url).origin;
+  assert.equal(direct.url, `${proxy}/demo`);
+  assert.equal(direct.via, 'browser');
+  const port = ctx.store.ports.list('feat/mcp-app-open').find((row) => row.service === 'app')!.port;
+  assert.notEqual(proxy, `http://127.0.0.1:${port}`);
+  const explicit = await request('tools/call', { name: 'open_page', arguments: { cwd, app_port: port, app_path: '/demo', app_slug: 'mcp-app' } });
+  assert.deepEqual(explicit.result.structuredContent, direct);
+  assert.deepEqual(calls, [direct.url, direct.url, direct.url]);
 });
 
 test('open_page passes a fake opener through createServer and returns the open result', async (t) => {

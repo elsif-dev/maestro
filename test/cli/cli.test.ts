@@ -15,6 +15,8 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
+import { openPage } from '../../src/serve/open.ts';
+import { netProbe } from '../../src/ports/probe.ts';
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 
@@ -111,6 +113,36 @@ test('open CLI uses an injected fake opener and reports browser results for ever
 test('CLI usage documents the open command and its ref form', () => {
   assert.match(USAGE, /open <path\|url>/);
   assert.match(USAGE, /open [^\n]*--ref REF --kind KIND/);
+});
+
+test('open CLI app flags return the same proxy result fields as direct openPage', async (t) => {
+  const p = makeProject(CONFIG + '\nservices:\n  app: 5173\n');
+  commitInit(p.root);
+  const cwd = join(p.root, 'linked');
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/cli-app-open', cwd]);
+  t.after(async () => { await maestroWithPorts(p, ['serve', '--stop'], cwd); p.store.close(); });
+  const opened: string[] = [];
+  const opener = async (url: string) => { opened.push(url); return true; };
+  const openDeps = { opener, hasDisplay: true };
+  const service = await maestroWithPorts(p, ['open', '--app-service', 'app', '--app-path', '/demo', '--app-slug', 'cli-app'], cwd, openDeps);
+  assert.equal(service.code, 0, service.stderr);
+  const ctx = p.ctx({ self: [process.execPath, MAIN], ports: netProbe });
+  const direct = await openPage({ ctx, cwd, ...openDeps }, { app: { service: 'app', path: '/demo', slug: 'cli-app' } });
+  assert.deepEqual(service.json, direct);
+  const proxy = new URL(direct.url).origin;
+  assert.equal(direct.url, `${proxy}/demo`);
+  const appPort = ctx.store.ports.list('feat/cli-app-open').find((row) => row.service === 'app')!.port;
+  assert.notEqual(proxy, `http://127.0.0.1:${appPort}`);
+  const explicit = await maestroWithPorts(p, ['open', '--app-port', String(appPort), '--app-path', '/demo', '--app-slug', 'cli-app'], cwd, openDeps);
+  assert.equal(explicit.code, 0, explicit.stderr);
+  assert.deepEqual(explicit.json, direct);
+  assert.deepEqual(opened, [direct.url, direct.url, direct.url]);
+});
+
+test('CLI usage documents both app selectors and their optional path and slug', () => {
+  assert.match(USAGE, /--app-service NAME\|--app-port N/);
+  assert.match(USAGE, /--app-path P/);
+  assert.match(USAGE, /--app-slug S/);
 });
 
 async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDeps?: { opener: (url: string) => Promise<boolean>; hasDisplay: boolean }): Promise<Out> {

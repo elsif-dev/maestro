@@ -1,12 +1,15 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
 import { netProbe } from '../../src/ports/probe.ts';
-import { serve, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
+import { proxyRecordPath, serve, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
+import { assignPorts } from '../../src/ports/assign.ts';
 import { openPage } from '../../src/serve/open.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 
@@ -55,6 +58,7 @@ async function watchNavigate(base: string, eventsPath: string, ack: boolean) {
   })();
   let timer: ReturnType<typeof setTimeout>;
   const event = Promise.race([readEvent, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('navigate event timed out')), 4000); })]).finally(() => clearTimeout(timer));
+  void event.catch(() => {});
   return { event, close: () => reader.cancel() };
 }
 
@@ -217,6 +221,27 @@ test('openPage navigates a connected UX proxy tab and uses docs server without a
   assert.equal(fallback.via, 'browser');
 });
 
+test('openPage falls back to the opener when the navigate POST never responds', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const hangServer = createServer((req) => { req.resume(); });
+  await new Promise<void>((resolve) => hangServer.listen(0, '127.0.0.1', resolve));
+  const hangPort = (hangServer.address() as AddressInfo).port;
+  t.after(() => new Promise<void>((resolve) => hangServer.close(() => resolve())));
+  await serve(f.deps.ctx, { cwd: f.cwd });
+  const original = globalThis.fetch;
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/__maestro/navigate')) return original(`http://127.0.0.1:${hangPort}/__maestro/navigate`, init);
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const result = await openPage({ ...f.deps, navigateTimeoutMs: 20 }, { ref: 'shop', kind: 'prd' });
+    assert.equal(result.via, 'browser');
+    assert.deepEqual(f.opened, [result.url]);
+  } finally { globalThis.fetch = original; }
+});
+
 test('a connected signoff page contains the SSE client and acknowledges navigation', async (t) => {
   const f = fixture();
   t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
@@ -231,4 +256,117 @@ test('a connected signoff page contains the SSE client and acknowledges navigati
     assert.equal((await tab.event).url, result.url);
     assert.deepEqual(f.opened, []);
   } finally { await tab.close(); }
+});
+
+async function appServer(t: TestContext, port = 0) {
+  const app = createServer((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<h1>Fixture app</h1>'); });
+  await new Promise<void>((resolve) => app.listen(port, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => app.close(() => resolve())));
+  return (app.address() as AddressInfo).port;
+}
+
+test('app service starts and reuses its proxy and sends only proxy URLs to navigation and opener', async (t) => {
+  const f = fixture();
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
+  t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const assigned = await assignPorts(ctx, { path: f.cwd, branch: 'feat/open-page-test', services: ['app'] });
+  const appPort = assigned.ports.app!;
+  await appServer(t, appPort);
+  const original = globalThis.fetch;
+  const navigations: Array<{ url: string; origin: string | null; target: string }> = [];
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/__maestro/navigate')) {
+      navigations.push({ url: String(input), origin: new Headers(init?.headers).get('Origin'), target: JSON.parse(String(init?.body)).url });
+    }
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    const first = await openPage({ ...f.deps, ctx }, { app: { service: 'app', path: '/catalog?view=1#top', slug: 'review-app' } });
+    const proxy = new URL(first.url).origin;
+    assert.equal(first.url, `${proxy}/catalog?view=1#top`);
+    assert.notEqual(proxy, `http://127.0.0.1:${appPort}`);
+    assert.deepEqual(first, { url: first.url, opened: true, via: 'browser' });
+    const recordPath = proxyRecordPath(f.project.root, 'feat/open-page-test');
+    const pid = JSON.parse(readFileSync(recordPath, 'utf8')).pid;
+    const second = await openPage({ ...f.deps, ctx }, { app: { service: 'app', path: '/catalog?view=1#top', slug: 'review-app' } });
+    assert.deepEqual(second, first);
+    assert.equal(JSON.parse(readFileSync(recordPath, 'utf8')).pid, pid);
+    assert.deepEqual(f.opened, [first.url, first.url]);
+    assert.deepEqual(navigations, [first, second].map(() => ({ url: `${proxy}/__maestro/navigate`, origin: proxy, target: first.url })));
+    const page = await fetch(first.url);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Fixture app/);
+  } finally { globalThis.fetch = original; }
+});
+
+test('explicit app port navigates an acknowledging proxy tab without opening the browser', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const port = await appServer(t);
+  const target = { app: { port, path: '/orders', slug: 'orders-review' } };
+  const proxy = await serveProxy(f.deps.ctx, { cwd: f.cwd, target: `http://127.0.0.1:${port}/`, slug: 'orders-review' });
+  const tab = await watchNavigate(proxy.url, '/__maestro/events', true);
+  try {
+    const result = await openPage(f.deps, target);
+    assert.deepEqual(result, { url: `${proxy.url}/orders`, opened: true, via: 'tab' });
+    assert.equal((await tab.event).url, result.url);
+    assert.deepEqual(f.opened, []);
+  } finally { await tab.close(); }
+});
+
+test('app proxy URL survives no display and a failing opener', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const port = await appServer(t);
+  const target = { app: { port, slug: 'fallback-review' } };
+  const noDisplay = await openPage({ ...f.deps, hasDisplay: false }, target);
+  const proxy = new URL(noDisplay.url).origin;
+  assert.equal(noDisplay.url, `${proxy}/`);
+  assert.notEqual(proxy, `http://127.0.0.1:${port}`);
+  assert.equal(noDisplay.opened, false);
+  assert.match(noDisplay.reason ?? '', /display/);
+  assert.deepEqual(f.opened, []);
+  const openerCalls: string[] = [];
+  const failed = await openPage({ ...f.deps, opener: async (url) => { openerCalls.push(url); return false; } }, target);
+  assert.deepEqual(failed, { url: noDisplay.url, opened: false, reason: 'opener failed' });
+  assert.deepEqual(openerCalls, [noDisplay.url]);
+});
+
+test('openPage restarts an app proxy when the target slug changes', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const port = await appServer(t);
+  const first = await openPage(f.deps, { app: { port, slug: 'first-review' } });
+  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  const firstPid = JSON.parse(readFileSync(record, 'utf8')).pid;
+  const second = await openPage(f.deps, { app: { port, slug: 'second-review' } });
+  const updated = JSON.parse(readFileSync(record, 'utf8'));
+  assert.notEqual(updated.pid, firstPid);
+  assert.equal(updated.slug, 'second-review');
+  assert.equal(new URL(second.url).origin, new URL(first.url).origin);
+});
+
+test('invalid app targets reject before creating a proxy record or calling the opener', async (t) => {
+  const f = fixture();
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
+  t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  for (const target of [
+    { app: { service: 'unknown' } },
+    { app: { service: 'app', port: 5173 } },
+    { app: {} },
+  ]) {
+    await assert.rejects(openPage({ ...f.deps, ctx }, target), (error) => error instanceof UsageError && !/invalid URL: undefined/.test(error.message));
+    assert.equal(existsSync(record), false);
+  }
+  assert.deepEqual(f.opened, []);
+});
+
+test('an app service with no assignable port fails before proxy startup', async (t) => {
+  const f = fixture();
+  t.after(() => f.project.store.close());
+  const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } }, ports: { isFree: async () => false } };
+  await assert.rejects(openPage({ ...f.deps, ctx }, { app: { service: 'app' } }), (error) => error instanceof UsageError && /port/.test(error.message));
+  assert.equal(existsSync(proxyRecordPath(f.project.root, 'feat/open-page-test')), false);
+  assert.deepEqual(f.opened, []);
 });

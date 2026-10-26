@@ -274,6 +274,19 @@ test('serveProxy reuses a healthy record with the same target', async (t) => {
   assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' }), { ...first, started: false });
 });
 
+test('serveProxy replaces a healthy record when only the annotation slug changes', async (t) => {
+  const f = proxyFixture('feat/proxy-slug-change');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'first-review' });
+  assert.equal(first.started, true);
+  assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'first-review' }), { ...first, started: false });
+  const second = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'second-review' });
+  assert.equal(second.started, true);
+  assert.notEqual(second.pid, first.pid);
+  assert.equal(JSON.parse(readFileSync(f.proxyRecord, 'utf8')).slug, 'second-review');
+  assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'second-review' }), { ...second, started: false });
+});
+
 test('findProxy returns only a healthy proxy record for this branch and slug', async (t) => {
   const { findProxy } = await import('../../src/serve/lifecycle.ts');
   const f = proxyFixture('feat/proxy-find');

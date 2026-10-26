@@ -44,3 +44,24 @@ test('ux-review opens the actual proxy compare URL when a comparison is requeste
   assert.match(compare, /open_page|maestro open/);
   assert.match(compare, /url:.*compare\?file=/);
 });
+
+for (const [file, question] of [
+  ['feature-start/stages/f7-verify.md', 'run the maestro:signoff skill'],
+  ['signoff/SKILL.md', 'Which of these work as described?'],
+  ['ux-review/SKILL.md', 'Approve this design?'],
+] as const) {
+  test(`${file}: app demo opens through proxy and clears annotations before ${question}`, () => {
+    const lines = readFileSync(new URL(`../../plugin/skills/${file}`, import.meta.url), 'utf8').split('\n');
+    const gate = lines.findIndex((line) => line.includes(question));
+    assert.ok(gate >= 0, `${file}: missing gate ${question}`);
+    const before = lines.slice(0, gate);
+    const opened = before.findLastIndex((line, index) =>
+      /open_page|maestro open/.test(line) && before.slice(index, index + 5).some((near) => /app_service|app_port|--app-service|--app-port|app:\s*\{/.test(near)));
+    assert.ok(opened >= 0, `${file}: open the app target before approval`);
+    assert.ok(before.slice(opened, opened + 5).some((line) => /app_slug|--app-slug|slug:/.test(line)), `${file}: use the feature or review slug`);
+    const annotations = before.findIndex((line, index) => index > opened && /\bux_annotations\b/.test(line));
+    assert.ok(annotations > opened, `${file}: read annotations after opening the app`);
+    const addressed = before.findIndex((line, index) => index > annotations && /\bux_address\b/.test(line));
+    assert.ok(addressed > annotations, `${file}: address pending annotations before approval`);
+  });
+}
