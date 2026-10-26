@@ -37,15 +37,16 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
 
   // The merge-queue role picks only sonnet then eligible opus: one candidate per tier,
   // never a per-model duplicate that could let the fallback selector wander off that allowlist.
-  if (role.name === MERGE_QUEUE_ROLE && role.candidates !== undefined) {
+  let candidates = role.candidates;
+  if (role.name === MERGE_QUEUE_ROLE && candidates !== undefined) {
     const seen = new Set<string>();
-    role.candidates = role.candidates.filter((c) => (seen.has(c.tier) ? false : (seen.add(c.tier), true)));
+    candidates = candidates.filter((c) => (seen.has(c.tier) ? false : (seen.add(c.tier), true)));
   }
 
   // An explicit --tier would otherwise bypass the candidate allowlist entirely (resolve()
   // accepts any configured tier name), so the queue role rejects anything off its ladder.
   if (role.name === MERGE_QUEUE_ROLE && o.requested !== undefined) {
-    const allowed = new Set((role.candidates ?? []).map((c) => c.tier));
+    const allowed = new Set((candidates ?? []).map((c) => c.tier));
     if (!allowed.has(o.requested)) {
       throw new RoutingError(`${role.name}: ${o.requested} is not one of its candidate tiers (${[...allowed].join(", ")})`);
     }
@@ -58,12 +59,12 @@ export async function pick(cfg: Config, role: Role, o: PickOpts): Promise<Pick> 
     return { ...p, requested: tier.name, why };
   }
 
-  if (role.candidates === undefined || role.candidates.length === 0) {
+  if (candidates === undefined || candidates.length === 0) {
     throw new RoutingError(`${role.name}: no tier given and no default; pass --tier`);
   }
 
   const tierByName = new Map(cfg.tiers.map((t) => [t.name, t]));
-  const allCandidates = role.candidates
+  const allCandidates = candidates
     .map((c) => ({ tier: tierByName.get(c.tier), model: c.model }))
     .filter((c): c is { tier: Tier; model: string } => c.tier !== undefined);
 

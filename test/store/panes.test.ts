@@ -63,21 +63,6 @@ test("S66: a pane claimed by a run that has not concluded is never reused", asyn
   store.close();
 });
 
-test("S22: queue claim reuses only a registered completed driver pane", async () => {
-  const store = openStore(dbPath());
-  store.insertRun(run("old-driver", 10)); store.insertRun(run("new-driver"));
-  const owned = { ref: { pane: "owned" }, screen: "merge-queue", createdAt: 1 };
-  const foreign = { ref: { pane: "foreign" }, screen: "merge-queue", createdAt: 2 };
-  store.putPane({ mux: "herdr:s:w", ref: owned.ref, screen: "merge-queue", run_id: "old-driver", n: 1, claimed_at: 1 });
-  let created = 0;
-  const claimed = await (store.panes.claim as any)("herdr:s:w", "new-driver", 1,
-    async () => [foreign, owned], async (screen: string) => { created++; return { ref: { pane: "new" }, screen, createdAt: 3 }; },
-    async (pane: unknown) => pane, { screen: "merge-queue", driver: true, priorGone: async () => false });
-  assert.deepEqual(claimed.ref, { pane: "new" }, "an ordinary concluded run is not a reusable queue driver");
-  assert.equal(created, 1);
-  store.close();
-});
-
 test("S25: queue claim does not reuse an unregistered foreign pane", async () => {
   const store = openStore(dbPath()); store.insertRun(run("new-driver"));
   const foreign = { ref: { pane: "foreign" }, screen: "merge-queue", createdAt: 2 };

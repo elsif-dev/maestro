@@ -268,9 +268,11 @@ test("pick: malformed billing behaves as no subscription", async () => {
 
 test("S27: merge-queue picks only sonnet then eligible opus", async () => {
   const queue = withCandidates(["sonnet", "opus"], { name: "merge-queue", default_tier: "sonnet" });
+  const originalCandidates = queue.candidates?.map(candidate => ({ ...candidate }));
   const selected = await pick(cfg(), queue, { ...base, usage: [] });
   assert.equal(selected.tier.name, "sonnet");
-  assert.deepEqual(queue.candidates?.map(candidate => candidate.tier), ["sonnet", "opus"]);
+  assert.deepEqual(queue.candidates, originalCandidates, "pick does not mutate the shared role candidates");
+  assert.deepEqual(queue.candidates?.map(candidate => candidate.tier), ["sonnet", "opus", "opus"]);
   for (const runtime of ["codex", "opencode"] as Runtime[]) {
     const ineligible = await pick(cfg(), queue, { ...base, usage: [], adapters: (name) => ({
       canProvide: () => name !== runtime, promptCountsTowardContext: true,
