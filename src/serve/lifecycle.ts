@@ -236,6 +236,16 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   return { ...result(started.record, started.started), target: targetString };
 }
 
+export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Promise<{ url: string; port: number } | undefined> {
+  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const main = realpathSync(findMainCheckout(root));
+  const branch = currentBranch(root, ctx.env);
+  const record = readRecord(proxyRecordPath(main, branch)) as ProxyRecord | undefined;
+  if (!record || typeof record.target !== 'string' || record.slug !== o.slug ||
+    !await healthyProxy(record, root, record.target)) return undefined;
+  return { url: url(record.port), port: record.port };
+}
+
 export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string }): Promise<{ stopped: boolean; proxyStopped: boolean }> {
   const stopResult = (stopped: boolean, proxyStopped: boolean) => ({ stopped, proxyStopped });
   const main = ctx.cfg.mainCheckout;

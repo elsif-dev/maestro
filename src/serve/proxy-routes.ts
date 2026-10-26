@@ -5,6 +5,16 @@ import type { LocalHandler } from "./proxy.ts";
 import { liveOverlayScript } from "./live-overlay.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
+const NAVIGATE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+function validNavigateUrl(value: unknown, origin: string): value is string {
+  if (typeof value !== "string") return false;
+  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) return true;
+  try {
+    const target = new URL(value);
+    return (target.protocol === "http:" || target.protocol === "https:") && target.origin === origin;
+  } catch { return false; }
+}
 
 export function createLocalHandler(o: {
   store: Store;
@@ -14,9 +24,11 @@ export function createLocalHandler(o: {
   target: URL;
   now: () => number;
   pollMs?: number;
+  navigateAckTimeoutMs?: number;
   log: (line: string) => void;
 }): LocalHandler & { close(): void } {
   const clients = new Set<ServerResponse>();
+  const navigateWaiters = new Map<string, (acked: boolean) => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastUpdated = 0;
   let closed = false;
@@ -170,6 +182,50 @@ export function createLocalHandler(o: {
       });
       return;
     }
+    if (method === "POST" && (path === "/__maestro/navigate" || path === "/__maestro/navigated")) {
+      const host = req.headers.host;
+      if (!host || req.headers.origin !== `http://${host}`) {
+        json(res, 403, { error: "Origin must match proxy origin" });
+        req.resume();
+        return;
+      }
+      void readBody(req, res).then((body) => {
+        if (!body || res.writableEnded) return;
+        let raw: unknown;
+        try { raw = JSON.parse(body.toString("utf8")); }
+        catch { json(res, 400, { error: "invalid JSON" }); return; }
+        if (!raw || typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "string" || !NAVIGATE_ID.test(raw.id)) {
+          json(res, 400, { error: "invalid navigation id" });
+          return;
+        }
+        const id = raw.id;
+        if (path === "/__maestro/navigated") {
+          navigateWaiters.get(id)?.(true);
+          res.writeHead(204).end();
+          return;
+        }
+        if (!("url" in raw) || !validNavigateUrl(raw.url, `http://${host}`) || navigateWaiters.has(id)) {
+          json(res, 400, { error: "invalid navigation" });
+          return;
+        }
+        const url = raw.url;
+        const timeout = setTimeout(() => navigateWaiters.get(id)?.(false), o.navigateAckTimeoutMs ?? 1500);
+        navigateWaiters.set(id, (acked) => {
+          clearTimeout(timeout);
+          navigateWaiters.delete(id);
+          if (!res.destroyed && !res.writableEnded) json(res, 200, { acked });
+        });
+        const event = `event: navigate\ndata: ${JSON.stringify({ id, url })}\n\n`;
+        for (const client of clients) if (!client.destroyed) client.write(event);
+      }).catch((error: unknown) => {
+        if (req.aborted || (error instanceof Error && error.name === "AbortError") || res.destroyed) {
+          if (!res.destroyed && !res.writableEnded) res.end();
+          return;
+        }
+        fail(res, error);
+      });
+      return;
+    }
     if (method === "GET" && path === "/__maestro/annotations") {
       json(res, 200, listAnnotations({
         store: o.store, checkout: o.checkout, slug: o.slug,
@@ -200,6 +256,7 @@ export function createLocalHandler(o: {
     if (closed) return;
     closed = true;
     stopPolling();
+    for (const settle of navigateWaiters.values()) settle(false);
     for (const client of clients) client.end();
     clients.clear();
   };
