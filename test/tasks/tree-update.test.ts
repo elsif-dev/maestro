@@ -6,7 +6,7 @@ import type { Run, Store, TaskState } from "../../src/store/store.ts";
 import { addTask, claimTask, closeTree, createTree, taskEvents, updateTask, WAKING, type TaskPatch } from "../../src/tasks/tree.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
-const controller = { kind: "controller" as const };
+const controller = { kind: "controller" as const, checkout: "c" };
 const worker = { kind: "worker" as const, runId: "r1" };
 
 function setup(items = [{ key: "a", title: "A" }, { key: "b", title: "B" }]) {

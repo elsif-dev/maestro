@@ -63,6 +63,18 @@ test("skill CLI commands and MCP tool names exist in the checked-in interfaces",
   }
 });
 
+test("balance-agents skill explains preview, exclusions, and confirmation before changes", () => {
+  const body = read("balance-agents/SKILL.md");
+  assert.match(body, /^---\nname: balance-agents\ndescription: Use when /);
+  for (const column of ["runtime", "source", "window", "used", "resets in", "R (%/day)", "current share", "new share"])
+    assert.ok(body.includes(column), `missing table column ${column}`);
+  assert.match(body, /balance_agents \{ dry_run: true \}/);
+  assert.match(body, /AskUserQuestion/);
+  assert.match(body, /billing\.<rt>\.budget/);
+  assert.match(body, /no subscription runtimes configured/);
+  assert.match(body, /source: none/);
+});
+
 test("feature subcommands must occur in the feature usage entry", () => {
   const withoutFeatureStart = USAGE.replace(/feature start REF(?: \[[^\]]+\])? \|/, "feature resolve REF |");
   assert.deepEqual(commandErrors(withoutFeatureStart, "`maestro feature start F1`", "fixture.md"), ["fixture.md: unknown maestro feature start"]);

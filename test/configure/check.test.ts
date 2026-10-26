@@ -71,6 +71,14 @@ test("testing guidance mentions QA only when the role exists", () => {
   assert.match(withQa, /dispatch `qa`/);
 });
 
+test("budget balancing guidance appears only with a subscription billing mode", () => {
+  const subscribed = renderBlock(factsFor({ ...cfg, billing: { claude: { mode: "subscription" } } } as Config, "0.2.0"));
+  assert.ok(subscribed.ids.includes("balance-agents"));
+  assert.match(subscribed.text, /\/maestro:balance-agents/);
+  const without = renderBlock(factsFor({ ...cfg, billing: {} } as Config, "0.2.0"));
+  assert.ok(!without.ids.includes("balance-agents"));
+});
+
 test("a current block without a final newline stays current and proposal gains one", () => {
   const block = renderBlock(facts).text.trimEnd();
   const report = checkInstructions({ text: block, facts, file: "AGENTS.md" });

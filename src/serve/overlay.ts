@@ -4,6 +4,15 @@ const reloadScope = ${reloadScope.toString()}
 const shouldReload = ${shouldReload.toString()}
 const maestroScope = reloadScope(location.pathname);
 maestroEvents.onmessage = (event) => { if (shouldReload(maestroScope, event.data)) location.reload(); };
+maestroEvents.addEventListener('navigate', (event) => {
+  const { id, url } = JSON.parse(event.data);
+  if (typeof url !== 'string' || !(/^\\/(?!\\/|\\\\)/.test(url) || /^https?:\\/\\//i.test(url))) return;
+  let target;
+  try { target = new URL(url, location.href); } catch { return; }
+  if (target.origin !== location.origin) return;
+  fetch('/__maestro/navigated', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }), keepalive: true }).catch(() => {});
+  location.href = target.href;
+});
 </script>`;
 
 /**

@@ -12,6 +12,8 @@ Run `maestro feature check <prd-path>` and `maestro feature stage`; resolve any 
 
 ## Gate
 
+Call `open_page` with `ref: <prd>, kind: 'prd'` (or `maestro open --ref <prd> --kind prd` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Merge this approved PRD and linked backlog?” Options: “Merge (Recommended)”; “Hold for changes”.
 
 ## On changes

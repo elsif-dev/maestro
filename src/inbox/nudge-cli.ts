@@ -127,7 +127,7 @@ export async function runInboxPending(args: string[], io: NudgeIo): Promise<0> {
     try {
       const who: Who = parsed.run
         ? { kind: "worker", runId: parsed.run }
-        : { kind: "controller" };
+        : { kind: "controller", checkout: checkout! };
 
       const reminder = pendingReminder(s, who, {
         now: io.now?.() ?? Date.now(),

@@ -12,6 +12,8 @@ Run `maestro feature check <folder>/architecture.md` and show the result to the 
 
 ## Gate
 
+Call `open_page` with `ref: <ref>, kind: 'architecture'` (or `maestro open --ref <ref> --kind architecture` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Approve this architecture?” Options: “Approve architecture (Recommended)”; “Request changes”.
 
 ## On changes

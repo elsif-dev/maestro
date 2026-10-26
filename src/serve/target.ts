@@ -32,7 +32,7 @@ export function resolveTarget(
 
     // It's a service name
     const port = assigned[arg];
-    if (port === undefined) {
+    if (port === undefined || !Object.hasOwn(services, arg)) {
       const configured = Object.keys(services).sort();
       throw new UsageError(`unknown service ${arg}; configured: ${configured.join(", ")}`);
     }

@@ -48,6 +48,20 @@ test('overlay(html) without options adds only live reload', () => {
   assert.equal(out, overlay(html));
 });
 
+test('navigate listener validates origin, acknowledges with keepalive, and stays separate from reload', () => {
+  const html = overlay('<body></body>');
+  const listener = html.indexOf("addEventListener('navigate'");
+  const shapeCheck = html.indexOf('/^\\/(?!\\/|\\\\)/', listener);
+  const validation = html.indexOf('location.origin', listener);
+  const ack = html.indexOf('/__maestro/navigated', listener);
+  const move = html.indexOf('location.href =', listener);
+  assert.ok(listener >= 0 && shapeCheck > listener && validation > shapeCheck && ack > validation && move > ack);
+  assert.match(html.slice(listener, move), /new URL\(/);
+  assert.match(html.slice(ack, move), /keepalive:\s*true/);
+  assert.match(html, /\.onmessage\s*=/);
+  assert.equal(shouldReload('docs/a.md', 'docs/b.md'), false);
+});
+
 test('overlay with ux options injects version links and live reload once', () => {
   const html = '<html><body><h1>Hi</h1></body></html>';
   const out = overlay(html, { ux: { slug: 's', version: 'v0', versions: [0, 1] } });

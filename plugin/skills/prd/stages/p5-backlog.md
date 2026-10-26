@@ -12,6 +12,8 @@ Before the Gate, show the complete proposal and compute its sha256. After approv
 
 ## Gate
 
+Call `open_page` with `path:` the proposal file written above (or `maestro open <path>` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Approve this exact issue batch?” Options: “Approve batch (Recommended)”; “Revise batch”. Save the answer and proposal sha256 in `approval-<n>.md` beside the proposal before filing, including for the manual fallback.
 
 ## On changes

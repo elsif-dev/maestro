@@ -11,6 +11,7 @@ import {
   ConfigError,
   ConfigSchema,
   LocalConfigSchema,
+  MERGE_QUEUE_ROLE,
   formatIssues,
   type Config,
   type Role,
@@ -58,7 +59,7 @@ function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: 
 function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): string {
   if (!local) return COMMITTED;
   const [head, key] = path;
-  if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
+  if (head === "open" || head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
   if (head === "workflow") return local.workflow && (key === undefined || Object.hasOwn(local.workflow, key)) ? LOCAL_FILE : COMMITTED;
@@ -147,7 +148,10 @@ export function loadConfig(cwd: string): Config {
     } else if (r.weight !== undefined && weights[r.weight] !== undefined) {
       role.pool = weights[r.weight];
     }
-    if (r.models !== undefined && r.default_tier === undefined) {
+    // A default_tier role is normally fixed and needs no candidate list. merge-queue is
+    // the one exception: pick()/after() enforce its sonnet/opus allowlist from candidates
+    // even though it also has a default_tier for its first, un-escalated pick.
+    if (r.models !== undefined && (r.default_tier === undefined || name === MERGE_QUEUE_ROLE)) {
       role.models = r.models;
       role.candidates = expand(r.models, tiers);
     } else if (role.pool !== undefined) {
@@ -159,6 +163,7 @@ export function loadConfig(cwd: string): Config {
   }
   const cfg: Config = {
     version: 1,
+    open: final.open,
     multiplexer: final.multiplexer,
     serve_tab: final.serve_tab,
     pr: final.pr,

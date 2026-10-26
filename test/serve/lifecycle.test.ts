@@ -569,6 +569,33 @@ test('serveProxy reuses a healthy record with the same target', async (t) => {
   assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' }), { ...first, started: false });
 });
 
+test('serveProxy replaces a healthy record when only the annotation slug changes', async (t) => {
+  const f = proxyFixture('feat/proxy-slug-change');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'first-review' });
+  assert.equal(first.started, true);
+  assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'first-review' }), { ...first, started: false });
+  const second = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'second-review' });
+  assert.equal(second.started, true);
+  assert.notEqual(second.pid, first.pid);
+  assert.equal(JSON.parse(readFileSync(f.proxyRecord, 'utf8')).slug, 'second-review');
+  assert.deepEqual(await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'second-review' }), { ...second, started: false });
+});
+
+test('findProxy returns only a healthy proxy record for this branch and slug', async (t) => {
+  const { findProxy } = await import('../../src/serve/lifecycle.ts');
+  const f = proxyFixture('feat/proxy-find');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  assert.equal(await findProxy(f.ctx, { cwd: f.root, slug: 'checkout' }), undefined);
+  const live = await serveProxy(f.ctx, { cwd: f.root, target: 'app', slug: 'checkout' });
+  assert.deepEqual(await findProxy(f.ctx, { cwd: f.root, slug: 'checkout' }), { url: live.url, port: live.port });
+  assert.equal(await findProxy(f.ctx, { cwd: f.root, slug: 'other' }), undefined);
+  const record = JSON.parse(readFileSync(f.proxyRecord, 'utf8'));
+  writeFileSync(f.proxyRecord, JSON.stringify({ ...record, port: 1 }));
+  try { assert.equal(await findProxy(f.ctx, { cwd: f.root, slug: 'checkout' }), undefined); }
+  finally { writeFileSync(f.proxyRecord, JSON.stringify(record)); }
+});
+
 test('serveProxy restarts when the target differs', async (t) => {
   const f = proxyFixture('feat/proxy-target-change');
   t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });

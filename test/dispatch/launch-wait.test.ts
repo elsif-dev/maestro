@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
-import { buildAttempt, dispatch, hostAttempt, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildAttempt, dispatch, hostAttempt, resolveQueueGitPaths, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, NEVER_STARTED, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
@@ -26,6 +26,41 @@ import { CONFIG, commitInit, countingMux, fakeClock, fixture, inertMux, makeProj
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+
+function queueOwner(root: string, remoteHead = true): string {
+  commitInit(root);
+  execFileSync("git", ["-C", root, "branch", "-M", "main"]);
+  if (remoteHead) execFileSync("git", ["-C", root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  const owner = join(root, ".maestro", "worktrees", "owner-a");
+  mkdirSync(dirname(owner), { recursive: true });
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", "owner-a", owner]);
+  return owner;
+}
+
+test("queue sandbox protects the main checkout branch when origin/HEAD is absent", async () => {
+  const p = makeProject();
+  const owner = queueOwner(p.root, false);
+  const id = runIdOf(await dispatch(p.ctx(), { role: "merge-queue", brief: "drain", cwd: p.root,
+    detach: true, queueWorktrees: [owner] }));
+  const a = p.store.getAttempt(id, 1)!;
+  const settings = JSON.parse(a.argv[a.argv.indexOf("--settings") + 1]!);
+  assert.ok(settings.sandbox.filesystem.denyWrite.includes(join(p.root, ".git", "refs", "heads", "main")));
+});
+
+test("dispatch records the controller checkout separately from the worker cwd checkout", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const workerCwd = `${p.root}-worker-cwd`;
+  execFileSync("git", ["-C", p.root, "worktree", "add", "--detach", workerCwd, "HEAD"]);
+  try {
+    const out = await dispatch(p.ctx(), { role: "explorer", brief: "scope", cwd: workerCwd, controllerCwd: p.root, detach: true });
+    const run = p.store.getRun(runIdOf(out))!;
+    assert.equal(run.controller, realpathSync(p.root));
+    assert.equal(realpathSync(run.checkout), realpathSync(workerCwd));
+  } finally {
+    execFileSync("git", ["-C", p.root, "worktree", "remove", "--force", workerCwd]);
+  }
+});
 
 test("grok buildAttempt writes a private per-attempt agent file for fresh, retry and resume", () => {
   const p = makeProject();
@@ -101,6 +136,7 @@ roles:
   assert.equal(file, join(p.runsDir, `${report.run_id}.1.agent.md`));
   assert.ok(existsSync(file));
   assert.equal(call.stdin, "");
+
 });
 
 test("buildAttempt mints issues scope only for a granted role", () => {
@@ -161,7 +197,7 @@ test("non-detached dispatch returns its open question and concludes after the an
   assert.equal("questions" in out ? out.questions.length : 0, 1);
   if (!("questions" in out)) return;
   assert.equal(out.questions[0]!.run_id, id);
-  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
   const finished = await wait(ctx, [id]);
   assert.equal(finished.reports[0]!.status, "done");
   assert.match((finished.reports[0] as Report).result, /sqlite/);
@@ -180,7 +216,7 @@ test("non-detached resume returns its open question and concludes after the answ
   assert.equal("questions" in out ? out.questions.length : 0, 1);
   if (!("questions" in out)) return;
   assert.equal(out.questions[0]!.run_id, id);
-  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
   const finished = await wait(ctx, [id]);
   assert.equal(finished.reports[0]!.status, "done");
   assert.match((finished.reports[0] as Report).result, /sqlite/);
@@ -538,6 +574,92 @@ test("S18/S21: last model unavailable climbs to the next usable rung, skipping u
   ]);
   assert.equal(r.runtime, "claude");
   assert.equal(r.fell_back_reason, "model_unavailable");
+});
+
+test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async () => {
+  const p = makeProject();
+  const ownerDir = queueOwner(p.root);
+  p.bin("claude", { stdout: fixture("claude", "success"), byArgs: { "claude-sonnet-5": { stdout: fixture("claude", "model_unavailable"), status: 1 } } });
+  const ctx = p.ctx();
+  const r = await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root, detach: false, queueWorktrees: [ownerDir] }) as Report;
+  assert.equal(r.status, "done");
+  assert.deepEqual(r.attempts.map((a) => a.model), ["claude-sonnet-5", "claude-opus-5-5"]);
+  const real = realpathSync(ownerDir);
+  const common = realpathSync(join(p.root, ".git"));
+  const gitdir = realpathSync(join(common, "worktrees", "owner-a"));
+  for (const n of [1, 2]) {
+    const a = p.store.getAttempt(r.run_id, n)!;
+    const settings = JSON.parse(a.argv[a.argv.indexOf("--settings") + 1]!);
+    assert.deepEqual(settings.sandbox.filesystem.allowWrite, [real, "/tmp", gitdir,
+      join(common, "objects"), join(common, "refs", "heads"), join(common, "refs", "remotes"), join(common, "logs", "refs")], `attempt ${n}`);
+    assert.deepEqual(settings.sandbox.filesystem.denyWrite, [p.runsDir,
+      join(common, "refs", "heads", "main"), join(common, "refs", "heads", "main.lock"),
+      join(common, "logs", "refs", "heads", "main"), join(common, "config"),
+      join(common, "hooks"), join(common, "HEAD"), join(common, "index"), join(common, "info")], `attempt ${n}`);
+    assert.deepEqual(JSON.parse(p.store.getRun(r.run_id)!.tags.queue_worktrees!), [real]);
+  }
+});
+
+test("merge-queue retry fails closed on a malformed queue_worktrees tag, never widening allowWrite", async () => {
+  const p = makeProject();
+  const ownerDir = queueOwner(p.root);
+  p.bin("claude", { stdout: fixture("claude", "success"), byArgs: { "claude-sonnet-5": { stdout: fixture("claude", "model_unavailable"), status: 1 } } });
+  const outside = p.binDir; // real, but not under .maestro/worktrees/
+
+  for (const bad of [JSON.stringify([outside]), JSON.stringify("not-an-array"), "{not valid json"]) {
+    const ctx = p.ctx();
+    const id = runIdOf(await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root, detach: true, queueWorktrees: [ownerDir] }));
+    assert.ok(p.store.casRun(id, {}, { tags: { queue_worktrees: bad } }), bad);
+    const r = (await wait(ctx, [id])).reports[0] as Report;
+    assert.equal(r.run_id, id, bad);
+    assert.equal(r.status, "error", bad);
+    assert.equal(r.attempts.length, 1, bad);
+    assert.equal(r.attempts[0]?.outcome, "model_unavailable", bad);
+  }
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root,
+    detach: true, queueWorktrees: [ownerDir] }));
+  const tags = p.store.getRun(id)!.tags;
+  assert.ok(p.store.casRun(id, {}, { tags: { ...tags, queue_git_paths: "[]" } }));
+  const r = (await wait(ctx, [id])).reports[0] as Report;
+  assert.equal(r.status, "error");
+  assert.equal(r.attempts.length, 1);
+});
+
+test("queue owner validation rejects detached HEAD, an external gitdir, and symlinked .git", async () => {
+  for (const alteration of ["detached", "external", "symlink"] as const) {
+    const p = makeProject();
+    const owner = queueOwner(p.root);
+    const dotgit = join(owner, ".git");
+    if (alteration === "detached") execFileSync("git", ["-C", owner, "checkout", "--detach", "-q"]);
+    if (alteration === "external") writeFileSync(dotgit, `gitdir: ${p.binDir}\n`);
+    if (alteration === "symlink") {
+      const contents = readFileSync(dotgit, "utf8");
+      writeFileSync(join(p.root, "gitlink"), contents);
+      unlinkSync(dotgit);
+      symlinkSync(join(p.root, "gitlink"), dotgit);
+    }
+    await assert.rejects(() => dispatch(p.ctx(), { role: "merge-queue", brief: "drain", cwd: p.root,
+      detach: true, queueWorktrees: [owner] }), UsageError, alteration);
+  }
+});
+
+test("queue owner validation rejects a worktree HEAD on the default branch", async () => {
+  const p = makeProject();
+  const owner = queueOwner(p.root);
+  const gitdir = realpathSync(join(p.root, ".git", "worktrees", "owner-a"));
+  writeFileSync(join(gitdir, "HEAD"), "ref: refs/heads/main\n");
+  assert.throws(() => resolveQueueGitPaths(p.root, [owner]), UsageError);
+  await assert.rejects(() => dispatch(p.ctx(), { role: "merge-queue", brief: "drain", cwd: p.root,
+    detach: true, queueWorktrees: [owner] }), UsageError);
+});
+
+test("dispatch rejects queueWorktrees for a non-queue role", async () => {
+  const p = makeProject();
+  await assert.rejects(
+    () => dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: true, queueWorktrees: [p.root] }),
+    UsageError,
+  );
 });
 
 test("S19: model unavailable at the top of the ladder ends in error", async () => {
@@ -1218,7 +1340,7 @@ test("Task 7: wait returns early with an open question, keeps returning it, and 
   assert.equal(p.store.getRun(id)!.status, "input_required");
   const w2 = await wait(ctx, [id]);
   assert.equal(w2.questions.length, 1, "keeps appearing until answered");
-  answer(p.store, qid, "here", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, qid, "here", Date.now(), p.runsDir);
   assert.equal(p.store.getRun(id)!.status, "running");
   await stop(ctx, [id]);
   const w3 = await wait(ctx, [id]);

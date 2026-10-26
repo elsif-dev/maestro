@@ -6,6 +6,7 @@ export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME] [--reopen]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]] | --foreground [<root>]
+  open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
   feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--task T] [--detach]
@@ -32,7 +33,10 @@ export const USAGE = `usage: maestro <command> [options]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
   pr merge [--dry-run] [--json]
-  queue enqueue --report-to S | status [--json] | dequeue [--pr N] | next --session S | update --pr N --state S [--tested-tree T] [--reason R]
+  queue enqueue --report-to S | status [--json] | dequeue [--pr N]
+  queue resume [--foreground] [--json]
+  queue wait --pr N [--for S] [--json]
+  merge_queue_wait {pr} is the owner tool for durable outcomes.
   bug-report context [--run ID]...
   bug-report search TEXT
   bug-report file (--input FILE|- | --title T --summary S --happened H --repro R --expected E --actual A --severity N --severity-reason X)
@@ -59,6 +63,7 @@ const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" }, reopen: { type: "boolean" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" }, foreground: { type: "boolean" } },
+  open: { ref: { type: "string" }, kind: { type: "string" }, file: { type: "string" }, version: { type: "string" }, "app-service": { type: "string" }, "app-port": { type: "string" }, "app-path": { type: "string" }, "app-slug": { type: "string" } },
   feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, readiness: { type: "string" }, "report-to": { type: "string" } },
   dispatch: {
     tier: { type: "string" },
@@ -114,6 +119,7 @@ const SPECS: Record<string, Spec> = {
   queue: {
     "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
     state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
+    foreground: { type: "boolean" }, for: { type: "string" },
   },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
@@ -128,6 +134,7 @@ const SPECS: Record<string, Spec> = {
     top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
+  "_queue-drive": { id: { type: "string" } },
   _serve: {},
   _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

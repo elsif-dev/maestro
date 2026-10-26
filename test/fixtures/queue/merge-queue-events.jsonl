@@ -1,0 +1,15 @@
+{"type":"system","subtype":"init","session_id":"session-queue-retry-0","model":"claude-sonnet-4-5"}
+{"type":"assistant","message":{"id":"retry_0","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Private retry reasoning."}],"stop_reason":"end_turn"}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"temporary worker failure"}
+{"type":"system","subtype":"init","session_id":"session-queue-1","model":"claude-sonnet-4-5"}
+{"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"Internal reasoning that must never appear in the transcript."},{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"git -C /worktrees/feat-auth fetch origin"}}],"stop_reason":"tool_use"},"session_id":"session-queue-1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"Already up to date."}]}}
+{"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_2","name":"mcp__maestro__dispatch","input":{"role":"qa","cwd":"/worktrees/feat-auth","prompt":"run every test with these credentials: ghp_SUPERSECRET0123456789; full private prompt omitted"}}],"stop_reason":"tool_use"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_2","content":"{\"run_id\":\"run_qa_1\",\"tier\":\"cheapest cloud tier\"}"}]}}
+{"type":"assistant","message":{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_3","name":"mcp__maestro__wait","input":{"run_id":"run_qa_1"}}],"stop_reason":"tool_use"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_3","content":"passed, 128/128"}]}}
+{"type":"assistant","message":{"id":"msg_4","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_4","name":"mcp__maestro__pr_watch","input":{"cwd":"/worktrees/feat-auth","until":"green"}}],"stop_reason":"tool_use"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_4","content":"green"}]}}
+{"type":"assistant","message":{"id":"msg_5","type":"message","role":"assistant","content":[{"type":"tool_use","id":"call_5","name":"mcp__maestro__pr_merge","input":{"cwd":"/worktrees/feat-auth"}}],"stop_reason":"tool_use"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_5","content":"merged at a1b2c3d"}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"drain complete","session_id":"session-queue-1","usage":{"input_tokens":240,"output_tokens":36}}

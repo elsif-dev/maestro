@@ -21,7 +21,9 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[] };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean };
+/** The only role name `buildAttempt()` mints the `queue` token scope and Claude sandbox profile for. */
+export const MERGE_QUEUE_ROLE = "merge-queue";
 export type Candidate = { tier: string; model: string };
 export type Role = {
   name: string;
@@ -41,6 +43,7 @@ export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: numb
 export type Access = Role["access"];
 export type Config = {
   version: 1;
+  open: boolean;
   reference_tier?: string;
   multiplexer: MuxName;
   serve_tab: boolean;
@@ -136,6 +139,7 @@ const GrantsSchema = z.strictObject({
   hooks: z.boolean(BOOL_MSG).default(false), // Kept for config compatibility; Codex hooks are always enabled.
   issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
+  queue: z.boolean(BOOL_MSG).optional(),
 });
 
 export const RoleObject = z.strictObject({
@@ -227,6 +231,7 @@ const PortNumber = z.number("must be a port number").int("must be an integer por
 export const ConfigSchema = z
   .strictObject({
     version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
+    open: z.boolean(BOOL_MSG).default(true),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     serve_tab: z.boolean(BOOL_MSG).default(true),
@@ -337,6 +342,7 @@ export const LocalTierSchema = z.strictObject({
 
 export const LocalConfigSchema = z.strictObject({
   version: z.any().optional(),
+  open: z.boolean().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
   serve_tab: z.boolean(BOOL_MSG).optional(),

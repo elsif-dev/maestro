@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
+import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
-import { makeProject, until, type Project } from "../helpers/project.ts";
+import { CONFIG, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
@@ -190,7 +191,7 @@ test("Important: ask {body} waits through waitAnswer, returning the framed answe
   try {
     const askPromise = c.call("ask", { body: "which approach?" });
     const q = await until(() => openQuestions(p.store, ["r1"], Date.now())[0]);
-    answer(p.store, q.id, "approach B", Date.now(), p.runsDir);
+    answer(p.store, { kind: "controller", checkout: "c" }, q.id, "approach B", Date.now(), p.runsDir);
 
     const asked = await askPromise;
     assert.equal(asked.result.structuredContent.status, "answered");
@@ -209,7 +210,7 @@ test("Important: ask {id} resuming an already-answered question returns the fram
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: "r1" }, "which approach?", undefined, Date.now(), p.runsDir);
-  answer(p.store, qid, "approach B", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: "c" }, qid, "approach B", Date.now(), p.runsDir);
 
   const c = workerClient(p, token);
   await c.init();
@@ -273,7 +274,7 @@ test("send creates a note to the controller", async () => {
   try {
     const sent = await c.call("send", { body: "halfway done" });
     assert.match(sent.result.structuredContent.id, /^m_[0-9a-f]{12}$/);
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.kind === "note" && m.body === "halfway done"), true);
   } finally {
     await c.close();
@@ -284,7 +285,7 @@ test("inbox returns framed messages addressed to this run", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
-  sendMessage(p.store, { kind: "controller" }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
+  sendMessage(p.store, { kind: "controller", checkout: p.root }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
   const c = workerClient(p, token);
   await c.init();
   try {
@@ -338,6 +339,157 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   }
 });
 
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"];
+
+test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox", "ask", "send:controller"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(names.includes(name), `${name} missing`);
+    assert.equal((await c.call("merge_queue_identity", {})).result.structuredContent.run_id, "queue-run");
+    assert.equal((await c.call("merge_queue_next", { session: "queue-run" })).result.isError, undefined);
+  } finally { await c.close(); }
+});
+
+test("S2: worker without queue scope is refused every queue operation at the server boundary", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("plain-run"));
+  const token = mintScopedToken(p, "plain-run", ["inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) {
+      assert.ok(!names.includes(name), `${name} leaked to an inbox-only token`);
+      const denied = await c.call(name, {});
+      assert.ok(denied.error || denied.result?.isError, JSON.stringify(denied));
+      const text = denied.result?.content?.[0]?.text ?? denied.error?.message ?? "";
+      assert.match(text, /not found|invalid or revoked token/i, JSON.stringify(denied));
+    }
+  } finally { await c.close(); }
+});
+
+test("queue scope is re-checked on every call, not only at registration", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  const token = mintScopedToken(p, "queue-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    assert.ok(list.result.tools.some((t: { name: string }) => t.name === "merge_queue_identity"));
+    assert.equal((await c.call("merge_queue_identity", {})).result.structuredContent.run_id, "queue-run");
+    p.store.revokeTokens("queue-run", Date.now());
+    const denied = await c.call("merge_queue_identity", {});
+    assert.equal(denied.result.isError, true, JSON.stringify(denied));
+    assert.equal(denied.result.content[0].text, "inbox: invalid or revoked token");
+  } finally { await c.close(); }
+});
+
+test("S3: queue child dispatch is restricted to qa/reviewer in the validated owner worktree and inbox remains available", async () => {
+  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n"));
+  const wt = join(p.root, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(names.includes("dispatch"), "queue token must expose dispatch");
+    assert.ok(names.includes("inbox"), "queue token must retain inbox");
+    assert.equal((await c.call("inbox", {})).result.isError, undefined);
+    for (const role of ["qa", "reviewer"]) {
+      const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt });
+      assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
+      assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^\d{8}T\d{6}-(qa|reviewer)-[0-9a-f]{6}$/);
+    }
+    for (const name of ["pr_watch", "pr_merge"]) {
+      const accepted = await c.call(name, { cwd: wt });
+      const text = accepted.result?.content?.[0]?.text ?? accepted.error?.message ?? "";
+      assert.doesNotMatch(text, /not an owner worktree|not in this run|no queue_worktrees|no claimed queue entry|stale_queue_run|owner worktree \(/i, JSON.stringify(accepted));
+      assert.match(text, /no PR for this worktree/, JSON.stringify(accepted));
+      const outsideWatch = await c.call(name, { cwd: p.root });
+      assert.equal(outsideWatch.result?.isError, true, JSON.stringify(outsideWatch));
+      assert.match(outsideWatch.result.content[0].text, /owner worktree/, JSON.stringify(outsideWatch));
+    }
+    const outside = await c.call("dispatch", { role: "qa", brief: "check", cwd: p.root });
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/, JSON.stringify(outside));
+    const wrongRole = await c.call("dispatch", { role: "dev", brief: "check", cwd: wt });
+    assert.equal(wrongRole.result?.isError, true, JSON.stringify(wrongRole));
+    assert.match(wrongRole.result.content[0].text, /qa or reviewer/, JSON.stringify(wrongRole));
+    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify([]), queue_git_paths: JSON.stringify([]) } });
+    const unlisted = await c.call("dispatch", { role: "qa", brief: "check", cwd: wt });
+    assert.equal(unlisted.result?.isError, true, JSON.stringify(unlisted));
+    assert.match(unlisted.result.content[0].text, /allowlist/, JSON.stringify(unlisted));
+  } finally { await c.close(); }
+});
+
+test("S12: queue identity comes from the token and queue calls require that run as session", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("token-run"));
+  p.store.insertRun(run("other-run"));
+  const token = mintScopedToken(p, "token-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const identity = await c.call("merge_queue_identity", {});
+    assert.equal(identity.result?.structuredContent?.run_id, "token-run", JSON.stringify(identity));
+    const mismatched = await c.call("merge_queue_next", { session: "other-run" });
+    assert.ok(mismatched.error || mismatched.result?.isError, JSON.stringify(mismatched));
+  } finally { await c.close(); }
+});
+
+test("S13/S14: stale queue worker identity is rejected for next and update", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("old-run"));
+  const token = mintScopedToken(p, "old-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    for (const [name, args] of [
+      ["merge_queue_next", { session: "old-run" }],
+      ["merge_queue_update", { pr: 42, state: "testing", session: "old-run" }],
+    ] as const) {
+      const result = await c.call(name, args);
+      assert.ok(result.error || result.result?.isError, JSON.stringify(result));
+      assert.match(result.result?.content?.[0]?.text ?? result.error?.message ?? "", /stale_queue_run/);
+    }
+  } finally { await c.close(); }
+});
+
+test("S41: worker queue tools are visible only to queue-granted tokens", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("limited-run"));
+  const token = mintScopedToken(p, "limited-run", ["inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const names = list.result.tools.map((t: { name: string }) => t.name);
+    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(!names.includes(name), `${name} leaked`);
+  } finally { await c.close(); }
+});
+
 test("a missing token gives a tool error with exactly the inbox refusal", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
@@ -367,7 +519,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   try {
     const sent = await c.call("send", { body: "from the worktree" });
     assert.equal(sent.result.isError, undefined, JSON.stringify(sent.result));
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.body === "from the worktree"), true);
   } finally {
     await c.close();

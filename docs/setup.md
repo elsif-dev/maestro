@@ -154,15 +154,25 @@ The controller finish flow is: watch checks until `green` or `no_checks`, then h
 
 ### Merge queue
 
-The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order, so parallel controllers do not have to coordinate merges by hand. After `pr_watch` reports `green` or `no_checks`, a controller calls `merge_queue_enqueue {report_to: <session name>}`. Maestro starts or wakes the repo's singleton queue session; the controller then waits for it to report `merged` (with the merge SHA) or `bounced` (with a reason and next step). After fixing a bounce, review the fix and enqueue again.
+The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order. After `pr_watch` reports `green` or `no_checks`, enqueue the worktree's PR with `merge_queue_enqueue {report_to: <session name>}` or `maestro queue enqueue --report-to <session>`. Enqueue starts one headless driver if none is running; it does not start an interactive controller session. A driver can drain multiple queued PRs.
 
-The queue integrates `origin/main` into the owner's worktree, runs the configured test command, gets reviewer approval for the integrated tree, waits for PR checks, then calls `pr_merge`. It never bypasses any `pr_merge` gate. Only trivial conflicts are resolved automatically: regenerated lockfiles, pure appends to append-only lists kept in main-then-branch order, import-list unions, and docs ordering. It never edits application logic; if a conflict is unclear, it bounces the PR with the conflicting paths.
+When the main checkout is open in herdr, the driver output appears in a `merge-queue` tab in that existing workspace. With no matching workspace, or when using cmux, it runs detached and returns a `log_path`. The `merge-queue` tab's pane is reused for later drains and keeps its transcript between drains. Read the transcript, but do not type into the pane or start programs there: the next drain runs its command in that pane's shell. With no mux configured, enqueue returns a manual command; run it from the main checkout:
 
-GitHub PR labels mirror queue state: `merge-queue` marks queued PRs (and stays on merged PRs), while `merge-queue:on-deck` marks the PR currently being integrated and merged. The store remains authoritative. Queue operation v1 supports GitHub only and requires a PR created from the worktree.
+```sh
+maestro queue resume --foreground
+```
 
-Use `merge_queue_status` to inspect entries and the session lock, `merge_queue_dequeue` to remove an entry (not while it is merging), `merge_queue_next` to claim the next entry, and `merge_queue_update` to record its progress. The CLI mirrors these as `maestro queue status`, `dequeue`, `next`, and `update`; enqueue with `maestro queue enqueue --report-to <session>`. If Maestro cannot start a queue session through the multiplexer, enqueue still succeeds and returns a command to start it manually.
+The owner waits for the durable result with `merge_queue_wait {pr: <number>}` or `maestro queue wait --pr <number>`. Keep calling while the result is `pending`. A terminal result is `merged` with `merge_sha`, `bounced` with a `reason` and next step, `failed` with a `reason`, or `dequeued`. Fix a bounced PR, have the fix reviewed, then enqueue it again. `configuration_error` means the built-in `merge-queue` role is missing or lacks its queue grant; check the role configuration before resuming.
 
-The queue flow is implemented in `src/queue/`, exposed by `src/mcp/tools.ts` and `src/cli/main.ts`, and described for the queue session in `plugin/skills/merge-queue/SKILL.md`.
+Inspect the lock and entries with `merge_queue_status` or `maestro queue status [--json]`. Remove a PR with `merge_queue_dequeue` or `maestro queue dequeue [--pr N]`. Restart or recover the driver with `merge_queue_resume` or `maestro queue resume [--foreground] [--json]`. A dead driver is detected from process identity or a concluded run without a fresh heartbeat; resume requeues in-flight entries and starts a new driver. Enqueue and wait also detect a dead driver and can recover it. If launch identity is still uncertain, status reports `pending` with a diagnostic; retry resume after the launch can be confirmed dead.
+
+The built-in `merge-queue` role is enabled by default and uses Claude tiers only. Its Claude sandbox can write to validated owner worktrees and their Git metadata (worktree admin directory, objects and non-default branch refs). It cannot write to the main checkout, the default branch, `.git/config` or hooks. The headless merge-queue worker integrates `origin/main` into the owner's worktree, runs tests, gets reviewer approval, waits for PR checks, then calls `pr_merge` without bypassing its gates; the driver supervises this work. Queue operation supports GitHub PRs created from the worktree. The store is authoritative; GitHub labels mirror queue state.
+
+Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
+
+#### Verifying the queue
+
+Set up a disposable fixture with `bash scripts/qa/merge-queue-signoff.sh --reset --profile herdr|headless|none`. It uses fake `gh` and `claude` commands, creates no real PRs, and calls no model. To check the Claude sandbox, run `bash scripts/qa/merge-queue-sandbox-smoke.sh`. This makes one real `claude -p` call with the shipped sandbox settings and reports `S38 PASS` or exits nonzero.
 
 ## Feature workflow
 
@@ -197,6 +207,12 @@ Every document starts with a `**Status:** Draft | Approved` line and a `**Featur
 If any QA scenario is user-facing, `qa-plan.md` needs `## Sign-off readiness` with `| Scenario | URL | Steps | Login | Data |`. Use scenario ids `S<n>` or `shared`; Login is `none` or `account:<name>`, and Data names fixtures or `none`. URLs can use `${VAR}` from `.env.worktree`; assign service ports through the `ports` skill. Follow the table with `### Seed data and fixtures` (including loading), `### Accounts`, `### Flags and config`, `### Services`, `### Stubs and reset`, and `### Setup command` containing one idempotent command. Commit the setup scripts and fixtures. Seeding must refuse non-local databases (only localhost, 127.0.0.1 or Unix sockets). QA runs setup, opens every user-facing URL with its login and checks the described state before recording `maestro feature signoff <ref> --readiness Verified --by qa --note "<per-scenario reachability>"`; failures use `--readiness Unverified` and become fix tasks. `signoff_open`, user verdicts, `feature stage`, `/signoff` and the merge signoff gate refuse until readiness is Verified.
 
 `maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs`, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
+
+Use `maestro open` or the `open_page` MCP tool to resolve a document or URL and open it. A document path or `--ref` target starts or reuses the worktree docs server. For example, `maestro open docs/setup.md` opens a file under `docs_paths`, while `maestro open --ref F12 --kind plan` opens a feature plan. Raw HTTP(S) URLs are accepted too: `maestro open https://example.test/guide`. For a running app, use `maestro open --app-service web --app-slug signoff-12` or `maestro open --app-port 3000 --app-slug signoff-12`; both go through the live proxy annotator, never directly to the app port. The slug names the annotation stream that `ux_annotations` reads; it defaults to the service name.
+
+`open_page` takes the corresponding `path`, `ref` plus `kind`, `url`, or `app_service`/`app_port` fields. It returns `{url, opened, via?, reason?}`. `url` is returned even when `opened` is false: `no display`, `opener failed`, and `auto-open disabled` are normal outcomes, not errors. When a connected Maestro tab acknowledges navigation, `via` is `tab`; otherwise Maestro tries the system browser (`$BROWSER`, `xdg-open`, or macOS `open`) and reports `via: browser` on success. Set `open: false` in `.maestro/config.yml` or `.maestro/config.local.yml` to disable automatic opening; it defaults to `true`.
+
+Approval gates in the idea, PRD, UX-review and feature skills open the concept, proposal or review document before asking. Sign-off and live-app gates also read `ux_annotations` before asking.
 
 Optional `workflow:` key in `.maestro/config.yml`:
 
@@ -295,7 +311,7 @@ maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear r
 - `--json` prints `{ runtimes, excluded }` instead of the table.
 - `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
 
-Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table.
+Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table. The `/maestro:balance-agents` skill walks through a dry run, explains the table and asks before applying changes.
 
 Each subscription runtime needs a way to measure its remaining budget:
 - `claude` reads the `rate_limit_event` recorded in the attempt's own log.
@@ -333,7 +349,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, `pull-request`, `prd` and `feature-start`. `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `balance-agents`, `idea`, `pull-request`, `prd` and `feature-start`. `balance-agents` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 

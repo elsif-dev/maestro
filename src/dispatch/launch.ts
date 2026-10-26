@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Config, Role, Tier } from "../config/schema.ts";
+import { MERGE_QUEUE_ROLE, type Config, type Role, type Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
 import { frame } from "../inbox/framing.ts";
 import { bindTask, validateTask } from "../tasks/tree.ts";
@@ -14,7 +14,7 @@ import type { PortProbe } from "../ports/probe.ts";
 import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
 import { runtimeFor, workerEnv } from "../runtimes/index.ts";
-import type { CommandSpec, Parsed } from "../runtimes/runtime.ts";
+import type { CommandSpec, Parsed, QueueGitPaths } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { concludeRun } from "./conclude.ts";
@@ -55,12 +55,128 @@ export type DispatchOpts = {
   tags?: Record<string, string>;
   timeoutMin?: number;
   cwd: string;
+  controllerCwd?: string;
   detach: boolean;
   /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
   mux?: MuxName;
   worktree?: boolean;
   task?: string;
+  /** Queue role only: this run's owner worktrees, realpath-validated against `<mainCheckout>/.maestro/worktrees/`. */
+  queueWorktrees?: string[];
 };
+
+/** `run.tags` key the validated queue worktree snapshot is persisted under, so every attempt (including retries) can read it back. */
+const QUEUE_WORKTREES_TAG = "queue_worktrees";
+const QUEUE_GIT_PATHS_TAG = "queue_git_paths";
+
+/** `p`, realpath-resolved and required to sit under realpath-resolved `root`; throws on a missing path or a symlink escape. */
+function validateQueueWorktree(root: string, p: string): string {
+  let real: string;
+  try { real = realpathSync(p); }
+  catch (e) { throw new UsageError(`${p}: not a real path (${e instanceof Error ? e.message : String(e)})`); }
+  if (real !== root && !real.startsWith(root + sep)) {
+    throw new UsageError(`${p}: not an owner worktree under ${root}`);
+  }
+  if (real === root) throw new UsageError(`${p}: not an owner worktree under ${root}`);
+  return real;
+}
+
+const branchRef = /^ref: refs\/heads\/([A-Za-z0-9][A-Za-z0-9._/-]*)\n?$/;
+const remoteHeadRef = /^ref: refs\/remotes\/origin\/([A-Za-z0-9][A-Za-z0-9._/-]*)\n?$/;
+
+function regularFile(path: string): string {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(path) !== path) {
+    throw new UsageError(`${path}: expected a regular file without symlinks`);
+  }
+  return readFileSync(path, "utf8");
+}
+
+function optionalGitDir(path: string): void {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path) {
+      throw new UsageError(`${path}: git metadata escapes main repository`);
+    }
+  } catch (e) {
+    if (!(e instanceof Error) || !("code" in e) || e.code !== "ENOENT") throw e;
+  }
+}
+
+/** Read linked-worktree metadata without executing Git. Every path is anchored to the main repository. */
+export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { worktrees: string[]; gitPaths: QueueGitPaths[] } {
+  if (paths.length === 0) return { worktrees: [], gitPaths: [] };
+  const main = realpathSync(mainCheckout);
+  const root = realpathSync(join(main, ".maestro", "worktrees"));
+  if (root !== join(main, ".maestro", "worktrees")) throw new UsageError(`${root}: owner worktree root escapes main checkout`);
+  const common = realpathSync(join(main, ".git"));
+  if (common !== join(main, ".git")) throw new UsageError(`${main}: main git directory is outside checkout`);
+  for (const name of ["objects", "refs", "refs/heads", "logs", "logs/refs"]) {
+    const p = join(common, name);
+    if (realpathSync(p) !== p) throw new UsageError(`${p}: git metadata escapes main repository`);
+  }
+  const worktreeMetaRoot = realpathSync(join(common, "worktrees"));
+  if (worktreeMetaRoot !== join(common, "worktrees")) throw new UsageError(`${common}: linked worktree metadata escapes main repository`);
+  optionalGitDir(join(common, "refs", "remotes"));
+  optionalGitDir(join(common, "refs", "remotes", "origin"));
+  const remoteHead = join(common, "refs", "remotes", "origin", "HEAD");
+  let hasRemoteHead = false;
+  try { lstatSync(remoteHead); hasRemoteHead = true; }
+  catch (e) { if (!(e instanceof Error) || !("code" in e) || e.code !== "ENOENT") throw e; }
+  // A local-only repository has no origin/HEAD; its main checkout HEAD still names
+  // the branch whose ref and reflog must stay protected.
+  const defaultMatch = hasRemoteHead
+    ? remoteHeadRef.exec(regularFile(remoteHead))
+    : branchRef.exec(regularFile(join(common, "HEAD")));
+  if (!defaultMatch || defaultMatch[1] === "HEAD" || defaultMatch[1]!.includes("..")) {
+    throw new UsageError(`${main}: cannot resolve the default branch`);
+  }
+  const defaultBranch = defaultMatch[1]!;
+  const worktrees = paths.map((p) => validateQueueWorktree(root, p));
+  const gitPaths = worktrees.map((wt) => {
+    const link = regularFile(join(wt, ".git"));
+    const match = /^gitdir: ([^\n]+)\n?$/.exec(link);
+    if (!match) throw new UsageError(`${wt}: malformed .git link`);
+    const gitdir = realpathSync(resolve(wt, match[1]!));
+    if (dirname(gitdir) !== worktreeMetaRoot) throw new UsageError(`${wt}: gitdir is outside main worktrees metadata`);
+    if (resolve(gitdir, regularFile(join(gitdir, "gitdir")).trim()) !== join(wt, ".git")) {
+      throw new UsageError(`${wt}: gitdir does not link back to this worktree`);
+    }
+    const linkedCommon = realpathSync(resolve(gitdir, regularFile(join(gitdir, "commondir")).trim()));
+    if (linkedCommon !== common) throw new UsageError(`${wt}: commondir does not match main repository`);
+    const head = branchRef.exec(regularFile(join(gitdir, "HEAD")));
+    if (!head || head[1]!.includes("..") || head[1] === defaultBranch) {
+      throw new UsageError(`${wt}: HEAD is detached, invalid, or on the default branch`);
+    }
+    return { gitdir, common, defaultBranch };
+  });
+  return { worktrees, gitPaths };
+}
+
+/**
+ * The queue worktree allowlist a run persisted on dispatch, read back for every later
+ * attempt (retries, escalations) and revalidated the same way as at dispatch time, so a
+ * corrupted or hand-edited tag can only narrow or fail the retry, never widen `allowWrite`.
+ * Throws UsageError on malformed JSON, a non-array/non-string entry, or any path that is
+ * no longer a real owner worktree (including a symlink escape), or Git metadata
+ * that no longer matches the persisted queue_git_paths snapshot.
+ */
+export function queueWorktreesOf(run: Run, mainCheckout: string): string[] | undefined {
+  const raw = run.tags[QUEUE_WORKTREES_TAG];
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); }
+  catch (e) { throw new UsageError(`${run.id}: ${QUEUE_WORKTREES_TAG} tag is not valid JSON (${e instanceof Error ? e.message : String(e)})`); }
+  if (!Array.isArray(parsed) || !parsed.every((p): p is string => typeof p === "string")) {
+    throw new UsageError(`${run.id}: ${QUEUE_WORKTREES_TAG} tag is not an array of strings`);
+  }
+  const resolved = resolveQueueGitPaths(mainCheckout, parsed);
+  const gitPaths = run.tags[QUEUE_GIT_PATHS_TAG];
+  if (gitPaths === undefined || gitPaths !== JSON.stringify(resolved.gitPaths)) {
+    throw new UsageError(`${run.id}: ${QUEUE_GIT_PATHS_TAG} tag does not match validated worktrees`);
+  }
+  return resolved.worktrees;
+}
 
 /** The mux `a` should be hosted/checked on: `ctx.mux` when it already matches, else freshly built from its own name. */
 export function resolveMux(ctx: Ctx, muxName: string): Multiplexer {
@@ -117,10 +233,18 @@ export function buildAttempt(
   /** Which mux hosts this attempt; defaults to ctx.mux.name. A rerun inherits the attempt before it. */
   muxName?: string,
   briefFile?: string,
+  /** Queue role only: this run's realpath-validated owner worktrees, frozen for the drain. */
+  queueWorktrees?: string[],
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : [])]);
+  // Minted only for the built-in merge-queue role itself, never for a caller-supplied
+  // grant or a custom role that merely shares its name. If a project patches this role
+  // and drops grants.queue, isQueueRole stays true but role.grants.queue is false, so
+  // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
+  // detect that mismatch up front and report it as a configuration error, not dispatch.
+  const isQueueRole = role.name === MERGE_QUEUE_ROLE;
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
@@ -139,6 +263,8 @@ export function buildAttempt(
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
     toolGuard: [ctx.self[0]!, BIN_FILE, "_tool-guard"],
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
+    ...(isQueueRole ? { queueWorktrees: queueWorktrees ?? [],
+      queueGitPaths: resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []).gitPaths, runsDir: dir } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) {
@@ -276,6 +402,11 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   await sweepWorktrees(ctx);
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
+  if (o.queueWorktrees !== undefined && role.name !== MERGE_QUEUE_ROLE) {
+    throw new UsageError(`${o.role}: queueWorktrees is only accepted for the ${MERGE_QUEUE_ROLE} role`);
+  }
+  const queueSnapshot = role.name === MERGE_QUEUE_ROLE ? resolveQueueGitPaths(cfg.mainCheckout, o.queueWorktrees ?? []) : undefined;
+  const queueWorktrees = queueSnapshot?.worktrees;
   const reviewId = o.tags?.reviews;
   const reviewRun = reviewId !== undefined ? store.getRun(reviewId) : undefined;
   const reviewAttempt = reviewRun !== undefined ? store.attempts(reviewRun.id).at(-1) : undefined;
@@ -293,6 +424,8 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   const now = ctx.now();
   const id = newRunId(role.name, now);
   const checkout = checkoutOf(o.cwd, ctx.env);
+  let controller = checkoutOf(o.controllerCwd ?? o.cwd, ctx.env);
+  try { controller = realpathSync(controller); } catch { /* retain the unresolved checkout path */ }
   let runCheckout = checkout;
   let runCwd = o.cwd;
   let worktree: Run["worktree"];
@@ -312,9 +445,11 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     requested_tier: o.tier ?? place.requested,
     tier_reason: place.why,
     label: o.label ?? "",
-    tags: o.tags ?? {},
+    tags: { ...(o.tags ?? {}), ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees),
+      [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) },
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: runCheckout,
+    controller,
     cwd: runCwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
@@ -327,7 +462,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     if (bound) run.task_tree = bound.tree_id;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
-    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux);
+    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
     writeFileSync(run.brief_path, brief);
     store.insertRun(run);
     store.insertAttempt(a);

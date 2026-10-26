@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Herdr Tab: Crash Recovery</title>
+<link rel="stylesheet" href="assets/tokens.css">
+</head>
+<body><pre><span class="header">[MAESTRO QUEUE] gen=4 driver=def456 run=run_uvw model=sonnet ws=main session=herdr-1</span>
+<span class="recovery">[RECOVERY]  previous driver dead (no heartbeat 35s); requeued 2 in-flight entries</span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-auth fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-auth merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_3 (cheapest cloud tier) → <span class="outcome-ok">passed, 128/128</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="reviewing">[REVIEWING]</span>  tested_tree=b2c3d4e
+  <span class="tail">· dispatched reviewer run_rev_3 → <span class="outcome-ok">approve</span></span>
+  <span class="tail">· pr_watch run_pw_3 checks → <span class="outcome-ok">green</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="merging">[MERGING]</span>
+  <span class="tail">· pr_merge → <span class="outcome-ok">merged</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="merged">[MERGED]</span>      sha=a1b2c3d
+<span class="pr-num">#43</span>  <span class="branch">feat/api</span>   <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-api fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-api merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#43</span>  <span class="branch">feat/api</span>   <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_4 (cheapest cloud tier) → <span class="outcome-ok">passed, 94/94</span></span>
+<span class="pr-num">#43</span>  <span class="branch">feat/api</span>   <span class="reviewing">[REVIEWING]</span>  tested_tree=f1e2d3c
+  <span class="tail">· dispatched reviewer run_rev_4 → <span class="outcome-ok">approve</span></span>
+  <span class="tail">· pr_watch run_pw_4 checks → <span class="outcome-ok">green</span></span>
+<span class="pr-num">#43</span>  <span class="branch">feat/api</span>   <span class="merging">[MERGING]</span>
+  <span class="tail">· pr_merge → <span class="outcome-ok">merged</span></span>
+<span class="pr-num">#43</span>  <span class="branch">feat/api</span>   <span class="merged">[MERGED]</span>      sha=e4f5g6h
+<span class="queue-empty">[QUEUE EMPTY]  driver exiting</span></pre></body>
+</html>

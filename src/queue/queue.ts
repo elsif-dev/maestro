@@ -59,19 +59,20 @@ export function enqueueEntry(
   });
 }
 
-export function claimNext(store: Store, now: number): QueueEntry | null {
+export function claimNext(store: Store, now: number, allowlist?: readonly string[]): QueueEntry | null {
   return store.tx(() => {
     const entries = store.mergeQueue.list({});
     if (entries.some((e) => isActive(e.state))) return null;
     const next = entries.find((e) => e.state === "queued");
     if (next === undefined) return null;
+    if (allowlist && !allowlist.includes(next.worktree)) return null;
     if (!store.mergeQueue.cas(next.id, { state: "queued" }, { state: "integrating", updated_at: now })) return null;
     return store.mergeQueue.get(next.id)!;
   });
 }
 
 export function transition(
-  store: Store, now: number, pr: number, to: QueueState, o?: { tested_tree?: string; reason?: string },
+  store: Store, now: number, pr: number, to: QueueState, o?: { tested_tree?: string; reason?: string; merge_sha?: string },
 ): QueueEntry {
   return store.tx(() => {
     const entry = store.mergeQueue.open(pr);
@@ -79,8 +80,14 @@ export function transition(
     if (!LEGAL_TRANSITIONS[entry.state].includes(to)) {
       throw new QueueError(`merge queue: cannot move pr ${pr} from ${entry.state} to ${to}`, "illegal_transition");
     }
+    if (to === "merged" && !o?.merge_sha?.trim()) {
+      throw new QueueError(`merge queue: merged pr ${pr} requires merge_sha`, "illegal_transition");
+    }
+    if ((to === "bounced" || to === "failed") && !o?.reason?.trim()) {
+      throw new QueueError(`merge queue: ${to} pr ${pr} requires reason`, "illegal_transition");
+    }
     if (!store.mergeQueue.cas(entry.id, { state: entry.state }, {
-      state: to, updated_at: now, tested_tree: o?.tested_tree, reason: o?.reason,
+      state: to, updated_at: now, tested_tree: o?.tested_tree, reason: o?.reason, merge_sha: o?.merge_sha,
     })) {
       throw new QueueError(`merge queue: pr ${pr} changed state concurrently`, "illegal_transition");
     }

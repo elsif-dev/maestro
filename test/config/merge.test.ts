@@ -82,6 +82,19 @@ test("local serve_tab overrides the committed value in both directions", () => {
   assert.equal(mergeConfig({ ...base(), serve_tab: false }, { serve_tab: true }).merged.serve_tab, true);
 });
 
+test('local open switch overrides either committed value and omission preserves it', () => {
+  assert.equal(mergeConfig({ ...base(), open: true }, { open: false }).merged.open, false);
+  assert.equal(mergeConfig({ ...base(), open: false }, { open: true }).merged.open, true);
+  assert.equal(mergeConfig({ ...base(), open: false }, {}).merged.open, false);
+  assert.equal(loadConfig(repoWith(BASE + 'open: true\n', 'open: false\n')).open, false);
+});
+
+test('open defaults on and only accepts booleans in config.yml', () => {
+  assert.equal(loadConfig(repoWith(BASE)).open, true);
+  assert.equal(loadConfig(repoWith(BASE + 'open: false\n')).open, false);
+  assert.throws(() => loadConfig(repoWith(BASE + 'open: never\n')), /open|boolean/);
+});
+
 test("weights merge per key", () => {
   const merged = mergeConfig({ ...base(), weights: { light: "a" } }, { weights: { heavy: "b" } }).merged;
   assert.deepEqual(merged.weights, { light: "a", heavy: "b" });

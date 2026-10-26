@@ -12,6 +12,8 @@ Run `maestro feature check <folder>/ux.md`. Show mockups on `/mockups` and colle
 
 ## Gate
 
+Call `open_page` with `ref: <ref>, kind: 'ux'` (or `maestro open --ref <ref> --kind ux` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Approve these UX flows and mockups?” Options: “Approve UX (Recommended)”; “Request changes”.
 
 ## On changes

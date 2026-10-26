@@ -10,13 +10,16 @@ import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
+import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { controllerCheckout } from "../inbox/controller.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
 import { prRerun } from "../pr/rerun.ts";
 import { startWatch } from "../pr/watch.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { ensureQueueDriver } from "../queue/driver.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { TrackerError, TrackerUnavailable, type Severity } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
@@ -30,9 +33,10 @@ import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
+import { openPage, type OpenTarget } from "../serve/open.ts";
+import type { Opener } from "../serve/opener.ts";
 
-export const WAIT_DEFAULT_SEC = 50;
-export const WAIT_MAX_SEC = 110;
+export { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 export const PROGRESS_EVERY_SEC = 10;
 
 /** The `for` of an MCP `wait`: default 50 s, at most 110 s, never negative. */
@@ -71,7 +75,7 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, stale?: () => string | undefined): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
   if (stale) {
     const registerTool = server.registerTool.bind(server);
@@ -126,6 +130,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
     inputSchema: z.object({ services: z.array(z.string()).optional(), branch: z.string().optional() }),
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
+
 
   server.registerTool("remove_worktree", {
     description: "Refuse a dirty worktree, stop its serve server, then remove it and close its workspace. Delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
@@ -220,6 +225,16 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     inputSchema: z.object({}),
   }, () => guarded(() => queueStatus(getCtx())));
 
+  server.registerTool("merge_queue_resume", {
+    description: "Resume or recover the singleton merge queue driver.",
+    inputSchema: z.object({}),
+  }, () => guarded(() => ensureQueueDriver(getCtx())));
+
+  server.registerTool("merge_queue_wait", {
+    description: "Wait for the latest durable merge queue result for a PR.",
+    inputSchema: z.object({ pr: z.number().int().positive(), for: z.number().nonnegative().optional() }),
+  }, (a) => guarded(() => queueWait(getCtx(), { pr: a.pr, for: a.for })));
+
   server.registerTool("merge_queue_dequeue", {
     description: "Remove a PR from the merge queue and strip its labels.",
     inputSchema: z.object({ pr: z.number().optional(), cwd: z.string().optional() }),
@@ -237,6 +252,32 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     }),
   }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
 
+  server.registerTool("open_page", {
+    description: "Open a doc, URL or running app through the live proxy annotator in the browser, reusing a connected tab; returns {url, opened, via?, reason?}.",
+    inputSchema: z.object({
+      cwd: z.string().optional(), path: z.string().optional(), url: z.string().optional(), ref: z.string().optional(),
+      kind: z.enum(["prd", "architecture", "ux", "qa-plan", "plan", "signoff", "mockup"]).optional(),
+      file: z.string().optional(), version: z.string().optional(), app_service: z.string().optional(),
+      app_port: z.number().int().min(1).max(65535).optional(), app_path: z.string().optional(), app_slug: z.string().optional(),
+    }),
+  }, (a) => guarded(() => {
+    const selectors = [a.path, a.url, a.kind, a.app_service, a.app_port].filter(value => value !== undefined).length;
+    const appSelector = a.app_service !== undefined || a.app_port !== undefined;
+    if (selectors !== 1 || (a.ref !== undefined && a.kind === undefined) || (a.app_service !== undefined && a.app_port !== undefined)
+      || ((a.file !== undefined || a.version !== undefined) && a.kind === undefined)
+      || ((a.kind === "ux" || a.kind === "mockup") && a.ref === undefined)
+      || ((a.app_path !== undefined || a.app_slug !== undefined) && !appSelector)) {
+      throw new UsageError("give exactly one of path, url, kind (with optional ref), app_service or app_port");
+    }
+    if (!openDeps) throw new UsageError("open_page is unavailable without opener dependencies");
+    const target: OpenTarget = a.path !== undefined ? { path: a.path }
+      : a.url !== undefined ? { url: a.url }
+      : a.kind !== undefined ? { kind: a.kind, ...(a.ref !== undefined ? { ref: a.ref } : {}), ...(a.file !== undefined ? { file: a.file } : {}), ...(a.version !== undefined ? { version: a.version as "current" | `v${number}` | "reference" } : {}) }
+      : { app: { ...(a.app_service !== undefined ? { service: a.app_service } : {}), ...(a.app_port !== undefined ? { port: a.app_port } : {}), ...(a.app_path !== undefined ? { path: a.app_path } : {}), ...(a.app_slug !== undefined ? { slug: a.app_slug } : {}) } };
+    const callCwd = a.cwd ?? cwd;
+    return openPage({ ctx: getCtx(), cwd: callCwd, ...openDeps }, target);
+  }));
+
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
     inputSchema: z.object({
@@ -252,7 +293,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {
-    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
+    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), controllerCwd: cwd, detach: true };
     if (a.tier !== undefined) o.tier = a.tier;
     if (a.label !== undefined) o.label = a.label;
     if (a.tags !== undefined) o.tags = a.tags;
@@ -303,7 +344,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     return ok({ reports, pending, questions, tasks });
   });
 
-  const controller = { kind: "controller" as const };
+  const controller = { kind: "controller" as const, checkout: controllerCheckout(cwd) };
   server.registerTool("task_tree_create", {
     description: "Create a task tree with optional nested tasks and key-based dependencies.",
     inputSchema: z.object({ title: z.string(), issue_ref: z.string().optional(), tasks: taskItemsSchema.optional() }),
@@ -416,7 +457,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     const o: Parameters<typeof readInbox>[3] = {};
     if (a.run !== undefined) o.run = a.run;
     if (a.all !== undefined) o.all = a.all;
-    return { messages: presentInbox(readInbox(c.store, { kind: "controller" }, c.now(), o)) };
+    return { messages: presentInbox(readInbox(c.store, controller, c.now(), o)) };
   }));
 
   server.registerTool("answer", {
@@ -424,7 +465,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     inputSchema: z.object({ id: z.string().describe("The question id"), text: z.string() }),
   }, (a) => guarded(() => {
     const c = getCtx();
-    return answer(c.store, a.id, a.text, c.now(), runsDir(c.cfg));
+    return answer(c.store, controller, a.id, a.text, c.now(), runsDir(c.cfg));
   }));
 
   server.registerTool("send", {
@@ -436,7 +477,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     }),
   }, (a) => guarded(async () => {
     const c = getCtx();
-    const out = send(c.store, { kind: "controller" }, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
+    const out = send(c.store, controller, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
     if (a.kind === "stop") await stop(c, [a.run_id], a.text);
     return out;
   }));
