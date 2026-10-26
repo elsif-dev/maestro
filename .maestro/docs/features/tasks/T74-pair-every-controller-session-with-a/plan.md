@@ -1,5 +1,5 @@
 # Plan: pair every controller session with a `maestro serve` tab
-**Status:** Approved
+**Status:** Draft
 **Task:** T74 Pair every controller session with a `maestro serve` tab (#74)
 **PRD:** .maestro/docs/features/tasks/T74-pair-every-controller-session-with-a/architecture.md@9df615eb29e92f638fd413a11ca754585e26fde0
 
@@ -22,6 +22,7 @@
 - **Wave 3:** Task 4 after both Wave 2 tasks. It opens and stops the tab and is the only writer of `src/worktree/manage.ts` and `src/mcp/tools.ts`.
 - **Wave 4:** Tasks 5 and 6 in parallel. `docs/setup.md` and the start skill are disjoint. `tech-writer` can write only under `docs/`; the skill stays with `dev`.
 - **Wave 5:** Task 7 runs the integrated suite. S9–S13 stay manual. There is no setup-script task: the QA plan command above is the whole live setup.
+- **Wave 6:** Task 8 alone, after Task 2. Keep the foreground signal handlers installed through cleanup. Live S11 is re-checked by the controller after this task; the automated proof is the triple-SIGHUP tests.
 
 ### Task 1. Write failing automated tests
 
@@ -135,3 +136,20 @@ This role writes only under `docs/`. Update the start section and the feature-wo
 **Covers:** S1, S2, S3, S4, S5, S6, S7, S8
 
 Run the Task 1 files with `npm run test:file -- <files>` and the full suite once with `npm run test:quiet`. Read the totals and failures. Confirm the fake herdr is the mux in the manage, herdr, and queue tests, and that its `tabJSON` / `paneJSON` still match the verified herdr shapes in Global constraints (`cwd`, not `foreground_cwd`). Confirm foreground children are reaped, no test calls a real model CLI or herdr, production code outside `src/config/` and `src/runner/` does not read `process.env`, `serve()`'s signature and return are unchanged, and the proxy regions are untouched. Report any failure to the controller for the owning task to fix, without weakening assertions. S9–S13 are not this task. The controller runs live sign-off with the QA plan command in Global constraints. No seed script or account file is part of this plan.
+
+### Task 8. Keep foreground signal handlers installed through cleanup
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 6
+**Depends on:** 2
+**Files:** src/serve/lifecycle.ts, test/serve/lifecycle.test.ts
+**Covers:** S1, S2
+
+Live sign-off: herdr `tab close` sends SIGHUP three times in quick succession. `serveForeground` cleanup removed its SIGTERM, SIGHUP, and SIGINT listeners before the record was unlinked, so a repeat SIGHUP hit the default disposition and killed the process. Two of three live closes left the serve record. An adopted server could survive.
+
+Keep the three listeners installed for the whole wait. Do not `process.off` or `removeListener` them in cleanup. A repeat signal is a no-op through the `stopping` flag: the first signal unlinks the record (only when it still names the owned or adopted pid), writes `stopped`, and exits 0; later signals return immediately and do not throw. Cleanup output writes tolerate a closed TTY (`EPIPE` or a throw from `out.write`). A closed stdout must not escape the handler before the record is removed.
+
+In `test/serve/lifecycle.test.ts`, send three rapid SIGHUPs to the owning foreground child and to the adopted waiter. Both exit 0, the record is gone, stdout contains `stopped`, and the adopted pid is no longer alive. Do not weaken the single-signal cases. `serve()`'s signature and return stay unchanged. Do not edit `runServe`, `healthyProxy`, `serveProxy`, or `findProxy`.
+
+After the automated tests pass, the controller re-checks live S11 on the existing QA worktree: 5 of 5 serve-tab closes leave no record, and an adopted detached server is stopped. No new seed script.
