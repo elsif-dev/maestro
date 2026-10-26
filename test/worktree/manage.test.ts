@@ -240,17 +240,23 @@ test("fake herdr opens by path and branch label, then closes the stored workspac
   assert.equal(p.store.muxState.get("worktree", out.path), undefined);
 });
 
-test("startWork runs one quoted prompt in the opened worktree's root pane", async () => {
+test("startWork runs one quoted prompt in the opened worktree's root pane", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
-  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }) });
+  const mux = herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin });
+  const startController = mux.startController!.bind(mux);
+  let controllerPane: { pane: string; tab: string } | undefined;
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const ctx = p.ctx({ mux: { ...mux, async startController(ref, options) {
+    controllerPane = await startController(ref, options) as { pane: string; tab: string };
+    return controllerPane;
+  } } });
   const prompt = `single ' double " dollar $HOME backtick \`here\`\nsecond line`;
   const out = await startWork(ctx, { branch: "feat/start", prompt, reportTo: "main-session" });
   assert.equal(out.controller, "started");
   const ws = (out.workspace as { workspace: string }).workspace;
-  const root = fake.state().panes.find(pane => pane.workspace === ws && pane.tab === `${ws}:t1`);
-  assert.ok(root);
-  assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", root.id]);
+  assert.equal(controllerPane?.tab, `${ws}:t1`);
+  assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", controllerPane?.pane]);
   await until(() => p.calls("claude").length > 0);
   assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
   assert.match(p.calls("claude")[0]?.argv[0] ?? "", /main-session/);
@@ -300,7 +306,7 @@ test("startWork adds an unfocused serve tab after the controller in a new worksp
   assert.ok(serveCreate >= 0);
   assert.ok(calls.some(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("--no-focus")));
   const run = calls.findLast(argv => argv[0] === "pane" && argv[1] === "run");
-  assert.equal(run?.[3], [process.execPath, MAIN_FILE, "serve", "--foreground", out.path].map(shQuote).join(" "));
+  assert.equal(run?.[3], [...ctx.self, "serve", "--foreground", out.path].map(shQuote).join(" "));
   assert.doesNotMatch(run?.[3] ?? "", /^exec\b/);
   const paneRuns = calls.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "pane" && item.argv[1] === "run");
   assert.ok(paneRuns.length >= 2);
@@ -334,6 +340,30 @@ test("reopening without a serve tab creates one", async (t) => {
   const reused = await reusedWorktree(p, fake, "feat/serve-missing");
   const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
   assert.ok(fake.state().tabs.some(tab => tab.label === "serve"));
+  assert.equal(typeof out.serve, "object");
+});
+
+test("fresh worktree reuses the serve tab in a workspace herdr already has open", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const branch = "feat/fresh-workspace-serve-open";
+  const path = namedWorktreePath(p.root, branch);
+  const env = p.ctx().env;
+  const opened = spawnSync(fake.bin, ["worktree", "open", "--path", path, "--cwd", p.root, "--label", branch, "--no-focus"], { encoding: "utf8", env });
+  assert.equal(opened.status, 0, opened.stderr);
+  const workspace = JSON.parse(opened.stdout).result.workspace.workspace_id as string;
+  const serveTab = spawnSync(fake.bin, ["tab", "create", "--workspace", workspace, "--label", "serve", "--cwd", path, "--no-focus"], { encoding: "utf8", env });
+  assert.equal(serveTab.status, 0, serveTab.stderr);
+  const servePane = JSON.parse(serveTab.stdout).result.root_pane.pane_id as string;
+  const before = fake.calls().length;
+
+  const ctx = p.ctx({ mux: herdrMux({ env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+  const out = await startWork(ctx, { branch, prompt: "hi" });
+  const calls = fake.calls().slice(before).map(call => call.argv);
+  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("serve")), false);
+  assert.equal(calls.some(argv => argv[0] === "pane" && argv[1] === "run" && argv[2] === servePane), false);
+  assert.equal(fake.state().panes.find(pane => pane.id === servePane)?.typed.length, 0);
   assert.equal(typeof out.serve, "object");
 });
 
@@ -423,6 +453,7 @@ test("serve port assignment failure keeps controller start and reports ports onc
     const out = await startWork(ctx as typeof base, { branch: "feat/serve-ports-failed", prompt: "hi" });
     assert.equal(out.controller, "started");
     assert.deepEqual(out.serve, { reason: "ports" });
+    assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
   } finally { process.stderr.write = write; }
   assert.equal(stderr.trim().split("\n").length, 1);
 });
