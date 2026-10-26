@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { clampFor } from "../../src/mcp/tools.ts";
+import { main } from "../../src/cli/main.ts";
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -97,7 +99,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_status", "merge_queue_update", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_status", "merge_queue_update", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
@@ -451,4 +453,25 @@ test("pr_create reports a rejected push as a tool error, not a protocol error", 
   } finally {
     await c.close();
   }
+});
+
+test("S10: balance_agents matches CLI JSON shape and dry-run override preview", async () => {
+  const p = makeProject(CONFIG + "billing: {claude: {mode: subscription}, codex: {mode: subscription}}\n");
+  const c = new Client(p);
+  try {
+    await c.init();
+    const result = await c.call("balance_agents", { dry_run: true, set: { codex: 2 } });
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(Object.keys(result.structuredContent).sort(), ["excluded", "runtimes"]);
+    assert.deepEqual(result.structuredContent.runtimes.map((r: any) => r.runtime).sort(), ["claude", "codex"]);
+    assert.equal(result.structuredContent.runtimes.find((r: any) => r.runtime === "codex").weight, 2);
+    assert.deepEqual((p.store as any).budget.overrides(), new Map());
+    let stdout = "";
+    const stream = new Writable({ write(chunk, _encoding, done) { stdout += chunk.toString(); done(); } });
+    const code = await main(["balance-agents", "--dry-run", "--set", "codex=2", "--json"], {
+      cwd: p.root, env: p.ctx().env, stdout: stream, stderr: new Writable({ write(_chunk, _encoding, done) { done(); } }),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(result.structuredContent, JSON.parse(stdout));
+  } finally { await c.close(); p.store.close(); }
 });

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
@@ -170,6 +171,7 @@ export function loadConfig(cwd: string): Config {
     weights,
     roles,
     workflow: final.workflow,
+    codexHome: process.env.CODEX_HOME || (homedir() ? join(homedir(), ".codex") : undefined),
     mainCheckout,
     dir,
   };

@@ -57,6 +57,7 @@ export type Config = {
   roles: Record<string, Role>;
   billing?: unknown;
   workflow: { test_command: string; signoff_url?: string };
+  codexHome?: string;
   mainCheckout: string;
   dir: string;
 };
@@ -180,6 +181,7 @@ export const BillingSchema = z.record(
     plan: z.string().optional(),
     fee: Rate.optional(),
     as_of: z.union([z.iso.date(), z.date()]).optional(),
+    budget: z.strictObject({ tokens: z.number().positive(), window: z.enum(["5h", "7d"]) }).optional(),
   }),
 );
 

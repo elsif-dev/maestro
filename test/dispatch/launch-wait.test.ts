@@ -1262,3 +1262,107 @@ test("minor 3: a result never reads 'exit undefined'", () => {
   const r = buildReport(run, [a], () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
   assert.doesNotMatch(r.result, /undefined/);
 });
+
+test("S6: concluded Claude attempt captures one budget snapshot in the once-only record path", async () => {
+  const p = makeProject(CONFIG + "billing: {claude: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-budget";
+  const log = join(p.runsDir, "budget-claude.jsonl");
+  writeFileSync(log, [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "generic-session" }),
+    JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: {
+      five_hour: { utilization: 0.2, resetsAt: 1_792_632_600 }, seven_day: { utilization: 0.68, resetsAt: 1_792_623_600 },
+    } } }),
+    JSON.stringify({ type: "result", subtype: "success", result: "ok", session_id: "generic-session", usage: {
+      input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    } }),
+  ].join("\n") + "\n");
+  const now = 1_792_620_000_000;
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: now + 1000, created_at: now - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "claude-sonnet-5", argv: [], env: {}, mux: "none",
+    launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: log });
+  const ctx = p.ctx({ now: () => now });
+  try {
+    await wait(ctx, [id]);
+    assert.ok(p.store.getAttempt(id, 1)?.tokens, "existing record path parsed the ended attempt");
+    const first = (p.store as any).budget?.snapshots();
+    assert.deepEqual(first, [{ runtime: "claude", source: "cli", at: now, windows: [
+      { name: "5h", usedPct: 0.2, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.68, resetsAt: 1_792_623_600_000 },
+    ] }]);
+    await wait(ctx, [id]);
+    assert.deepEqual((p.store as any).budget.snapshots(), first);
+  } finally { p.store.close(); }
+});
+
+test("S6: concluded Codex attempt captures a snapshot from its launch-date rollout", async () => {
+  const p = makeProject(CONFIG + "billing: {codex: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-codex-budget";
+  const sessionId = "codex-budget-session";
+  const launchedAt = Date.UTC(2026, 9, 26, 10);
+  const log = join(p.runsDir, "budget-codex.jsonl");
+  writeFileSync(log, fixture("codex", "success").replace("01a0def7-433f-73e3-8812-1b823e13be3b", sessionId));
+  const codexHome = join(p.root, "codex-home");
+  const launched = new Date(launchedAt);
+  const dateDir = join(codexHome, "sessions", String(launched.getFullYear()), String(launched.getMonth() + 1).padStart(2, "0"), String(launched.getDate()).padStart(2, "0"));
+  mkdirSync(dateDir, { recursive: true });
+  const budgetFixture = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "budget", "codex.jsonl");
+  writeFileSync(join(dateDir, `rollout-2026-10-26-${sessionId}.jsonl`), readFileSync(budgetFixture));
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "luna", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: launchedAt + 1000, created_at: launchedAt - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "luna", runtime: "codex", model: "gpt-6-luna", argv: [], env: {}, mux: "none",
+    launched_at: launchedAt, ended_at: launchedAt + 1000, exit_code: 0, log_path: log });
+  const ctx = p.ctx({ cfg: { ...p.ctx().cfg, codexHome }, now: () => launchedAt + 1000 });
+  try {
+    await wait(ctx, [id]);
+    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: launchedAt + 1000, windows: [
+      { name: "5h", usedPct: 0.25, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.7, resetsAt: 1_792_623_600_000 },
+    ] }]);
+  } finally { p.store.close(); }
+});
+
+test("budget source failure does not prevent recording a concluded attempt", async () => {
+  const p = makeProject(CONFIG + "billing: {codex: {mode: subscription}}\n");
+  const id = "20261026T100000-ts-writer-codex-budget-error";
+  const sessionId = "codex-budget-error";
+  const launchedAt = Date.UTC(2026, 9, 26, 10);
+  const log = join(p.runsDir, "budget-codex-error.jsonl");
+  writeFileSync(log, fixture("codex", "success").replace("01a0def7-433f-73e3-8812-1b823e13be3b", sessionId));
+  p.store.insertRun({ id, role: "ts-writer", requested_tier: "luna", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: launchedAt + 1000, created_at: launchedAt - 1000, status: "running" });
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "luna", runtime: "codex", model: "gpt-6-luna", argv: [], env: {}, mux: "none",
+    launched_at: launchedAt, ended_at: launchedAt + 1000, exit_code: 0, log_path: log });
+  const store = new Proxy(p.store, {
+    get(target, prop, receiver) {
+      if (prop === "budget") return new Proxy(target.budget, {
+        get(budget, key) {
+          if (key === "concludedAttempts") return () => { throw new Error("telemetry unavailable"); };
+          const value = Reflect.get(budget, key);
+          return typeof value === "function" ? value.bind(budget) : value;
+        },
+      });
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  try {
+    await wait(p.ctx({ store, cfg: { ...p.ctx().cfg, codexHome: p.root }, now: () => launchedAt + 1000 }), [id]);
+    assert.ok(p.store.getAttempt(id, 1)?.tokens, "attempt recording continues after capture throws");
+    assert.deepEqual(p.store.budget.snapshots(), []);
+  } finally { p.store.close(); }
+});
+
+test("dispatch uses subscription budget snapshots to choose a higher-rate runtime", async () => {
+  const config = CONFIG
+    .replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n")
+    .replace("default_tier: free-cloud\n    prompt: You explore.", "weight: heavy\n    prompt: You explore.")
+    + "billing: {codex: {mode: subscription}, claude: {mode: subscription}}\n";
+  const p = makeProject(config);
+  const now = Date.now();
+  p.store.budget.setSnapshot({ runtime: "codex", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.9, resetsAt: now + 3_600_000 }] });
+  p.store.budget.setSnapshot({ runtime: "claude", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.1, resetsAt: now + 3_600_000 }] });
+  try {
+    const report = await dispatch(p.ctx({ now: () => now }), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+    assert.equal(report.runtime, "claude");
+    assert.match(report.tier_reason!, /budget:/);
+  } finally { p.store.close(); }
+});
