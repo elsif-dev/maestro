@@ -15,3 +15,8 @@ roles:
 `) });
   assert.equal(loadConfig(root).tiers.find((t) => t.name === "grok")?.runtime, "grok");
 });
+
+test("role config accepts the signoff worker grant", () => {
+  const root = makeRepo({ "config.yml": BASE.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: write\n    default_tier: sonnet\n    prompt: Verify\n    grants: {signoff: true}\n") });
+  assert.equal(loadConfig(root).roles.qa?.grants.signoff, true);
+});
