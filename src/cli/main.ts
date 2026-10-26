@@ -10,6 +10,8 @@ import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.t
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
+import { balanceTable } from "../budget/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
@@ -753,6 +755,23 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         });
         if (v.json === true) json(io, rows);
         else io.stdout.write(costTable(rows, ctx.cfg.billing) + "\n");
+        return OK;
+      }
+      case "balance-agents": {
+        if (pos.length) throw new UsageError("usage: maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...");
+        const set: Record<string, number> = Object.create(null) as Record<string, number>;
+        for (const item of (v.set as string[] | undefined) ?? []) {
+          const match = /^([^=]+)=([^=]+)$/.exec(item);
+          if (!match || match[2]!.trim() === "") throw new UsageError(`bad --set ${item}; use runtime=positive-weight`);
+          const weight = Number(match[2]);
+          if (!Number.isFinite(weight) || weight <= 0) throw new UsageError(`bad --set ${item}; use a positive number`);
+          set[match[1]!] = weight;
+        }
+        ctx = buildCtx(cwd, io.env);
+        const now = ctx.now();
+        const result = balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
+        if (v.json === true) json(io, result);
+        else io.stdout.write(balanceTable(result, now) + "\n");
         return OK;
       }
       case "_run": {

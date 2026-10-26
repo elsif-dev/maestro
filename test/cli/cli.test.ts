@@ -909,6 +909,28 @@ test("S7: balance-agents with no subscriptions exits with usage code", async () 
   } finally { p.store.close(); }
 });
 
+test("S7: balance-agents reads a configured rolling budget and recorded tokens", async () => {
+  const p = makeProject(CONFIG + "billing: {opencode: {mode: subscription, budget: {tokens: 1000, window: 7d}}}\n");
+  try {
+    const now = Date.now();
+    p.store.insertRun({ id: "configured-budget", role: "dev", requested_tier: "free-local", label: "", tags: {}, brief_path: "b",
+      checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now, created_at: now - 1000, status: "done", concluded_at: now });
+    p.store.insertAttempt({ run_id: "configured-budget", n: 1, tier: "free-local", runtime: "opencode", model: "local/qwen",
+      argv: [], env: {}, mux: "none", launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: "unused",
+      tokens: { input: 200, output: 50, cache_read: 0, cache_write: 0 } });
+    const json = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    assert.equal(json.code, 0, json.stderr);
+    assert.equal(json.json.runtimes.length, 1);
+    assert.equal(json.json.runtimes[0].source, "configured");
+    assert.equal(json.json.runtimes[0].window, "7d");
+    assert.equal(json.json.runtimes[0].resetsAt, null);
+    assert.equal(json.json.runtimes[0].usedPct, 0.25);
+    const table = await maestroWithPorts(p, ["balance-agents", "--dry-run"]);
+    assert.equal(table.code, 0, table.stderr);
+    assert.match(table.stdout, /opencode.*configured.*7d.*25\.0%.*rolling/);
+  } finally { p.store.close(); }
+});
+
 test("S8: dry-run set previews a weight without persisting snapshots or overrides", async () => {
   const p = makeProject(CONFIG + BALANCE_BILLING);
   try {

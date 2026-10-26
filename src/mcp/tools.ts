@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
@@ -383,6 +384,14 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.since !== undefined) o.since = a.since;
     if (a.tags !== undefined) o.tags = a.tags;
     return { rows: costRows(c.cfg, c.store, o) };
+  }));
+
+  server.registerTool("balance_agents", {
+    description: "Refresh subscription runtime budgets and report current and proposed shares.",
+    inputSchema: z.object({ dry_run: z.boolean().optional(), set: z.record(z.string(), z.number()).optional(), clear: z.array(z.string()).optional() }),
+  }, (a) => guarded(() => {
+    const c = getCtx();
+    return balance(c.cfg, c.store, { dryRun: a.dry_run, set: a.set, clear: a.clear, now: c.now() });
   }));
 
   server.registerTool("inbox", {
