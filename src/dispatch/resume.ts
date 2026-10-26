@@ -4,7 +4,7 @@ import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
 import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
-import { NEVER_STARTED } from "./report.ts";
+import { NEVER_STARTED, outcomeOf } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
 import { frame } from "../inbox/framing.ts";
@@ -24,7 +24,8 @@ export type ResumeOpts = {
 /**
  * Continues a run's last session as a new run (`parent_run_id` set) on the
  * same tier, runtime and model. Floor, context and reachability are not
- * checked, and a resume is never rerun on another model.
+ * checked, and a resume is never rerun on another model. A last attempt that
+ * reported an unavailable model must be dispatched again to choose a fallback.
  *
  * When the parent's last attempt never started, there is no session to
  * resume: the child starts fresh, and its brief is the message digest, the
@@ -50,6 +51,9 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     last = store.attempts(parent.id).at(-1)!;
     // Rebinding its tasks needs the parent's release, which only its conclusion records.
     if (parent.concluded_at === undefined) throw new UsageError(`run ${parent.id} is still being concluded; retry shortly`);
+  }
+  if (!neverStarted && existsSync(last.log_path) && outcomeOf(last, runtimeFor(last.runtime).parse(readFileSync(last.log_path, "utf8"))) === "model_unavailable") {
+    throw new UsageError(`run ${parent.id} ended on unavailable model ${last.tier}/${last.model}; dispatch again (optionally with another tier)`);
   }
   let session: string | undefined;
   let originalBrief: string | undefined;
