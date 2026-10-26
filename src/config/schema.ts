@@ -4,7 +4,7 @@ import { expand, parseEntry } from "./candidates.ts";
 import { normalizeWeights } from "./pools.ts";
 
 /** `"watch"` is the internal `_pr-poll` runtime: reserved, never selectable via config (see `RUNTIMES`). */
-export type Runtime = "claude" | "codex" | "opencode" | "watch";
+export type Runtime = "claude" | "codex" | "opencode" | "grok" | "watch";
 export type Price = {
   input: number;
   output: number;
@@ -71,7 +71,7 @@ export class ConfigError extends Error {
   }
 }
 
-export const RUNTIMES = ["claude", "codex", "opencode"] as const;
+export const RUNTIMES = ["claude", "codex", "opencode", "grok"] as const;
 export const ACCESS = ["read", "docs", "write"] as const;
 export const WEIGHTS = ["light", "standard", "heavy"] as const;
 export type Weight = (typeof WEIGHTS)[number];

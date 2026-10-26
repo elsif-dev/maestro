@@ -124,6 +124,7 @@ export function buildAttempt(
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
+  const log_path = join(dir, `${run.id}.${n}.jsonl`);
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -135,6 +136,8 @@ export function buildAttempt(
     inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
     agentEvent,
     inboxNudge,
+    agentFile: join(dir, `${run.id}.${n}.agent.md`),
+    toolGuard: [ctx.self[0]!, BIN_FILE, "_tool-guard"],
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
@@ -143,7 +146,11 @@ export function buildAttempt(
     spec.briefFile = briefFile ?? run.brief_path;
   }
   const cmd = runtimeFor(place.tier.runtime).command(spec);
-  const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  for (const file of cmd.files ?? []) {
+    const rel = relative(dir, file.path);
+    if (!isAbsolute(file.path) || rel.startsWith("..") || isAbsolute(rel) || rel === "") throw new Error(`runtime file outside runs directory: ${file.path}`);
+    writeFileSync(file.path, file.content, { mode: 0o600 });
+  }
   const stdinPath = join(dir, `${run.id}.${n}.stdin`);
   if (cmd.stdin !== undefined) writeFileSync(stdinPath, cmd.stdin);
   else rmSync(stdinPath, { force: true });

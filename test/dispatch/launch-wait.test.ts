@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { parse as parseYaml } from "yaml";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,82 @@ import { CONFIG, commitInit, countingMux, fakeClock, fixture, inertMux, makeProj
 
 const runIdOf = (r: unknown): string => (r as { run_id: string }).run_id;
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+
+test("grok buildAttempt writes a private per-attempt agent file for fresh, retry and resume", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const role = ctx.cfg.roles.explorer!;
+  const run = { id: "grok-run", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  for (const [n, session] of [[1, undefined], [2, undefined], [3, "resume-session"]] as const) {
+    const a = buildAttempt(ctx, run, n, { tier, model: "grok-4.7" }, role, "brief", undefined, session);
+    const file = join(p.runsDir, `${run.id}.${n}.agent.md`);
+    assert.equal(a.argv[a.argv.indexOf("--agent") + 1], file);
+    assert.ok(existsSync(file));
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.ok(file.startsWith(`${p.runsDir}/`));
+    const content = readFileSync(file, "utf8");
+    const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    assert.ok(match, content);
+    const front = parseYaml(match[1]!) as { mcpServers?: unknown[]; hooks?: Record<string, unknown> };
+    assert.ok(Array.isArray(front.mcpServers));
+    assert.ok(front.hooks?.PostToolUse && front.hooks?.Stop && front.hooks?.SubagentStart);
+    assert.match(match[2]!, /You explore/);
+    if (session) assert.equal(a.argv[a.argv.indexOf("-r") + 1], session);
+  }
+});
+
+test("grok agent-file write failure stops buildAttempt before a worker is hosted", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const run = { id: "blocked-file", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  mkdirSync(join(p.runsDir, "blocked-file.1.agent.md"));
+  assert.throws(() => buildAttempt(ctx, run, 1, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "brief"), /EISDIR|directory/i);
+  assert.equal(p.store.getAttempt(run.id, 1), undefined);
+});
+
+test("grok brief switches to --prompt-file only above the 100 KB boundary", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = { ...ctx.cfg.tiers[0]!, runtime: "grok" as const, name: "grok", models: ["grok-4.7"] };
+  const run = { id: "boundary", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: join(p.runsDir, "boundary.brief.md"),
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const short = buildAttempt(ctx, run, 1, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "x".repeat(100_000));
+  assert.equal(short.argv.includes("--prompt-file"), false);
+  assert.equal(short.argv[short.argv.indexOf("-p") + 1], "x".repeat(100_000));
+  const long = buildAttempt(ctx, run, 2, { tier, model: "grok-4.7" }, ctx.cfg.roles.explorer!, "x".repeat(100_001));
+  assert.equal(long.argv[long.argv.indexOf("--prompt-file") + 1], run.brief_path);
+  assert.equal(long.argv.includes("-p"), false);
+});
+
+test("grok launch uses a fake binary and passes the written agent file to the worker", async () => {
+  const cfg = CONFIG.replace("roles:\n", `  - name: grok-test
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+roles:
+  grok-worker:
+    description: Writes code.
+    access: write
+    default_tier: grok-test
+    prompt: You write code.
+`);
+  const p = makeProject(cfg);
+  p.bin("grok", { stdout: fixture("grok", "success") });
+  const report = await dispatch(p.ctx(), { role: "grok-worker", brief: "Fix the bug.", cwd: p.root, detach: false }) as Report;
+  assert.equal(report.status, "done");
+  const calls = readFileSync(join(p.binDir, "grok.calls"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(calls.length, 1);
+  const call = calls[0]!;
+  const file = call.argv[call.argv.indexOf("--agent") + 1];
+  assert.equal(file, join(p.runsDir, `${report.run_id}.1.agent.md`));
+  assert.ok(existsSync(file));
+  assert.equal(call.stdin, "");
+});
 
 test("buildAttempt mints issues scope only for a granted role", () => {
   const p = makeProject(CONFIG.replace("prompt: You explore.", "prompt: You explore.\n    grants: {issues: true}"));
@@ -1002,6 +1079,16 @@ test("Task 6: a runtime that leaves no injection evidence reports inbox 'unavail
   };
   const r = buildReport(run, [a], () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } }), "/c", 0);
   assert.equal(r.inbox, "unavailable");
+});
+
+test("inboxOf detects grok injection from recorded MCP allow rule, not agent-file presence", () => {
+  const run = { id: "grok-report", role: "explorer", requested_tier: "grok", label: "", tags: {}, brief_path: "b",
+    checkout: "/c", cwd: "/c", timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const };
+  const attempt = { run_id: run.id, n: 1, tier: "grok", runtime: "grok" as const, model: "grok-4.7",
+    argv: ["grok", "--agent", "/nonexistent/agent.md"], env: { MAESTRO_RUN_TOKEN: "token" }, mux: "none" as const, log_path: "/nonexistent/log.jsonl" };
+  const parse = () => ({ isError: false, result: "ok", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  assert.equal(buildReport(run, [attempt], parse, "/c", 0).inbox, "unavailable");
+  assert.equal(buildReport(run, [{ ...attempt, argv: [...attempt.argv, "--allow", "MCPTool(maestro__inbox)"] }], parse, "/c", 0).inbox, "ok");
 });
 
 test("Task 6: resume mints a fresh token", async () => {

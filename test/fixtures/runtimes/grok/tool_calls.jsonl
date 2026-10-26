@@ -1,0 +1,1 @@
+{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"text","text":"Checking files."},{"type":"tool_use","name":"read_file","input":{"path":"docs/readme.md"}}]}}

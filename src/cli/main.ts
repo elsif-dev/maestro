@@ -797,7 +797,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (v["detail-from-stdin"] === true) {
           try {
             const payload = JSON.parse(await readAll(io.stdin ?? process.stdin));
-            detail = payload && typeof payload === "object" && typeof payload.agent_type === "string" ? payload.agent_type : "";
+            detail = payload && typeof payload === "object"
+              ? typeof payload.agent_type === "string" ? payload.agent_type
+                : typeof payload.subagentType === "string" ? payload.subagentType : ""
+              : "";
           } catch { detail = ""; }
         }
         ctx = buildCtx(cwd, io.env, "none");
@@ -806,8 +809,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (!found) return OK;
         const { mux, ref, attempt } = found;
         const tasks: Promise<void>[] = [];
-        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode")) {
-          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode", event: pos[1]! })));
+        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode" || attempt.runtime === "grok")) {
+          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode" | "grok", event: pos[1]! })));
         }
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;
