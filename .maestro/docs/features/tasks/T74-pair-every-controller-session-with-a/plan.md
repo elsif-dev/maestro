@@ -1,5 +1,5 @@
 # Plan: pair every controller session with a `maestro serve` tab
-**Status:** Draft
+**Status:** Approved
 **Task:** T74 Pair every controller session with a `maestro serve` tab (#74)
 **PRD:** .maestro/docs/features/tasks/T74-pair-every-controller-session-with-a/architecture.md@9df615eb29e92f638fd413a11ca754585e26fde0
 
