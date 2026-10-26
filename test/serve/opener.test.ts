@@ -39,3 +39,18 @@ test('system opener spawns detached through the injected function and reports fa
   const nonZero = (() => { const child = new EventEmitter(); Object.assign(child, { unref() {} }); queueMicrotask(() => child.emit('close', 1)); return child; }) as Parameters<typeof systemOpener>[2];
   assert.equal(await systemOpener({}, 'linux', nonZero)(url), false);
 });
+
+test('system opener succeeds after spawn when the browser remains running', async () => {
+  const spawnFn = (() => {
+    const child = new EventEmitter();
+    Object.assign(child, { unref() {} });
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  }) as Parameters<typeof systemOpener>[2];
+  const opener = systemOpener({}, 'linux', spawnFn, 10);
+  const result = await Promise.race([
+    opener(url),
+    new Promise<boolean>(resolve => setTimeout(() => resolve(false), 100)),
+  ]);
+  assert.equal(result, true);
+});
