@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -343,6 +343,7 @@ const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch"
 test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
   const p = makeProject();
   p.store.insertRun(run("queue-run"));
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
   const token = mintScopedToken(p, "queue-run", ["queue", "inbox", "ask", "send:controller"]);
   const c = workerClient(p, token);
   await c.init();
@@ -364,12 +365,30 @@ test("S2: worker without queue scope is refused every queue operation at the ser
   try {
     const list = await c.req("tools/list", {});
     const names = list.result.tools.map((t: { name: string }) => t.name);
-    for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(names.includes(name), `${name} missing from server`);
     for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) {
+      assert.ok(!names.includes(name), `${name} leaked to an inbox-only token`);
       const denied = await c.call(name, {});
-      assert.equal(denied.result?.isError, true, JSON.stringify(denied));
-      assert.equal(denied.result.content[0].text, "inbox: invalid or revoked token");
+      assert.ok(denied.error || denied.result?.isError, JSON.stringify(denied));
+      const text = denied.result?.content?.[0]?.text ?? denied.error?.message ?? "";
+      assert.match(text, /not found|invalid or revoked token/i, JSON.stringify(denied));
     }
+  } finally { await c.close(); }
+});
+
+test("queue scope is re-checked on every call, not only at registration", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  const token = mintScopedToken(p, "queue-run", ["queue"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    assert.ok(list.result.tools.some((t: { name: string }) => t.name === "merge_queue_identity"));
+    assert.equal((await c.call("merge_queue_identity", {})).result.structuredContent.run_id, "queue-run");
+    p.store.revokeTokens("queue-run", Date.now());
+    const denied = await c.call("merge_queue_identity", {});
+    assert.equal(denied.result.isError, true, JSON.stringify(denied));
+    assert.equal(denied.result.content[0].text, "inbox: invalid or revoked token");
   } finally { await c.close(); }
 });
 
@@ -379,8 +398,9 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   mkdirSync(dirname(wt), { recursive: true });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
-  p.store.insertRun(run("queue-run", { role: "merge-queue" }));
-  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wt, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  const wtReal = realpathSync(wt);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: { queue_worktrees: JSON.stringify([wtReal]) } }));
+  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
   p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
   const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
   const c = workerClient(p, token);
@@ -394,16 +414,27 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     for (const role of ["qa", "reviewer"]) {
       const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt });
       assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
-      assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^run_/);
+      assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^\d{8}T\d{6}-(qa|reviewer)-[0-9a-f]{6}$/);
     }
     for (const name of ["pr_watch", "pr_merge"]) {
       const accepted = await c.call(name, { cwd: wt });
-      assert.equal(accepted.result?.isError, undefined, JSON.stringify(accepted));
+      const text = accepted.result?.content?.[0]?.text ?? accepted.error?.message ?? "";
+      assert.doesNotMatch(text, /not an owner worktree|not in this run|no queue_worktrees|no claimed queue entry|stale_queue_run|owner worktree \(/i, JSON.stringify(accepted));
+      assert.match(text, /no PR for this worktree/, JSON.stringify(accepted));
+      const outsideWatch = await c.call(name, { cwd: p.root });
+      assert.equal(outsideWatch.result?.isError, true, JSON.stringify(outsideWatch));
+      assert.match(outsideWatch.result.content[0].text, /owner worktree/, JSON.stringify(outsideWatch));
     }
     const outside = await c.call("dispatch", { role: "qa", brief: "check", cwd: p.root });
-    assert.ok(outside.error || outside.result?.isError, JSON.stringify(outside));
-    const wrongRole = await c.call("dispatch", { role: "dev", brief: "check", cwd: p.root });
-    assert.ok(wrongRole.error || wrongRole.result?.isError, JSON.stringify(wrongRole));
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/, JSON.stringify(outside));
+    const wrongRole = await c.call("dispatch", { role: "dev", brief: "check", cwd: wt });
+    assert.equal(wrongRole.result?.isError, true, JSON.stringify(wrongRole));
+    assert.match(wrongRole.result.content[0].text, /qa or reviewer/, JSON.stringify(wrongRole));
+    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify([]) } });
+    const unlisted = await c.call("dispatch", { role: "qa", brief: "check", cwd: wt });
+    assert.equal(unlisted.result?.isError, true, JSON.stringify(unlisted));
+    assert.match(unlisted.result.content[0].text, /allowlist/, JSON.stringify(unlisted));
   } finally { await c.close(); }
 });
 

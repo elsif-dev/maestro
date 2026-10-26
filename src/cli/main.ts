@@ -222,7 +222,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env });
+        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env, ctx });
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
