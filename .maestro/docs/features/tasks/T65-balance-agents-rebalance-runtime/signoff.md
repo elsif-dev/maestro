@@ -13,7 +13,7 @@
 | S6 | Attempt conclusion captures and persists a non-null budget snapshot inside the existing once-only record path | automated | n | Pass |  |  |
 | S7 | CLI table reports one row per subscription runtime and required columns; API runtimes appear as excluded; `--json` returns structured rows; no subscriptions exits 2 | automated | n | Pass |  |  |
 | S8 | `--dry-run` does not write snapshots or overrides, including when previewing `--set`; valid `--set`/`--clear` persist only outside dry-run; malformed, non-positive, unknown and non-subscription overrides exit 2 without writes | automated | n | Pass |  |  |
-| S9 | User runs `maestro balance-agents --dry-run` against seeded fixture state and judges the visible table's runtime, source, binding-window usage/reset, current share and proposed share | manual | y | Pass |  |  |
+| S9 | User runs `maestro balance-agents --dry-run` against seeded fixture state and judges the visible table's runtime, source, binding-window usage/reset, current share and proposed share | manual | y | Pass | Works |  |
 | S10 | MCP `balance_agents` accepts matching options and returns the same JSON shape and computed results as CLI JSON for equivalent fixtures | automated | n | Pass |  |  |
 | S11 | Test suite uses only fixture logs, temporary rollout/config/store data, fakes, and no real model CLI; full quiet suite passes | automated | n | Pass |  |  |
 | S12 | Environment reads remain confined to `src/config/` and `src/runner/`; budget readers receive paths/env/codexHome as arguments | automated | n | Pass |  |  |
