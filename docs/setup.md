@@ -154,7 +154,7 @@ The controller finish flow is: watch checks until `green` or `no_checks`, then h
 
 The merge queue takes green PRs through integration, testing, review and gated merge in FIFO order. After `pr_watch` reports `green` or `no_checks`, enqueue the worktree's PR with `merge_queue_enqueue {report_to: <session name>}` or `maestro queue enqueue --report-to <session>`. Enqueue starts one headless driver if none is running; it does not start an interactive controller session. A driver can drain multiple queued PRs.
 
-When the main checkout is open in herdr, the driver output appears in a `merge-queue` tab in that existing workspace. With no matching workspace, or when using cmux, it runs detached and returns a `log_path`. With no mux configured, enqueue returns a manual command; run it from the main checkout:
+When the main checkout is open in herdr, the driver output appears in a `merge-queue` tab in that existing workspace. With no matching workspace, or when using cmux, it runs detached and returns a `log_path`. The `merge-queue` tab's pane is reused for later drains and keeps its transcript between drains. Read the transcript, but do not type into the pane or start programs there: the next drain runs its command in that pane's shell. With no mux configured, enqueue returns a manual command; run it from the main checkout:
 
 ```sh
 maestro queue resume --foreground

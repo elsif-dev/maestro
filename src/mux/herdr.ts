@@ -146,8 +146,12 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     const ref: HerdrRef = { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id };
     const path = join(o.runsDir, `${h.runId}.${h.n}.launch.sh`);
     const words = [...Object.entries(h.env).map(([k, v]) => `${k}=${v}`), ...h.argv].map(shQuote);
-    writeFileSync(path, `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
-    try { await call(session, ["pane", "run", pane.pane_id, `exec sh ${shQuote(path)}`]); }
+    const keepTranscript = screen === "merge-queue";
+    mkdirSync(o.runsDir, { recursive: true });
+    writeFileSync(path, keepTranscript
+      ? `rm -- "$0"\nenv -i ${words.join(" ")}\nstatus=$?\nprintf '%s\\n' '[merge-queue] driver exited; transcript kept'\nexit "$status"\n`
+      : `rm -- "$0"\nexec env -i ${words.join(" ")}\n`, { mode: 0o600 });
+    try { await call(session, ["pane", "run", pane.pane_id, `${keepTranscript ? "" : "exec "}sh ${shQuote(path)}`]); }
     catch (error) { rmSync(path, { force: true }); throw error; }
     try { await call(session, ["pane", "rename", pane.pane_id, h.label === "--clear" ? " --clear" : h.label]); }
     catch { /* Pane naming is best effort. */ }
@@ -195,11 +199,17 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       let target: string;
       try { target = realpathSync.native(cwd); } catch { return undefined; }
       try {
-        const sessionsResult = await call(null, ["session", "list"]);
-        const listed = sessionsResult?.result?.sessions;
+        const sessionsResult = await call(null, ["session", "list", "--json"]);
+        const listed = sessionsResult?.sessions;
         if (!Array.isArray(listed)) return undefined;
-        const sessions: Array<string | null> = [null, ...listed.map((item: any) => item?.session_id)
-          .filter((id: unknown): id is string => typeof id === "string" && id.length > 0)];
+        const running = (listed as Array<{ name?: unknown; default?: unknown; running?: unknown; socket_path?: unknown }>)
+          .filter((item): item is { name: string; default?: unknown; running: true; socket_path?: unknown } =>
+            item?.running === true && typeof item.name === "string" && item.name.length > 0);
+        const sessions: Array<string | null> = [...new Set(running.map(item => item.default === true ? null : item.name))];
+        const preferred = o.env.HERDR_SOCKET_PATH
+          ? running.find(item => item.socket_path === o.env.HERDR_SOCKET_PATH)
+          : undefined;
+        const preferredSession = preferred ? (preferred.default === true ? null : preferred.name) : undefined;
         const matches: Array<{ session: string | null; workspace: string }> = [];
         for (const session of sessions) {
           const [workspacesResult, paneList] = await Promise.all([call(session, ["workspace", "list"]), panes(session)]);
@@ -215,8 +225,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
               matches.push({ session, workspace: workspace.workspace_id });
           }
         }
-        const preferred = o.env.HERDR_SESSION || null;
-        matches.sort((a, b) => Number(b.session === preferred) - Number(a.session === preferred) ||
+        matches.sort((a, b) => Number(b.session === preferredSession) - Number(a.session === preferredSession) ||
           (a.session ?? "").localeCompare(b.session ?? "") || a.workspace.localeCompare(b.workspace));
         return matches[0];
       } catch { return undefined; }

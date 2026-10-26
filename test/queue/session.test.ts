@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { makeProject } from "../helpers/project.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
 import { ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
@@ -81,7 +82,7 @@ test("S12: dispatched queue calls use the worker token's run identity", async t 
   t.after(() => { project.store.close(); queue.close(); });
   const ctx = context(project, queue);
   mkdirSync(`${queue.cfg.mainCheckout}/.maestro/worktrees`, { recursive: true });
-  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now() } as any);
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now(), pane_ref: { pane: "owned" } } as any);
   const fake = deps({ wait: async (_ctx: Ctx, ids: string[]) => {
     assert.deepEqual(ids, ["run_from_token"]);
     assert.equal(queue.store.mergeQueue.lock()?.run_id, "run_from_token");
@@ -90,6 +91,109 @@ test("S12: dispatched queue calls use the worker token's run identity", async t 
   await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
   assert.equal(queue.store.mergeQueue.lock()?.state, "legacy");
   assert.equal(queue.store.mergeQueue.lock()?.driver_id, undefined);
+  assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "owned" });
+});
+
+test("S42: driver emits each observed queue transition before its activity tail", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  const entry = queue.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  const logPath = join(project.root, "queue-events.jsonl");
+  queue.store.insertRun({ id: "run_from_token", role: "merge-queue", requested_tier: "fixture", label: "queue",
+    tags: {}, brief_path: "b", checkout: queue.cfg.mainCheckout, cwd: queue.cfg.mainCheckout, timeout_s: 60,
+    deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" });
+  queue.store.insertAttempt({ run_id: "run_from_token", n: 1, tier: "fixture", runtime: "claude", model: "fixture",
+    argv: [], env: {}, mux: "none", log_path: logPath });
+  const output: string[] = [];
+  const transitions = ["integrating", "testing", "reviewing", "merging", "merged"] as const;
+  const activities = [
+    [{ name: "Bash", input: { command: `git -C ${worktree} fetch origin` }, result: "Already up to date." }],
+    [{ name: "mcp__maestro__dispatch", input: { role: "qa" }, result: '{"run_id":"run_qa_1","tier":"fixture"}' },
+      { name: "mcp__maestro__wait", input: { run_id: "run_qa_1" }, result: "passed, 2/2" }],
+    [{ name: "mcp__maestro__dispatch", input: { role: "reviewer" }, result: '{"run_id":"run_reviewer_1","tier":"fixture"}' },
+      { name: "mcp__maestro__wait", input: { run_id: "run_reviewer_1" }, result: "approved" },
+      { name: "mcp__maestro__pr_watch", input: {}, result: "green" }],
+    [{ name: "mcp__maestro__pr_merge", input: {}, result: "merged at fixture-sha-42" }],
+    [],
+  ];
+  let tick = 0;
+  const fake = deps({ out: line => output.push(line), wait: async () => {
+    const state = transitions[tick]!;
+    assert.equal(queue.store.mergeQueue.cas(entry.id, { state: tick === 0 ? "queued" : transitions[tick - 1] },
+      { state, updated_at: queue.clock.now() + tick + 1,
+        ...(state === "merged" ? { merge_sha: "fixture-sha-42" } : {}) }), true);
+    for (const [index, activity] of activities[tick]!.entries()) {
+      const id = `call_${tick}_${index}`;
+      appendFileSync(logPath, JSON.stringify({ type: "assistant", message: { content: [
+        { type: "tool_use", id, name: activity.name, input: activity.input },
+      ] } }) + "\n");
+      appendFileSync(logPath, JSON.stringify({ type: "user", message: { content: [
+        { type: "tool_result", tool_use_id: id, content: activity.result },
+      ] } }) + "\n");
+    }
+    tick++;
+    return tick === transitions.length
+      ? { reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }
+      : { reports: [], pending: ["run_from_token"] };
+  } });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  const lines = output.flatMap(line => line.split("\n"));
+  const expected = [
+    "#42  feature  [QUEUED]",
+    "#42  feature  [INTEGRATING]",
+    "  · git -C ",
+    "#42  feature  [TESTING]",
+    "  · dispatched qa run_qa_1 (fixture) → passed, 2/2",
+    "#42  feature  [REVIEWING]",
+    "  · dispatched reviewer run_reviewer_1 (fixture) → approved",
+    "  · pr_watch checks → green",
+    "#42  feature  [MERGING]",
+    "  · pr_merge → merged at fixture-sha-42",
+    "#42  feature  [MERGED]  sha=fixture-sha-42",
+    "[QUEUE EMPTY]  driver exiting",
+  ];
+  let position = -1;
+  for (const fragment of expected) {
+    const next = lines.findIndex((line, index) => index > position && line.includes(fragment));
+    assert.ok(next > position, `missing or out-of-order ${fragment}:\n${lines.join("\n")}`);
+    position = next;
+  }
+});
+
+test("new drain omits historical bounced rows but emits their later transitions", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 5, state: "running", heartbeat_at: queue.clock.now() });
+  const old = queue.store.mergeQueue.insert({ pr: 43, branch: "old", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "bounced", reason: "prior review", updated_at: queue.clock.now() });
+  const current = queue.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  const output: string[] = [];
+  let waits = 0;
+  const fake = deps({ out: line => output.push(line), wait: async () => {
+    if (waits++ === 0) {
+      assert.equal(queue.store.mergeQueue.cas(old.id, { state: "bounced" },
+        { state: "queued", updated_at: queue.clock.now() + 1 }), true);
+      return { reports: [], pending: ["run_from_token"] };
+    }
+    queue.store.mergeQueue.cas(old.id, { state: "queued" }, { state: "merged", merge_sha: "old-sha", updated_at: queue.clock.now() + 2 });
+    queue.store.mergeQueue.cas(current.id, { state: "queued" }, { state: "merged", merge_sha: "new-sha", updated_at: queue.clock.now() + 2 });
+    return { reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] };
+  } });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
+  const lines = output.flatMap(line => line.split("\n"));
+  assert.equal(lines.some(line => line.includes("#43") && line.includes("[BOUNCED]")), false, lines.join("\n"));
+  assert.equal(lines.filter(line => line.includes("#43") && line.includes("[QUEUED]")).length, 1, lines.join("\n"));
 });
 
 test("S15: a dead driver is recovered immediately without the stale heartbeat grace", async t => {
@@ -202,6 +306,27 @@ test("S28: unsupported tab primitives use the same headless fallback", async t =
   assert.ok("reason" in result && /tab|workspace/i.test(result.reason));
   assert.equal(fake.launches.length, 1);
 });
+
+for (const alive of [true, false, "unknown"] as const) {
+  test(`S22: prior driver liveness ${alive} ${alive === false ? "releases" : "keeps"} its pane`, async t => {
+    const project = makeProject();
+    const queue = createFakeQueue();
+    t.after(() => { project.store.close(); queue.close(); });
+    const ctx = context(project, queue);
+    queue.store.mergeQueue.setLock({ state: "legacy", generation: 1, heartbeat_at: queue.clock.now(),
+      pane_ref: { pane: "old" }, driver_pid: 41, driver_start: "start-41" });
+    queue.mux.name = "herdr";
+    queue.mux.findWorkspaceForCwd = async () => ({ session: null, workspace: "main" });
+    queue.mux.host = async opts => {
+      const gone = await opts.priorGone!({ runId: "old", n: 1, pid: 41 });
+      return gone === true ? { pane: "old" } : { pane: "new" };
+    };
+    const { spawnDriver: _spawnDriver, ...hostDeps } = deps({ processAlive: async () => alive });
+    const result = await ensureQueueDriver(ctx, hostDeps);
+    assert.equal(result.status, "started");
+    assert.deepEqual("pane_ref" in result ? result.pane_ref : undefined, { pane: alive === false ? "old" : "new" });
+  });
+}
 
 test("S45: uncertain launch identity stays pending until lease expiry and proven absence", async t => {
   const project = makeProject();

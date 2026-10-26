@@ -8,11 +8,12 @@ import { procStart } from "../runner/procs.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { resetActive } from "./queue.ts";
 import { queueDriverConclude } from "./ops.ts";
-import { HEARTBEAT_MS, LAUNCH_LEASE_MS } from "./session.ts";
+import { LAUNCH_LEASE_MS } from "./session.ts";
 import type { QueueLock } from "../store/store.ts";
 import { createQueueEventRenderer, redactQueueText, renderQueueTranscript } from "./render.ts";
 
 type Alive = boolean | "unknown";
+const TRANSCRIPT_POLL_SECONDS = 1;
 export type DriverDeps = {
   spawnDriver: (o: { argv: string[]; cwd: string; logPath: string; env: Record<string, string> }) => Promise<{ pid: number; start: string }>;
   processAlive: (pid: number, start: string) => Promise<Alive>;
@@ -28,7 +29,7 @@ function defaults(ctx: Ctx): DriverDeps {
       mkdirSync(join(runsDir(ctx.cfg), "merge-queue"), { recursive: true });
       const fd = openSync(o.logPath, "a", 0o600);
       try {
-        const child = spawn(o.argv[0]!, o.argv.slice(1), { cwd: o.cwd, env: o.env, detached: true, stdio: ["ignore", fd, fd] });
+        const child = spawn(o.argv[0]!, o.argv.slice(1), { cwd: o.cwd, env: o.env, detached: true, stdio: ["ignore", "ignore", fd] });
         await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
         child.unref();
         return { pid: child.pid!, start: procStart(child.pid!) ?? "" };
@@ -119,8 +120,11 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
       try {
         const pane = await ctx.mux.host({ runId: claimed.driver_id, n: claimed.generation, argv: [...ctx.self, "_queue-drive", "--id", claimed.driver_id],
           cwd: ctx.cfg.mainCheckout, env, label: "merge-queue", screen: "merge-queue", workspace,
-          priorGone: async () => prior?.driver_pid && prior.driver_start
-            ? deps.processAlive(prior.driver_pid, prior.driver_start) : "unknown" });
+          priorGone: async () => {
+            if (!prior?.driver_pid || !prior.driver_start) return "unknown";
+            const alive = await deps.processAlive(prior.driver_pid, prior.driver_start);
+            return alive === "unknown" ? "unknown" : !alive;
+          } });
         ctx.store.tx(() => {
           const lock = ctx.store.mergeQueue.lock();
           if (lock?.driver_id === claimed.driver_id && lock.generation === claimed.generation ||
@@ -181,12 +185,24 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
   let continuationNotice: { pr: number } | undefined;
   let recoveryNotice = o.recovery;
   let failures = 0;
+  const emittedStates = new Map<number, string>();
+  const observedIds = new Set<number>();
+  const emitEntries = (entries: ReturnType<typeof ctx.store.mergeQueue.list>) => {
+    for (const entry of entries.sort((a, b) => a.updated_at - b.updated_at || a.id - b.id)) {
+      if (emittedStates.get(entry.id) === entry.state) continue;
+      emittedStates.set(entry.id, entry.state);
+      writeLine(renderQueueTranscript("", { states: [{ pr: entry.pr, branch: entry.branch, state: entry.state,
+        testedTree: entry.tested_tree, sha: entry.merge_sha, reason: entry.reason }] }));
+    }
+  };
   for (;;) {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== o.driverId || !["launching", "running"].includes(lock.state ?? "")) return;
     const generation = lock.generation!;
     let paths: string[];
-    try { paths = allowlist(ctx); } catch (e) { deps.out(`[QUEUE ERROR] ${String(e)}`); return; }
+    try { paths = allowlist(ctx); } catch (e) { writeLine(`[QUEUE ERROR] ${String(e)}`); return; }
+    const initialEntries = ctx.store.mergeQueue.list({});
+    for (const entry of initialEntries) observedIds.add(entry.id);
     const claimed = ctx.store.tx(() => {
       const current = ctx.store.mergeQueue.lock();
       if (current?.driver_id !== o.driverId || current.generation !== generation) return false;
@@ -207,7 +223,7 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
       run_id = result.run_id;
     } catch (e) {
       failures++;
-      deps.out(`[QUEUE ERROR] dispatch: ${String(e)}`);
+      writeLine(`[QUEUE ERROR] dispatch: ${String(e)}`);
       if (failures >= 3) {
         ctx.store.tx(() => {
           const current = ctx.store.mergeQueue.lock();
@@ -241,11 +257,18 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
     recoveryNotice = undefined;
     if (continuationNotice) writeLine(renderQueueTranscript("", { notices: [{ type: "continuation", runId: run_id, pr: continuationNotice.pr }] }));
     continuationNotice = undefined;
+    emitEntries(initialEntries.filter(entry => entry.state !== "bounced"));
+    for (const entry of initialEntries) {
+      if (entry.state === "bounced") emittedStates.set(entry.id, entry.state);
+    }
     let activeAttempt = "";
     let byteOffset = 0;
     let partial = Buffer.alloc(0);
     let eventRenderer = createQueueEventRenderer();
-    const emittedStates = new Set<string>();
+    const emitStates = () => {
+      for (const entry of ctx.store.mergeQueue.list({})) observedIds.add(entry.id);
+      emitEntries(ctx.store.mergeQueue.list({ all: true }).filter(entry => observedIds.has(entry.id)));
+    };
     const tailAttempt = () => {
       const attempt = ctx.store.attempts(run_id).at(-1);
       if (!attempt) return;
@@ -280,28 +303,23 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
     };
     let finalReport: WaitResult["reports"][number] | undefined;
     for (;;) {
+      emitStates();
       tailAttempt();
-      const entries = ctx.store.mergeQueue.list({});
-      for (const entry of entries) {
-        const key = `${entry.id}:${entry.state}:${entry.updated_at}`;
-        if (emittedStates.has(key)) continue;
-        emittedStates.add(key);
-        const state = entry as typeof entry & { tested_tree?: string; merge_sha?: string; reason?: string };
-        writeLine(renderQueueTranscript("", { states: [{ pr: entry.pr, branch: entry.branch, state: entry.state,
-          testedTree: state.tested_tree, sha: state.merge_sha, reason: state.reason }] }));
-      }
-      const result = await deps.wait(ctx, [run_id], HEARTBEAT_MS / 1000);
-      tailAttempt();
+      const result = await deps.wait(ctx, [run_id], TRANSCRIPT_POLL_SECONDS);
       if (!ctx.store.tx(() => {
         const current = ctx.store.mergeQueue.lock();
         if (current?.driver_id !== o.driverId || current.generation !== generation || current.run_id !== run_id) return false;
         ctx.store.mergeQueue.setLock({ ...current, heartbeat_at: ctx.now() });
         return true;
       })) return;
+      emitStates();
+      tailAttempt();
       finalReport = result.reports.find(r => r.run_id === run_id);
       if (finalReport) break;
       if (!result.pending.includes(run_id)) await deps.sleep(250);
     }
+    emitStates();
+    tailAttempt();
     const timedOut = finalReport?.status === "timeout";
     const timedOutEntry = ctx.store.mergeQueue.list({}).find(entry => entry.state !== "queued");
     const emptySeenAt = ctx.store.mergeQueue.lock()?.empty_seen_at;

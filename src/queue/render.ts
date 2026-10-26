@@ -84,11 +84,11 @@ export function createQueueEventRenderer() {
             if (runId) boundedSet(dispatches, runId, `dispatched ${String(call.input.role ?? "child")} ${runId}${tier ? ` (${tier})` : ""}`);
           } else if (name === "wait") {
             const runId = String(call.input.run_id ?? call.input.ids?.[0] ?? "");
-            const outcome = value.match(/passed[^\n]*/i)?.[0] ?? value.match(/failed[^\n]*/i)?.[0] ?? value.match(/approve|changes requested/i)?.[0] ?? value;
+            const outcome = value.match(/passed[^\n]*/i)?.[0] ?? value.match(/failed[^\n]*/i)?.[0] ?? value.match(/approved|approve|changes requested/i)?.[0] ?? value;
             if (runId) summary = `${dispatches.get(runId) ? `${dispatches.get(runId)} → ` : `${runId} → `}${outcome}`;
             if (runId) dispatches.delete(runId);
           } else if (name === "pr_watch") {
-            const verdict = /green/i.test(value) ? "green" : /no_checks/i.test(value) ? "no_checks" : `red ${value}`;
+            const verdict = /\bgreen\b/i.test(value) ? "green" : /\bno_checks\b/i.test(value) ? "no_checks" : "red";
             summary = `pr_watch checks → ${verdict}`;
           } else if (name === "pr_merge") summary = `pr_merge → ${value.match(/merged(?: at)?\s+[\w-]+/i)?.[0] ?? value}`;
           const detail = call.content ?? call.input.content;
@@ -111,8 +111,10 @@ export function renderQueueTranscript(jsonl: string, options: QueueRenderOptions
   lines.push(...eventLines(jsonl));
   for (const state of options.states ?? []) {
     const label = state.state.toUpperCase().replaceAll("-", "_");
-    const detail = state.testedTree ? `  tested_tree=${state.testedTree}` : state.sha ? `  sha=${state.sha}` : state.reason ? `  reason=${clean(state.reason)}` : "";
-    lines.push(`#${state.pr}  ${clean(state.branch)}  [${label}]${detail}`);
+    const detail = label === "MERGED" && state.sha ? `  sha=${state.sha}`
+      : (label === "BOUNCED" || label === "FAILED") && state.reason ? `  reason=${state.reason}`
+        : (label === "TESTING" || label === "REVIEWING") && state.testedTree ? `  tested_tree=${state.testedTree}` : "";
+    lines.push(compact(`#${state.pr}  ${state.branch}  [${label}]${detail}`));
   }
   for (const notice of options.notices ?? []) {
     if (notice.type === "recovery") lines.push(`[RECOVERY] ${clean(notice.reason ?? `previous driver ${notice.previousDriver ?? "unknown"}`)}; requeued ${notice.requeued} in-flight entries`);

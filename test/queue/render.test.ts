@@ -89,3 +89,29 @@ test("incremental renderer emits only new lines and bounds retained event state"
   renderer.push(JSON.stringify({ type: "assistant", message: { content: calls } }) + "\n");
   assert.ok(renderer.pendingCount <= 128, `retained event state grew to ${renderer.pendingCount}`);
 });
+
+test("terminal state reason is capped and reviewer approval keeps its full verdict", () => {
+  const longReason = "review declined: " + "fix the failing check, ".repeat(12);
+  const state = renderQueueTranscript("", { states: [{ pr: 42, branch: "feature", state: "bounced", reason: longReason }] });
+  assert.match(state, /^#42  feature  \[BOUNCED\]  reason=review declined:/);
+  assert.ok([...state].length <= 96, state);
+  assert.ok(state.endsWith("…"), state);
+  const events = [
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "review", name: "mcp__maestro__dispatch", input: { role: "reviewer" } }] } }),
+    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "review", content: '{"run_id":"run_reviewer_1"}' }] } }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "wait", name: "mcp__maestro__wait", input: { run_id: "run_reviewer_1" } }] } }),
+    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "wait", content: "approved" }] } }),
+  ].join("\n") + "\n";
+  assert.match(renderQueueTranscript(events), /dispatched reviewer run_reviewer_1 → approved/);
+});
+
+test("pr_watch shows one checks verdict without reviewer details", () => {
+  for (const [value, verdict] of [
+    ["green approved", "green"],
+    ["red changes requested", "red"],
+    ["no_checks review pending", "no_checks"],
+  ]) {
+    assert.equal(renderQueueTranscript(resultEvent(`watch-${verdict}`, "mcp__maestro__pr_watch", value)),
+      `  · pr_watch checks → ${verdict}`);
+  }
+});
