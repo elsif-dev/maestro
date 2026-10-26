@@ -12,7 +12,11 @@ Run the project's `workflow.test_command`, `maestro feature check <ref>` and `ma
 
 ## Gate
 
-Only after readiness is Verified, run the maestro:signoff skill for every user-facing scenario. Give the user the worktree server's `/signoff/<feature>` link.
+Call `open_page` with `ref: <ref>, kind: 'signoff'` (or `maestro open --ref <ref> --kind signoff` if MCP is unavailable) and print the returned URL in the message.
+When a user-facing scenario's sign-off readiness entry names an `app_service`/`app_port` target instead of a plain URL, first open it with `open_page` (`app_service: <service>`, `app_slug: signoff-<issue>`) (or `maestro open --app-service <service> --app-slug signoff-<issue>` if MCP is unavailable) — `<issue>` is the numeric issue id from `<ref>` (e.g. `T66`/`#66` → `signoff-66`), since the proxy slug must be kebab-case and at most five words.
+Call `ux_annotations` for that slug.
+Address every pending annotation with `ux_address` before continuing.
+Only after readiness is Verified, run the maestro:signoff skill for every user-facing scenario, giving the user the printed sign-off link.
 
 ## On changes
 

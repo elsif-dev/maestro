@@ -12,6 +12,8 @@ Run `maestro feature check <prd-path>` after edits. Show the PRD at the worktree
 
 ## Gate
 
+Call `open_page` with `ref: <prd>, kind: 'prd'` (or `maestro open --ref <prd> --kind prd` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Have you reviewed the PRD and both reviews?” Options: “Proceed to approval (Recommended)”; “Request changes”.
 
 ## On changes
