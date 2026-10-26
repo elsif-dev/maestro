@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Herdr Tab: Bounce on Conflict</title>
+<link rel="stylesheet" href="assets/tokens.css">
+</head>
+<body><pre><span class="header">[MAESTRO QUEUE] gen=3 driver=abc123 run=run_xyz model=sonnet ws=main session=herdr-1</span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>   <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-auth fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-auth merge origin/main --no-edit → conflict in package-lock.json (trivial)</span>
+  <span class="tail">· resolved trivial conflict (lockfile regenerated); git -C wt/feat-auth add package-lock.json; git -C wt/feat-auth commit --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>   <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_1 (cheapest cloud tier) → <span class="outcome-ok">passed, 128/128</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>   <span class="reviewing">[REVIEWING]</span>  tested_tree=b2c3d4e
+  <span class="tail">· dispatched reviewer run_rev_1 → <span class="outcome-ok">approve</span></span>
+  <span class="tail">· pr_watch run_pw_1 checks → <span class="outcome-ok">green</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>   <span class="merging">[MERGING]</span>
+  <span class="tail">· pr_merge → <span class="outcome-ok">merged</span></span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>   <span class="merged">[MERGED]</span>       sha=a1b2c3d
+<span class="pr-num">#43</span>  <span class="branch">feat/billing</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-billing fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-billing merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+<span class="pr-num">#43</span>  <span class="branch">feat/billing</span>  <span class="testing">[TESTING]</span>
+  <span class="tail">· dispatched qa run_qa_2 (cheapest cloud tier) → failed, 2/87 red (test/billing/invoice.test.ts)</span>
+  <span class="tail">· git -C wt/feat-billing reset --hard 9c8b7a6 (pre-merge head; nothing was pushed)</span>
+<span class="pr-num">#43</span>  <span class="branch">feat/billing</span>  <span class="bounced">[BOUNCED]</span>      reason=<span class="reason">red tests: test/billing/invoice.test.ts (2 failing); fix, then merge_queue_enqueue again</span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>      <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-db fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-db merge origin/main --no-edit → conflict in src/queue/ops.ts, src/queue/driver.ts</span>
+  <span class="tail">· not trivial (logic conflict); git -C wt/feat-db merge --abort</span>
+<span class="pr-num">#44</span>  <span class="branch">feat/db</span>      <span class="bounced">[BOUNCED]</span>      reason=<span class="reason">conflict in src/queue/ops.ts, src/queue/driver.ts; fix, then merge_queue_enqueue again</span>
+<span class="queue-empty">[QUEUE EMPTY]  driver exiting</span></pre></body>
+</html>

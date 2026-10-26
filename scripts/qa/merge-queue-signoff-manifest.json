@@ -1,0 +1,11 @@
+{
+  "fixture": "merge-queue-signoff",
+  "pulls": [
+    { "pr": 42, "name": "merge", "head": "fixture-head-42", "outcome": "merged", "merge_sha": "fixture-merge-sha-42" },
+    { "pr": 43, "name": "bounce", "head": "fixture-head-43", "outcome": "bounced", "reason": "fixture reviewer requested changes" },
+    { "pr": 44, "name": "headless", "head": "fixture-head-44", "outcome": "merged", "merge_sha": "fixture-merge-sha-44" },
+    { "pr": 45, "name": "manual", "head": "fixture-head-45", "outcome": "merged", "merge_sha": "fixture-merge-sha-45" },
+    { "pr": 46, "name": "failure", "head": "fixture-head-46", "outcome": "failed", "reason": "fixture integration failed" },
+    { "pr": 47, "name": "dequeue", "head": "fixture-head-47", "outcome": "dequeued" }
+  ]
+}

@@ -26,6 +26,10 @@ export type HostOpts = {
   /** `<role>@<tier>: <label>`. */
   label: string;
   workspace?: unknown;
+  /** Dedicated tab for a hosted queue driver. */
+  screen?: string;
+  /** Queue reuse needs a process identity check; unknown must not authorize reuse. */
+  priorGone?: (claim: { runId: string; n: number; pid?: number; pidStart?: number }) => Promise<boolean | "unknown">;
 };
 
 /** Hosts runners. It never decides run state: the store does. */
@@ -47,6 +51,7 @@ export interface Multiplexer {
   openWorktree?(o: { path: string; label: string; mainCheckout: string }): Promise<unknown>;
   openWorkspace?(o: { cwd: string; label: string }): Promise<unknown>;
   findController?(o: { cwd: string; label: string }): Promise<unknown | undefined>;
+  findWorkspaceForCwd?(cwd: string): Promise<{ session: string | null; workspace: string } | undefined>;
   openTab?(o: { cwd: string; label: string; command: string; env: Record<string, string>; workspace?: unknown }): Promise<unknown>;
   /** Starts an interactive controller and returns its pane ref; errors are reported to the caller. */
   startController?(ref: unknown, o: { cwd: string; argv: string[]; env: Record<string, string>; label?: string }): Promise<unknown>;

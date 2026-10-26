@@ -31,7 +31,7 @@ test("a second non-terminal entry for the same pr throws", () => {
 test("a terminal entry does not block a new one for the same pr", () => {
   const store = openStore(tmpDb());
   const first = store.mergeQueue.insert(entry(1, 100));
-  store.mergeQueue.cas(first.id, {}, { state: "merged" });
+  store.mergeQueue.cas(first.id, {}, { state: "merged", merge_sha: "abc123" });
   const second = store.mergeQueue.insert(entry(1, 200));
   assert.notEqual(second.id, first.id);
   assert.equal(store.mergeQueue.open(1)?.id, second.id);
@@ -43,7 +43,7 @@ test("list orders by enqueued_at then id and hides terminal unless all", () => {
   const a = store.mergeQueue.insert(entry(1, 200));
   const b = store.mergeQueue.insert(entry(2, 100));
   const c = store.mergeQueue.insert(entry(3, 300));
-  store.mergeQueue.cas(c.id, {}, { state: "failed" });
+  store.mergeQueue.cas(c.id, {}, { state: "failed", reason: "checks failed" });
   assert.deepEqual(store.mergeQueue.list({}).map((e) => e.id), [b.id, a.id]);
   assert.deepEqual(store.mergeQueue.list({ all: true }).map((e) => e.id), [b.id, a.id, c.id]);
   store.close();
@@ -80,4 +80,22 @@ test("setLock, lock and clearLock round-trip, including a null session", () => {
   store.mergeQueue.clearLock();
   assert.equal(store.mergeQueue.lock(), undefined);
   store.close();
+});
+
+test("S4: merged SHA and bounced/failed reasons persist after reopening the store", () => {
+  const path = tmpDb();
+  const store = openStore(path);
+  const merged = store.mergeQueue.insert(entry(41, 100));
+  const bounced = store.mergeQueue.insert(entry(42, 101));
+  const failed = store.mergeQueue.insert(entry(43, 102));
+  store.mergeQueue.cas(merged.id, {}, { state: "merged", merge_sha: "abc123" } as never);
+  store.mergeQueue.cas(bounced.id, {}, { state: "bounced", reason: "conflict" });
+  store.mergeQueue.cas(failed.id, {}, { state: "failed", reason: "checks failed" });
+  store.close();
+
+  const reopened = openStore(path);
+  assert.equal((reopened.mergeQueue.get(merged.id) as unknown as { merge_sha?: string }).merge_sha, "abc123");
+  assert.equal(reopened.mergeQueue.get(bounced.id)?.reason, "conflict");
+  assert.equal(reopened.mergeQueue.get(failed.id)?.reason, "checks failed");
+  reopened.close();
 });

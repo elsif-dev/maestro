@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notify Payloads</title>
+<link rel="stylesheet" href="assets/tokens.css">
+</head>
+<body><pre><span class="section">=== MERGED ===</span>
+<span class="json">{
+  "title": "PR #42 merged",
+  "body": "feat/auth \u2192 main at a1b2c3d",
+  "level": "info"
+}</span>
+
+<span class="section">=== BOUNCED ===</span>
+<span class="json">{
+  "title": "PR #42 bounced",
+  "body": "trivial conflict in package-lock.json; fix, then merge_queue_enqueue again",
+  "level": "warning"
+}</span>
+
+<span class="section">=== FAILED ===</span>
+<span class="json">{
+  "title": "PR #42 failed",
+  "body": "pr_merge gate failed: required status check 'ci/build' not found",
+  "level": "error"
+}</span>
+
+<span class="section">Delivery notes</span>
+- Sent via <code>Multiplexer.notify</code> to the registry-claimed queue driver pane in the selected main-checkout workspace.
+- <code>level</code> is always one of the <code>Notice</code> type's three values (<code>src/mux/mux.ts</code>): <code>info</code>, <code>warning</code>, <code>error</code> — never the abbreviation <code>warn</code>.
+- Best effort: if no mux, no target pane, or notify fails, the run continues without error.
+- The durable outcome in SQLite remains authoritative; notification is supplementary.</pre></body>
+</html>

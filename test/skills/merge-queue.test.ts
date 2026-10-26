@@ -34,13 +34,25 @@ test("skill lists the trivial conflict classes and says to bounce when unsure", 
   }
 });
 
-test("prompt names merge_queue_next with session", () => {
+test("prompt resolves its queue identity and names merge_queue_next with session", () => {
   assert.match(prompt, /merge_queue_next\s*\{session\}/);
-  assert.match(prompt, /ListAgents/);
+  assert.match(prompt, /merge_queue_identity/);
 });
 
 test("skill and prompt continue the queue after a failed entry", () => {
   assert.match(skill, /merged, bounced or failed entry, call `merge_queue_next` again/);
-  assert.match(skill, /`failed` with the error as `reason`, and you message `report_to`/);
+  assert.match(skill, /`failed` with the error as `reason`/);
+  assert.match(skill, /`merge_queue_update`[\s\S]*`failed`[\s\S]*`reason`/);
+  assert.match(skill, /After every merged, bounced or failed entry, call `merge_queue_next` again/);
   assert.match(prompt, /merged, bounced or failed entry/);
+});
+
+test("S33 skill and prompt describe one bounded headless drain with durable results", () => {
+  assert.match(skill, /one (?:bounded )?run|one drain|dispatched.*run/i);
+  assert.match(skill, /headless/i);
+  assert.match(skill, /merge_queue_update.*merge_sha|merge_sha.*merge_queue_update/s);
+  assert.match(skill, /resume|manual/i);
+  assert.doesNotMatch(skill, /stay idle until a message arrives/i);
+  assert.doesNotMatch(prompt, /stay idle until a message arrives/i);
+  assert.doesNotMatch(`${skill}\n${prompt}`, /SendMessage[^\n]*(?:result|outcome)|message `report_to` with the reason/i);
 });

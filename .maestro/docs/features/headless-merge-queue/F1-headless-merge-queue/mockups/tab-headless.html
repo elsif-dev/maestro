@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Herdr Tab: Headless (No Workspace)</title>
+<link rel="stylesheet" href="assets/tokens.css">
+</head>
+<body><pre>No herdr tab created — driver runs headless.
+
+Driver log (<code>/home/user/.maestro/runs/merge-queue/run_xyz.log</code>) contains the same lines a tab would show:
+<span class="header">[MAESTRO QUEUE] gen=3 driver=abc123 run=run_xyz model=sonnet ws=none session=headless</span>
+<span class="pr-num">#42</span>  <span class="branch">feat/auth</span>  <span class="integrating">[INTEGRATING]</span>
+  <span class="tail">· git -C wt/feat-auth fetch origin → <span class="outcome-ok">up to date</span></span>
+  <span class="tail">· git -C wt/feat-auth merge origin/main --no-edit → <span class="outcome-ok">clean</span></span>
+
+Enqueue result:
+<span class="json">{
+  "status": "headless",
+  "entry_id": 42,
+  "position": 1,
+  "log_path": "/home/user/.maestro/runs/merge-queue/run_xyz.log",
+  "reason": "no herdr workspace matched main checkout"
+}</span>
+
+Human summary:
+Enqueued #42 at position 1 (headless: no herdr workspace matched main checkout; log at /home/user/.maestro/runs/merge-queue/run_xyz.log)</pre></body>
+</html>
