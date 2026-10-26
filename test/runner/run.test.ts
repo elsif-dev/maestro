@@ -431,7 +431,7 @@ test("a herdr attempt sends runner lifecycle events through the fake herdr", asy
     await until(() => states().includes("working"), exited);
     const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), dir);
     await until(() => states().includes("blocked"), exited);
-    answer(store, id, "a", Date.now(), dir);
+    answer(store, { kind: "controller", checkout: dir }, id, "a", Date.now(), dir);
     await until(() => states().filter(s => s === "working").length >= 2, exited);
     writeFileSync(release, "");
     assert.equal(await exited, 0);
@@ -473,7 +473,7 @@ for (const runtime of ["claude", "codex", "opencode"] as const) {
       assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
       const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
       await until(() => s.fake.state().agents[terminal]?.state === "blocked", done);
-      answer(s.store, id, "a", Date.now(), s.dir);
+      answer(s.store, { kind: "controller", checkout: s.dir }, id, "a", Date.now(), s.dir);
       await until(() => s.agentCalls().length >= 4, done);
       writeFileSync(join(s.dir, "release"), "");
       assert.equal(await done, 0);
@@ -521,7 +521,7 @@ test("Important: events are serialized in transition order even when a call is s
   await new Promise((r) => setTimeout(r, 60));
   const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
   await new Promise((r) => setTimeout(r, 360));
-  answer(s.store, id, "a", Date.now(), s.dir);
+  answer(s.store, { kind: "controller", checkout: s.dir }, id, "a", Date.now(), s.dir);
   await done;
   await until(() => s.agentCalls().length >= 5);
   assert.deepEqual(s.agentCalls().map((c) => c.event), ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"]);

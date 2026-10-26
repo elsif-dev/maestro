@@ -12,6 +12,7 @@ import { stop } from "../dispatch/stop.ts";
 import { wait, type WaitResult } from "../dispatch/wait.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { controllerCheckout } from "../inbox/controller.ts";
 import { portsFor } from "../ports/assign.ts";
 import { prCreate } from "../pr/create.ts";
 import { prMerge } from "../pr/merge.ts";
@@ -292,7 +293,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {
-    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), detach: true };
+    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), controllerCwd: cwd, detach: true };
     if (a.tier !== undefined) o.tier = a.tier;
     if (a.label !== undefined) o.label = a.label;
     if (a.tags !== undefined) o.tags = a.tags;
@@ -343,7 +344,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     return ok({ reports, pending, questions, tasks });
   });
 
-  const controller = { kind: "controller" as const };
+  const controller = { kind: "controller" as const, checkout: controllerCheckout(cwd) };
   server.registerTool("task_tree_create", {
     description: "Create a task tree with optional nested tasks and key-based dependencies.",
     inputSchema: z.object({ title: z.string(), issue_ref: z.string().optional(), tasks: taskItemsSchema.optional() }),
@@ -456,7 +457,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     const o: Parameters<typeof readInbox>[3] = {};
     if (a.run !== undefined) o.run = a.run;
     if (a.all !== undefined) o.all = a.all;
-    return { messages: presentInbox(readInbox(c.store, { kind: "controller" }, c.now(), o)) };
+    return { messages: presentInbox(readInbox(c.store, controller, c.now(), o)) };
   }));
 
   server.registerTool("answer", {
@@ -464,7 +465,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     inputSchema: z.object({ id: z.string().describe("The question id"), text: z.string() }),
   }, (a) => guarded(() => {
     const c = getCtx();
-    return answer(c.store, a.id, a.text, c.now(), runsDir(c.cfg));
+    return answer(c.store, controller, a.id, a.text, c.now(), runsDir(c.cfg));
   }));
 
   server.registerTool("send", {
@@ -476,7 +477,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     }),
   }, (a) => guarded(async () => {
     const c = getCtx();
-    const out = send(c.store, { kind: "controller" }, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
+    const out = send(c.store, controller, a.run_id, a.kind, a.text, c.now(), runsDir(c.cfg));
     if (a.kind === "stop") await stop(c, [a.run_id], a.text);
     return out;
   }));

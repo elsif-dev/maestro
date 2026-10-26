@@ -32,9 +32,9 @@ test("createTree nests items, resolves dependency keys, and records one controll
   const events = store.tasks.events({ treeIds: [id], afterSeq: 0 });
   assert.deepEqual(events.map(e => e.task_id).sort(), tasks.map(t => t.id).sort());
   assert.ok(events.every(e => e.kind === "created" && e.actor === "controller"));
-  assert.deepEqual(readTree(store, { kind: "controller" }, id).tree,
+  assert.deepEqual(readTree(store, { kind: "controller", checkout: "c" }, id).tree,
     { id, title: "Build", issue_ref: "F12", closed: false });
-  assert.deepEqual(readTree(store, { kind: "controller" }, id).tasks.map(t => t.title), ["Parent", "Later"]);
+  assert.deepEqual(readTree(store, { kind: "controller", checkout: "c" }, id).tasks.map(t => t.title), ["Parent", "Later"]);
   assert.deepEqual(listTrees(store, false).map(t => t.id), [id]);
   store.close();
 });
@@ -144,7 +144,7 @@ test("addTask refuses a closed tree", () => {
   const { store, runsDir } = setup();
   const { id } = createTree(store, { title: "Build" }, 1, runsDir);
   store.tasks.casTree(id, { closed_at: undefined }, { closed_at: 2 });
-  assert.throws(() => addTask(store, { kind: "controller" }, { tree_id: id, title: "No" }, 3, runsDir),
+  assert.throws(() => addTask(store, { kind: "controller", checkout: "c" }, { tree_id: id, title: "No" }, 3, runsDir),
     new RegExp(`tasks: tree ${id} is closed`));
   assert.deepEqual(listTrees(store, false), []);
   assert.equal(listTrees(store, true).length, 1);
