@@ -340,6 +340,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           ORDER BY launched_at DESC, rowid DESC LIMIT ?`).all(...runtimes, limit) as Array<{ runtime: string }>;
         return rows.map((row) => row.runtime);
       },
+      concludedAttempts(runtime, limit) {
+        return db.prepare("SELECT * FROM attempts WHERE runtime = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?")
+          .all(runtime, limit).map(attemptFromRow);
+      },
     },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),

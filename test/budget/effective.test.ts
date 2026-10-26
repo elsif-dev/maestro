@@ -32,6 +32,22 @@ test("S2/S3: stale fixed windows are ignored while rolling windows remain", () =
   assert.equal(sustainableRate("grok", undefined, 1, [], NOW), null);
 });
 
+test("S3: sustainableRate never throws on an invalid rolling window name, skipping it instead", () => {
+  const onlyBad = snap("grok", [{ name: "bogus", usedPct: 0.1, resetsAt: null }]);
+  assert.equal(sustainableRate("grok", onlyBad, 1, [], NOW), null);
+  const mixed = snap("grok", [{ name: "bogus", usedPct: 0.1, resetsAt: null }, { name: "7d", usedPct: 0.3, resetsAt: null }]);
+  assert.equal(sustainableRate("grok", mixed, 1, [], NOW)?.binding?.name, "7d");
+});
+
+test("S3: sustainableRate skips a window whose computed rate is not finite (NaN or Infinity usedPct)", () => {
+  const onlyNan = snap("grok", [{ name: "7d", usedPct: NaN, resetsAt: hours(24) }]);
+  assert.equal(sustainableRate("grok", onlyNan, 1, [], NOW), null);
+  const mixed = snap("grok", [
+    { name: "5h", usedPct: Infinity, resetsAt: hours(2) }, { name: "7d", usedPct: 0.3, resetsAt: hours(100) },
+  ]);
+  assert.equal(sustainableRate("grok", mixed, 1, [], NOW)?.binding?.name, "7d");
+});
+
 test("S3: rate-limit cooldown overrides even a fresh signal, then expires", () => {
   const usage: ModelUsage[] = [{ runtime: "claude", tier: "sonnet", model: "m", attempts: 1, counted: 1, tokens: 1, rateLimitedAt: NOW - 1000 }];
   const s = snap("claude", [{ name: "5h", usedPct: 0.1, resetsAt: hours(2) }]);

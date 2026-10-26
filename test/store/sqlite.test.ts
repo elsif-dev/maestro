@@ -377,3 +377,20 @@ test("S7: recentPicks returns concluded subscription attempts in launch order", 
     assert.deepEqual(s.budget.recentPicks([], 20), []);
   } finally { s.close(); }
 });
+
+test("S2: concludedAttempts returns a runtime's concluded attempts newest first, capped at limit", () => {
+  const s = openStore(tmpDb());
+  for (const [id, runtime, launched, ended] of [
+    ["one", "codex", 10, 20], ["two", "claude", 30, 40], ["three", "codex", 50, 60],
+    ["four", "codex", 70, undefined], ["five", "codex", 90, 100],
+  ] as const) {
+    s.insertRun(run(id));
+    s.insertAttempt(attempt(id, 1, { runtime, launched_at: launched, ...(ended !== undefined ? { ended_at: ended } : {}) }));
+  }
+  try {
+    assert.deepEqual(s.budget.concludedAttempts("codex", 2).map((a) => a.run_id), ["five", "three"]);
+    assert.deepEqual(s.budget.concludedAttempts("codex", 10).map((a) => a.run_id), ["five", "three", "one"]);
+    assert.deepEqual(s.budget.concludedAttempts("claude", 10).map((a) => a.run_id), ["two"]);
+    assert.deepEqual(s.budget.concludedAttempts("opencode", 10), []);
+  } finally { s.close(); }
+});

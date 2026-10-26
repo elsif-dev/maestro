@@ -142,6 +142,8 @@ export interface Store {
     setOverride(runtime: string, weight: number, at: number): void;
     clearOverride(runtime: string): void;
     recentPicks(runtimes: string[], limit: number): string[];
+    /** The runtime's concluded attempts across all runs, newest first, capped at `limit`. */
+    concludedAttempts(runtime: string, limit: number): Attempt[];
   };
   /** Compare-and-set. An `undefined` field in `where` means IS NULL. */
   casAttempt(run: string, n: number, where: Partial<Attempt>, set: Partial<Attempt>): boolean;

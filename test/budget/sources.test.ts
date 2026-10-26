@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import { budgetSourceFor } from "../../src/budget/registry.ts";
@@ -74,6 +74,49 @@ test("S2: Claude falls back to an older attempt when the newest has no rate-limi
   } finally { store.close(); }
 });
 
+test("S1: configured budget rejects a non-finite or non-positive token budget", () => {
+  const s = openStore(join(tempDir("maestro-budget-badtokens-"), "db"));
+  try {
+    for (const tokens of [0, -5, NaN, Infinity]) {
+      const src = budgetSourceFor("grok", { grok: { mode: "subscription", budget: { tokens, window: "5h" } } });
+      assert.equal(src.capture(s, {}, undefined, NOW), null);
+    }
+  } finally { s.close(); }
+});
+
+test("S2: Claude discards windows with a non-finite usedPct, a string field, or a non-positive resetsAt", () => {
+  const { dir, store } = seeded("claude", "empty.jsonl");
+  const log = join(dir, "empty.jsonl");
+  writeFileSync(log, `${JSON.stringify({
+    type: "rate_limit_event",
+    rate_limit_info: { unifiedWindows: {
+      five_hour: { utilization: "0.2", resetsAt: 1792632600 },
+      seven_day: { utilization: 0.68, resetsAt: -5 },
+    } },
+  })}\n`);
+  try {
+    assert.equal(budgetSourceFor("claude", {}).capture(store, {}, undefined, NOW), null);
+  } finally { store.close(); }
+});
+
+test("S2: Claude keeps a valid window and clamps usedPct when a sibling window is invalid", () => {
+  const { dir, store } = seeded("claude", "empty.jsonl");
+  const log = join(dir, "empty.jsonl");
+  writeFileSync(log, `${JSON.stringify({
+    type: "rate_limit_event",
+    rate_limit_info: { unifiedWindows: {
+      five_hour: { utilization: 0.2, resetsAt: 0 },
+      seven_day: { utilization: 1.5, resetsAt: 1792623600 },
+    } },
+  })}\n`);
+  try {
+    assert.deepEqual(budgetSourceFor("claude", {}).capture(store, {}, undefined, NOW), {
+      runtime: "claude", source: "cli", at: NOW,
+      windows: [{ name: "7d", usedPct: 1, resetsAt: 1_792_623_600_000 }],
+    });
+  } finally { store.close(); }
+});
+
 test("S2: Claude missing, malformed and empty telemetry fail open", () => {
   for (const name of ["claude-garbled.jsonl", "empty.jsonl"]) {
     const { store } = seeded("claude", name);
@@ -115,6 +158,45 @@ test("S2/S12: Codex absent home, unmatched session and malformed rollout return 
     assert.equal(source.capture(store, {}, home, NOW), null);
     copyFileSync(fixture("empty.jsonl"), join(sessions, "rollout-2026-10-26T10-00-21-00000000-0000-4000-8000-000000000002.jsonl"));
     assert.equal(source.capture(store, {}, home, NOW), null);
+  } finally { store.close(); }
+});
+
+test("S2: Codex discards windows with a string used_percent, negative window_minutes, or non-positive resets_at", () => {
+  const { dir, store } = seeded("codex", "empty.jsonl", "00000000-0000-4000-8000-000000000010");
+  const home = join(dir, "codex-home");
+  const sessions = join(home, "sessions", "2026", "10", "26");
+  mkdirSync(sessions, { recursive: true });
+  const rollout = join(sessions, "rollout-2026-10-26T10-00-21-00000000-0000-4000-8000-000000000010.jsonl");
+  writeFileSync(rollout, `${JSON.stringify({
+    type: "event_msg",
+    payload: { type: "token_count", rate_limits: {
+      primary: { used_percent: "20", window_minutes: 300, resets_at: 1792632600 },
+      secondary: { used_percent: 70.0, window_minutes: -5, resets_at: 0 },
+    } },
+  })}\n`);
+  try {
+    assert.equal(budgetSourceFor("codex", {}).capture(store, {}, home, NOW), null);
+  } finally { store.close(); }
+});
+
+test("S2: Codex keeps a valid window and clamps used_percent when a sibling window is invalid", () => {
+  const { dir, store } = seeded("codex", "empty.jsonl", "00000000-0000-4000-8000-000000000011");
+  const home = join(dir, "codex-home");
+  const sessions = join(home, "sessions", "2026", "10", "26");
+  mkdirSync(sessions, { recursive: true });
+  const rollout = join(sessions, "rollout-2026-10-26T10-00-21-00000000-0000-4000-8000-000000000011.jsonl");
+  writeFileSync(rollout, `${JSON.stringify({
+    type: "event_msg",
+    payload: { type: "token_count", rate_limits: {
+      primary: { used_percent: 20, window_minutes: -300, resets_at: 1792632600 },
+      secondary: { used_percent: 120.0, window_minutes: 10080, resets_at: 1792623600 },
+    } },
+  })}\n`);
+  try {
+    assert.deepEqual(budgetSourceFor("codex", {}).capture(store, {}, home, NOW), {
+      runtime: "codex", source: "cli", at: NOW,
+      windows: [{ name: "7d", usedPct: 1, resetsAt: 1_792_623_600_000 }],
+    });
   } finally { store.close(); }
 });
 
