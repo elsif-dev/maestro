@@ -59,6 +59,20 @@ test("serve --stop --json includes proxyStopped", async () => {
   } finally { p.store.close(); }
 });
 
+test("start reports a skipped serve result", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    const started = await maestroWithPorts(p, ["start", "feat/serve-result", "--prompt", "hello", "--mux", "none"]);
+    assert.equal(started.code, 0, started.stderr);
+    assert.deepEqual(started.json.serve, { reason: "no-mux" });
+  } finally { p.store.close(); }
+});
+
+test("serve usage documents foreground mode", () => {
+  assert.match(USAGE, /--foreground/);
+});
+
 test('open CLI accepts path, raw URL, and ref forms with the same result fields', async (t) => {
   const p = makeProject(CONFIG + '\nopen: false\ndocs_paths: ["docs/**"]\n');
   mkdirSync(join(p.root, 'docs'), { recursive: true });

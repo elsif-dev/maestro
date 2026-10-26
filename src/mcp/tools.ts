@@ -112,7 +112,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => createWorktree(getCtx(), a)));
 
   server.registerTool("start_work", {
-    description: "Begin work in a worktree and start a Claude controller. With `issue`, branch and prompt default from the issue; Maestro assigns it to the current gh user, adds status:in-progress plus any `issue_labels`, and comments the branch. Assigns ports for configured services plus `services`.",
+    description: "Begin work in a worktree and start a Claude controller. The result includes a `serve` URL and port or a skip reason. With `issue`, branch and prompt default from the issue; Maestro assigns it to the current gh user, adds status:in-progress plus any `issue_labels`, and comments the branch. Assigns ports for configured services plus `services`.",
     inputSchema: z.object({
       branch: z.string().optional(),
       prompt: z.string().optional(),
@@ -133,7 +133,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
 
 
   server.registerTool("remove_worktree", {
-    description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
+    description: "Refuse a dirty worktree, stop its serve server, then remove it and close its workspace. Delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
 

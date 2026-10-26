@@ -46,6 +46,7 @@ export type Config = {
   open: boolean;
   reference_tier?: string;
   multiplexer: MuxName;
+  serve_tab: boolean;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   pr: PrConfig;
   services: Record<string, number>;
@@ -234,6 +235,7 @@ export const ConfigSchema = z
     open: z.boolean(BOOL_MSG).default(true),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
+    serve_tab: z.boolean(BOOL_MSG).default(true),
     issue_tracker: IssueTracker.optional(),
     pr: PrConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
@@ -344,6 +346,7 @@ export const LocalConfigSchema = z.strictObject({
   open: z.boolean().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
+  serve_tab: z.boolean(BOOL_MSG).optional(),
   issue_tracker: IssueTracker.optional(),
   tiers: z.array(LocalTierSchema).optional(),
   weights: WeightsSchema.optional(),

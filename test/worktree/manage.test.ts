@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
-import { herdrMux } from "../../src/mux/herdr.ts";
+import { MAIN_FILE } from "../../src/cli/context.ts";
+import { herdrMux, shQuote } from "../../src/mux/herdr.ts";
+import { MuxUnavailable } from "../../src/mux/mux.ts";
+import { assignPorts } from "../../src/ports/assign.ts";
+import { recordPath, serve, stopServe, type ServeRecord } from "../../src/serve/lifecycle.ts";
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
 import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
@@ -13,6 +17,7 @@ import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject, until } from "../helpers/project.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const processAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const linkedConfig = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nworktree_links: [node_modules]\n");
 
 function project(link = false) {
@@ -30,6 +35,29 @@ function issueProject() {
   commitInit(p.root);
   const fake = fakeGh(p.binDir, { issues: [{ id: 1042, number: 42, title: "Fix login flow", body: "Details", state: "open", labels: [], type: "Bug", assignees: ["bob"], html_url: "https://github.com/o/r/issues/42" }] });
   return { p, fake };
+}
+
+function herdrContext(p: ReturnType<typeof makeProject>, fake: ReturnType<typeof fakeHerdr>) {
+  return p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+}
+
+function stopFakePaneChildren(fake: ReturnType<typeof fakeHerdr>): void {
+  for (const pane of fake.state().panes) {
+    if (!pane.pid) continue;
+    try { process.kill(pane.pid, "SIGTERM"); } catch { /* Already exited. */ }
+  }
+}
+
+async function reusedWorktree(p: ReturnType<typeof makeProject>, fake: ReturnType<typeof fakeHerdr>, branch: string) {
+  const ctx = p.ctx({ ports: freePorts });
+  const created = await createWorktree(ctx, { branch });
+  const env = p.ctx().env;
+  const opened = spawnSync(fake.bin, ["worktree", "open", "--path", created.path, "--cwd", p.root, "--label", branch, "--no-focus"], { encoding: "utf8", env });
+  assert.equal(opened.status, 0, opened.stderr);
+  const workspace = JSON.parse(opened.stdout).result.workspace.workspace_id as string;
+  const mux = herdrMux({ env, store: p.store, runsDir: p.runsDir, bin: fake.bin });
+  p.store.muxState.set("worktree", created.path, JSON.stringify({ mux: "herdr", ref: { session: null, workspace }, links: [] }));
+  return { ctx: p.ctx({ mux, ports: freePorts }), path: created.path, workspace, branch };
 }
 
 test("start with issue URL derives branch and prompt, claims it, and records ref", async () => {
@@ -212,17 +240,23 @@ test("fake herdr opens by path and branch label, then closes the stored workspac
   assert.equal(p.store.muxState.get("worktree", out.path), undefined);
 });
 
-test("startWork runs one quoted prompt in the opened worktree's root pane", async () => {
+test("startWork runs one quoted prompt in the opened worktree's root pane", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
-  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }) });
+  const mux = herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin });
+  const startController = mux.startController!.bind(mux);
+  let controllerPane: { pane: string; tab: string } | undefined;
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const ctx = p.ctx({ mux: { ...mux, async startController(ref, options) {
+    controllerPane = await startController(ref, options) as { pane: string; tab: string };
+    return controllerPane;
+  } } });
   const prompt = `single ' double " dollar $HOME backtick \`here\`\nsecond line`;
   const out = await startWork(ctx, { branch: "feat/start", prompt, reportTo: "main-session" });
   assert.equal(out.controller, "started");
   const ws = (out.workspace as { workspace: string }).workspace;
-  const root = fake.state().panes.find(pane => pane.workspace === ws && pane.tab === `${ws}:t1`);
-  assert.ok(root);
-  assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", root.id]);
+  assert.equal(controllerPane?.tab, `${ws}:t1`);
+  assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", controllerPane?.pane]);
   await until(() => p.calls("claude").length > 0);
   assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
   assert.match(p.calls("claude")[0]?.argv[0] ?? "", /main-session/);
@@ -248,6 +282,224 @@ test("startWork with none mux returns a working command and preserves the prompt
   assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
   await assert.rejects(startWork(p.ctx(), { branch: "feat/empty", prompt: "" }), UsageError);
   await assert.rejects(startWork(p.ctx(), { branch: "feat/nul", prompt: "x\0y" }), UsageError);
+});
+
+test("startWork reports why serve was skipped when there is no mux", async () => {
+  const { p } = project();
+  try {
+    const out = await startWork(p.ctx({ ports: freePorts }), { branch: "feat/no-serve-mux", prompt: "hi", mux: "none" });
+    assert.deepEqual(out.serve, { reason: "no-mux" });
+  } finally { p.store.close(); }
+});
+
+test("startWork adds an unfocused serve tab after the controller in a new workspace", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+  const out = await startWork(ctx, { branch: "feat/serve-tab", prompt: "hi" });
+  const tabs = fake.state().tabs;
+  const serveTab = tabs.find(tab => tab.label === "serve");
+  assert.ok(serveTab);
+  const calls = fake.calls().map(call => call.argv);
+  const serveCreate = calls.findIndex(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("serve"));
+  assert.ok(serveCreate >= 0);
+  assert.ok(calls.some(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("--no-focus")));
+  const run = calls.findLast(argv => argv[0] === "pane" && argv[1] === "run");
+  assert.equal(run?.[3], [...ctx.self, "serve", "--foreground", out.path].map(shQuote).join(" "));
+  assert.doesNotMatch(run?.[3] ?? "", /^exec\b/);
+  const paneRuns = calls.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "pane" && item.argv[1] === "run");
+  assert.ok(paneRuns.length >= 2);
+  assert.ok(paneRuns[0]!.index < serveCreate && serveCreate < paneRuns.at(-1)!.index);
+  assert.equal(typeof out.serve, "object");
+});
+
+test("reopening with a serve tab at the worktree cwd leaves its pane untouched and returns its URL", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const reused = await reusedWorktree(p, fake, "feat/serve-existing");
+  const original = fake.state().panes.find(item => item.workspace === reused.workspace)!;
+  const made = spawnSync(fake.bin, ["tab", "create", "--workspace", reused.workspace, "--label", "serve", "--cwd", reused.path, "--no-focus"], { encoding: "utf8", env: p.ctx().env });
+  assert.equal(made.status, 0, made.stderr);
+  const servePane = JSON.parse(made.stdout).result.root_pane.pane_id as string;
+  const before = fake.calls().length;
+  const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
+  const expected = await assignPorts(reused.ctx, { path: reused.path, branch: reused.branch, services: ["maestro"] });
+  const pane = fake.state().panes.find(item => item.id === servePane)!;
+  assert.equal(pane.typed.length, 0);
+  assert.equal(fake.state().panes.find(item => item.id === original.id)?.typed.length, 0);
+  assert.deepEqual(out.serve, { url: `http://127.0.0.1:${expected.ports.maestro}`, port: expected.ports.maestro });
+  assert.equal(fake.calls().slice(before).some(call => call.argv[0] === "pane" && call.argv[1] === "run" && call.argv[2] === servePane), false);
+});
+
+test("reopening without a serve tab creates one", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const reused = await reusedWorktree(p, fake, "feat/serve-missing");
+  const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
+  assert.ok(fake.state().tabs.some(tab => tab.label === "serve"));
+  assert.equal(typeof out.serve, "object");
+});
+
+test("fresh worktree reuses the serve tab in a workspace herdr already has open", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const branch = "feat/fresh-workspace-serve-open";
+  const path = namedWorktreePath(p.root, branch);
+  const env = p.ctx().env;
+  const opened = spawnSync(fake.bin, ["worktree", "open", "--path", path, "--cwd", p.root, "--label", branch, "--no-focus"], { encoding: "utf8", env });
+  assert.equal(opened.status, 0, opened.stderr);
+  const workspace = JSON.parse(opened.stdout).result.workspace.workspace_id as string;
+  const serveTab = spawnSync(fake.bin, ["tab", "create", "--workspace", workspace, "--label", "serve", "--cwd", path, "--no-focus"], { encoding: "utf8", env });
+  assert.equal(serveTab.status, 0, serveTab.stderr);
+  const servePane = JSON.parse(serveTab.stdout).result.root_pane.pane_id as string;
+  const before = fake.calls().length;
+
+  const ctx = p.ctx({ mux: herdrMux({ env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+  const out = await startWork(ctx, { branch, prompt: "hi" });
+  const calls = fake.calls().slice(before).map(call => call.argv);
+  assert.equal(calls.some(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("serve")), false);
+  assert.equal(calls.some(argv => argv[0] === "pane" && argv[1] === "run" && argv[2] === servePane), false);
+  assert.equal(fake.state().panes.find(pane => pane.id === servePane)?.typed.length, 0);
+  assert.equal(typeof out.serve, "object");
+});
+
+test("controller start failure with a workspace still opens the serve tab and leaves the original pane alone", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const reused = await reusedWorktree(p, fake, "feat/serve-controller-fallback");
+  const original = fake.state().panes.find(pane => pane.workspace === reused.workspace)!;
+  fake.failRunOnce();
+  const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
+  assert.equal(typeof out.controller, "object");
+  assert.ok(fake.state().tabs.some(tab => tab.label === "serve"));
+  assert.equal(fake.state().panes.find(pane => pane.id === original.id)?.typed.length, 0);
+});
+
+test("serve_tab false skips the tab with the disabled reason", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const base = herdrContext(p, fake);
+  const ctx = { ...base, cfg: { ...base.cfg, serve_tab: false } } as typeof base;
+  const out = await startWork(ctx, { branch: "feat/serve-disabled", prompt: "hi" });
+  assert.deepEqual(out.serve, { reason: "disabled" });
+  assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
+});
+
+test("mux with a workspace but no openTab reports no-open-tab", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const base = herdrContext(p, fake);
+  const mux = { ...base.mux, openTab: undefined };
+  const out = await startWork({ ...base, mux }, { branch: "feat/serve-no-open-tab", prompt: "hi" });
+  assert.deepEqual(out.serve, { reason: "no-open-tab" });
+});
+
+test("findTab failure keeps controller start and reports lookup-failed once", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const reused = await reusedWorktree(p, fake, "feat/serve-lookup-failed");
+  const original = reused.ctx.mux;
+  const ctx = { ...reused.ctx, mux: { ...original, findTab: async () => { throw new MuxUnavailable("offline"); } } };
+  let stderr = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
+  try {
+    const out = await startWork(ctx as typeof reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
+    assert.equal(out.controller, "started");
+    assert.deepEqual(out.serve, { reason: "lookup-failed" });
+  } finally { process.stderr.write = write; }
+  assert.equal(stderr.trim().split("\n").length, 1);
+});
+
+test("openTab failure keeps controller start and reports open-failed once", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const base = herdrContext(p, fake);
+  const mux = { ...base.mux, openTab: async () => { throw new Error("pane unavailable"); } };
+  let stderr = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
+  try {
+    const out = await startWork({ ...base, mux }, { branch: "feat/serve-open-failed", prompt: "hi" });
+    assert.equal(out.controller, "started");
+    assert.deepEqual(out.serve, { reason: "open-failed" });
+  } finally { process.stderr.write = write; }
+  assert.equal(stderr.trim().split("\n").length, 1);
+});
+
+test("serve port assignment failure keeps controller start and reports ports once", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const base = herdrContext(p, fake);
+  const ctx = {
+    ...base,
+    cfg: { ...base.cfg, ports: { range: [20000, 20000] as [number, number], block: 1 } },
+    ports: { isFree: async () => false },
+  };
+  let stderr = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
+  try {
+    const out = await startWork(ctx as typeof base, { branch: "feat/serve-ports-failed", prompt: "hi" });
+    assert.equal(out.controller, "started");
+    assert.deepEqual(out.serve, { reason: "ports" });
+    assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
+  } finally { process.stderr.write = write; }
+  assert.equal(stderr.trim().split("\n").length, 1);
+});
+
+test("clean remove stops serve before closing the workspace", async (t) => {
+  const { p } = project();
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  const worktree = await createWorktree(ctx, { branch: "feat/remove-serve" });
+  const server = await serve(ctx, { cwd: worktree.path });
+  t.after(async () => { await stopServe(ctx, { branch: worktree.branch }); p.store.close(); });
+  const ref = { workspace: "w-remove-test" };
+  p.store.muxState.set("worktree", worktree.path, JSON.stringify({ mux: "none", ref, links: [] }));
+  let signalSent = false;
+  let snapshot: { recordGone: boolean; signalSent: boolean } | undefined;
+  const kill = process.kill;
+  process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
+    if (pid === server.pid && signal === "SIGTERM") signalSent = true;
+    return kill(pid, signal);
+  }) as typeof process.kill;
+  ctx.mux = {
+    ...ctx.mux,
+    async closeWorktree() {
+      snapshot = { recordGone: !existsSync(recordPath(p.root, worktree.branch)), signalSent };
+    },
+  };
+  let result: Awaited<ReturnType<typeof removeNamedWorktree>>;
+  try { result = await removeNamedWorktree(ctx, { branch: worktree.branch }); }
+  finally { process.kill = kill; }
+  assert.equal(result.removed, true);
+  assert.deepEqual(snapshot, { recordGone: true, signalSent: true });
+});
+
+test("dirty remove keeps the serve record and workspace open", async (t) => {
+  const { p } = project();
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  const worktree = await createWorktree(ctx, { branch: "feat/dirty-serve" });
+  const server = await serve(ctx, { cwd: worktree.path });
+  t.after(async () => { await stopServe(ctx, { branch: worktree.branch }); p.store.close(); });
+  writeFileSync(join(worktree.path, "untracked.txt"), "dirty\n");
+  let closed = false;
+  p.store.muxState.set("worktree", worktree.path, JSON.stringify({ mux: "none", ref: { workspace: "w-dirty-test" }, links: [] }));
+  ctx.mux = { ...ctx.mux, async closeWorktree() { closed = true; } };
+  await assert.rejects(removeNamedWorktree(ctx, { branch: worktree.branch }), /worktree has changes/);
+  assert.equal(existsSync(recordPath(p.root, worktree.branch)), true);
+  assert.equal(processAlive(server.pid), true);
+  assert.equal(closed, false);
 });
 
 test("startWork rejects invalid reportTo before creating a worktree", async () => {
