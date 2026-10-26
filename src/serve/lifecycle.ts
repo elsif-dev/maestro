@@ -61,8 +61,8 @@ async function healthy(record: ServeRecord, root: string, build = readBuildStamp
   } catch { return false; }
 }
 
-async function healthyProxy(record: ProxyRecord, root: string, target: string, build = readBuildStamp()): Promise<boolean> {
-  if (record.root !== root || record.target !== target) return false;
+async function healthyProxy(record: ProxyRecord, root: string, target: string, slug: string, build = readBuildStamp()): Promise<boolean> {
+  if (record.root !== root || record.target !== target || record.slug !== slug) return false;
   if (build !== undefined && record.build !== build) return false;
   try {
     const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
@@ -230,7 +230,7 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   const started = await startDetached<ProxyRecord>({
     path, lock, log, deadline,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
-    healthy: (record) => healthyProxy(record, root, targetString, build),
+    healthy: (record) => healthyProxy(record, root, targetString, o.slug, build),
     stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
@@ -239,6 +239,16 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
     makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root, target: targetString, slug: o.slug, ...(build !== undefined ? { build } : {}) }),
   });
   return { ...result(started.record, started.started), target: targetString };
+}
+
+export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Promise<{ url: string; port: number } | undefined> {
+  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const main = realpathSync(findMainCheckout(root));
+  const branch = currentBranch(root, ctx.env);
+  const record = readRecord(proxyRecordPath(main, branch)) as ProxyRecord | undefined;
+  if (!record || typeof record.target !== 'string' || record.slug !== o.slug ||
+    !await healthyProxy(record, root, record.target, o.slug)) return undefined;
+  return { url: url(record.port), port: record.port };
 }
 
 export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string }): Promise<{ stopped: boolean; proxyStopped: boolean }> {

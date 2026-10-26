@@ -19,12 +19,12 @@ const input = (clientId: string, url = "/a", slug = "demo"): AnnotationInput => 
   text: "Please change this",
 });
 
-function setup(pollMs = 20) {
+function setup(pollMs = 20, navigateAckTimeoutMs = 30) {
   const root = tempDir("maestro-proxy-routes-");
   const store = openStore(":memory:");
   const target = new URL("http://127.0.0.1:65530/");
   const logLines: string[] = [];
-  const local = createLocalHandler({ store, root, checkout: "checkout-a", slug: "demo", target, now: () => Date.now(), pollMs, log: (line) => logLines.push(line) });
+  const local = createLocalHandler({ store, root, checkout: "checkout-a", slug: "demo", target, now: () => Date.now(), pollMs, navigateAckTimeoutMs, log: (line) => logLines.push(line) });
   const server = createProxyServer({ target, slug: "demo", local });
   return { root, store, local, server, logLines };
 }
@@ -216,3 +216,41 @@ function openEvents(port: number, shouldResolve: (contents: string) => boolean) 
     req.end();
   });
 }
+
+test('proxy navigate validates Origin and payload, then times out without an ack', async () => withServer(async (port) => {
+  const origin = `http://127.0.0.1:${port}`;
+  const send = (route: string, body: unknown, from: string | null = origin) => get(port, route, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(from ? { Origin: from } : {}) }, body: JSON.stringify(body) });
+  assert.equal((await send('/__maestro/navigate', { id: 'valid_id_1', url: '/ux/demo/' }, null)).status, 403);
+  assert.equal((await send('/__maestro/navigate', { id: 'valid_id_1', url: '/ux/demo/' }, 'http://wrong.test')).status, 403);
+  for (const body of [
+    { id: 'short', url: '/ux/demo/' }, { id: 'x'.repeat(65), url: '/ux/demo/' }, { id: 'bad/id_1', url: '/ux/demo/' },
+    { id: 'valid_id_1', url: 'javascript:alert(1)' }, { id: 'valid_id_1', url: 'data:text/html,x' }, { id: 'valid_id_1', url: 'https://evil.test/ux/demo/' },
+  ]) assert.equal((await send('/__maestro/navigate', body)).status, 400, JSON.stringify(body));
+  assert.equal((await send('/__maestro/navigated', { id: 'short' })).status, 400);
+  assert.equal((await send('/__maestro/navigated', { id: 'unknown_1' })).status, 204);
+  const stream = await openEvents(port, (body) => body.includes('event: navigate'));
+  for (const url of ['/ux/demo/', `${origin}/ux/demo/screen.html`]) {
+    const started = Date.now();
+    const response = await send('/__maestro/navigate', { id: 'valid_id_1', url });
+    assert.equal(response.status, 200); assert.deepEqual(JSON.parse(response.body), { acked: false });
+    assert.ok(Date.now() - started >= 20, 'proxy navigate must wait for an acknowledgement');
+  }
+  const broadcast = await within(stream.body, 'proxy navigate event timed out');
+  assert.match(broadcast, /event: navigate/);
+  assert.match(broadcast, /"id":"valid_id_1"/);
+  assert.doesNotMatch(broadcast, /"id":"short"|bad\/id_1|javascript:|data:text\/html|evil\.test/);
+  stream.response.destroy();
+}));
+
+test('proxy broadcasts navigate to every local SSE client and accepts the first ack', async () => withServer(async (port) => {
+  const origin = `http://127.0.0.1:${port}`;
+  const streams = await Promise.all([openEvents(port, (body) => body.includes('event: navigate')), openEvents(port, (body) => body.includes('event: navigate'))]);
+  try {
+    const pending = get(port, '/__maestro/navigate', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'proxy_id_1', url: '/ux/demo/' }) });
+    const messages = await within(Promise.all(streams.map((stream) => stream.body)), 'proxy navigate event timed out');
+    for (const message of messages) assert.match(message, /event: navigate\ndata: \{"id":"proxy_id_1","url":"\/ux\/demo\/"\}/);
+    const ack = await get(port, '/__maestro/navigated', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'proxy_id_1' }) });
+    assert.equal(ack.status, 204);
+    assert.deepEqual(JSON.parse((await pending).body), { acked: true });
+  } finally { streams.forEach((stream) => stream.response.destroy()); }
+}));

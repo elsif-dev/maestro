@@ -57,6 +57,7 @@ test('index and sign-off page render workflow state and accept user verdicts', a
 
     const page = await call(port, '/signoff/shop/F1-cart');
     assert.equal(page.status, 200);
+    assert.equal(page.body.match(/new EventSource\("\/events"\)/g)?.length, 1);
     assert.match(page.body, /Add item/);
     assert.doesNotMatch(page.body, /Internal case/);
     assert.match(page.body, /Works/);
@@ -107,6 +108,29 @@ test('index and sign-off page render workflow state and accept user verdicts', a
     assert.equal((await call(port, '/signoff/branch/master', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }))).status, 204);
     assert.match(readFileSync(branchPath, 'utf8'), /\| S1 \| Branch flow \| manual \| y \| Pass \| Works \|/);
     assert.match(readFileSync(branchPath, 'utf8'), /## Sign-off readiness/);
+  } finally {
+    await close(server);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a standalone task (no PRD) resolves its own sign-off page, and a malformed task key is rejected', async () => {
+  const root = tempDir('maestro-signoff-task-');
+  const folder = join(root, '.maestro/docs/features/tasks/T66-demo-task');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Opens the browser | AC1 | manual | y | |\n');
+  writeFileSync(join(folder, 'signoff.md'), '# Sign-off: T66\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Opens the browser | manual | y | Pass | | |\n');
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const server = createDocsServer({ root, env: {} });
+  const port = await listen(server);
+  try {
+    const page = await call(port, '/signoff/tasks/T66-demo-task');
+    assert.equal(page.status, 200);
+    assert.match(page.body, /Opens the browser/);
+    assert.match(page.body, /Pass/);
+    for (const bad of ['/signoff/tasks/T66-demo-task/../../../secret', '/signoff/tasks/../tasks/T66-demo-task', '/signoff/tasks/T66-missing-task']) {
+      assert.equal((await call(port, bad)).status, 404, bad);
+    }
   } finally {
     await close(server);
     rmSync(root, { recursive: true, force: true });

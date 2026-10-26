@@ -20,6 +20,13 @@ test('unknown service throws and lists configured services', () => {
   );
 });
 
+test('a stale assignment for an unconfigured service still throws unknown service', () => {
+  assert.throws(
+    () => resolveTarget('removed-app', { services: {}, assigned: { 'removed-app': 4567 } }),
+    (err: Error) => err instanceof UsageError && err.message.includes('unknown service removed-app'),
+  );
+});
+
 test('http://localhost:5173 is accepted', () => {
   const target = resolveTarget('http://localhost:5173', { services, assigned });
   assert.equal(target.href, 'http://localhost:5173/');

@@ -22,5 +22,5 @@ await runStdio(() => ({
   now: Date.now,
   env,
   self: [process.execPath, RUN_ENTRY],
-}), undefined, undefined, process.env.MCP_TEST_STAMP_PATH ? staleBuildCheck({ path: process.env.MCP_TEST_STAMP_PATH }) : undefined);
+}), undefined, undefined, undefined, process.env.MCP_TEST_STAMP_PATH ? staleBuildCheck({ path: process.env.MCP_TEST_STAMP_PATH }) : undefined);
 process.exit(0);

@@ -25,6 +25,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
 
   const mismatch = versionMismatch(base, local);
   if (mismatch) errors.push(mismatch);
+  if (local.open !== undefined) merged.open = local.open;
   if (local.reference_tier !== undefined) merged.reference_tier = local.reference_tier;
   if (local.multiplexer !== undefined) merged.multiplexer = local.multiplexer;
   if (local.issue_tracker !== undefined) merged.issue_tracker = structuredClone(local.issue_tracker);

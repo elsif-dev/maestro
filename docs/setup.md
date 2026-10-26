@@ -207,6 +207,12 @@ If any QA scenario is user-facing, `qa-plan.md` needs `## Sign-off readiness` wi
 
 `maestro serve` runs in the worktree (never the main checkout), bound to `127.0.0.1`. It serves rendered documents at `/docs`, mockups at `/mockups/<feature>/` with live reload, and the user sign-off page at `/signoff/<feature>`. `/maestro:ux-review` gathers feedback only through the `maestro serve --proxy` annotator overlay, placed in front of either its mockups or the running app. `feature start` and the `/prd` hand-off start the server; `feature finish` and `maestro serve --stop` stop it.
 
+Use `maestro open` or the `open_page` MCP tool to resolve a document or URL and open it. A document path or `--ref` target starts or reuses the worktree docs server. For example, `maestro open docs/setup.md` opens a file under `docs_paths`, while `maestro open --ref F12 --kind plan` opens a feature plan. Raw HTTP(S) URLs are accepted too: `maestro open https://example.test/guide`. For a running app, use `maestro open --app-service web --app-slug signoff-12` or `maestro open --app-port 3000 --app-slug signoff-12`; both go through the live proxy annotator, never directly to the app port. The slug names the annotation stream that `ux_annotations` reads; it defaults to the service name.
+
+`open_page` takes the corresponding `path`, `ref` plus `kind`, `url`, or `app_service`/`app_port` fields. It returns `{url, opened, via?, reason?}`. `url` is returned even when `opened` is false: `no display`, `opener failed`, and `auto-open disabled` are normal outcomes, not errors. When a connected Maestro tab acknowledges navigation, `via` is `tab`; otherwise Maestro tries the system browser (`$BROWSER`, `xdg-open`, or macOS `open`) and reports `via: browser` on success. Set `open: false` in `.maestro/config.yml` or `.maestro/config.local.yml` to disable automatic opening; it defaults to `true`.
+
+Approval gates in the idea, PRD, UX-review and feature skills open the concept, proposal or review document before asking. Sign-off and live-app gates also read `ux_annotations` before asking.
+
 Optional `workflow:` key in `.maestro/config.yml`:
 
 ```yaml
@@ -304,7 +310,7 @@ maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear r
 - `--json` prints `{ runtimes, excluded }` instead of the table.
 - `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
 
-Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table.
+Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table. The `/maestro:balance-agents` skill walks through a dry run, explains the table and asks before applying changes.
 
 Each subscription runtime needs a way to measure its remaining budget:
 - `claude` reads the `rate_limit_event` recorded in the attempt's own log.
@@ -342,7 +348,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, `pull-request`, `prd` and `feature-start`. `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `balance-agents`, `idea`, `pull-request`, `prd` and `feature-start`. `balance-agents` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 

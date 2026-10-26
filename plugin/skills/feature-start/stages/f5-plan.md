@@ -12,6 +12,8 @@ Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, 
 
 ## Gate
 
+Call `open_page` with `ref: <ref>, kind: 'plan'` (or `maestro open --ref <ref> --kind plan` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Any changes before the reviewed plan is approved?” Options: “Proceed with plan (Recommended)”; “Request changes”. This is a feedback check, not a required user approval gate.
 
 ## On changes
