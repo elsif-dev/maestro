@@ -298,6 +298,8 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
   const path = recordPath(main, branch);
   const lock = path + '.lock';
   const out = o.out ?? process.stdout;
+  const errorEmitter = out as { on?: (event: 'error', listener: (error: Error) => void) => unknown };
+  errorEmitter.on?.('error', () => {});
   const build = readBuildStamp();
   const assigned = await assignPorts(ctx, { path: root, branch, services: ['maestro'] });
   const port = assigned.ports.maestro!;
@@ -354,12 +356,13 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
       } else {
         if (readRecord(path)?.pid === process.pid) rmSync(path, { force: true });
       }
-      writeLine('stopped');
       if (!adopted && server) {
         server.close(() => resolve());
         server.closeAllConnections();
         server.closeIdleConnections();
-      } else resolve();
+      }
+      writeLine('stopped');
+      if (adopted || !server) resolve();
     };
     const onSignal = () => cleanup();
     process.on('SIGTERM', onSignal);

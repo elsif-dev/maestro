@@ -187,6 +187,19 @@ test('foreground owner handles three back-to-back SIGHUPs', async (t) => {
   assert.match(child.stdout(), /stopped/);
 });
 
+test('foreground cleanup completes when stdout closes before the stopped line', async (t) => {
+  const f = fixture('feat/foreground-closed-stdout');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await foregroundRecord(f, child);
+
+  child.child.stdout?.destroy();
+  child.child.kill('SIGTERM');
+  const code = await boundedExit(child.child, 3000);
+  assert.equal(code, 0, child.stderr());
+  assert.equal(existsSync(f.record), false);
+});
+
 test('foreground serve adopts a healthy recorded server without replacing its record or listener', async (t) => {
   const f = fixture('feat/foreground-adopt');
   const server = await serve(f.ctx, { cwd: f.root });
