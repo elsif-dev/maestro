@@ -57,7 +57,7 @@ function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: 
 function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): string {
   if (!local) return COMMITTED;
   const [head, key] = path;
-  if (head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
+  if (head === "open" || head === "reference_tier" || head === "multiplexer" || head === "issue_tracker" || head === "billing" || head === "weights" || head === "agents") {
     return local[head as string] !== undefined ? LOCAL_FILE : COMMITTED;
   }
   if (head === "workflow") return local.workflow && (key === undefined || Object.hasOwn(local.workflow, key)) ? LOCAL_FILE : COMMITTED;
@@ -158,6 +158,7 @@ export function loadConfig(cwd: string): Config {
   }
   const cfg: Config = {
     version: 1,
+    open: final.open,
     multiplexer: final.multiplexer,
     pr: final.pr,
     services: final.services,

@@ -41,6 +41,7 @@ export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: numb
 export type Access = Role["access"];
 export type Config = {
   version: 1;
+  open: boolean;
   reference_tier?: string;
   multiplexer: MuxName;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
@@ -224,6 +225,7 @@ const PortNumber = z.number("must be a port number").int("must be an integer por
 export const ConfigSchema = z
   .strictObject({
     version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
+    open: z.boolean(BOOL_MSG).default(true),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
     issue_tracker: IssueTracker.optional(),
@@ -333,6 +335,7 @@ export const LocalTierSchema = z.strictObject({
 
 export const LocalConfigSchema = z.strictObject({
   version: z.any().optional(),
+  open: z.boolean().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
   issue_tracker: IssueTracker.optional(),
