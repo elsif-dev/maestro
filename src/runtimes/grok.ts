@@ -50,8 +50,10 @@ export const grok: RuntimeAdapter = {
       "--output-format", "streaming-messages-json", "-m", spec.model, "--permission-mode", "dontAsk",
       "--agent", spec.agentFile, "--sandbox", spec.access === "read" ? "read-only" : "workspace"];
     if (spec.resumeSession) argv.push("-r", spec.resumeSession);
-    if (spec.access === "read") for (const name of ["write", "search_replace", "run_terminal_command", "hashline_edit", "Delete", "StrReplace", "EditNotebook", "write_file", "spawn_subagent", "image_gen", "image_edit", "workflow"]) argv.push("--disallowed-tools", name);
-    if (spec.access === "docs") for (const name of ["run_terminal_command", "spawn_subagent", "image_gen", "image_edit", "workflow"]) argv.push("--disallowed-tools", name);
+    const disallowed = spec.access === "read"
+      ? ["write", "search_replace", "run_terminal_command", "hashline_edit", "Delete", "StrReplace", "EditNotebook", "write_file", "spawn_subagent", "image_gen", "image_edit", "workflow"]
+      : spec.access === "docs" ? ["run_terminal_command", "spawn_subagent", "image_gen", "image_edit", "workflow"] : [];
+    if (disallowed.length) argv.push("--disallowed-tools", disallowed.join(","));
     if (spec.inbox) {
       const names = ["ask", "inbox", "send", ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((n) => `issue_${n}`) : []),
         ...(spec.task ? ["tasks", "claim", "update_task", "add_task"] : [])];

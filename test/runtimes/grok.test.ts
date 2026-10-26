@@ -21,6 +21,7 @@ const agent = (spec: Partial<CommandSpec> = {}) => {
   return { file, front: parseYaml(match[1]!) as Record<string, any>, body: match[2]! };
 };
 const rules = (args: string[], flagName: string) => args.flatMap((x, i) => args[i - 1] === flagName ? [x] : []);
+const deniedTools = (args: string[]) => rules(args, "--disallowed-tools").flatMap((value) => value.split(","));
 
 test("fresh write run: argv, compat-isolation env", () => {
   const c = grok().command(base);
@@ -123,19 +124,27 @@ test("view renders assistant text and tool_use lines like claude", () => {
 test("read access uses --sandbox read-only and disallows write tools", () => {
   const a = argv({ access: "read" });
   assert.equal(flag(a, "--sandbox"), "read-only");
-  const denied = rules(a, "--disallowed-tools").join(" ");
+  const denied = deniedTools(a);
   for (const tool of ["write", "search_replace", "run_terminal_command"]) assert.ok(denied.includes(tool), tool);
 });
 test("write access uses --sandbox workspace", () => {
   const a = argv(); assert.equal(flag(a, "--sandbox"), "workspace");
-  assert.ok(!rules(a, "--disallowed-tools").some((x) => /write|search_replace/.test(x)));
+  assert.ok(!deniedTools(a).some((x) => /write|search_replace/.test(x)));
+});
+test("disallowed tools use one comma-separated flag in every access mode", () => {
+  for (const access of ["read", "write", "docs"] as const) {
+    const a = argv({ access });
+    const values = rules(a, "--disallowed-tools");
+    assert.ok(values.length <= 1, `${access}: ${values.length} flags`);
+    if (access !== "write") assert.ok(values[0]!.includes(","), `${access}: expected a comma-separated list`);
+  }
 });
 test("docs access uses a PreToolUse guard for resolved roots and disallows shell", () => {
   const docsPaths = ["docs/a: b/**", "docs/#x"];
   const toolGuard = ["/bin/node", "/maestro/a b'c/bin.js", "_tool-guard"];
   const a = argv({ access: "docs", docsPaths, toolGuard } as Partial<CommandSpec>);
   assert.equal(flag(a, "--sandbox"), "workspace");
-  assert.ok(rules(a, "--disallowed-tools").join(" ").includes("run_terminal_command"));
+  assert.ok(deniedTools(a).includes("run_terminal_command"));
   const hooks = agent({ access: "docs", docsPaths, toolGuard } as Partial<CommandSpec>).front.hooks;
   assert.equal(hooks.PreToolUse[0].hooks[0].type, "command");
   assert.equal(hooks.PreToolUse[0].hooks[0].command,
