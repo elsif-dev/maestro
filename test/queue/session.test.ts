@@ -128,6 +128,20 @@ test("queue reuses the main checkout workspace through a new tab", async () => {
   assert.equal(project.store.mergeQueue.lock()?.workspace, JSON.stringify(pane));
 });
 
+test("merge queue workspace never gets a serve tab and leaves the original pane untouched", async () => {
+  const project = makeProject();
+  const fake = fakeHerdr(join(project.root, "herdr-bin"));
+  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
+  const mux = herdrMux({ env, store: project.store, runsDir: project.root, bin: fake.bin });
+  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", project.root, "--no-focus"], { env, encoding: "utf8" }).status, 0);
+  fake.reuseWorkspaceFor(project.root);
+  const original = fake.state().panes[0]!;
+  await ensureQueueSession(project.ctx({ mux }));
+  assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
+  assert.equal(fake.state().panes.find(pane => pane.id === original.id)?.typed.length, 0);
+  project.store.close();
+});
+
 test("failed queue start does not close an existing main checkout workspace", async () => {
   const project = makeProject();
   const fake = fakeHerdr(join(project.root, "herdr-bin"));

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RUNTIMES } from "../../src/config/schema.ts";
+import { parse } from "yaml";
+import { ConfigSchema, RUNTIMES } from "../../src/config/schema.ts";
 import { loadConfig } from "../../src/config/load.ts";
 import { BASE, makeRepo } from "./helpers.ts";
 
@@ -14,4 +15,9 @@ test("RUNTIMES includes grok and config accepts a grok tier", () => {
 roles:
 `) });
   assert.equal(loadConfig(root).tiers.find((t) => t.name === "grok")?.runtime, "grok");
+});
+
+test("serve_tab defaults on and accepts false", () => {
+  assert.equal(ConfigSchema.parse(parse(BASE)).serve_tab, true);
+  assert.equal(ConfigSchema.parse(parse(`${BASE}\nserve_tab: false\n`)).serve_tab, false);
 });

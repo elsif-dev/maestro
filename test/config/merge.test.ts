@@ -77,6 +77,11 @@ test("scalars and billing; inputs not mutated", () => {
   assert.deepEqual(b, snapshot);
 });
 
+test("local serve_tab overrides the committed value in both directions", () => {
+  assert.equal(mergeConfig({ ...base(), serve_tab: true }, { serve_tab: false }).merged.serve_tab, false);
+  assert.equal(mergeConfig({ ...base(), serve_tab: false }, { serve_tab: true }).merged.serve_tab, true);
+});
+
 test("weights merge per key", () => {
   const merged = mergeConfig({ ...base(), weights: { light: "a" } }, { weights: { heavy: "b" } }).merged;
   assert.deepEqual(merged.weights, { light: "a", heavy: "b" });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +9,7 @@ import { UsageError } from '../../src/dispatch/launch.ts';
 import { netProbe } from '../../src/ports/probe.ts';
 import { matchesPsServe, proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
+import { readBuildStamp } from '../../src/build-stamp.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 
 function fixture(branch: string, config = CONFIG) {
@@ -59,6 +60,219 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
+type ChildResult = { code: number | null; signal: NodeJS.Signals | null };
+type ForegroundChild = { child: ChildProcess; exit: Promise<ChildResult>; stdout: () => string; stderr: () => string };
+
+async function boundedExit(child: ChildProcess, timeoutMs = 5000): Promise<number | null> {
+  const exit = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const timedOut = Symbol('timed out');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    exit,
+    new Promise<typeof timedOut>((resolve) => { timer = setTimeout(() => resolve(timedOut), timeoutMs); }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (result === timedOut) {
+    child.kill('SIGKILL');
+    await exit;
+    assert.fail(`CLI child did not exit within ${timeoutMs}ms; SIGKILL sent`);
+  }
+  return result;
+}
+
+function foregroundChild(f: ReturnType<typeof fixture>, cwd = f.root, args = ['serve', '--foreground']): ForegroundChild {
+  const child = spawn(process.execPath, [MAIN_FILE, ...args, ...(args.at(-1) === '--foreground' ? [f.root] : [])], {
+    cwd, env: f.ctx.env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+  child.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+  const exit = new Promise<ChildResult>((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  return { child, exit, stdout: () => stdout, stderr: () => stderr };
+}
+
+async function foregroundRecord(f: ReturnType<typeof fixture>, child: ForegroundChild): Promise<ServeRecord> {
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (existsSync(f.record)) {
+      const record = JSON.parse(readFileSync(f.record, 'utf8')) as ServeRecord;
+      try {
+        const response = await fetch(`${record.port ? `http://127.0.0.1:${record.port}` : ''}/__maestro`);
+        if (response.ok) return record;
+      } catch { /* The record may be written before the listener is ready. */ }
+    }
+    if (child.child.exitCode !== null) assert.fail(`foreground CLI exited ${child.child.exitCode}: ${child.stderr()}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`foreground CLI did not write a healthy record: ${child.stderr()}`);
+}
+
+async function terminateChild(child: ForegroundChild, signal: NodeJS.Signals = 'SIGTERM'): Promise<ChildResult> {
+  if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill(signal);
+  const result = await Promise.race([child.exit, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3000))]);
+  if (!result) {
+    child.child.kill('SIGKILL');
+    return await child.exit;
+  }
+  return result;
+}
+
+async function waitForText(child: ForegroundChild, text: string): Promise<void> {
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !child.stdout().includes(text)) {
+    if (child.child.exitCode !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.match(child.stdout(), new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+}
+
+test('foreground serve writes its shared record and health endpoint reports its pid', async (t) => {
+  const f = fixture('feat/foreground-record');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const record = await foregroundRecord(f, child);
+  assert.equal(record.pid, child.child.pid);
+  assert.equal(record.root, f.root);
+  assert.equal(record.build, readBuildStamp());
+  const response = await fetch(`http://127.0.0.1:${record.port}/__maestro`);
+  assert.deepEqual(await response.json(), { ok: true, root: f.root, pid: child.child.pid });
+});
+
+for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
+  test(`foreground serve removes its record and exits on ${signal}`, async (t) => {
+    const f = fixture(`feat/foreground-${signal.toLowerCase()}`);
+    const child = foregroundChild(f);
+    t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+    await foregroundRecord(f, child);
+    const result = await terminateChild(child, signal);
+    assert.equal(result.code, 0, child.stderr());
+    assert.equal(existsSync(f.record), false);
+  });
+}
+
+test('foreground serve adopts a healthy recorded server without replacing its record or listener', async (t) => {
+  const f = fixture('feat/foreground-adopt');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const original = readFileSync(f.record, 'utf8');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+  assert.equal(child.child.exitCode, null);
+  assert.equal(readFileSync(f.record, 'utf8'), original);
+  assert.deepEqual(await (await fetch(`${server.url}/__maestro`)).json(), { ok: true, root: f.root, pid: server.pid });
+});
+
+test('signal while adopted stops the adopted server and removes its record', async (t) => {
+  const f = fixture('feat/foreground-adopt-stop');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+  const result = await terminateChild(child, 'SIGHUP');
+  assert.equal(result.code, 0, child.stderr());
+  assert.equal(alive(server.pid), false);
+  assert.equal(existsSync(f.record), false);
+});
+
+test('signal while adopted preserves a replacement record but stops the adopted pid', async (t) => {
+  const f = fixture('feat/foreground-adopt-replacement');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+  const replacement = { ...JSON.parse(readFileSync(f.record, 'utf8')), pid: process.pid, started_at: Date.now() };
+  writeFileSync(f.record, JSON.stringify(replacement));
+  const result = await terminateChild(child, 'SIGTERM');
+  assert.equal(result.code, 0, child.stderr());
+  assert.equal(alive(server.pid), false);
+  assert.deepEqual(JSON.parse(readFileSync(f.record, 'utf8')), replacement);
+});
+
+test('adopted server exit leaves a replacement record and reports the exit', async (t) => {
+  const f = fixture('feat/foreground-adopt-exited');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+  const replacement = { ...JSON.parse(readFileSync(f.record, 'utf8')), pid: process.pid, started_at: Date.now() };
+  process.kill(server.pid, 'SIGTERM');
+  writeFileSync(f.record, JSON.stringify(replacement));
+  const result = await Promise.race([child.exit, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3000))]);
+  assert.ok(result, 'adopter did not exit after its server died');
+  assert.equal(result.code, 0);
+  assert.match(child.stdout(), /adopted server exited/);
+  assert.deepEqual(JSON.parse(readFileSync(f.record, 'utf8')), replacement);
+});
+
+test('foreground serve is rejected in the main checkout', async (t) => {
+  const f = fixture('feat/foreground-usage');
+  const run = async (cwd: string, args: string[]): Promise<{ code: number | null; stderr: string }> => {
+    const child = spawn(process.execPath, [MAIN_FILE, 'serve', ...args], { cwd, env: f.ctx.env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    return { code: await boundedExit(child), stderr };
+  };
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const main = await run(f.project.root, ['--foreground']);
+  assert.equal(main.code, 2);
+  assert.match(main.stderr, /maestro serve runs in a worktree, not the main checkout/);
+});
+
+test('foreground serve rejects incompatible flags and extra positional arguments', async (t) => {
+  const f = fixture('feat/foreground-usage-combinations');
+  const cases: Array<[string, string[]]> = [
+    ['--stop', ['--foreground', '--stop']],
+    ['--proxy', ['--foreground', '--proxy']],
+    ['--json', ['--foreground', '--json']],
+    ['an extra positional', ['--foreground', f.root, 'extra']],
+  ];
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  for (const [name, args] of cases) {
+    await t.test(name, async () => {
+      const child = spawn(process.execPath, [MAIN_FILE, 'serve', ...args], { cwd: f.root, env: f.ctx.env, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      const result = await boundedExit(child);
+      assert.equal(result, 2);
+      assert.doesNotMatch(stderr, /unknown|unrecognized/i);
+    });
+  }
+});
+
+test('serve reuses a healthy foreground child', async (t) => {
+  const f = fixture('feat/foreground-reuse');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const record = await foregroundRecord(f, child);
+  assert.deepEqual(await serve(f.ctx, { cwd: f.root }), { url: `http://127.0.0.1:${record.port}`, port: record.port, pid: record.pid, started: false });
+});
+
+test('stopServe signals and removes a foreground child', async (t) => {
+  const f = fixture('feat/foreground-stop');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const record = await foregroundRecord(f, child);
+  assert.deepEqual(await stopServe(f.ctx, { cwd: f.root }), { stopped: true, proxyStopped: false });
+  assert.equal(existsSync(f.record), false);
+  const exit = await child.exit;
+  assert.equal(exit.code, 0);
+  assert.equal(alive(record.pid), false);
+});
+
+test('stale build stops a foreground child and replaces its record on the same port', async (t) => {
+  const f = fixture('feat/foreground-build-replace');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const old = await foregroundRecord(f, child);
+  const replacement = await serve(f.ctx, { cwd: f.root, build: 'foreground-replacement-build' });
+  await waitForText(child, 'stopped');
+  assert.ok(child.stdout().indexOf(replacement.url) < child.stdout().indexOf('stopped'));
+  assert.notEqual(replacement.pid, old.pid);
+  assert.equal(replacement.port, old.port);
+  assert.equal((JSON.parse(readFileSync(f.record, 'utf8')) as ServeRecord).build, 'foreground-replacement-build');
+});
+
 test('ps identity matching requires the command, kind, and exact root with spaces', () => {
   const root = '/tmp/project with spaces';
   const line = `/usr/local/bin/node /checkout/src/cli/main.ts _serve ${root} 28123`;
@@ -68,6 +282,11 @@ test('ps identity matching requires the command, kind, and exact root with space
   assert.equal(matchesPsServe(line.replace('main.ts', 'other.ts'), root), false);
   assert.equal(matchesPsServe(line.replace('_serve', 'serve'), root), false);
   assert.equal(matchesPsServe(line.replace('28123', 'suffix 28123'), root), false);
+});
+
+test('foreground serve process identity has no port argument', () => {
+  const root = '/tmp/project with spaces';
+  assert.equal(matchesPsServe(`/usr/local/bin/node /checkout/src/cli/main.ts serve --foreground ${root}`, root), true);
 });
 
 test('replacing a stalled serve leaves no orphan', async (t) => {

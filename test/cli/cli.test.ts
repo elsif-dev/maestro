@@ -57,6 +57,20 @@ test("serve --stop --json includes proxyStopped", async () => {
   } finally { p.store.close(); }
 });
 
+test("start reports a skipped serve result", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    const started = await maestroWithPorts(p, ["start", "feat/serve-result", "--prompt", "hello", "--mux", "none"]);
+    assert.equal(started.code, 0, started.stderr);
+    assert.deepEqual(started.json.serve, { reason: "no-mux" });
+  } finally { p.store.close(); }
+});
+
+test("serve usage documents foreground mode", () => {
+  assert.match(USAGE, /--foreground/);
+});
+
 async function maestroWithPorts(p: Project, args: string[], cwd = p.root): Promise<Out> {
   let stdout = "";
   let stderr = "";
