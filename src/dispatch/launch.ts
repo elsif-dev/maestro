@@ -243,7 +243,7 @@ export function buildAttempt(
   // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
   // detect that mismatch up front and report it as a configuration error, not dispatch.
   const isQueueRole = role.name === MERGE_QUEUE_ROLE;
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];

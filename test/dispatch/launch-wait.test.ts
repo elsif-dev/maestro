@@ -135,6 +135,17 @@ test("buildAttempt mints issues scope only for a granted role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
 });
 
+test("buildAttempt mints signoff scope only for a granting role", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "signoff-grant", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const granted = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, signoff: true } }, "b");
+  assert.ok(resolveToken(p.store, granted.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"));
+  const denied = buildAttempt(ctx, { ...run, id: "signoff-denied" }, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
+});
+
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
   const p = makeProject();
   const ctx = p.ctx();
