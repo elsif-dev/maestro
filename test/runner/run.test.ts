@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { Writable } from "node:stream";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Attempt, Run, Store } from "../../src/store/store.ts";
-import { runAttempt, reportCrash } from "../../src/runner/run.ts";
+import { runAttempt, reportCrash, lifecycleEvents } from "../../src/runner/run.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { procStart, signalGroup, stopAttempt } from "../../src/runner/procs.ts";
 import { fakeBin, type FakeConfig } from "../helpers/fake-bin.ts";
@@ -16,6 +16,10 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { herdrMux, type HerdrRef } from "../../src/mux/herdr.ts";
 import { askQuestion, answer } from "../../src/inbox/inbox.ts";
 import { tempDir } from "../helpers/tmp.ts";
+
+test("lifecycleEvents handles grok Claude-style event names", () => {
+  assert.deepEqual(lifecycleEvents("grok" as "claude"), lifecycleEvents("claude"));
+});
 
 type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
 

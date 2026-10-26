@@ -10,6 +10,8 @@ import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.t
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
+import { balance } from "../budget/balance.ts";
+import { balanceTable } from "../budget/table.ts";
 import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
@@ -55,6 +57,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
+import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -237,7 +240,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
         opener: systemOpener(io.env, process.platform),
         hasDisplay: hasDisplay(io.env, process.platform),
-      });
+      }, staleBuildCheck({}));
       return OK;
     }
     switch (cmd) {
@@ -634,6 +637,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           now: pollCtx.now,
           sleep: (ms) => sleep(ms),
           emit: (line) => json(io, line),
+          stale: staleBuildCheck({ message: STALE_WATCH_MESSAGE }),
         });
         json(io, { type: "verdict", ...report });
         return report.verdict === "error" ? ERROR : OK;
@@ -792,6 +796,23 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else io.stdout.write(costTable(rows, ctx.cfg.billing) + "\n");
         return OK;
       }
+      case "balance-agents": {
+        if (pos.length) throw new UsageError("usage: maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...");
+        const set: Record<string, number> = Object.create(null) as Record<string, number>;
+        for (const item of (v.set as string[] | undefined) ?? []) {
+          const match = /^([^=]+)=([^=]+)$/.exec(item);
+          if (!match || match[2]!.trim() === "") throw new UsageError(`bad --set ${item}; use runtime=positive-weight`);
+          const weight = Number(match[2]);
+          if (!Number.isFinite(weight) || weight <= 0) throw new UsageError(`bad --set ${item}; use a positive number`);
+          set[match[1]!] = weight;
+        }
+        ctx = buildCtx(cwd, io.env);
+        const now = ctx.now();
+        const result = balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
+        if (v.json === true) json(io, result);
+        else io.stdout.write(balanceTable(result, now) + "\n");
+        return OK;
+      }
       case "_run": {
         const spec = pos[0] ?? "";
         const slash = spec.lastIndexOf("/");
@@ -815,7 +836,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (v["detail-from-stdin"] === true) {
           try {
             const payload = JSON.parse(await readAll(io.stdin ?? process.stdin));
-            detail = payload && typeof payload === "object" && typeof payload.agent_type === "string" ? payload.agent_type : "";
+            detail = payload && typeof payload === "object"
+              ? typeof payload.agent_type === "string" ? payload.agent_type
+                : typeof payload.subagentType === "string" ? payload.subagentType : ""
+              : "";
           } catch { detail = ""; }
         }
         ctx = buildCtx(cwd, io.env, "none");
@@ -824,8 +848,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (!found) return OK;
         const { mux, ref, attempt } = found;
         const tasks: Promise<void>[] = [];
-        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode")) {
-          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode", event: pos[1]! })));
+        if (mux.capabilities.has("agent") && mux.agentEvent && (attempt.runtime === "claude" || attempt.runtime === "codex" || attempt.runtime === "opencode" || attempt.runtime === "grok")) {
+          tasks.push(Promise.resolve().then(() => mux.agentEvent!(ref, { source: attempt.runtime as "claude" | "codex" | "opencode" | "grok", event: pos[1]! })));
         }
         if (pos[1] === "SubagentStart" && mux.capabilities.has("notify") && mux.notify) {
           const role = ctx.store.getRun(runId)?.role;

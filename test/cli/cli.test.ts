@@ -308,7 +308,7 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
   const env = { ...p.ctx().env, PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}`, XDG_RUNTIME_DIR: runtimeDir, TERM: "xterm" };
   const mux = cmuxMux({ env, store: p.store, session: "maestro" });
   p.store.insertRun({ id: "r", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now()+60000, created_at: Date.now(), status: "running" });
-  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "codex", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
+  p.store.insertAttempt({ run_id: "r", n: 1, tier: "free-cloud", runtime: "grok", model: "m", argv: [], env: {}, mux: "cmux", log_path: "l", launched_at: Date.now() });
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
@@ -316,12 +316,15 @@ test("_agent-event reads agent_type from hook stdin without interpreting shell p
       const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin: JSON.stringify({ agent_type: agent }) });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
+    const grok = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"],
+      { env, stdin: JSON.stringify({ subagentType: "general-purpose" }) });
+    assert.deepEqual([grok.code, grok.stdout, grok.stderr], [0, "", ""]);
     for (const stdin of ["", "{broken", "{}"] ) {
       const out = await maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail-from-stdin"], { env, stdin });
       assert.deepEqual([out.code, out.stdout, out.stderr], [0, "", ""]);
     }
     assert.deepEqual(fake.state().notifications.map((n) => n.body),
-      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "", "", ""]);
+      ['"; rm -rf ~ #', "$(touch /tmp/pwn)", "line one", "general-purpose", "", "", ""]);
   } finally { await mux.close(ref); }
 });
 
@@ -826,6 +829,30 @@ test("config check reports reachability and weaker-confinement warnings", async 
   assert.match(bad.stderr, /config\.yml/);
 });
 
+test("config check probes grok tier and reports docs confinement warnings", async () => {
+  const grokConfig = CONFIG.replace("roles:\n", `  - name: grok-test
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+roles:
+  grok-docs:
+    description: Writes documentation.
+    access: docs
+    default_tier: grok-test
+    prompt: Write docs.
+`);
+  const p = makeProject(grokConfig);
+  p.bin("grok", { stdout: "grok 1.0.70\n" });
+  const reachable = await maestro(p, ["config", "check"]);
+  assert.equal(reachable.code, 0, reachable.stderr);
+  assert.equal(reachable.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, true);
+  assert.ok(reachable.json.warnings.some((w: any) => w.runtime === "grok" && /tool|rule/i.test(w.message)));
+  const missing = await maestro(p, ["config", "check"], { env: { PATH: "/usr/bin:/bin" } });
+  assert.equal(missing.code, 0, missing.stderr);
+  assert.equal(missing.json.tiers.find((x: any) => x.name === "grok-test")?.reachable, false);
+});
+
 test("multiplexer: cmux in the config exits 2 when the binary is not on PATH", async () => {
   const p = makeProject();
   const { appendFileSync } = await import("node:fs");
@@ -951,4 +978,127 @@ test("_run runs an attempt through the CLI and exits with its code", async () =>
   assert.equal(p.store.getAttempt(d.run_id, 1)!.exit_code, 0);
   assert.equal((await maestro(p, ["_run", "bad"])).code, 2);
   assert.equal((await maestro(p, ["_run", "ghost/1"])).code, 2);
+});
+
+const BALANCE_BILLING = "billing: {claude: {mode: subscription}, codex: {mode: subscription}, opencode: {mode: api}}\n";
+
+function seedBalanceClaude(p: Project): void {
+  const log = join(p.runsDir, "balance-claude.jsonl");
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const source = readFileSync(new URL("../fixtures/budget/claude.jsonl", import.meta.url), "utf8");
+  writeFileSync(log, source.replaceAll("1792632600", String(nowSeconds + 7200)).replaceAll("1792623600", String(nowSeconds + 7 * 86400)));
+  p.store.insertRun({ id: "balance-seed", role: "dev", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 60, deadline_at: Date.now(), created_at: Date.now() - 1000, status: "done", concluded_at: Date.now() });
+  p.store.insertAttempt({ run_id: "balance-seed", n: 1, tier: "sonnet", runtime: "claude", model: "claude-sonnet-5", argv: [], env: {}, mux: "none",
+    launched_at: Date.now() - 1000, ended_at: Date.now(), exit_code: 0, log_path: log });
+}
+
+test("S7: balance-agents table and JSON show subscription rows, required columns and excluded API runtimes", async () => {
+  const p = makeProject(CONFIG + BALANCE_BILLING);
+  try {
+    const table = await maestroWithPorts(p, ["balance-agents", "--dry-run"]);
+    assert.equal(table.code, 0, table.stderr);
+    for (const header of ["runtime", "source", "window", "used", "resets", "current", "new"]) assert.match(table.stdout.toLowerCase(), new RegExp(header));
+    assert.match(table.stdout, /claude/);
+    assert.match(table.stdout, /codex/);
+    assert.match(table.stdout, /opencode.*excluded|excluded.*opencode/i);
+    const json = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    assert.equal(json.code, 0, json.stderr);
+    assert.deepEqual(json.json.runtimes.map((r: any) => r.runtime).sort(), ["claude", "codex"]);
+    assert.ok(json.json.excluded.includes("opencode"));
+    assert.deepEqual(Object.keys(json.json.runtimes[0]).sort(), ["currentShare", "newShare", "runtime", "source", "weight"]);
+    for (const row of json.json.runtimes) {
+      assert.equal(row.source, "none");
+      assert.equal(row.currentShare, 0.5);
+      assert.equal(row.newShare, null);
+    }
+  } finally { p.store.close(); }
+});
+
+test("S7: balance-agents with no subscriptions exits with usage code", async () => {
+  const p = makeProject(CONFIG);
+  try {
+    const result = await maestroWithPorts(p, ["balance-agents", "--json"]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /no subscription runtimes/i);
+  } finally { p.store.close(); }
+});
+
+test("S7: balance-agents reads a configured rolling budget and recorded tokens", async () => {
+  const p = makeProject(CONFIG + "billing: {opencode: {mode: subscription, budget: {tokens: 1000, window: 7d}}}\n");
+  try {
+    const now = Date.now();
+    p.store.insertRun({ id: "configured-budget", role: "dev", requested_tier: "free-local", label: "", tags: {}, brief_path: "b",
+      checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: now, created_at: now - 1000, status: "done", concluded_at: now });
+    p.store.insertAttempt({ run_id: "configured-budget", n: 1, tier: "free-local", runtime: "opencode", model: "local/qwen",
+      argv: [], env: {}, mux: "none", launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: "unused",
+      tokens: { input: 200, output: 50, cache_read: 0, cache_write: 0 } });
+    const json = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    assert.equal(json.code, 0, json.stderr);
+    assert.equal(json.json.runtimes.length, 1);
+    assert.equal(json.json.runtimes[0].source, "configured");
+    assert.equal(json.json.runtimes[0].window, "7d");
+    assert.equal(json.json.runtimes[0].resetsAt, null);
+    assert.equal(json.json.runtimes[0].usedPct, 0.25);
+    const table = await maestroWithPorts(p, ["balance-agents", "--dry-run"]);
+    assert.equal(table.code, 0, table.stderr);
+    assert.match(table.stdout, /opencode.*configured.*7d.*25\.0%.*rolling/);
+  } finally { p.store.close(); }
+});
+
+test("S8: dry-run set previews a weight without persisting snapshots or overrides", async () => {
+  const p = makeProject(CONFIG + BALANCE_BILLING);
+  try {
+    seedBalanceClaude(p);
+    const result = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--set", "codex=2", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.json.runtimes.find((r: any) => r.runtime === "codex")?.weight, 2);
+    assert.deepEqual((p.store as any).budget.overrides(), new Map());
+    assert.deepEqual((p.store as any).budget.snapshots(), []);
+  } finally { p.store.close(); }
+});
+
+test("S8: valid set and clear persist only outside dry-run", async () => {
+  const p = makeProject(CONFIG + BALANCE_BILLING);
+  try {
+    seedBalanceClaude(p);
+    assert.equal((await maestroWithPorts(p, ["balance-agents", "--set", "codex=2"])).code, 0);
+    assert.equal((p.store as any).budget.overrides().get("codex"), 2);
+    assert.equal((p.store as any).budget.snapshots().find((s: any) => s.runtime === "claude")?.source, "cli");
+    assert.equal((await maestroWithPorts(p, ["balance-agents", "--dry-run", "--clear", "codex"])).code, 0);
+    assert.equal((p.store as any).budget.overrides().get("codex"), 2);
+    assert.equal((await maestroWithPorts(p, ["balance-agents", "--clear", "codex"])).code, 0);
+    assert.equal((p.store as any).budget.overrides().has("codex"), false);
+  } finally { p.store.close(); }
+});
+
+test("S7: current share uses recent concluded picks; an unmeasured runtime has no proposed share", async () => {
+  const p = makeProject(CONFIG + BALANCE_BILLING);
+  try {
+    seedBalanceClaude(p);
+    const result = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    const claude = result.json.runtimes.find((r: any) => r.runtime === "claude");
+    const codex = result.json.runtimes.find((r: any) => r.runtime === "codex");
+    assert.equal(claude.source, "cli");
+    assert.equal(claude.currentShare, 1);
+    assert.equal(claude.newShare, 1);
+    assert.equal(codex.source, "none");
+    assert.equal(codex.currentShare, 0);
+    assert.equal(codex.newShare, null);
+  } finally { p.store.close(); }
+});
+
+test("S8: malformed, non-positive, unknown and API overrides fail before any write", async () => {
+  const p = makeProject(CONFIG + BALANCE_BILLING);
+  try {
+    for (const args of [["--set", "codex"], ["--set", "codex=0"], ["--set", "codex=-1"], ["--set", "codex=oops"],
+      ["--set", "unknown=2"], ["--set", "opencode=2"], ["--clear", "unknown"], ["--clear", "opencode"]]) {
+      const result = await maestroWithPorts(p, ["balance-agents", ...args]);
+      assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`);
+      assert.doesNotMatch(result.stderr, /unknown command/);
+      assert.deepEqual((p.store as any).budget.overrides(), new Map());
+      assert.deepEqual((p.store as any).budget.snapshots(), []);
+    }
+  } finally { p.store.close(); }
 });

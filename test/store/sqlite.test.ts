@@ -344,3 +344,53 @@ test("v2 migration keeps v1 attempt rows", () => {
   const s = openStore(p);
   assert.equal(s.getAttempt("r1", 1)!.launched_at, 7);
 });
+
+test("S5: budget snapshots and overrides upsert, round-trip after reopen, and clear", () => {
+  const path = tmpDb();
+  const s = openStore(path);
+  const first = { runtime: "codex", source: "cli" as const, at: 100, windows: [{ name: "5h", usedPct: 0.2, resetsAt: 200 }] };
+  const later = { ...first, at: 101, windows: [{ name: "7d", usedPct: 0.7, resetsAt: 300 }] };
+  assert.ok(s.budget, "budget store is available");
+  s.budget.setSnapshot(first);
+  s.budget.setSnapshot(later);
+  s.budget.setOverride("codex", 2, 100);
+  s.budget.setOverride("codex", 3, 101);
+  s.close();
+  const reopened = openStore(path);
+  try {
+    assert.deepEqual(reopened.budget.snapshots(), [later]);
+    assert.deepEqual(reopened.budget.overrides(), new Map([["codex", 3]]));
+    reopened.budget.clearOverride("codex");
+    assert.deepEqual(reopened.budget.overrides(), new Map());
+  } finally { reopened.close(); }
+});
+
+test("S7: recentPicks returns concluded subscription attempts in launch order", () => {
+  const s = openStore(tmpDb());
+  for (const [id, runtime, launched, ended] of [["one", "codex", 10, 20], ["two", "claude", 30, 40], ["three", "codex", 50, 60], ["four", "opencode", 70, 80]] as const) {
+    s.insertRun(run(id));
+    s.insertAttempt(attempt(id, 1, { runtime, launched_at: launched, ...(ended ? { ended_at: ended } : {}) }));
+  }
+  try {
+    assert.ok(s.budget, "budget store is available");
+    assert.deepEqual(s.budget.recentPicks(["codex", "claude"], 3), ["codex", "claude", "codex"]);
+    assert.deepEqual(s.budget.recentPicks([], 20), []);
+  } finally { s.close(); }
+});
+
+test("S2: concludedAttempts returns a runtime's concluded attempts newest first, capped at limit", () => {
+  const s = openStore(tmpDb());
+  for (const [id, runtime, launched, ended] of [
+    ["one", "codex", 10, 20], ["two", "claude", 30, 40], ["three", "codex", 50, 60],
+    ["four", "codex", 70, undefined], ["five", "codex", 90, 100],
+  ] as const) {
+    s.insertRun(run(id));
+    s.insertAttempt(attempt(id, 1, { runtime, launched_at: launched, ...(ended !== undefined ? { ended_at: ended } : {}) }));
+  }
+  try {
+    assert.deepEqual(s.budget.concludedAttempts("codex", 2).map((a) => a.run_id), ["five", "three"]);
+    assert.deepEqual(s.budget.concludedAttempts("codex", 10).map((a) => a.run_id), ["five", "three", "one"]);
+    assert.deepEqual(s.budget.concludedAttempts("claude", 10).map((a) => a.run_id), ["two"]);
+    assert.deepEqual(s.budget.concludedAttempts("opencode", 10), []);
+  } finally { s.close(); }
+});

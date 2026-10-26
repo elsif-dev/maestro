@@ -3,6 +3,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
+import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
@@ -311,6 +312,38 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         attempts: Number(row.attempts), counted: Number(row.counted), tokens: Number(row.tokens),
         ...(row.rate_limited_at === null ? {} : { rateLimitedAt: Number(row.rate_limited_at) }),
       }));
+    },
+    budget: {
+      snapshots() {
+        return (db.prepare("SELECT runtime, windows, source, at FROM budget_snapshots ORDER BY runtime").all() as
+          Array<{ runtime: string; windows: string; source: BudgetSnapshot["source"] | "rate_limited"; at: number }>)
+          .map((row) => ({ runtime: row.runtime, windows: JSON.parse(row.windows), source: row.source, at: row.at }) as BudgetSnapshot);
+      },
+      setSnapshot(s) {
+        db.prepare(`INSERT INTO budget_snapshots (runtime, windows, source, at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (runtime) DO UPDATE SET windows = excluded.windows, source = excluded.source, at = excluded.at`)
+          .run(s.runtime, JSON.stringify(s.windows), s.source, s.at);
+      },
+      overrides() {
+        const rows = db.prepare("SELECT runtime, weight FROM budget_overrides ORDER BY runtime").all() as Array<{ runtime: string; weight: number }>;
+        return new Map(rows.map((row) => [row.runtime, row.weight]));
+      },
+      setOverride(runtime, weight, at) {
+        db.prepare(`INSERT INTO budget_overrides (runtime, weight, set_at) VALUES (?, ?, ?)
+          ON CONFLICT (runtime) DO UPDATE SET weight = excluded.weight, set_at = excluded.set_at`).run(runtime, weight, at);
+      },
+      clearOverride(runtime) { db.prepare("DELETE FROM budget_overrides WHERE runtime = ?").run(runtime); },
+      recentPicks(runtimes, limit) {
+        if (runtimes.length === 0 || limit <= 0) return [];
+        const rows = db.prepare(`SELECT runtime FROM attempts
+          WHERE runtime IN (${runtimes.map(() => "?").join(",")}) AND ended_at IS NOT NULL
+          ORDER BY launched_at DESC, rowid DESC LIMIT ?`).all(...runtimes, limit) as Array<{ runtime: string }>;
+        return rows.map((row) => row.runtime);
+      },
+      concludedAttempts(runtime, limit) {
+        return db.prepare("SELECT * FROM attempts WHERE runtime = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT ?")
+          .all(runtime, limit).map(attemptFromRow);
+      },
     },
     casAttempt: (run, n, where, set) =>
       cas("attempts", ATTEMPT_COLS, [["run_id", run], ["n", n]], toCells(where, ATTEMPT_JSON, true), skipUndefined(set)),

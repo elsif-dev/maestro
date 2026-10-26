@@ -12,14 +12,14 @@ export type Diagnostics = {
   plugin: { version: string };
   node: string;
   os: string;
-  runtimes: { claude: string; codex: string; opencode: string };
+  runtimes: { claude: string; codex: string; opencode: string; grok: string };
   multiplexer: string;
   runLogs: { run: string; tail: string }[];
 };
 
 export type DiagnosticsOptions = {
   env: Record<string, string>; cwd: string; projectRoot: string;
-  cfg?: Config; runs?: string[]; bins?: Partial<Record<"claude" | "codex" | "opencode", string>>;
+  cfg?: Config; runs?: string[]; bins?: Partial<Record<"claude" | "codex" | "opencode" | "grok", string>>;
 };
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -57,7 +57,7 @@ export function collectDiagnostics(o: DiagnosticsOptions): Diagnostics {
   return {
     maestro: { version: clean(VERSION), sha: clean(sha) }, plugin: { version: clean(pluginVersion) },
     node: clean(process.version), os: clean(`${platform()} ${release()} ${arch()}`),
-    runtimes: { claude: clean(version(o.bins?.claude ?? "claude", o.env)), codex: clean(version(o.bins?.codex ?? "codex", o.env)), opencode: clean(version(o.bins?.opencode ?? "opencode", o.env)) },
+    runtimes: { claude: clean(version(o.bins?.claude ?? "claude", o.env)), codex: clean(version(o.bins?.codex ?? "codex", o.env)), opencode: clean(version(o.bins?.opencode ?? "opencode", o.env)), grok: clean(version(o.bins?.grok ?? "grok", o.env)) },
     multiplexer: clean(o.cfg?.multiplexer ?? "unknown"),
     runLogs: (o.runs ?? []).map(run => ({
       run: clean(run),

@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { loadConfig } from "../../src/config/load.ts";
 import { runStdio } from "../../src/mcp/server.ts";
+import { staleBuildCheck } from "../../src/build-stamp.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { RUN_ENTRY, upProbe } from "./project.ts";
@@ -21,5 +22,5 @@ await runStdio(() => ({
   now: Date.now,
   env,
   self: [process.execPath, RUN_ENTRY],
-}));
+}), undefined, undefined, undefined, process.env.MCP_TEST_STAMP_PATH ? staleBuildCheck({ path: process.env.MCP_TEST_STAMP_PATH }) : undefined);
 process.exit(0);
