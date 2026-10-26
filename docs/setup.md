@@ -310,7 +310,7 @@ maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear r
 - `--json` prints `{ runtimes, excluded }` instead of the table.
 - `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
 
-Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table.
+Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table. The `/maestro:balance-agents` skill walks through a dry run, explains the table and asks before applying changes.
 
 Each subscription runtime needs a way to measure its remaining budget:
 - `claude` reads the `rate_limit_event` recorded in the attempt's own log.
@@ -348,7 +348,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `idea`, `pull-request`, `prd` and `feature-start`. `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `balance-agents`, `idea`, `pull-request`, `prd` and `feature-start`. `balance-agents` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 
