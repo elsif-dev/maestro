@@ -29,6 +29,8 @@ import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
+import { openPage, type OpenTarget } from "../serve/open.ts";
+import type { Opener } from "../serve/opener.ts";
 
 export const WAIT_DEFAULT_SEC = 50;
 export const WAIT_MAX_SEC = 110;
@@ -70,7 +72,7 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
 
   server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
@@ -114,6 +116,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Assign this worktree's service ports (deterministic per branch; written to .env.worktree) and return them.",
     inputSchema: z.object({ services: z.array(z.string()).optional(), branch: z.string().optional() }),
   }, (a) => guarded(() => portsFor(getCtx(), { cwd, ...a })));
+
 
   server.registerTool("remove_worktree", {
     description: "Refuse a dirty worktree, close its workspace, remove it, and delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
@@ -224,6 +227,31 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       pr: z.number(), state: queueState, tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
     }),
   }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
+
+  server.registerTool("open_page", {
+    description: "Open a doc, URL or running app through the live proxy annotator in the browser, reusing a connected tab; returns {url, opened, via?, reason?}.",
+    inputSchema: z.object({
+      cwd: z.string().optional(), path: z.string().optional(), url: z.string().optional(), ref: z.string().optional(),
+      kind: z.enum(["prd", "architecture", "ux", "qa-plan", "plan", "signoff", "mockup"]).optional(),
+      file: z.string().optional(), version: z.string().optional(), app_service: z.string().optional(),
+      app_port: z.number().int().min(1).max(65535).optional(), app_path: z.string().optional(), app_slug: z.string().optional(),
+    }),
+  }, (a) => guarded(() => {
+    const selectors = [a.path, a.url, a.ref, a.app_service, a.app_port].filter(value => value !== undefined).length;
+    const appSelector = a.app_service !== undefined || a.app_port !== undefined;
+    if (selectors !== 1 || (a.ref !== undefined) !== (a.kind !== undefined) || (a.app_service !== undefined && a.app_port !== undefined)
+      || ((a.file !== undefined || a.version !== undefined) && a.ref === undefined)
+      || ((a.app_path !== undefined || a.app_slug !== undefined) && !appSelector)) {
+      throw new UsageError("give exactly one of path, url, ref with kind, app_service or app_port");
+    }
+    if (!openDeps) throw new UsageError("open_page is unavailable without opener dependencies");
+    const target: OpenTarget = a.path !== undefined ? { path: a.path }
+      : a.url !== undefined ? { url: a.url }
+      : a.ref !== undefined ? { ref: a.ref, kind: a.kind!, ...(a.file !== undefined ? { file: a.file } : {}), ...(a.version !== undefined ? { version: a.version as "current" | `v${number}` | "reference" } : {}) }
+      : { app: { ...(a.app_service !== undefined ? { service: a.app_service } : {}), ...(a.app_port !== undefined ? { port: a.app_port } : {}), ...(a.app_path !== undefined ? { path: a.app_path } : {}), ...(a.app_slug !== undefined ? { slug: a.app_slug } : {}) } };
+    const callCwd = a.cwd ?? cwd;
+    return openPage({ ctx: getCtx(), cwd: callCwd, ...openDeps }, target);
+  }));
 
   server.registerTool("dispatch", {
     description: "Start a worker run in the background; returns {run_id}. Always detached; use `wait` for the report.",
