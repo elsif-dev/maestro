@@ -2,6 +2,7 @@ import type { Tokens } from "../costs/price.ts";
 import type { ErrorKind } from "../runtimes/runtime.ts";
 import type { PaneRegistry } from "./panes.ts";
 import type { WorktreeState } from "../worktree/state.ts";
+import type { BudgetSnapshot } from "../budget/source.ts";
 
 export type RunStatus =
   | "pending"
@@ -134,6 +135,14 @@ export interface Store {
   tierUsage(since: number): Map<string, number>;
   /** Token load and attempt counts per runtime/tier/model at or after the given timestamp. */
   modelUsage(since: number): ModelUsage[];
+  budget: {
+    snapshots(): BudgetSnapshot[];
+    setSnapshot(s: BudgetSnapshot): void;
+    overrides(): Map<string, number>;
+    setOverride(runtime: string, weight: number, at: number): void;
+    clearOverride(runtime: string): void;
+    recentPicks(runtimes: string[], limit: number): string[];
+  };
   /** Compare-and-set. An `undefined` field in `where` means IS NULL. */
   casAttempt(run: string, n: number, where: Partial<Attempt>, set: Partial<Attempt>): boolean;
   casRun(id: string, where: Partial<Run>, set: Partial<Run>): boolean;
