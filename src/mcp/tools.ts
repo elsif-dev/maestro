@@ -70,8 +70,19 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, stale?: () => string | undefined): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+  if (stale) {
+    const registerTool = server.registerTool.bind(server);
+    server.registerTool = ((...args: Parameters<typeof server.registerTool>) => {
+      const handler = args[2] as (...handlerArgs: unknown[]) => unknown;
+      args[2] = ((...handlerArgs: unknown[]) => {
+        const message = stale();
+        return message ? fail(message) : handler(...handlerArgs);
+      }) as typeof args[2];
+      return registerTool(...args);
+    }) as typeof server.registerTool;
+  }
 
   server.registerTool("configure_check", { description: "Check the main checkout's Maestro instructions block and conflicting guidance.", inputSchema: z.object({}) }, () => guarded(() => configureCheck(cwd)));
 

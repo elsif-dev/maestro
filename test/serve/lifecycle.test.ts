@@ -37,6 +37,16 @@ test('serve starts once, reuses its live record, and stop removes it', async (t)
   assert.equal(existsSync(f.record), false);
 });
 
+test('serve replaces a healthy daemon from a different build', async (t) => {
+  const f = fixture('feat/serve-build-stale');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const first = await serve(f.ctx, { cwd: f.root, build: 'build-one' });
+  const second = await serve(f.ctx, { cwd: f.root, build: 'build-two' });
+  assert.equal(second.started, true);
+  assert.notEqual(second.pid, first.pid);
+  assert.equal((JSON.parse(readFileSync(f.record, 'utf8')) as ServeRecord).build, 'build-two');
+});
+
 test('concurrent serve calls start one server', async (t) => {
   const f = fixture('feat/serve-race');
   t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
