@@ -1,5 +1,5 @@
 # Architecture: pair every controller session with a `maestro serve` tab
-**Status:** Draft
+**Status:** Approved
 **Feature:** T74 Pair every controller session with a `maestro serve` tab (#74)
 **PRD:** @4b5db73057121e05746dcd1c40caa23198e6ab9f
 **User-visible:** yes — a worktree controller workspace gains an unfocused `serve` tab running `maestro serve`, and `start_work` / `maestro start` report that server's URL and port or why the tab was skipped.
