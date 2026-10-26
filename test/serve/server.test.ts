@@ -185,6 +185,8 @@ test('docs navigate requires Origin and validates payload before broadcasting', 
   for (const body of [
     { id: 'short', url: '/docs/a.md' }, { id: 'x'.repeat(65), url: '/docs/a.md' }, { id: 'bad/id_1', url: '/docs/a.md' },
     { id: 'valid_id_1', url: 'javascript:alert(1)' }, { id: 'valid_id_1', url: 'data:text/html,x' }, { id: 'valid_id_1', url: 'https://evil.test/docs/a.md' },
+    { id: 'valid_id_1', url: '//evil.test/docs/a.md' }, { id: 'valid_id_1', url: '/\\evil.test/docs/a.md' },
+    { id: 'valid_id_1', url: 'docs/a.md' }, { id: 'valid_id_1', url: '?x=1' }, { id: 'valid_id_1', url: '#frag' },
   ]) assert.equal((await post('/__maestro/navigate', body, base)).status, 400, JSON.stringify(body));
   assert.equal((await post('/__maestro/navigated', { id: 'bad' }, base)).status, 400);
   assert.equal((await post('/__maestro/navigated', { id: 'unknown_1' }, base)).status, 204);
@@ -198,6 +200,27 @@ test('docs navigate requires Origin and validates payload before broadcasting', 
     assert.match(new TextDecoder().decode(event.value), /event: navigate/);
     assert.match(new TextDecoder().decode(event.value), new RegExp(url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
+});
+
+test('docs navigate rejects a reused pending id with 409 before broadcasting again', async (t) => {
+  // A long ack timeout (not the short one the other navigate tests use) so this never races the
+  // 20ms-class timers those tests deliberately wait out — the duplicate-id check itself is
+  // synchronous on arrival, but the test still needs headroom to confirm registration and ack
+  // without the waiter settling out from under it.
+  const root = tempDir('maestro-navigate-dup-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 5000 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (route: string, body: unknown) => fetch(base + route, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stream = await fetch(`${base}/events`);
+  const reader = stream.body!.getReader();
+  await reader.read();
+  t.after(async () => { await reader.cancel(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const pending = post('/__maestro/navigate', { id: 'dup_id_123', url: '/docs/a.md' });
+  await reader.read(); // the broadcast — proof the waiter is already registered, not a guess at timing
+  assert.equal((await post('/__maestro/navigate', { id: 'dup_id_123', url: '/docs/b.md' })).status, 409);
+  assert.equal((await post('/__maestro/navigated', { id: 'dup_id_123' })).status, 204);
+  assert.deepEqual(await (await pending).json(), { acked: true });
 });
 
 test('docs navigate broadcasts distinct SSE events and first matching acknowledgement wins', async (t) => {
@@ -222,4 +245,25 @@ test('docs navigate broadcasts distinct SSE events and first matching acknowledg
     assert.deepEqual(await (await pending).json(), { acked: true });
     assert.equal((await post('/__maestro/navigated', { id })).status, 204);
   } finally { await Promise.all(readers.map((reader) => reader.cancel())); }
+});
+
+test('server close settles pending navigate waiters with acked:false instead of leaving them hanging', async (t) => {
+  const root = tempDir('maestro-navigate-close-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 5000 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (route: string, body: unknown) => fetch(base + route, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stream = await fetch(`${base}/events`);
+  const reader = stream.body!.getReader();
+  await reader.read(); // the initial ": connected" comment
+  const pending = post('/__maestro/navigate', { id: 'close_id_1', url: '/docs/a.md' });
+  const event = await reader.read(); // the navigate broadcast — proof the waiter is already registered, not a guess at timing
+  assert.match(new TextDecoder().decode(event.value), /event: navigate/);
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { acked: false });
+  await closed;
+  await reader.cancel();
 });
