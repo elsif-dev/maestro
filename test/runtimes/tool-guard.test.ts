@@ -33,6 +33,36 @@ test("tool guard denies traversal, sibling prefixes and symlink escapes", async 
   }
 });
 
+test("tool guard matches glob writes against real targets", async () => {
+  const cwd = tempDir("maestro-guard-");
+  const docs = join(cwd, "docs");
+  const outside = join(cwd, "outside");
+  mkdirSync(docs); mkdirSync(outside);
+  symlinkSync(outside, join(docs, "linked"), "dir");
+  const { toolGuardDecision } = await import("../../src/runtimes/tool-guard.ts");
+  const glob = join(docs, "**", "*.md");
+  assert.equal(toolGuardDecision(payload(cwd, "write", "docs/page.md"), [], [glob]).permissionDecision, "allow");
+  assert.equal(toolGuardDecision(payload(cwd, "write", "docs/sub/page.md"), [], [glob]).permissionDecision, "allow");
+  assert.equal(toolGuardDecision(payload(cwd, "write", "docs/page.txt"), [], [glob]).permissionDecision, "deny");
+  assert.equal(toolGuardDecision(payload(cwd, "write", "docs/linked/escape.md"), [], [glob]).permissionDecision, "deny");
+  assert.equal(toolGuardDecision(payload(cwd, "write", "docs/page.md"), [], ["relative/**/*.md"]).permissionDecision, "deny");
+});
+
+test("tool guard resolves a symlinked checkout before matching globs", async () => {
+  const cwd = tempDir("maestro-guard-");
+  const real = join(cwd, "real");
+  const checkout = join(cwd, "checkout");
+  const docs = join(real, "docs");
+  const outside = join(cwd, "outside");
+  mkdirSync(real); mkdirSync(docs); mkdirSync(outside);
+  symlinkSync(real, checkout, "dir");
+  symlinkSync(outside, join(docs, "escape"), "dir");
+  const { toolGuardDecision } = await import("../../src/runtimes/tool-guard.ts");
+  const glob = join(checkout, "docs", "**", "*.md");
+  assert.equal(toolGuardDecision(payload(checkout, "write", "docs/page.md"), [], [glob]).permissionDecision, "allow");
+  assert.equal(toolGuardDecision(payload(checkout, "write", "docs/escape/page.md"), [], [glob]).permissionDecision, "deny");
+});
+
 test("tool guard denies write aliases without a safe file_path", async () => {
   const cwd = tempDir("maestro-guard-");
   const docs = join(cwd, "docs"); mkdirSync(docs);

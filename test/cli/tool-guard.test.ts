@@ -37,6 +37,18 @@ test("_tool-guard bin fast path denies outside writes and malformed JSON with ex
   }
 });
 
+test("_tool-guard accepts write globs and rejects unknown flags", () => {
+  const cwd = tempDir("maestro-guard-bin-");
+  const docs = join(cwd, "docs"); mkdirSync(docs);
+  const input = JSON.stringify({ cwd, tool_name: "write", tool_input: { file_path: "docs/page.md" } });
+  const accepted = spawnSync(process.execPath, [BIN, "_tool-guard", "--write-glob", join(docs, "*.md")], { cwd, input, encoding: "utf8" });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(decision(accepted.stdout).permissionDecision, "allow");
+  const rejected = spawnSync(process.execPath, [BIN, "_tool-guard", "--unexpected", docs], { cwd, input, encoding: "utf8" });
+  assert.equal(rejected.status, 0, rejected.stderr);
+  assert.equal(decision(rejected.stdout).permissionDecision, "deny");
+});
+
 test("_tool-guard bin fast path does not load the full CLI", () => {
   const cwd = tempDir("maestro-guard-bin-");
   const docs = join(cwd, "docs"); mkdirSync(docs);

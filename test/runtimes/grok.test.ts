@@ -142,11 +142,16 @@ test("docs access uses a PreToolUse guard for resolved roots and disallows shell
     shellQuoteArgv([...toolGuard, "--write", "/w/repo/docs/a: b", "--write", "/w/repo/docs/#x"]));
   assert.ok(!a.some((x) => x.startsWith("Edit(")), "headless Edit rules do not confine writes");
 });
-test("docs command refuses missing guard and unsupported docs path globs", () => {
+test("docs command passes globs to the guard and refuses unsafe paths", () => {
   assert.throws(() => argv({ access: "docs", toolGuard: undefined } as Partial<CommandSpec>), /guard|docs/i);
-  for (const path of ["docs/*", "docs/**/nested", "docs/file?.md", "docs/[ab]"]) {
-    assert.throws(() => argv({ access: "docs", docsPaths: [path] }), /glob|path|docs/i, path);
-  }
+  const docsPaths = ["docs/**", "**/*.md", "docs/**/nested", "docs/file?.md", "docs/[ab]"];
+  const hooks = agent({ access: "docs", docsPaths }).front.hooks;
+  assert.equal(hooks.PreToolUse[0].hooks[0].command, shellQuoteArgv([
+    ...base.toolGuard!, "--write", "/w/repo/docs", "--write-glob", "/w/repo/**/*.md",
+    "--write-glob", "/w/repo/docs/**/nested", "--write-glob", "/w/repo/docs/file?.md",
+    "--write-glob", "/w/repo/docs/[ab]",
+  ]));
+  for (const path of ["", "docs/../other", "docs/**/../other"]) assert.throws(() => argv({ access: "docs", docsPaths: [path] }), /path|docs/i, path);
 });
 test("canProvide refuses writable grants and unsupported host_commands", () => {
   assert.equal(grok().canProvide("write", base.grants), true);
@@ -155,9 +160,12 @@ test("canProvide refuses writable grants and unsupported host_commands", () => {
 });
 test("weakerConfinement warns for docs; grantWarning covers network and temp-dir", () => {
   const docsWarning = grok().weakerConfinement("docs", ["docs"]);
-  assert.match(docsWarning!, /tool|hook/i);
+  assert.match(docsWarning!, /tool.level|PreToolUse/i);
+  assert.match(docsWarning!, /kernel/i);
   assert.match(docsWarning!, /temp|\/tmp/i);
+  assert.match(docsWarning!, /network: false.*not enforced/i);
   assert.match(grok().weakerConfinement("write")!, /temp|\/tmp/i);
+  assert.match(grok().weakerConfinement("write")!, /network: false.*not enforced/i);
   assert.equal(grok().weakerConfinement("read"), null);
   assert.match(grok().grantWarning({ ...base.grants, network: true })!, /network/i);
   assert.equal(grok().grantWarning(base.grants), null);
