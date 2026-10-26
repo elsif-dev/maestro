@@ -103,7 +103,10 @@ test("S15: a dead driver is recovered immediately without the stale heartbeat gr
   const fake = deps({ processAlive: async () => false });
   const result = await ensureQueueDriver(ctx, fake);
   assert.equal(result.status, "started");
+  assert.equal("recovered" in result ? result.recovered : undefined, 1);
+  assert.equal("recoveryReason" in result ? result.recoveryReason : undefined, "process gone");
   assert.equal(fake.launches.length, 1);
+  assert.deepEqual(JSON.parse((fake.launches[0] as { env: Record<string, string> }).env.MAESTRO_QUEUE_RECOVERY!), { count: 1, reason: "process gone" });
   assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
 });
 
@@ -116,11 +119,49 @@ test("S18: deadline conclusion requeues active work and starts one continuation"
   mkdirSync(`${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, { recursive: true });
   queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 5, state: "running", heartbeat_at: queue.clock.now() } as any);
   queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "testing", updated_at: queue.clock.now() });
-  const fake = deps({ wait: async () => ({ reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] }) });
+  const output: string[] = [];
+  const fake = deps({ out: line => output.push(line), wait: async () => ({ reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] }) });
   await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
   assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
   assert.equal(fake.dispatched.length, 2);
   assert.equal((fake.dispatched[0] as { timeoutMin?: number }).timeoutMin, 120);
+  const deadline = output.findIndex(line => line.startsWith("[DEADLINE]"));
+  const nextHeader = output.findIndex(line => line.includes("run=run_from_token") && line.includes("continuation of run_from_token"));
+  assert.ok(deadline >= 0 && nextHeader > deadline, `expected deadline before continuation header; got ${output.join("\n")}`);
+});
+
+test("driver emits recovery immediately after its header and continuation after the next header", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  mkdirSync(`${queue.cfg.mainCheckout}/.maestro/worktrees/late`, { recursive: true });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now() } as any);
+  const output: string[] = [];
+  let dispatches = 0;
+  const fake = deps({
+    out: line => output.push(line),
+    dispatch: async () => ({ run_id: `run_${++dispatches}` }),
+    wait: async () => {
+      if (dispatches === 1) {
+        queue.store.tx(() => {
+          queue.store.mergeQueue.setLock({ ...queue.store.mergeQueue.lock()!, empty_seen_at: queue.clock.now() });
+          queue.store.mergeQueue.insert({ pr: 46, branch: "late", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/late`, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+        });
+        return { reports: [{ run_id: "run_1", status: "done" } as Report], pending: [] };
+      }
+      const entry = queue.store.mergeQueue.latest(46)!;
+      queue.store.mergeQueue.cas(entry.id, { state: "queued" }, { state: "merged", merge_sha: "sha46", updated_at: queue.clock.now() });
+      return { reports: [{ run_id: "run_2", status: "done" } as Report], pending: [] };
+    },
+  });
+  await runQueueDriver(ctx, { driverId: "driver-a", recovery: { count: 2, reason: "pane gone" } }, fake);
+  const header = output.findIndex(line => line.startsWith("[MAESTRO QUEUE]"));
+  const recovery = output.findIndex(line => line === "[RECOVERY] pane gone; requeued 2 in-flight entries");
+  const nextHeader = output.findIndex(line => line.includes("run=run_2"));
+  const continuation = output.findIndex(line => line === "[CONTINUATION] run_2 picked up #46 after the exit race");
+  assert.ok(header >= 0 && recovery > header, `expected recovery after header; got ${output.join("\n")}`);
+  assert.ok(nextHeader > recovery && continuation > nextHeader, `expected continuation after next header; got ${output.join("\n")}`);
 });
 
 test("S19: null from a frozen allowlist refreshes and continues for newly queued work", async t => {

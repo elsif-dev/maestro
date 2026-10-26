@@ -552,7 +552,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (sub === "resume") {
           const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true });
           if (v.foreground === true && result.status === "started" && result.driver_id) {
-            await runQueueDriver(ctx, { driverId: result.driver_id }, { out: line => {
+            await runQueueDriver(ctx, { driverId: result.driver_id,
+              ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {
               appendFileSync(join(runsDir(ctx!.cfg), "merge-queue", `${result.driver_id}.log`), line + "\n");
               io.stderr.write(line + "\n");
             } });
@@ -781,7 +782,18 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       case "_queue-drive": {
         if (pos.length || typeof v.id !== "string") throw new UsageError("usage: maestro _queue-drive --id DRIVER_ID");
         ctx = buildCtx(cwd, io.env);
-        await runQueueDriver(ctx, { driverId: v.id });
+        let recovery: { count: number; reason: string } | undefined;
+        try {
+          const raw = ctx.env.MAESTRO_QUEUE_RECOVERY;
+          if (raw) {
+            const parsed = JSON.parse(raw) as { count?: unknown; reason?: unknown };
+            if (typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count > 0 && typeof parsed.reason === "string") {
+              recovery = { count: parsed.count, reason: parsed.reason };
+            }
+          }
+        } catch { /* malformed optional recovery metadata is ignored */ }
+        delete ctx.env.MAESTRO_QUEUE_RECOVERY;
+        await runQueueDriver(ctx, { driverId: v.id, ...(recovery ? { recovery } : {}) });
         return OK;
       }
       case "_run": {
