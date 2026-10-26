@@ -1,21 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fakeCmux } from "./fake-cmux.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
-function setup(opts: { retainDeadTabs?: boolean } = {}) {
+function setup(opts: { retainDeadTabs?: boolean; agentEventDelayMs?: number } = {}) {
   const dir = tempDir("fake-cmux-");
   const fake = fakeCmux(dir, opts), socket = join(dir, "runtime", "cmux-tui-" + process.getuid!(), "maestro.sock");
   mkdirSync(join(dir, "runtime"));
   const env = { HOME: dir, PATH: process.env.PATH ?? "", TERM: "xterm", XDG_RUNTIME_DIR: join(dir, "runtime") };
   const call = (...args: string[]) => spawnSync(fake.bin, ["--socket", socket, "--json", ...args], { encoding: "utf8", env });
+  const callAsync = (...args: string[]) => spawn(fake.bin, ["--socket", socket, "--json", ...args], { env });
   const start = () => spawnSync(fake.bin, ["server", "ensure", "--session", "maestro"], { encoding: "utf8", env });
   const done = () => { for (const proc of Object.values(fake.state().procs)) if (proc.pid > 0) try { process.kill(proc.pid, "SIGTERM"); } catch { /* gone */ } rmSync(dir, { recursive: true, force: true }); };
-  return { dir, fake, socket, call, start, done };
+  return { dir, fake, socket, call, callAsync, start, done };
 }
 const KEY = "123e4567-e89b-12d3-a456-426614174000";
 const json = (v: ReturnType<ReturnType<typeof setup>["call"]>) => JSON.parse(v.stdout);
@@ -217,6 +218,37 @@ test("OpenCode hook events use verified cmux state mapping", () => {
       assert.equal(emit(event).status, 0, event);
       assert.equal(x.fake.state().agents[terminal], undefined, event);
     }
+  } finally { x.done(); }
+});
+
+test("agent hook emit does not read state.json outside the lock", async () => {
+  const x = setup({ agentEventDelayMs: 1 }); try {
+    x.start();
+    const terminal = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.terminal_id;
+    const statePath = join(x.dir, "state.json"), lockPath = join(x.dir, "state.lock");
+    mkdirSync(lockPath);
+    const saved = readFileSync(statePath, "utf8");
+    writeFileSync(statePath, "");
+    const child = x.callAsync("agent", "hook", "emit", "--source", "claude", "--event", "UserPromptSubmit", "--terminal", terminal);
+    child.stdin?.end();
+    const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+    await delay(100);
+    writeFileSync(statePath, saved);
+    rmSync(lockPath, { recursive: true, force: true });
+    assert.equal(await exited, 0);
+    assert.equal(x.fake.state().agents[terminal]!.state, "working");
+  } finally { x.done(); }
+});
+
+test("state() leaves state.json untouched", () => {
+  const x = setup(); try {
+    x.start();
+    json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY));
+    const statePath = join(x.dir, "state.json");
+    const before = readFileSync(statePath), mtimeBefore = statSync(statePath).mtimeMs;
+    x.fake.state();
+    assert.deepEqual(readFileSync(statePath), before);
+    assert.equal(statSync(statePath).mtimeMs, mtimeBefore);
   } finally { x.done(); }
 });
 
