@@ -322,6 +322,67 @@ In `opencode.json`:
 }
 ```
 
+## Grok Build
+
+Install the `grok` CLI and make it available on `PATH`. Maestro detects it with `grok --version` and checks runtime availability by probing `grok` on `PATH`. Authenticate with `grok login`, or provide `XAI_API_KEY` to the worker environment.
+
+For example, these tier entries match this repo's Grok models and context size. Grok Build does not report prices in the CLI, so the per-million token prices are placeholders for cost reporting:
+
+```yaml
+tiers:
+  - name: grok-fast
+    runtime: grok
+    models: [grok-4.7-build-fast]
+    context: 256000
+    price: {input: 6, output: 30, cache_read: 1.5, cache_write: 6}
+  - name: grok
+    runtime: grok
+    models: [grok-4.7]
+    context: 256000
+    price: {input: 3, output: 15, cache_read: 0.75, cache_write: 3}
+```
+
+Set the billing mode when Grok uses a subscription:
+
+```yaml
+billing:
+  grok: {mode: subscription}
+```
+
+This makes Grok prepaid during rotation, like free tiers. When a subscription mode is configured, Maestro balances prepaid candidates by 24-hour token usage. Cost reports reflect the subscription billing mode; use `maestro costs --by runtime` to see usage and cost by runtime.
+
+Maestro launches Grok headlessly with `grok -p <brief>` or `--prompt-file <path>` when a prompt file is supplied. It requests `streaming-messages-json`, selects the configured model, and uses `--permission-mode dontAsk` with explicit allow rules for the worker's Maestro MCP tools. Each attempt gets an agent file in the run directory containing the role prompt, worker MCP server configuration and hooks. Retries and resumed attempts get their own file. Resume uses Grok's `-r <session>` option. The CLI does not read the prompt from stdin.
+
+### Confinement
+
+| Role access | Grok sandbox | Enforcement |
+| --- | --- | --- |
+| `read` | `--sandbox read-only` | Kernel sandbox; write tools are disallowed. |
+| `write` | `--sandbox workspace` | Kernel sandbox; workspace and temporary paths are writable. |
+| `docs` | `--sandbox workspace` | Maestro PreToolUse hook allows file writes only under configured `docs_paths`; shell commands, subagent spawning and image/workflow tools are denied. This is tool-level enforcement, not kernel-level confinement. |
+
+Grok cannot express all Maestro grants. `canProvide` refuses roles with `grants.writable` because the requested paths cannot be represented, and refuses `host_commands` because that capability is unsupported. For docs roles, `docs_paths` entries must be literal paths or end in `/**`; other glob forms cannot be safely resolved and are refused. Maestro also refuses a docs launch if the guard is unavailable. The docs hook guards tool calls, while the workspace sandbox still allows writes to temporary paths.
+
+Maestro disables Grok's Claude and Cursor compatibility loading for each worker, so the worker does not inherit the user's Claude/Cursor hooks, MCP servers, agents, skills or rules:
+
+```text
+GROK_CLAUDE_HOOKS_ENABLED=0
+GROK_CLAUDE_MCPS_ENABLED=0
+GROK_CLAUDE_AGENTS_ENABLED=0
+GROK_CLAUDE_SKILLS_ENABLED=0
+GROK_CLAUDE_RULES_ENABLED=0
+GROK_CURSOR_HOOKS_ENABLED=0
+GROK_CURSOR_MCPS_ENABLED=0
+```
+
+Worker environment variables are opt-in. To pass the API key or a custom Grok home directory, add them to the top-level setting:
+
+```yaml
+env_passthrough: [XAI_API_KEY, GROK_HOME]
+```
+
+The unknown-model error wording is verified against the CLI. Rate-limit, authentication and context-window error wording has not been verified; Maestro's matching for those cases is based on generic patterns and may need adjustment as CLI output is confirmed. Grok's version check is `grok --version`.
+
 ## Check it works
 
 From the project:
