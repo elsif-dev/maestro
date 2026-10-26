@@ -46,8 +46,8 @@ function get(port: number, path: string, options: { method?: string; headers?: R
   });
 }
 
-async function withServer(fn: (port: number, state: ReturnType<typeof setup>) => Promise<void>, pollMs?: number) {
-  const state = setup(pollMs);
+async function withServer(fn: (port: number, state: ReturnType<typeof setup>) => Promise<void>, pollMs?: number, navigateAckTimeoutMs?: number) {
+  const state = setup(pollMs, navigateAckTimeoutMs);
   const port = await listen(state.server);
   try { await fn(port, state); }
   finally {
@@ -241,6 +241,20 @@ test('proxy navigate validates Origin and payload, then times out without an ack
   assert.doesNotMatch(broadcast, /"id":"short"|bad\/id_1|javascript:|data:text\/html|evil\.test/);
   stream.response.destroy();
 }));
+
+test('proxy navigate rejects a reused pending id with 409 before broadcasting again', async () => withServer(async (port) => {
+  const origin = `http://127.0.0.1:${port}`;
+  const send = (body: unknown, route = '/__maestro/navigate') => get(port, route, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stream = await openEvents(port, (body) => body.includes('event: navigate'));
+  try {
+    const pending = send({ id: 'dup_id_123', url: '/ux/demo/' });
+    await within(stream.body, 'proxy navigate event timed out'); // the broadcast: proof the waiter is registered
+    assert.equal((await send({ id: 'dup_id_123', url: '/ux/demo/other.html' })).status, 409);
+    assert.equal((await send({ id: 'dup_id_123', url: 'javascript:alert(1)' })).status, 400, 'a malformed request stays 400 even with a pending id');
+    assert.equal((await send({ id: 'dup_id_123' }, '/__maestro/navigated')).status, 204);
+    assert.deepEqual(JSON.parse((await pending).body), { acked: true });
+  } finally { stream.response.destroy(); }
+}, undefined, 5000)); // a long ack timeout so the first waiter cannot settle before the duplicate arrives
 
 test('proxy broadcasts navigate to every local SSE client and accepts the first ack', async () => withServer(async (port) => {
   const origin = `http://127.0.0.1:${port}`;

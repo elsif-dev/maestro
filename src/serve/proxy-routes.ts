@@ -3,18 +3,9 @@ import { AnnotationInput, changedSince, enqueue, listAnnotations } from "../ux/a
 import type { Store } from "../store/store.ts";
 import type { LocalHandler } from "./proxy.ts";
 import { liveOverlayScript } from "./live-overlay.ts";
+import { checkNavigate, checkNavigated } from "./navigate.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
-const NAVIGATE_ID = /^[A-Za-z0-9_-]{8,64}$/;
-
-function validNavigateUrl(value: unknown, origin: string): value is string {
-  if (typeof value !== "string") return false;
-  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) return true;
-  try {
-    const target = new URL(value);
-    return (target.protocol === "http:" || target.protocol === "https:") && target.origin === origin;
-  } catch { return false; }
-}
 
 export function createLocalHandler(o: {
   store: Store;
@@ -194,21 +185,20 @@ export function createLocalHandler(o: {
         let raw: unknown;
         try { raw = JSON.parse(body.toString("utf8")); }
         catch { json(res, 400, { error: "invalid JSON" }); return; }
-        if (!raw || typeof raw !== "object" || !("id" in raw) || typeof raw.id !== "string" || !NAVIGATE_ID.test(raw.id)) {
-          json(res, 400, { error: "invalid navigation id" });
-          return;
-        }
-        const id = raw.id;
         if (path === "/__maestro/navigated") {
+          const result = checkNavigated(raw);
+          if ("status" in result) { json(res, 400, { error: "invalid navigation id" }); return; }
+          const { id } = result;
           navigateWaiters.get(id)?.(true);
           res.writeHead(204).end();
           return;
         }
-        if (!("url" in raw) || !validNavigateUrl(raw.url, `http://${host}`) || navigateWaiters.has(id)) {
-          json(res, 400, { error: "invalid navigation" });
+        const result = checkNavigate(raw, `http://${host}`, (id) => navigateWaiters.has(id));
+        if ("status" in result) {
+          json(res, result.status, { error: result.status === 409 ? "navigation already pending" : "invalid navigation" });
           return;
         }
-        const url = raw.url;
+        const { id, url } = result;
         const timeout = setTimeout(() => navigateWaiters.get(id)?.(false), o.navigateAckTimeoutMs ?? 1500);
         navigateWaiters.set(id, (acked) => {
           clearTimeout(timeout);
