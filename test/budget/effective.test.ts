@@ -56,3 +56,26 @@ test("S3: rate-limit cooldown overrides even a fresh signal, then expires", () =
   assert.equal(withinCooldown(usage, "claude", NOW + 16 * 60_000), false);
   assert.ok((sustainableRate("claude", s, 1, usage, NOW + 16 * 60_000)?.ratePerHour ?? 0) > 0);
 });
+
+test("S8: snapshots older than six hours and fully reset windows do not produce a rate", async () => {
+  const { STALE_MAX_AGE_MS } = await import("../../src/budget/effective.ts");
+  const old = { ...snap("grok", [{ name: "7d", usedPct: 0.1, resetsAt: hours(24) }]), at: NOW - STALE_MAX_AGE_MS - 1 };
+  assert.equal(sustainableRate("grok", old, 1, [], NOW), null);
+  const reset = snap("grok", [{ name: "5h", usedPct: 0.1, resetsAt: NOW - 1 }]);
+  assert.equal(sustainableRate("grok", reset, 1, [], NOW), null);
+});
+
+test("S8: cooldown takes precedence over a stale snapshot", async () => {
+  const { STALE_MAX_AGE_MS } = await import("../../src/budget/effective.ts");
+  const stale = { ...snap("claude", [{ name: "5h", usedPct: 0.1, resetsAt: hours(2) }]), at: NOW - STALE_MAX_AGE_MS - 1 };
+  const usage: ModelUsage[] = [{ runtime: "claude", tier: "sonnet", model: "m", attempts: 1, counted: 1, tokens: 1, rateLimitedAt: NOW - 1000 }];
+  assert.deepEqual(sustainableRate("claude", stale, 1, usage, NOW), { ratePerHour: 0, source: "rate_limited" });
+});
+
+test("S9: age labels retain the seconds, minutes, hours, and days grammar", async () => {
+  const { ageLabel } = await import("../../src/budget/effective.ts");
+  assert.equal(ageLabel(12_000), "12s");
+  assert.equal(ageLabel(3 * 60_000), "3m");
+  assert.equal(ageLabel(7 * 3_600_000), "7h");
+  assert.equal(ageLabel(2 * 24 * 3_600_000), "2d");
+});
