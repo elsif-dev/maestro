@@ -12,7 +12,7 @@ import { readPr, worktreeOf, writePr } from "./state.ts";
 /** Starts a `_pr-poll` watch run over the worktree's current PR, counting a fix round when its HEAD moved. */
 export async function startWatch(
   ctx: Ctx,
-  o: { cwd: string; intervalS?: number; appearS?: number; timeoutMin?: number; until?: "checks" | "merged" },
+  o: { cwd: string; intervalS?: number; appearS?: number; timeoutMin?: number; until?: "checks" | "merged"; tags?: Record<string, string> },
 ): Promise<{ run_id: string; round: number; max_rounds: number; rerun_cap: number }> {
   const { cfg, store, env } = ctx;
   const worktree = worktreeOf(o.cwd, env);
@@ -44,7 +44,7 @@ export async function startWatch(
     role: "pr-watch",
     requested_tier: WATCH_TIER,
     label: `PR #${pr.number}`,
-    tags: {},
+    tags: o.tags ?? {},
     brief_path: join(dir, `${id}.brief.md`),
     checkout: worktree,
     cwd: worktree,

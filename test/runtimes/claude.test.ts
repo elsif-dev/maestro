@@ -205,6 +205,13 @@ test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /t
     join(common, "config"), join(common, "hooks"), join(common, "HEAD"), join(common, "index"), join(common, "info")]);
   assert.ok(!settings.sandbox.filesystem.allowWrite.includes(main));
   assert.ok(!argv.some(arg => /dangerously-bypass|bypassPermissions|danger-full-access/.test(arg)));
+  for (const wt of owners) assert.ok(argv.filter((arg) => arg === "--add-dir").length >= owners.length);
+  const permissionAllow = settings.permissions.allow as string[];
+  for (const wt of owners) {
+    assert.ok(permissionAllow.includes(`Read(//${wt.replace(/^\/+/, "")}/**)`));
+    assert.ok(permissionAllow.includes(`Bash(git -C ${wt}:*)`));
+  }
+  assert.ok(argv.includes("Bash(gh:*)"));
 });
 
 test("S41: Claude queue role allowlists identity, queue operations, and child tools", () => {
@@ -215,6 +222,9 @@ test("S41: Claude queue role allowlists identity, queue operations, and child to
   for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"]) {
     assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
+  assert.ok(allowed.includes("mcp__maestro__pr_push"));
+  assert.ok(argv.includes("--disallowedTools"));
+  assert.ok(argv.includes("Bash(gh:*)"));
 });
 
 test("large brief goes by file", () => {
