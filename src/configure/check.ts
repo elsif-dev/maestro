@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Facts } from "./facts.ts";
 import { lint, type Conflict } from "./lint.ts";
-import { LEGACY_RULE_IDS, RULES } from "./manifest.ts";
+import { LEGACY_RULE_IDS, RULE_RENAMES, RULES } from "./manifest.ts";
 import { bodyHash, renderBlock } from "./render.ts";
 
 export type FileName = "AGENTS.md" | "CLAUDE.md";
@@ -52,9 +52,9 @@ export function checkInstructions(input: { text: string | null; facts: Facts; fi
   else if (begins.length || ends.length) block = "broken";
   else if (hasLegacySection) block = "legacy";
   else block = "missing";
-  const present: readonly string[] = stamp?.rules ?? (paired || hasLegacySection ? LEGACY_RULE_IDS : []);
+  const present: readonly string[] = (stamp?.rules ?? (paired || hasLegacySection ? LEGACY_RULE_IDS : [])).map((id) => RULE_RENAMES[id] ?? id);
   const missing = RULES.filter((rule) => expected.ids.includes(rule.id) && !present.includes(rule.id)).map(({ id, title, since }) => ({ id, title, since }));
-  const removed = (stamp?.rules ?? []).filter((id) => !expected.ids.includes(id)).map((id) => ({ id }));
+  const removed = (stamp?.rules ?? []).filter((id) => !expected.ids.includes(RULE_RENAMES[id] ?? id)).map((id) => ({ id }));
   let proposed: string;
   if (paired) proposed = text.slice(0, start) + expected.text + text.slice(finish + (text[finish] === "\n" ? 1 : 0));
   else {
