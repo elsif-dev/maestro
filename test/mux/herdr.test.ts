@@ -150,6 +150,26 @@ test("findController requires a labelled tab, agent, and matching cwd", async ()
   });
 });
 
+test("findTab matches label and cwd in the workspace without requiring an agent", async () => {
+  const x = setup();
+  const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "serve" }) as { workspace: string };
+  x.call("tab", "create", "--workspace", ref.workspace, "--label", "serve", "--cwd", x.dir, "--no-focus");
+  const findTab = (x.mux as any).findTab;
+  assert.equal(typeof findTab, "function");
+  const callsBefore = x.fake.calls().length;
+  const paneCwd = x.fake.state().panes.find(pane => pane.workspace === ref.workspace)!.cwd;
+  assert.ok(await findTab.call(x.mux, { cwd: paneCwd, label: "serve", workspace: ref }));
+  assert.equal(await findTab.call(x.mux, { cwd: join(x.dir, "other"), label: "serve", workspace: ref }), undefined);
+  assert.equal(await findTab.call(x.mux, { cwd: paneCwd, label: "other", workspace: ref }), undefined);
+  const calls = x.fake.calls().slice(callsBefore).map(c => c.argv);
+  const tabLists = calls.filter(argv => argv[0] === "tab" && argv[1] === "list");
+  assert.ok(tabLists.length > 0);
+  assert.ok(tabLists.every(argv => argv.includes("--workspace") && argv[argv.indexOf("--workspace") + 1] === ref.workspace));
+  assert.equal(calls.some(argv => argv[0] === "pane" && argv[1] === "run"), false);
+  x.fake.freeze();
+  await assert.rejects(findTab.call(x.mux, { cwd: x.dir, label: "serve", workspace: ref }), MuxUnavailable);
+});
+
 test("findController distinguishes a herdr call error from an unavailable server", async () => {
   const x = setup();
   x.fake.malformedOnce();

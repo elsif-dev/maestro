@@ -195,6 +195,26 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         throw error;
       }
     },
+    async findTab({ cwd, label, workspace: value }) {
+      const scoped = isWorkspaceRef(value) ? value : undefined;
+      const session = scoped?.session ?? (o.env.HERDR_SESSION || null);
+      const workspaceId = scoped?.workspace;
+      const [tabsResult, allPanes] = await Promise.all([
+        call(session, workspaceId ? ["tab", "list", "--workspace", workspaceId] : ["tab", "list"]),
+        panes(session, workspaceId),
+      ]);
+      const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>)
+        .filter(tab => tab.label === label)
+        .map(tab => tab.tab_id));
+      const sameCwd = (paneCwd: unknown): boolean => {
+        if (typeof paneCwd !== "string") return false;
+        if (paneCwd === cwd) return true;
+        try { return realpathSync(paneCwd) === realpathSync(cwd); }
+        catch { return false; }
+      };
+      const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd));
+      return pane ? { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef : undefined;
+    },
     async findWorkspaceForCwd(cwd) {
       let target: string;
       try { target = realpathSync.native(cwd); } catch { return undefined; }

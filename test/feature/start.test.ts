@@ -12,6 +12,7 @@ import { startDeps, startFeature } from "../../src/feature/start.ts";
 import { recordPath, stopServe } from "../../src/serve/lifecycle.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { serveChildrenForRoot } from "../global-setup.ts";
+import { MAIN_FILE } from "../../src/cli/context.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F3 | Workflow | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F3. Workflow\n- Given x When y Then z\n`;
 
@@ -91,6 +92,23 @@ test("feature start turns serve failures into warnings and runs the started hook
     assert.equal(out.warning, "serve unavailable");
     assert.equal(hookRef, "demo/F3-workflow");
   } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
+});
+
+test("feature start reuses a live server record", async (t) => {
+  const p = makeProject();
+  const path = join(p.root, ".maestro/worktrees/feat-demo-f3-workflow");
+  mkdirSync(join(p.root, ".maestro/docs/prd"), { recursive: true });
+  writeFileSync(join(p.root, ".maestro/docs/prd/2026-10-20-demo.md"), prd);
+  commitInit(p.root);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-b", "feat/demo-f3-workflow", path]);
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE] });
+  const record = await startDeps.serve(ctx, { cwd: path });
+  t.after(async () => { await stopServe(ctx, { cwd: path }); p.store.close(); });
+  const feature = await startFeature(ctx, { cwd: p.root, ref: "F3" });
+  const reused = await startDeps.serve(ctx, { cwd: path });
+  assert.equal(reused.started, false);
+  assert.equal(reused.pid, record.pid);
+  assert.equal(feature.url, record.url);
 });
 
 test("feature start CLI and MCP surfaces accept a ref and return structured result", async () => {

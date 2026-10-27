@@ -139,6 +139,11 @@ export async function featureSignoff(cwd: string, env: Record<string, string>, r
   return { path: relative(info.root, path), rows };
 }
 
+export async function featureReadiness(cwd: string, env: Record<string, string>, ref?: string) {
+  const context = await signoffContext(cwd, env, ref);
+  return { root: context.info.root, plan: context.plan, rows: context.rows };
+}
+
 export async function featureSignoffSheet(cwd: string, env: Record<string, string>, ref?: string): Promise<string> {
   const context = await signoffContext(cwd, env, ref);
   const { info, key, plan } = context;

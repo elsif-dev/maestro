@@ -51,6 +51,7 @@ export interface Multiplexer {
   openWorktree?(o: { path: string; label: string; mainCheckout: string }): Promise<unknown>;
   openWorkspace?(o: { cwd: string; label: string }): Promise<unknown>;
   findController?(o: { cwd: string; label: string }): Promise<unknown | undefined>;
+  findTab?(o: { cwd: string; label: string; workspace?: unknown }): Promise<unknown | undefined>;
   findWorkspaceForCwd?(cwd: string): Promise<{ session: string | null; workspace: string } | undefined>;
   openTab?(o: { cwd: string; label: string; command: string; env: Record<string, string>; workspace?: unknown }): Promise<unknown>;
   /** Starts an interactive controller and returns its pane ref; errors are reported to the caller. */

@@ -55,12 +55,12 @@ test("resume concludes an exited parent, rebinds untouched released tasks, and s
     { key: "one", title: "One" }, { key: "two", title: "Two" }, { key: "three", title: "Three" },
   ] }, ctx.now(), p.runsDir);
   const parent = (await dispatch(ctx, { role: "explorer", brief: "First", cwd: p.root, detach: true, task: keys.one })) as { run_id: string };
-  updateTask(p.store, { kind: "controller" }, keys.two!, { assignee: parent.run_id, state: "in_progress" }, ctx.now(), p.runsDir);
+  updateTask(p.store, { kind: "controller", checkout: "c" }, keys.two!, { assignee: parent.run_id, state: "in_progress" }, ctx.now(), p.runsDir);
   const attempt = p.store.getAttempt(parent.run_id, 1)!;
   p.store.casAttempt(parent.run_id, 1, {}, { exit_code: 1, ended_at: ctx.now(), session_id: "session-1" });
   const oldToken = attempt.env.MAESTRO_RUN_TOKEN!;
   await wait(ctx, [parent.run_id], 0);
-  updateTask(p.store, { kind: "controller" }, keys.two!, { note: "Changed after release" }, ctx.now(), p.runsDir);
+  updateTask(p.store, { kind: "controller", checkout: "c" }, keys.two!, { note: "Changed after release" }, ctx.now(), p.runsDir);
   const child = (await resume(ctx, { runId: parent.run_id, brief: "Continue", detach: true })) as { run_id: string };
   assert.equal(p.store.getRun(child.run_id)?.task_tree, tree);
   assert.equal(p.store.tasks.get(keys.one!)?.assignee, child.run_id);
@@ -106,7 +106,7 @@ test("a failed released task can be reopened and dispatched again", async () => 
   p.store.casAttempt(first.run_id, 1, {}, { exit_code: 1, ended_at: ctx.now() });
   await wait(ctx, [first.run_id], 0);
   assert.equal(p.store.tasks.get(keys.work!)?.state, "failed");
-  updateTask(p.store, { kind: "controller" }, keys.work!, { state: "open" }, ctx.now(), p.runsDir);
+  updateTask(p.store, { kind: "controller", checkout: "c" }, keys.work!, { state: "open" }, ctx.now(), p.runsDir);
   const second = await dispatch(ctx, { role: "explorer", brief: "Retry", cwd: p.root, detach: true, task: keys.work }) as { run_id: string };
   assert.equal(p.store.tasks.get(keys.work!)?.assignee, second.run_id);
 });
@@ -137,7 +137,7 @@ test("resume with no rebound task still gives its tree and a general task preamb
   const ctx = p.ctx({ mux: inertMux(false) });
   const { id: tree, keys } = createTree(p.store, { title: "Goal", tasks: [{ key: "one", title: "One" }] }, ctx.now(), p.runsDir);
   const parent = await dispatch(ctx, { role: "explorer", brief: "First", cwd: p.root, detach: true, task: keys.one }) as { run_id: string };
-  updateTask(p.store, { kind: "controller" }, keys.one!, { state: "done" }, ctx.now(), p.runsDir);
+  updateTask(p.store, { kind: "controller", checkout: "c" }, keys.one!, { state: "done" }, ctx.now(), p.runsDir);
   p.store.casAttempt(parent.run_id, 1, {}, { exit_code: 0, ended_at: ctx.now(), session_id: "session-1" });
   const child = await resume(ctx, { runId: parent.run_id, brief: "Continue", detach: true }) as { run_id: string };
   assert.equal(p.store.getRun(child.run_id)?.task_tree, tree);

@@ -77,6 +77,11 @@ test("scalars and billing; inputs not mutated", () => {
   assert.deepEqual(b, snapshot);
 });
 
+test("local serve_tab overrides the committed value in both directions", () => {
+  assert.equal(mergeConfig({ ...base(), serve_tab: true }, { serve_tab: false }).merged.serve_tab, false);
+  assert.equal(mergeConfig({ ...base(), serve_tab: false }, { serve_tab: true }).merged.serve_tab, true);
+});
+
 test('local open switch overrides either committed value and omission preserves it', () => {
   assert.equal(mergeConfig({ ...base(), open: true }, { open: false }).merged.open, false);
   assert.equal(mergeConfig({ ...base(), open: false }, { open: true }).merged.open, true);

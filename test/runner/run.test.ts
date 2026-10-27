@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { Writable } from "node:stream";
@@ -279,6 +279,122 @@ test("Important 6: a pre-existing (non-stub) file at a stub path is never touche
   store.close();
 });
 
+const claudeStubPaths = [
+  ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
+  ".claude/launch.json", ".claude/loop.md", ".claude/scheduled_tasks.json", ".claude/settings.json", ".claude/settings.local.json",
+  ".idea", ".vscode", ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/output-styles", ".claude/routines", ".claude/skills", ".claude/workflows",
+];
+
+function stubMaker(dir: string, name: string, paths: string[]): string {
+  const bin = join(dir, name);
+  writeFileSync(bin, `#!/usr/bin/env node\nconst fs = require("fs"); const path = require("path");\n${JSON.stringify(paths)}.forEach(p => { fs.mkdirSync(path.dirname(p), { recursive: true }); p === ".idea" || p === ".vscode" || p.endsWith("/agents") || p.endsWith("/commands") || p.endsWith("/hooks") || p.endsWith("/output-styles") || p.endsWith("/routines") || p.endsWith("/skills") || p.endsWith("/workflows") ? fs.mkdirSync(p, { recursive: true }) : fs.writeFileSync(p, ""); });\n`);
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+test("Important 6: all known empty Claude sandbox stubs created by the worker are removed", async () => {
+  const s = setup({});
+  const bin = stubMaker(s.dir, "claude-stubs", claudeStubPaths);
+  s.store.casAttempt("r1", 1, { argv: s.store.getAttempt("r1", 1)!.argv }, { argv: [bin] });
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  for (const path of claudeStubPaths) assert.equal(existsSync(join(s.dir, path)), false, `${path} removed`);
+  s.store.close();
+});
+
+test("Important 6: overlapping Claude attempts defer cleanup until the last attempt exits", async (t) => {
+  const s = setup({});
+  writeFileSync(join(s.dir, ".bashrc"), "");
+  s.store.insertRun({ id: "r2", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md", checkout: s.dir, cwd: s.dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" });
+  const sleeper = spawn("sleep", ["60"], { cwd: s.dir, detached: true, stdio: "ignore" });
+  const sleeperPid = sleeper.pid!;
+  sleeper.unref();
+  t.after(() => { try { process.kill(sleeperPid, "SIGKILL"); } catch { /* already gone */ } });
+  const sleeperStart = await until(() => procStart(sleeperPid));
+  s.store.insertAttempt({ run_id: "r2", n: 1, tier: "t", runtime: "claude", model: "m", argv: ["sleep", "60"], env: { PATH: process.env.PATH ?? "" }, mux: "none", launched_at: Date.now(), pid: sleeperPid, pid_start: Number(sleeperStart), started_at: Date.now(), log_path: join(s.dir, "r2.1.jsonl") });
+  const bin2 = stubMaker(s.dir, "claude-gitconfig", [".gitconfig"]);
+  const first = s.store.getAttempt("r1", 1)!;
+  s.store.casAttempt("r1", 1, { argv: first.argv }, { argv: [bin2] });
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(existsSync(join(s.dir, ".bashrc")), true);
+  assert.equal(existsSync(join(s.dir, ".gitconfig")), true);
+  s.store.insertRun({ id: "r3", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md", checkout: s.dir, cwd: s.dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" });
+  s.store.insertAttempt({ run_id: "r3", n: 1, tier: "t", runtime: "claude", model: "m", argv: [join(s.dir, "unused")], env: { PATH: process.env.PATH ?? "" }, mux: "none", launched_at: Date.now(), log_path: join(s.dir, "r3.1.jsonl") });
+  const lastBin = join(s.dir, "claude-last");
+  writeFileSync(lastBin, `#!/usr/bin/env node\nconst fs=require("fs"); const until=setInterval(()=>{if(fs.existsSync("release-r3")){clearInterval(until);process.exit(0)}},10);\n`);
+  chmodSync(lastBin, 0o755);
+  const r3attempt = s.store.getAttempt("r3", 1)!;
+  s.store.casAttempt("r3", 1, { argv: r3attempt.argv }, { argv: [lastBin] });
+  const lastRun = runAttempt({ store: s.store, runId: "r3", n: 1, now: Date.now });
+  await until(() => s.store.getAttempt("r3", 1)!.pid);
+  s.store.casAttempt("r2", 1, { exit_code: undefined }, { exit_code: 0, ended_at: Date.now() });
+  writeFileSync(join(s.dir, "release-r3"), "");
+  await lastRun;
+  assert.equal(existsSync(join(s.dir, ".bashrc")), false);
+  assert.equal(existsSync(join(s.dir, ".gitconfig")), false);
+  s.store.close();
+});
+
+for (const [label, pid, pidStart] of [
+  ["unlaunched", undefined, undefined],
+  ["missing process start", process.pid, undefined],
+  ["stale process identity", process.pid, -1],
+] as const) {
+  test(`Important 6: ${label} Claude attempt does not defer cleanup`, async () => {
+    const s = setup({});
+    s.store.insertRun({ id: "r2", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md", checkout: s.dir, cwd: s.dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" });
+    s.store.insertAttempt({ run_id: "r2", n: 1, tier: "t", runtime: "claude", model: "m", argv: [s.bin], env: { PATH: process.env.PATH ?? "" }, mux: "none", log_path: join(s.dir, "r2.1.jsonl"), ...(pid !== undefined ? { pid, pid_start: pidStart } : {}) });
+    const bin = stubMaker(s.dir, "claude-own-stub", [".gitconfig"]);
+    const attempt = s.store.getAttempt("r1", 1)!;
+    s.store.casAttempt("r1", 1, { argv: attempt.argv }, { argv: [bin] });
+    await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+    assert.equal(existsSync(join(s.dir, ".gitconfig")), false);
+    s.store.close();
+  });
+}
+
+test("Important 6: Claude stub cleanup does not follow a symlinked parent directory", async () => {
+  const s = setup({});
+  const outside = tempDir("maestro-outside-");
+  writeFileSync(join(outside, "settings.json"), "");
+  mkdirSync(join(outside, "skills"));
+  symlinkSync(outside, join(s.dir, ".claude"), "dir");
+  s.store.insertRun({ id: "r2", role: "impl", requested_tier: "t", label: "l", tags: {}, brief_path: "/b.md", checkout: s.dir, cwd: s.dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" });
+  const pid = process.pid;
+  const pidStart = Number(procStart(pid));
+  s.store.insertAttempt({ run_id: "r2", n: 1, tier: "t", runtime: "claude", model: "m", argv: [s.bin], env: { PATH: process.env.PATH ?? "" }, mux: "none", pid, pid_start: pidStart, log_path: join(s.dir, "r2.1.jsonl") });
+  const bin = join(s.dir, "claude-waits");
+  writeFileSync(bin, `#!/usr/bin/env node\nconst fs=require("fs");const timer=setInterval(()=>{if(fs.existsSync("release-r1")){clearInterval(timer);process.exit(0)}},10);\n`);
+  chmodSync(bin, 0o755);
+  const attempt = s.store.getAttempt("r1", 1)!;
+  s.store.casAttempt("r1", 1, { argv: attempt.argv }, { argv: [bin] });
+  const running = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  await until(() => s.store.getAttempt("r1", 1)!.pid);
+  s.store.casAttempt("r2", 1, { exit_code: undefined }, { exit_code: 0, ended_at: Date.now() });
+  writeFileSync(join(s.dir, "release-r1"), "");
+  await running;
+  assert.equal(existsSync(join(outside, "settings.json")), true);
+  assert.equal(existsSync(join(outside, "skills")), true);
+  s.store.close();
+});
+
+test("Important 6: pre-existing empty Claude stub is left alone without another active Claude run", async () => {
+  const s = setup({});
+  writeFileSync(join(s.dir, ".bashrc"), "");
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(existsSync(join(s.dir, ".bashrc")), true);
+  s.store.close();
+});
+
+test("Important 6: non-Claude runtime never cleans stub paths", async () => {
+  const s = setup({}, { attempt: { runtime: "codex" } });
+  const bin = stubMaker(s.dir, "codex-stub", [".bashrc"]);
+  const attempt = s.store.getAttempt("r1", 1)!;
+  s.store.casAttempt("r1", 1, { argv: attempt.argv }, { argv: [bin] });
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(existsSync(join(s.dir, ".bashrc")), true);
+  s.store.close();
+});
+
 test("S49: a nonexistent binary records an exit_code and does not hang", async () => {
   const s = setup({}, { attempt: { argv: ["/nonexistent/maestro-bin", "x"] } });
   const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
@@ -431,7 +547,7 @@ test("a herdr attempt sends runner lifecycle events through the fake herdr", asy
     await until(() => states().includes("working"), exited);
     const { id } = askQuestion(store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), dir);
     await until(() => states().includes("blocked"), exited);
-    answer(store, id, "a", Date.now(), dir);
+    answer(store, { kind: "controller", checkout: dir }, id, "a", Date.now(), dir);
     await until(() => states().filter(s => s === "working").length >= 2, exited);
     writeFileSync(release, "");
     assert.equal(await exited, 0);
@@ -473,7 +589,7 @@ for (const runtime of ["claude", "codex", "opencode"] as const) {
       assert.equal(s.fake.state().agents[terminal]?.extra?.agent, runtime);
       const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
       await until(() => s.fake.state().agents[terminal]?.state === "blocked", done);
-      answer(s.store, id, "a", Date.now(), s.dir);
+      answer(s.store, { kind: "controller", checkout: s.dir }, id, "a", Date.now(), s.dir);
       await until(() => s.agentCalls().length >= 4, done);
       writeFileSync(join(s.dir, "release"), "");
       assert.equal(await done, 0);
@@ -521,7 +637,7 @@ test("Important: events are serialized in transition order even when a call is s
   await new Promise((r) => setTimeout(r, 60));
   const { id } = askQuestion(s.store, { kind: "worker", runId: "r1" }, "q?", undefined, Date.now(), s.dir);
   await new Promise((r) => setTimeout(r, 360));
-  answer(s.store, id, "a", Date.now(), s.dir);
+  answer(s.store, { kind: "controller", checkout: s.dir }, id, "a", Date.now(), s.dir);
   await done;
   await until(() => s.agentCalls().length >= 5);
   assert.deepEqual(s.agentCalls().map((c) => c.event), ["SessionStart", "UserPromptSubmit", "PermissionRequest", "UserPromptSubmit", "SessionEnd"]);

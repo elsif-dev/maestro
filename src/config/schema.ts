@@ -21,7 +21,7 @@ export type Tier = {
   price?: Price;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
-export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean };
+export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean; signoff?: boolean };
 /** The only role name `buildAttempt()` mints the `queue` token scope and Claude sandbox profile for. */
 export const MERGE_QUEUE_ROLE = "merge-queue";
 export type Candidate = { tier: string; model: string };
@@ -46,6 +46,7 @@ export type Config = {
   open: boolean;
   reference_tier?: string;
   multiplexer: MuxName;
+  serve_tab: boolean;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   pr: PrConfig;
   services: Record<string, number>;
@@ -139,6 +140,7 @@ const GrantsSchema = z.strictObject({
   issues: z.boolean(BOOL_MSG).default(false),
   host_commands: z.array(z.string().trim().regex(/^[^()\n]+$/, 'must be a command pattern such as "mix test *"')).optional(),
   queue: z.boolean(BOOL_MSG).optional(),
+  signoff: z.boolean(BOOL_MSG).optional(),
 });
 
 export const RoleObject = z.strictObject({
@@ -233,6 +235,7 @@ export const ConfigSchema = z
     open: z.boolean(BOOL_MSG).default(true),
     reference_tier: Name.optional(),
     multiplexer: Multiplexer.default("none"),
+    serve_tab: z.boolean(BOOL_MSG).default(true),
     issue_tracker: IssueTracker.optional(),
     pr: PrConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
@@ -343,6 +346,7 @@ export const LocalConfigSchema = z.strictObject({
   open: z.boolean().optional(),
   reference_tier: Name.optional(),
   multiplexer: Multiplexer.optional(),
+  serve_tab: z.boolean(BOOL_MSG).optional(),
   issue_tracker: IssueTracker.optional(),
   tiers: z.array(LocalTierSchema).optional(),
   weights: WeightsSchema.optional(),

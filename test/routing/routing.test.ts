@@ -34,6 +34,7 @@ const LADDER = [
 const cfg = (tiers = LADDER, roles: Record<string, Role> = {}): Config => ({
   version: 1,
   multiplexer: "none",
+  serve_tab: true,
   docs_paths: [],
   env_passthrough: [],
   default_timeout_min: 60,

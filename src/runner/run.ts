@@ -20,23 +20,55 @@ const PANE_REF_POLL_MS = 50;
 const PANE_REF_MAX_POLLS = 40;
 const CRASH_REPORT_CAP_MS = 1000;
 
-/** Paths Claude's sandbox is known to leave behind as 0-byte stubs in the worker's cwd. */
+/** Mirrors Claude's sandbox mountpoints, verified on 2.1.310. */
 const CLAUDE_STUB_PATHS = [
   ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile",
   ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
   ".idea", ".vscode",
   ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
-  ".claude/loop.md", ".claude/output-styles", ".claude/routines",
+  ".claude/loop.md", ".claude/output-styles", ".claude/routines", ".claude/scheduled_tasks.json",
+  ".claude/settings.json", ".claude/settings.local.json", ".claude/skills", ".claude/workflows",
 ];
 
-/** Stub paths that do not exist yet in `cwd`, snapshotted before the worker spawns. */
-function missingClaudeStubs(cwd: string): string[] {
-  return CLAUDE_STUB_PATHS.filter((p) => !existsSync(join(cwd, p)));
+function activeClaudeAttempts(store: Store, cwd: string, exceptRunId: string): boolean {
+  return store.listRuns({ active: true }).some((run) => {
+    if (run.id === exceptRunId || run.cwd !== cwd) return false;
+    const latest = store.attempts(run.id).at(-1);
+    if (latest?.runtime !== "claude" || latest.exit_code !== undefined || latest.ended_at !== undefined || latest.pid === undefined || latest.pid_start === undefined) return false;
+    const start = procStart(latest.pid);
+    return start !== null && start === String(latest.pid_start);
+  });
+}
+
+/** Reject paths that would traverse a symlink or non-directory before reaching the final component. */
+function hasRealParents(cwd: string, rel: string, allowMissing: boolean): boolean {
+  const parents = rel.split("/").slice(0, -1);
+  let current = cwd;
+  for (const parent of parents) {
+    current = join(current, parent);
+    try { if (!lstatSync(current).isDirectory()) return false; }
+    catch (error) { return allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT"; }
+  }
+  return true;
+}
+
+/** Stub paths absent before spawn, plus empty mountpoints from another active Claude attempt. */
+function missingClaudeStubs(cwd: string, includeEmpty: boolean): string[] {
+  return CLAUDE_STUB_PATHS.filter((rel) => {
+    if (!hasRealParents(cwd, rel, true)) return false;
+    const p = join(cwd, rel);
+    let st;
+    try { st = lstatSync(p); } catch { return true; }
+    if (!includeEmpty) return false;
+    try { return (st.isFile() && st.size === 0) || (st.isDirectory() && readdirSync(p).length === 0); }
+    catch { return false; }
+  });
 }
 
 /** Removes any of `missing` that now exist as an empty file or an empty directory; never anything with content. */
 function removeEmptyClaudeStubs(cwd: string, missing: string[]): void {
   for (const rel of missing) {
+    if (!hasRealParents(cwd, rel, false)) continue;
     const p = join(cwd, rel);
     let st;
     try { st = lstatSync(p); } catch { continue; }
@@ -227,7 +259,9 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const view = new LiveView(attempt.log_path, attempt.runtime, o.view);
   view.line(`── started: ${run.role}@${attempt.tier} (${attempt.runtime}/${attempt.model})`);
 
-  const stubsMissing = attempt.runtime === "claude" ? missingClaudeStubs(run.cwd) : [];
+  const stubsMissing = attempt.runtime === "claude"
+    ? missingClaudeStubs(run.cwd, activeClaudeAttempts(store, run.cwd, runId))
+    : [];
 
   let child: ChildProcess;
   try {
@@ -321,7 +355,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       uninstallCrashHandlers();
       closeSync(logFd);
       const settle = (): void => {
-        if (stubsMissing.length) removeEmptyClaudeStubs(run.cwd, stubsMissing);
+        if (stubsMissing.length && !activeClaudeAttempts(store, run.cwd, runId)) removeEmptyClaudeStubs(run.cwd, stubsMissing);
         view.pump(true);
         view.line(`── exit: ${finalCode(code)}`);
         resolve(finalCode(code));

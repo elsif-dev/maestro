@@ -27,6 +27,7 @@ test("S40: a resume keeps tier, runtime and model, resumes the session, ignores 
   assert.equal(r.runtime, first.runtime);
   assert.equal(r.model, first.model);
   assert.equal(p.store.getRun(r.run_id)!.parent_run_id, first.run_id);
+  assert.equal(p.store.getRun(r.run_id)!.controller, p.store.getRun(first.run_id)!.controller);
   const call = p.calls("opencode")[1]!;
   assert.equal(call.argv[call.argv.indexOf("-s") + 1], first.session_id);
   const d = await resume(down, { runId: first.run_id, brief: "x", detach: true });
@@ -69,7 +70,7 @@ test("Important 2: an answer already returned to the worker via ask is excluded 
   });
   const { askQuestion, askStatus, answer } = await import("../../src/inbox/inbox.ts");
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: firstId.run_id }, "q?", undefined, ctx.now(), p.runsDir);
-  answer(p.store, qid, "the answer", ctx.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, qid, "the answer", ctx.now(), p.runsDir);
   // the worker reads the answer through ask before resuming.
   const status = askStatus(p.store, { kind: "worker", runId: firstId.run_id }, qid, ctx.now());
   assert.equal(status.status, "answered");

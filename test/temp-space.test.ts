@@ -44,6 +44,16 @@ test("teardown matches only Maestro serve children inside its own run directory"
   assert.equal(isRunServeChild(command("serve", `${run}/project`), run), false);
 });
 
+test("teardown recognizes foreground serve argv without mistaking detached serve argv", () => {
+  const run = "/tmp/maestro-test-run-abc";
+  const root = `${run}/project/worktree`;
+  const foreground = ["/usr/bin/node", "/checkout/src/cli/main.ts", "serve", "--foreground", root];
+  assert.equal(isRunServeChild(foreground, run), true);
+  assert.equal(isRunServeChild(["/usr/bin/node", "/checkout/src/cli/main.ts", "serve", root, "28123"], run), false);
+  assert.deepEqual(parsePsServeLine(`111 1000 /usr/bin/node /checkout/src/cli/main.ts serve --foreground ${root}`)?.argv.slice(2), ["serve", "--foreground", root]);
+  assert.equal(isStaleRunServeChild(foreground, 1000, 1000, "/tmp", false, false), true);
+});
+
 test("stale child selection respects nested system temp dirs, uid, and live run owners", () => {
   const system = "/tmp/claude-1000";
   const argv = ["/usr/bin/node", "/checkout/src/cli/main.ts", "_serve", `${system}/maestro-test-run-abc/worktree`, "28123"];
