@@ -1,5 +1,5 @@
 # Plan: rename balance-agents to tune and refresh budgets dynamically
-**Status:** Draft
+**Status:** Approved
 **Task:** T93 Rename balance-agents to tune and refresh budgets dynamically (#93)
 **PRD:** .maestro/docs/features/tasks/T93-rename-balance-agents-to-tune-dynamic/architecture.md@4e185600d28cfbb4d81ae146a9cc86d2238551fa
 
