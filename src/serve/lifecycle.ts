@@ -353,16 +353,17 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
     }
   } finally { rmSync(lock, { force: true }); }
 
-  writeLine(url(port));
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     let stopping = false;
-    const cleanup = () => {
+    const cleanup = async () => {
       if (stopping) return;
       stopping = true;
       if (adopted) {
-        const record = readRecord(path);
-        if (ownsProcess(adopted!)) { try { process.kill(adopted!.pid, 'SIGTERM'); } catch { /* Already gone. */ } }
-        if (record?.pid === adopted!.pid) rmSync(path, { force: true });
+        stopRecorded(adopted!);
+        const deadline = Date.now() + 5000;
+        while (ownsProcess(adopted!) && Date.now() < deadline) await pause(50);
+        if (ownsProcess(adopted!)) { reject(new UsageError('adopted server did not stop')); return; }
+        if (readRecord(path)?.pid === adopted!.pid) rmSync(path, { force: true });
       } else {
         if (readRecord(path)?.pid === process.pid) rmSync(path, { force: true });
       }
@@ -393,6 +394,7 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
       };
       void poll();
     }
+    writeLine(url(port));
   });
 }
 
