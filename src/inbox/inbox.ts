@@ -7,7 +7,10 @@ import { frame } from "./framing.ts";
 
 export { InboxError };
 
-export type Who = { kind: "controller" } | { kind: "worker"; runId: string };
+export type Who = { kind: "controller"; checkout: string } | { kind: "worker"; runId: string };
+
+export const controllerRecipient = (checkout: string): string => `controller:${checkout}`;
+const recipientForRun = (run: NonNullable<ReturnType<Store["getRun"]>>): string => controllerRecipient(run.controller ?? run.checkout);
 
 export const BODY_MAX_BYTES = 16384;
 
@@ -66,9 +69,9 @@ export function askQuestion(
     const id = newMessageId();
     const { body: storedBody, body_path } = storeBody(id, body, runsDir);
     store.insertMessage(
-      { id, kind: "question", run_scope: runId, sender: senderOf(who), recipient: "controller",
+      { id, kind: "question", run_scope: runId, sender: senderOf(who), recipient: recipientForRun(run),
         body: storedBody, body_path, deadline_at, created_at: now },
-      ["controller"],
+      [recipientForRun(run)],
     );
     const won = store.casRun(runId, { concluded_at: undefined }, { status: "input_required" });
     if (!won) throw new InboxError(`inbox: run ${runId} has concluded`);
@@ -89,7 +92,7 @@ export function askStatus(store: Store, who: Who, id: string, now: number): AskS
     if (who.kind === "worker" && msg.run_scope !== who.runId) {
       throw new InboxError(`inbox: question ${id} does not belong to run ${who.runId}`);
     }
-    const delivery = store.deliveries({ recipient: "controller", kind: "question" }).find((d) => d.message_id === id);
+    const delivery = store.deliveries({ recipient: msg.recipient, kind: "question" }).find((d) => d.message_id === id);
     if (!delivery || delivery.state === "expired") return { status: "expired", id };
     if (delivery.state === "answered") {
       const reply = store.deliveries({ recipient: msg.sender, kind: "answer" }).find((d) => d.message.reply_to === id);
@@ -140,15 +143,18 @@ export function waitAnswer(
   });
 }
 
-export function answer(store: Store, questionId: string, body: string, now: number, runsDir: string): { id: string } {
+export function answer(store: Store, who: Who, questionId: string, body: string, now: number, runsDir: string): { id: string } {
   expireOverdue(store, now);
   return store.tx(() => {
     const question = store.getMessage(questionId);
     if (!question || question.kind !== "question") throw new InboxError(`inbox: question ${questionId} not found`);
-    const delivery = store.deliveries({ recipient: "controller", kind: "question" }).find((d) => d.message_id === questionId);
+    if (who.kind !== "controller") throw new InboxError(`inbox: question ${questionId} not found`);
+    // A question addressed to another checkout's controller is not this controller's to answer.
+    const recipient = controllerRecipient(who.checkout);
+    const delivery = store.deliveries({ recipient, kind: "question" }).find((d) => d.message_id === questionId);
     if (!delivery) throw new InboxError(`inbox: question ${questionId} not found`);
     if (delivery.state === "expired") throw new InboxError(`inbox: question ${questionId} expired`);
-    const won = store.casDelivery(questionId, "controller", ["sent", "delivered"], { state: "answered", answered_by: "controller" });
+    const won = store.casDelivery(questionId, recipient, ["sent", "delivered"], { state: "answered", answered_by: "controller" });
     if (!won) throw new InboxError(`inbox: question ${questionId} already answered`);
     const id = newMessageId();
     const { body: storedBody, body_path } = storeBody(id, body, runsDir);
@@ -173,7 +179,12 @@ export function send(
       throw new InboxError("inbox: workers may only message their controller");
     }
     const runScope = from.kind === "worker" ? from.runId : to;
-    const recipient = from.kind === "worker" ? "controller" : to;
+    let recipient = to;
+    if (from.kind === "worker") {
+      const run = store.getRun(from.runId);
+      if (!run) throw new InboxError(`inbox: unknown run ${from.runId}`);
+      recipient = recipientForRun(run);
+    }
     if (from.kind === "controller") {
       const run = store.getRun(to);
       if (!run || run.concluded_at !== undefined) throw new InboxError(`inbox: unknown or concluded run ${to}`);
@@ -195,7 +206,7 @@ export type InboxItem = {
 export function readInbox(store: Store, who: Who, now: number, opts: { all?: boolean; run?: string } = {}): InboxItem[] {
   expireOverdue(store, now);
   return store.tx(() => {
-    const recipient = who.kind === "controller" ? "controller" : who.runId;
+    const recipient = who.kind === "controller" ? controllerRecipient(who.checkout) : who.runId;
     let items: ReturnType<Store["deliveries"]>;
     if (opts.all) {
       items = store.deliveries({ recipient, states: ["sent", "delivered", "answered", "expired"] });
@@ -235,7 +246,7 @@ export function openQuestions(store: Store, runIds: string[], now: number): Open
     for (const runId of runIds) {
       const run = store.getRun(runId);
       if (!run) continue;
-      const open = store.deliveries({ recipient: "controller", run_scope: runId, kind: "question", states: OPEN_QUESTION_STATES });
+      const open = store.deliveries({ run_scope: runId, kind: "question", states: OPEN_QUESTION_STATES });
       for (const d of open) result.push({ id: d.message.id, run_id: runId, role: run.role, body: d.message.body, deadline_at: d.message.deadline_at });
     }
     return result;

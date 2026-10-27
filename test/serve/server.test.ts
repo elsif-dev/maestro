@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { request } from 'node:http';
+import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer, resolveDocsPath } from '../../src/serve/server.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { commitInit, makeProject } from '../helpers/project.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
@@ -126,4 +128,142 @@ test('serves docs and mockups with live reload but no legacy feedback controls',
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('repo-doc URL is served and run files are scoped to the main checkout', async (t) => {
+  const { repoDocPathToUrlPath } = await import('../../src/serve/doc-url.ts');
+  const root = tempDir('maestro-doc-routes-');
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  writeFileSync(join(root, 'docs/setup.md'), '# Setup');
+  const server = createDocsServer({ root, env: {}, docsPaths: ['docs/**'] });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const path = repoDocPathToUrlPath(root, ['docs/**'], 'docs/setup.md');
+  assert.equal(path, '/docs-repo/docs/setup.md');
+  const response = await fetch(base + path);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Setup/);
+  for (const rejected of ['/runs/other/x.md', '/runs/ideas/x.txt', '/runs/ideas/%2e%2e/issues/x.md']) assert.equal((await fetch(base + rejected)).status, 404, rejected);
+});
+
+test('run routes read the main checkout even when the docs server runs in a worktree', async (t) => {
+  const project = makeProject();
+  commitInit(project.root);
+  const root = join(project.root, 'linked');
+  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/run-route-test', root]);
+  for (const dir of ['ideas', 'issues']) {
+    mkdirSync(join(project.root, '.maestro/runs', dir), { recursive: true });
+    writeFileSync(join(project.root, '.maestro/runs', dir, `${dir}.md`), `# ${dir}`);
+  }
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); project.store.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  for (const dir of ['ideas', 'issues']) {
+    const response = await fetch(`${base}/runs/${dir}/${dir}.md`);
+    assert.equal(response.status, 200, dir);
+    assert.match(await response.text(), new RegExp(`<h1[^>]*>${dir}</h1>`));
+  }
+  writeFileSync(join(project.root, 'secret.md'), '# Secret');
+  symlinkSync(join(project.root, 'secret.md'), join(project.root, '.maestro/runs/ideas/escape.md'));
+  for (const path of ['/runs/ideas/escape.md', '/runs/ideas/%252e%252e/issues/issues.md', '/runs/ideas/ideas.txt', '/runs/other/other.md']) assert.equal((await fetch(base + path)).status, 404, path);
+});
+
+test('docs navigate requires Origin and validates payload before broadcasting', async (t) => {
+  const root = tempDir('maestro-navigate-route-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 20 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (route: string, body: unknown, origin?: string) => fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(body) });
+  const stream = await fetch(`${base}/events`);
+  const reader = stream.body!.getReader();
+  await reader.read();
+  t.after(async () => { await reader.cancel(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  assert.equal((await post('/__maestro/navigate', { id: 'valid_id_1', url: '/docs/a.md' })).status, 403);
+  assert.equal((await post('/__maestro/navigate', { id: 'valid_id_1', url: '/docs/a.md' }, 'http://evil.test')).status, 403);
+  for (const body of [
+    { id: 'short', url: '/docs/a.md' }, { id: 'x'.repeat(65), url: '/docs/a.md' }, { id: 'bad/id_1', url: '/docs/a.md' },
+    { id: 'valid_id_1', url: 'javascript:alert(1)' }, { id: 'valid_id_1', url: 'data:text/html,x' }, { id: 'valid_id_1', url: 'https://evil.test/docs/a.md' },
+    { id: 'valid_id_1', url: '//evil.test/docs/a.md' }, { id: 'valid_id_1', url: '/\\evil.test/docs/a.md' },
+    { id: 'valid_id_1', url: 'docs/a.md' }, { id: 'valid_id_1', url: '?x=1' }, { id: 'valid_id_1', url: '#frag' },
+  ]) assert.equal((await post('/__maestro/navigate', body, base)).status, 400, JSON.stringify(body));
+  assert.equal((await post('/__maestro/navigated', { id: 'bad' }, base)).status, 400);
+  assert.equal((await post('/__maestro/navigated', { id: 'unknown_1' }, base)).status, 204);
+  for (const url of ['/docs/a.md', `${base}/docs/a.md?x=1#top`]) {
+    const started = Date.now();
+    const response = await post('/__maestro/navigate', { id: 'valid_id_1', url }, base);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { acked: false });
+    assert.ok(Date.now() - started >= 15, 'navigate must wait for an acknowledgement');
+    const event = await reader.read();
+    assert.match(new TextDecoder().decode(event.value), /event: navigate/);
+    assert.match(new TextDecoder().decode(event.value), new RegExp(url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+});
+
+test('docs navigate rejects a reused pending id with 409 before broadcasting again', async (t) => {
+  // A long ack timeout (not the short one the other navigate tests use) so this never races the
+  // 20ms-class timers those tests deliberately wait out — the duplicate-id check itself is
+  // synchronous on arrival, but the test still needs headroom to confirm registration and ack
+  // without the waiter settling out from under it.
+  const root = tempDir('maestro-navigate-dup-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 5000 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (route: string, body: unknown) => fetch(base + route, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stream = await fetch(`${base}/events`);
+  const reader = stream.body!.getReader();
+  await reader.read();
+  t.after(async () => { await reader.cancel(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const pending = post('/__maestro/navigate', { id: 'dup_id_123', url: '/docs/a.md' });
+  await reader.read(); // the broadcast — proof the waiter is already registered, not a guess at timing
+  assert.equal((await post('/__maestro/navigate', { id: 'dup_id_123', url: '/docs/b.md' })).status, 409);
+  assert.equal((await post('/__maestro/navigated', { id: 'dup_id_123' })).status, 204);
+  assert.deepEqual(await (await pending).json(), { acked: true });
+});
+
+test('docs navigate broadcasts distinct SSE events and first matching acknowledgement wins', async (t) => {
+  const root = tempDir('maestro-navigate-ack-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 40 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const streams = await Promise.all([fetch(`${base}/events`), fetch(`${base}/events`)]);
+  const readers = streams.map((stream) => stream.body!.getReader());
+  const post = (route: string, body: unknown) => fetch(base + route, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const id = 'ack_id_123';
+    const pending = post('/__maestro/navigate', { id, url: '/docs/next.md' });
+    const received = await Promise.race([Promise.all(readers.map(async (reader) => {
+      let body = '';
+      while (!body.includes('event: navigate\n')) { const chunk = await reader.read(); assert.equal(chunk.done, false); body += new TextDecoder().decode(chunk.value); }
+      return body;
+    })), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('docs navigate event timed out')), 1000))]);
+    for (const body of received) assert.match(body, /event: navigate\ndata: \{"id":"ack_id_123","url":"\/docs\/next.md"\}/);
+    assert.equal((await post('/__maestro/navigated', { id })).status, 204);
+    assert.deepEqual(await (await pending).json(), { acked: true });
+    assert.equal((await post('/__maestro/navigated', { id })).status, 204);
+  } finally { await Promise.all(readers.map((reader) => reader.cancel())); }
+});
+
+test('server close settles pending navigate waiters with acked:false instead of leaving them hanging', async (t) => {
+  const root = tempDir('maestro-navigate-close-');
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 5000 });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (route: string, body: unknown) => fetch(base + route, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stream = await fetch(`${base}/events`);
+  const reader = stream.body!.getReader();
+  await reader.read(); // the initial ": connected" comment
+  const pending = post('/__maestro/navigate', { id: 'close_id_1', url: '/docs/a.md' });
+  const event = await reader.read(); // the navigate broadcast — proof the waiter is already registered, not a guess at timing
+  assert.match(new TextDecoder().decode(event.value), /event: navigate/);
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { acked: false });
+  await closed;
+  await reader.cancel();
 });

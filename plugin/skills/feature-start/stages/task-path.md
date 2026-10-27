@@ -12,6 +12,8 @@ At each step run `maestro feature check <ref>` and `maestro feature stage`; veri
 
 ## Gate
 
+Call `open_page` with `ref: <ref>, kind: 'plan'` (or `maestro open --ref <ref> --kind plan` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Proceed with the reviewed task plan?” Options: “Proceed (Recommended)”; “Request changes”. Ask only at a step needing user feedback; use `stages/f7-verify.md` for required user sign-off.
 
 ## On changes

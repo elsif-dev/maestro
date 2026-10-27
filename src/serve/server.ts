@@ -17,8 +17,31 @@ import { expandEnvFile } from './expand.ts';
 import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
+import { findMainCheckout } from '../config/checkout.ts';
 
-export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[] };
+export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[]; navigateAckTimeoutMs?: number };
+
+const NAVIGATE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** A single `/` not followed by another `/` or `\` — i.e. a same-origin path, not a protocol-relative or backslash-disguised host switch, and not a bare relative form like `docs/a.md`, `?x=1` or `#frag`. */
+const SAME_ORIGIN_PATH_RE = /^\/(?!\/|\\)/;
+const ABSOLUTE_HTTP_RE = /^https?:\/\//i;
+
+/**
+ * A same-origin path (`/...`) or a same-origin absolute `http(s)` URL; every
+ * other form — a different scheme or origin, a protocol-relative
+ * (`//evil.test/p`) or backslash-disguised (`/\evil.test/p`) host switch, or
+ * a bare relative form (`docs/a.md`, `?x=1`, `#frag`) that would silently
+ * resolve against the server's own base — is rejected before the
+ * parse-and-compare origin check even runs.
+ */
+function validNavigateUrl(url: unknown, expectedOrigin: string): url is string {
+  if (typeof url !== 'string' || url.length === 0) return false;
+  if (!SAME_ORIGIN_PATH_RE.test(url) && !ABSOLUTE_HTTP_RE.test(url)) return false;
+  let parsed: URL;
+  try { parsed = new URL(url, expectedOrigin); } catch { return false; }
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === expectedOrigin;
+}
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 const contentTypes: Record<string, string> = {
@@ -178,12 +201,25 @@ function uxScreens(ux: string): { file: string; label: string }[] {
   return screens;
 }
 
+/** A well-formed `tasks/T<n>-<slug>` key for a standalone task folder that `listFeatures` can't see — it only walks PRD "Sub-features" tables, never bare task folders with no PRD. */
+const TASK_KEY_RE = /^tasks\/(t[1-9]\d*)-([a-z0-9][a-z0-9-]*)$/i;
+
 function featureRouteRef(root: string, featurePath: string): FeatureRef | undefined {
   const normalized = featurePath.replace(/^\/+|\/+$/g, '');
-  return listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+  const found = listFeatures(root).find((ref) => ref.folder?.replace(/^\.maestro\/docs\/features\//, '') === normalized);
+  if (found) return found;
+  const match = TASK_KEY_RE.exec(normalized);
+  if (!match) return undefined;
+  const id = match[1]!.toUpperCase();
+  const slug = match[2]!;
+  const folder = `.maestro/docs/features/tasks/${id}-${slug}`;
+  const abs = join(root, folder);
+  if (!existsSync(abs) || isSymlinkPath(abs) || !statSync(abs).isDirectory()) return undefined;
+  return { kind: 'feature', prd: 'tasks', prdPath: '', id, title: slug.replaceAll('-', ' '), slug,
+    key: normalized, folder, branch: `feat/tasks-${id.toLowerCase()}-${slug}`, issue: `#${id.slice(1)}` };
 }
 
-function signoffData(root: string, featurePath: string) {
+export function signoffData(root: string, featurePath: string) {
   if (featurePath.startsWith('branch/')) {
     const slug = featurePath.slice(7);
     if (!/^[A-Za-z0-9._-]+$/.test(slug) || slug === '..') return null;
@@ -273,7 +309,7 @@ type ServedPage =
   | { kind: 'ux-file'; path: string; extension: string; slug: string; version: 'current' | `v${number}` | 'reference' }
   | { kind: 'ux-compare'; slug: string; file: string; a: string; b: string };
 
-function resolveUxFile(root: string, urlPath: string): ServedPage | null {
+export function resolveUxFile(root: string, urlPath: string): ServedPage | null {
   const match = urlPath.match(/^\/ux\/([^/]+)\/(.+)$/);
   if (!match) return null;
   let slug: string;
@@ -291,7 +327,7 @@ function resolveUxFile(root: string, urlPath: string): ServedPage | null {
   return { kind: 'ux-file', path, extension, slug, version };
 }
 
-function resolveServedPage(root: string, urlPath: string): ServedPage | null {
+export function resolveServedPage(root: string, urlPath: string): ServedPage | null {
   const index = urlPath.match(/^\/mockups\/([^/]+\/[^/]+)\/$/);
   if (index) {
     const path = resolveDocsPath(root, `/docs/features/${index[1]}/mockups`);
@@ -320,9 +356,29 @@ function resolveServedPage(root: string, urlPath: string): ServedPage | null {
   return null;
 }
 
+/**
+ * Mirrors `resolveDocsPath`'s traversal guards for `.maestro/runs/(ideas|issues)/<file>.md`,
+ * resolved against `main` (the main checkout) rather than the docs server's own root.
+ */
+export function resolveRunsPath(main: string, urlPath: string): string | null {
+  const match = urlPath.match(/^\/runs\/(ideas|issues)\/(.+)$/);
+  if (!match) return null;
+  const sub = match[1]!;
+  let decoded: string;
+  try { decoded = decodeURIComponent(match[2]!); } catch { return null; }
+  if (decoded.includes('\0') || decoded.includes('\\') || /%(?:2e|2f|5c|00)/i.test(decoded)) return null;
+  const parts = decoded.split('/');
+  if (parts.length !== 1 || parts[0] === '' || parts[0]!.startsWith('.') || !parts[0]!.endsWith('.md')) return null;
+  const runsDir = join(main, '.maestro', 'runs');
+  if (hasSymlinkComponent(main, ['.maestro', 'runs', sub, parts[0]!])) return null;
+  const candidate = resolve(runsDir, sub, parts[0]!);
+  return withinRealpath(join(runsDir, sub), candidate);
+}
+
 export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
   const streams = new Set<import('node:http').ServerResponse>();
+  const navigateWaiters = new Map<string, { settle: (acked: boolean) => void; timeout: ReturnType<typeof setTimeout> }>();
   let watcher: FSWatcher | undefined;
   const repoWatchers = new Map<string, FSWatcher>();
   let debounce: ReturnType<typeof setTimeout> | undefined;
@@ -377,6 +433,44 @@ export function createDocsServer(o: ServerOpts): Server {
             writeFileSync(data.path, renderSignoff(data.title, data.headerLine, updated, readReadinessState(data.text), section));
             res.writeHead(204).end();
           } catch { res.writeHead(400).end(); }
+        });
+        return;
+      }
+      if (req.method === 'POST' && (urlPath === '/__maestro/navigate' || urlPath === '/__maestro/navigated')) {
+        const navAddress = server.address();
+        const expectedOrigin = navAddress && typeof navAddress !== 'string' ? `http://127.0.0.1:${navAddress.port}` : '';
+        if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
+        if (urlPath === '/__maestro/navigate') {
+          readRequestJson(req, res, (value) => {
+            if (!value || typeof value !== 'object') { res.writeHead(400).end(); return; }
+            const body = value as Record<string, unknown>;
+            const id = body.id;
+            if (typeof id !== 'string' || !NAVIGATE_ID_RE.test(id)) { res.writeHead(400).end(); return; }
+            if (!validNavigateUrl(body.url, expectedOrigin)) { res.writeHead(400).end(); return; }
+            if (navigateWaiters.has(id)) { res.writeHead(409).end(); return; }
+            const url = body.url;
+            for (const stream of streams) stream.write(`event: navigate\ndata: ${JSON.stringify({ id, url })}\n\n`);
+            let settled = false;
+            let timeout!: ReturnType<typeof setTimeout>;
+            const settle = (acked: boolean) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              navigateWaiters.delete(id);
+              res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ acked }));
+            };
+            timeout = setTimeout(() => settle(false), o.navigateAckTimeoutMs ?? 1500);
+            navigateWaiters.set(id, { settle, timeout });
+          });
+          return;
+        }
+        readRequestJson(req, res, (value) => {
+          if (!value || typeof value !== 'object') { res.writeHead(400).end(); return; }
+          const id = (value as Record<string, unknown>).id;
+          if (typeof id !== 'string' || !NAVIGATE_ID_RE.test(id)) { res.writeHead(400).end(); return; }
+          navigateWaiters.get(id)?.settle(true);
+          res.writeHead(204).end();
         });
         return;
       }
@@ -493,6 +587,21 @@ export function createDocsServer(o: ServerOpts): Server {
         res.end(overlay(page(basename(path), nav + rendered)));
         return;
       }
+      if (/^\/runs\/(?:ideas|issues)\/.+$/.test(urlPath)) {
+        let main: string;
+        try { main = findMainCheckout(o.root); } catch { res.writeHead(404).end(); return; }
+        const path = resolveRunsPath(main, urlPath);
+        if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
+        const source = readFileSync(path, 'utf8');
+        if (query.has('raw')) {
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(source);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(overlay(page(basename(path), renderMarkdown(source))));
+        return;
+      }
       const uxCompareMatch = urlPath.match(/^\/ux\/([^/]+)\/compare$/);
       if (uxCompareMatch) {
         let slug: string;
@@ -517,7 +626,7 @@ export function createDocsServer(o: ServerOpts): Server {
         const data = signoffData(o.root, featureName);
         if (!data) { res.writeHead(404).end(); return; }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(renderSignoffPage(o.root, data.title, data.key, data.rows, data.plan, readReadinessState(data.text).readiness === 'Verified', o.signoffUrl));
+        res.end(overlay(renderSignoffPage(o.root, data.title, data.key, data.rows, data.plan, readReadinessState(data.text).readiness === 'Verified', o.signoffUrl)));
         return;
       }
       const target = resolveServedPage(o.root, urlPath);
@@ -608,6 +717,7 @@ export function createDocsServer(o: ServerOpts): Server {
     if (debounce) clearTimeout(debounce);
     for (const stream of streams) stream.end();
     streams.clear();
+    for (const waiter of [...navigateWaiters.values()]) { clearTimeout(waiter.timeout); waiter.settle(false); }
     return close(callback);
   }) as Server['close'];
   return server;

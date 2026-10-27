@@ -13,6 +13,7 @@ import { createLocalHandler } from './proxy-routes.ts';
 import { openStore } from '../store/sqlite.ts';
 import { validSlug } from '../ux/paths.ts';
 import { readBuildStamp } from '../build-stamp.ts';
+import { expandEnvFile } from './expand.ts';
 
 export type ServeRecord = { port: number; pid: number; started_at: number; root: string; build?: string };
 
@@ -61,8 +62,8 @@ async function healthy(record: ServeRecord, root: string, build = readBuildStamp
   } catch { return false; }
 }
 
-async function healthyProxy(record: ProxyRecord, root: string, target: string, build = readBuildStamp()): Promise<boolean> {
-  if (record.root !== root || record.target !== target) return false;
+async function healthyProxy(record: ProxyRecord, root: string, target: string, slug: string, build = readBuildStamp()): Promise<boolean> {
+  if (record.root !== root || record.target !== target || record.slug !== slug) return false;
   if (build !== undefined && record.build !== build) return false;
   try {
     const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
@@ -75,6 +76,8 @@ async function healthyProxy(record: ProxyRecord, root: string, target: string, b
 type ProxyRecord = ServeRecord & { target: string; slug: string };
 
 export function matchesPsServe(line: string, root: string): boolean {
+  const foreground = /\/cli\/main\.(?:ts|js) serve --foreground /.exec(line);
+  if (foreground) return line.slice(foreground.index + foreground[0].length) === root;
   const match = /\/cli\/main\.(?:ts|js) _(?:serve|proxy) /.exec(line);
   if (!match) return false;
   const rest = line.slice(match.index + match[0].length);
@@ -90,7 +93,8 @@ function ownsProcess(record: ServeRecord): boolean {
   try {
     const argv = readFileSync(`/proc/${record.pid}/cmdline`, 'utf8').split('\0');
     return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(argv[1] ?? '') &&
-      (argv[2] === '_serve' || argv[2] === '_proxy') && argv[3] === record.root;
+      ((argv[2] === '_serve' || argv[2] === '_proxy') && argv[3] === record.root ||
+        argv[2] === 'serve' && argv[3] === '--foreground' && argv[4] === record.root);
   } catch { return false; }
 }
 
@@ -230,7 +234,7 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   const started = await startDetached<ProxyRecord>({
     path, lock, log, deadline,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
-    healthy: (record) => healthyProxy(record, root, targetString, build),
+    healthy: (record) => healthyProxy(record, root, targetString, o.slug, build),
     stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
@@ -239,6 +243,16 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
     makeRecord: (port, pid) => ({ port, pid, started_at: ctx.now(), root, target: targetString, slug: o.slug, ...(build !== undefined ? { build } : {}) }),
   });
   return { ...result(started.record, started.started), target: targetString };
+}
+
+export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Promise<{ url: string; port: number } | undefined> {
+  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const main = realpathSync(findMainCheckout(root));
+  const branch = currentBranch(root, ctx.env);
+  const record = readRecord(proxyRecordPath(main, branch)) as ProxyRecord | undefined;
+  if (!record || typeof record.target !== 'string' || record.slug !== o.slug ||
+    !await healthyProxy(record, root, record.target, o.slug)) return undefined;
+  return { url: url(record.port), port: record.port };
 }
 
 export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string }): Promise<{ stopped: boolean; proxyStopped: boolean }> {
@@ -281,6 +295,104 @@ export async function runServe(root: string, port: number, o: { env: Record<stri
   });
   await new Promise<void>((resolve) => {
     process.once('SIGTERM', () => server.close(() => resolve()));
+  });
+}
+
+export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string; out?: { write(chunk: string): unknown } }): Promise<void> {
+  const cwdRoot = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const root = o.root ? realpathSync(o.root) : cwdRoot;
+  if (root !== cwdRoot) throw new UsageError('foreground serve root must be the current worktree');
+  const main = realpathSync(findMainCheckout(root));
+  if (root === main) throw new UsageError('maestro serve runs in a worktree, not the main checkout');
+  const branch = currentBranch(root, ctx.env);
+  const path = recordPath(main, branch);
+  const lock = path + '.lock';
+  const out = o.out ?? process.stdout;
+  const errorEmitter = out as { on?: (event: 'error', listener: (error: Error) => void) => unknown };
+  errorEmitter.on?.('error', () => {});
+  const build = readBuildStamp();
+  const assigned = await assignPorts(ctx, { path: root, branch, services: ['maestro'] });
+  const port = assigned.ports.maestro!;
+  const writeLine = (line: string) => {
+    try { out.write(line + '\n'); } catch { /* A closed terminal must not interrupt cleanup. */ }
+  };
+  mkdirSync(join(main, '.maestro', 'runs', 'serve'), { recursive: true });
+
+  const lockDeadline = Date.now() + 10_000;
+  for (;;) {
+    try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      try { if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { force: true }); }
+      catch { /* Another caller released the lock. */ }
+      if (Date.now() >= lockDeadline) throw new UsageError(`timed out waiting for serve lock ${lock}`);
+      await pause(50);
+    }
+  }
+
+  let adopted: ServeRecord | undefined;
+  let server: ReturnType<typeof createDocsServer> | undefined;
+  const ownRecord: ServeRecord = { port, pid: process.pid, started_at: ctx.now(), root, ...(build !== undefined ? { build } : {}) };
+  try {
+    const old = readRecord(path);
+    if (old && await healthy(old, root, build)) adopted = old;
+    else {
+      if (old) await stopStale(old, Date.now() + 5000);
+      const cfg = loadConfig(root);
+      server = createDocsServer({ root, env: ctx.env, docsPaths: cfg.docs_paths,
+        ...(cfg.workflow.signoff_url ? { signoffUrl: expandEnvFile(cfg.workflow.signoff_url, root) } : {}) });
+      await new Promise<void>((resolve, reject) => {
+        server!.once('error', reject);
+        server!.listen(port, '127.0.0.1', resolve);
+      });
+      const temp = path + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp';
+      try {
+        writeFileSync(temp, JSON.stringify(ownRecord));
+        renameSync(temp, path);
+      } finally { rmSync(temp, { force: true }); }
+    }
+  } finally { rmSync(lock, { force: true }); }
+
+  writeLine(url(port));
+  await new Promise<void>((resolve) => {
+    let stopping = false;
+    const cleanup = () => {
+      if (stopping) return;
+      stopping = true;
+      if (adopted) {
+        const record = readRecord(path);
+        if (ownsProcess(adopted!)) { try { process.kill(adopted!.pid, 'SIGTERM'); } catch { /* Already gone. */ } }
+        if (record?.pid === adopted!.pid) rmSync(path, { force: true });
+      } else {
+        if (readRecord(path)?.pid === process.pid) rmSync(path, { force: true });
+      }
+      if (!adopted && server) {
+        server.close(() => resolve());
+        server.closeAllConnections();
+        server.closeIdleConnections();
+      }
+      writeLine('stopped');
+      if (adopted || !server) resolve();
+    };
+    const onSignal = () => cleanup();
+    process.on('SIGTERM', onSignal);
+    process.on('SIGHUP', onSignal);
+    process.on('SIGINT', onSignal);
+    if (adopted) {
+      const poll = async () => {
+        while (!stopping) {
+          try { process.kill(adopted!.pid, 0); } catch {
+            stopping = true;
+            if (readRecord(path)?.pid === adopted!.pid) rmSync(path, { force: true });
+            writeLine('adopted server exited');
+            resolve();
+            return;
+          }
+          await pause(50);
+        }
+      };
+      void poll();
+    }
   });
 }
 

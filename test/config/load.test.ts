@@ -37,6 +37,12 @@ test("S5: loads with defaults and preserves tier order", () => {
   assert.ok(cfg.dir.endsWith(".maestro"));
 });
 
+test("serve_tab defaults on and local config can override either committed value", () => {
+  assert.equal(loadConfig(repoWith(BASE)).serve_tab, true);
+  assert.equal(loadConfig(repoWith(BASE, "serve_tab: false\n")).serve_tab, false);
+  assert.equal(loadConfig(repoWith(BASE + "serve_tab: false\n", "serve_tab: true\n")).serve_tab, true);
+});
+
 test("pr config defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE)).pr, {
     max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [],

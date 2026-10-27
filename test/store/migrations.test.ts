@@ -216,9 +216,24 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-10-23-headless-merge-queue", () => {
+test("last migration id is 2026-10-26-inbox-controller-scope", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-10-23-headless-merge-queue");
+  assert.equal(last?.id, "2026-10-26-inbox-controller-scope");
+});
+
+test("inbox controller scope migration rehomes legacy deliveries to the run checkout", () => {
+  const db = new DatabaseSync(tmpDb());
+  try {
+    migrate(db, migrations.slice(0, -1));
+    db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+      deadline_at, created_at, status) VALUES ('r1','impl','luna','','{}','b','/repo/worktree','/repo/worktree',60,9999,1,'running')`).run();
+    db.prepare(`INSERT INTO messages (id,kind,run_scope,sender,recipient,body,created_at)
+      VALUES ('m1','note','r1','r1','controller','legacy',1)`).run();
+    db.prepare("INSERT INTO deliveries (message_id,recipient,state) VALUES ('m1','controller','sent')").run();
+    migrate(db, migrations);
+    assert.equal((db.prepare("SELECT recipient FROM messages WHERE id='m1'").get() as { recipient: string }).recipient, "controller:/repo/worktree");
+    assert.equal((db.prepare("SELECT recipient FROM deliveries WHERE message_id='m1'").get() as { recipient: string }).recipient, "controller:/repo/worktree");
+  } finally { db.close(); }
 });
 
 test("budget migration preserves the prior final migration id", () => {

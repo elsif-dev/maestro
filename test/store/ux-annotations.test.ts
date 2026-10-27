@@ -147,7 +147,7 @@ test("stampReminded stamps only queued rows with null reminded_at and returns 2 
   store.close();
 });
 
-test("migration id 2026-10-23-headless-merge-queue is last and earlier ids are unchanged", () => {
+test("inbox controller scope migration is last and earlier ids are unchanged", () => {
 
   const store = openStore(dbPath());
   const applied = store.unknownMigrations;
@@ -156,7 +156,7 @@ test("migration id 2026-10-23-headless-merge-queue is last and earlier ids are u
 
   // Verify the migration is present in the list
   const ids = migrations.map((m) => m.id);
-  assert.equal(ids[ids.length - 1], "2026-10-23-headless-merge-queue");
+  assert.equal(ids[ids.length - 1], "2026-10-26-inbox-controller-scope");
   const index = ids.indexOf("2026-10-21-ux-annotations");
   assert.notEqual(index, -1);
 

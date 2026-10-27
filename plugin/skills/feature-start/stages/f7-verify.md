@@ -4,7 +4,7 @@
 
 ## Dispatch
 
-Dispatch `qa` in `mode: verify`; omit `tier`. Brief it with feature folder, approved PRD, architecture, UX, qa-plan and plan paths with commits, and `workflow.test_command`. QA runs checks and records QA verdicts with `maestro feature signoff <ref> --set S<n>=Pass --by qa` or Fail/Unverified as appropriate. For user-facing scenarios, run the QA plan's setup command first so services, seed data and accounts are ready. QA opens each URL with its specified login and confirms the described state. Record `maestro feature signoff <ref> --readiness Verified --by qa --note "<per-scenario reachability>"`, or `--readiness Unverified` with failures.
+Dispatch `qa` in `mode: verify`; omit `tier`. Brief it with feature folder, approved PRD, architecture, UX, qa-plan and plan paths with commits, and `workflow.test_command`. QA runs checks in its sandbox and records verdicts and readiness through its host-side worker tools, since the sandbox cannot write the main checkout's `.maestro/runs`, reach host loopback or use `gh`: `serve` starts or reuses the worktree server, and `feature_signoff {ref, set: {S<n>: Pass|Fail|Unverified}}` records QA verdicts. For user-facing scenarios, QA readies services, seed data and accounts first: it calls `serve` when the setup command is `maestro serve` and runs other setup steps in its sandbox. If setup needs host access the sandbox denies, run it on the host before dispatching and say so in the brief. QA then records `feature_signoff {ref, readiness: "Verified", note: "<per-scenario reachability>"}`, which probes every loopback scenario URL from the host and refuses Verified on a failure, or `readiness: "Unverified"` with what failed. The `qa` role needs `grants: {signoff: true}` for these tools; without it QA falls back to `maestro serve` and `maestro feature signoff ... --by qa`.
 
 ## Check
 
@@ -12,7 +12,11 @@ Run the project's `workflow.test_command`, `maestro feature check <ref>` and `ma
 
 ## Gate
 
-Only after readiness is Verified, run the maestro:signoff skill for every user-facing scenario. Give the user the worktree server's `/signoff/<feature>` link.
+Call `open_page` with `ref: <ref>, kind: 'signoff'` (or `maestro open --ref <ref> --kind signoff` if MCP is unavailable) and print the returned URL in the message.
+When a user-facing scenario's sign-off readiness entry names an `app_service`/`app_port` target instead of a plain URL, first open it with `open_page` (`app_service: <service>`, `app_slug: signoff-<issue>`) (or `maestro open --app-service <service> --app-slug signoff-<issue>` if MCP is unavailable) — `<issue>` is the numeric issue id from `<ref>` (e.g. `T66`/`#66` → `signoff-66`), since the proxy slug must be kebab-case and at most five words.
+Call `ux_annotations` for that slug.
+Address every pending annotation with `ux_address` before continuing.
+Only after readiness is Verified, run the maestro:signoff skill for every user-facing scenario, giving the user the printed sign-off link.
 
 ## On changes
 

@@ -78,6 +78,18 @@ test('liveOverlayScript references annotation routes and reads the slug from the
   assert.match(script, /maestro-annotate/);
 });
 
+test('live overlay navigates only after same-origin validation and a keepalive ack', () => {
+  const script = liveOverlayScript();
+  const listener = script.indexOf("addEventListener('navigate'");
+  const origin = script.indexOf('location.origin', listener);
+  const ack = script.indexOf('/__maestro/navigated', listener);
+  const move = script.indexOf('location.href =', listener);
+  assert.ok(listener >= 0 && origin > listener && ack > origin && move > ack);
+  assert.match(script.slice(listener, move), /new URL\(/);
+  assert.match(script.slice(ack, move), /keepalive:\s*true/);
+  assert.match(script, /\.onmessage\s*=/);
+});
+
 test('nextRetryDelay doubles and caps at 30s', () => {
   assert.equal(nextRetryDelay(1000), 2000);
   assert.equal(nextRetryDelay(2000), 4000);

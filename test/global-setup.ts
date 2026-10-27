@@ -74,14 +74,15 @@ export function globalSetup(): void {
 
 export function isRunServeChild(argv: string[], dir: string): boolean {
   const command = argv[1] ?? "";
-  return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(command) &&
-    (argv[2] === "_serve" || argv[2] === "_proxy") &&
-    (argv[3] ?? "").startsWith(dir + "/");
+  if (!/\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(command)) return false;
+  const root = argv[2] === "serve" && argv[3] === "--foreground" ? argv[4] : argv[3];
+  return (argv[2] === "_serve" || argv[2] === "_proxy" || argv[2] === "serve" && argv[3] === "--foreground") &&
+    (root ?? "").startsWith(dir + "/");
 }
 
 export function isStaleRunServeChild(argv: string[], processUid: number, currentUid: number, systemDir: string, runDirExists: boolean, liveOwner: boolean): boolean {
   if (processUid !== currentUid) return false;
-  const root = argv[3] ?? "";
+  const root = argv[2] === "serve" && argv[3] === "--foreground" ? argv[4] ?? "" : argv[3] ?? "";
   const prefix = resolve(systemDir) + "/maestro-test-run-";
   if (!root.startsWith(prefix)) return false;
   const suffix = root.slice(prefix.length);
@@ -92,6 +93,8 @@ export function isStaleRunServeChild(argv: string[], processUid: number, current
 }
 
 export function parsePsServeLine(line: string): { pid: number; uid: number; argv: string[] } | undefined {
+  const foreground = /^\s*(\d+)\s+(\d+)\s+(.+?\/(?:src|dist)\/cli\/main\.(?:ts|js))\s+serve --foreground (.+)$/.exec(line);
+  if (foreground) return { pid: Number(foreground[1]), uid: Number(foreground[2]), argv: ["", foreground[3]!, "serve", "--foreground", foreground[4]!] };
   const row = /^\s*(\d+)\s+(\d+)\s+(.+?\/(?:src|dist)\/cli\/main\.(?:ts|js))\s+(_serve|_proxy)\s+(.+)$/.exec(line);
   if (!row) return undefined;
   const tail = row[4] === "_serve" ? /^(.*)\s+(\d+)$/.exec(row[5]!) : /^(.*)\s+(\d+)\s+\S+\s+\S+$/.exec(row[5]!);
@@ -123,7 +126,7 @@ function serveChildren(select: (child: ServeChild) => boolean): number[] {
 
 export function serveChildrenForRoot(root: string): number[] {
   return serveChildren(({ argv }) => {
-    const childRoot = argv[3] ?? "";
+    const childRoot = argv[2] === "serve" && argv[3] === "--foreground" ? argv[4] ?? "" : argv[3] ?? "";
     return (childRoot === root || childRoot.startsWith(root + "/")) &&
       isRunServeChild(argv, root === childRoot ? resolve(root, "..") : root);
   });
@@ -132,7 +135,7 @@ export function serveChildrenForRoot(root: string): number[] {
 function reapStaleRunServeChildren(systemDir: string): void {
   const uid = process.getuid?.() ?? 0;
   for (const pid of serveChildren(({ argv, uid: processUid }) => {
-    const root = argv[3] ?? "";
+    const root = argv[2] === "serve" && argv[3] === "--foreground" ? argv[4] ?? "" : argv[3] ?? "";
     const match = root.slice((resolve(systemDir) + "/").length).split("/")[0];
     const dir = join(systemDir, match ?? "");
     const exists = /^maestro-test-run-/.test(match ?? "") && statOrUndefined(dir)?.isDirectory() === true;

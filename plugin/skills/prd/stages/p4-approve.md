@@ -12,6 +12,8 @@ Run `maestro feature check <prd-path>` and show the exact PRD at `/docs` before 
 
 ## Gate
 
+Call `open_page` with `ref: <prd>, kind: 'prd'` (or `maestro open --ref <prd> --kind prd` if MCP is unavailable) and print the returned URL in the message, then ask.
+
 AskUserQuestion: “Approve this PRD for backlog creation?” Options: “Approve PRD (Recommended)”; “Request changes”.
 
 ## On changes

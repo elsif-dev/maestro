@@ -18,6 +18,7 @@ import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import { answer, InboxError, presentInbox, readInbox, send } from "../inbox/inbox.ts";
+import { controllerCheckout } from "../inbox/controller.ts";
 import { MuxUnavailable, type Multiplexer } from "../mux/mux.ts";
 import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
@@ -44,7 +45,9 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
-import { serve, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
+import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
+import { openPage, type OpenTarget } from "../serve/open.ts";
+import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING, type Item, type TaskPatch } from "../tasks/tree.ts";
@@ -71,6 +74,9 @@ export type IO = {
   mux?: Multiplexer;
   /** Where `--brief -` reads; defaults to process.stdin. */
   stdin?: NodeJS.ReadableStream;
+  /** Injected browser dependencies for `open` (tests). */
+  opener?: (url: string) => Promise<boolean>;
+  hasDisplay?: boolean;
 };
 
 const OK = 0;
@@ -233,7 +239,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       let configError: ConfigError | undefined;
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
-      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, staleBuildCheck({}));
+      await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
+        opener: systemOpener(io.env, process.platform),
+        hasDisplay: hasDisplay(io.env, process.platform),
+      }, staleBuildCheck({}));
       return OK;
     }
     switch (cmd) {
@@ -270,6 +279,14 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         return OK;
       }
       case "serve": {
+        if (v.foreground === true) {
+          if (v.stop === true || v.proxy === true || v.slug !== undefined || v.json === true || pos.length > 1) {
+            throw new UsageError("usage: maestro serve --foreground [<root>]");
+          }
+          ctx = buildCtx(cwd, io.env, undefined, io.ports);
+          await serveForeground(ctx, { cwd, ...(pos[0] ? { root: pos[0] } : {}) });
+          return OK;
+        }
         if (v.proxy === true) {
           if (v.stop === true || pos.length > 1) throw new UsageError("usage: maestro serve --proxy [<service|url>] --slug <slug>");
           if (typeof v.slug !== "string") throw new UsageError("--slug is required with --proxy");
@@ -285,6 +302,36 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           const result = await stopServe(ctx, { cwd });
           json(io, v.json === true ? result : { stopped: result.stopped });
         } else json(io, await serve(ctx, { cwd }));
+        return OK;
+      }
+      case "open": {
+        if (pos.length > 1) throw new UsageError("usage: maestro open <path|url> | --ref REF --kind KIND | --app-service NAME | --app-port N");
+        const service = v["app-service"] as string | undefined;
+        const portRaw = v["app-port"] as string | undefined;
+        const appPort = portRaw === undefined ? undefined : Number(portRaw);
+        if (portRaw !== undefined && (!/^\d+$/.test(portRaw) || !Number.isInteger(appPort) || appPort! < 1 || appPort! > 65535)) throw new UsageError(`bad --app-port ${portRaw}; use a port from 1 to 65535`);
+        const selectors = [pos[0], v.kind, service, portRaw].filter(value => value !== undefined).length;
+        const appSelector = service !== undefined || portRaw !== undefined;
+        if (selectors !== 1 || (v.ref !== undefined && v.kind === undefined) || (service !== undefined && portRaw !== undefined)
+          || ((v.file !== undefined || v.version !== undefined) && v.kind === undefined)
+          || ((v.kind === "ux" || v.kind === "mockup") && v.ref === undefined)
+          || ((v["app-path"] !== undefined || v["app-slug"] !== undefined) && !appSelector)) {
+          throw new UsageError("give exactly one of path or URL, --kind (with optional --ref), --app-service or --app-port");
+        }
+        let target: OpenTarget;
+        if (pos[0] !== undefined) {
+          try { new URL(pos[0]); target = { url: pos[0] }; }
+          catch { target = { path: pos[0] }; }
+        } else if (v.kind !== undefined) {
+          const kinds = ["prd", "architecture", "ux", "qa-plan", "plan", "signoff", "mockup"];
+          if (!kinds.includes(String(v.kind))) throw new UsageError(`bad --kind ${String(v.kind)}; use ${kinds.join(", ")}`);
+          target = { kind: v.kind as "prd" | "architecture" | "ux" | "qa-plan" | "plan" | "signoff" | "mockup", ...(typeof v.ref === "string" ? { ref: v.ref } : {}), ...(typeof v.file === "string" ? { file: v.file } : {}), ...(typeof v.version === "string" ? { version: v.version as "current" | `v${number}` | "reference" } : {}) };
+        } else {
+          target = { app: { ...(service !== undefined ? { service } : {}), ...(appPort !== undefined ? { port: appPort } : {}), ...(typeof v["app-path"] === "string" ? { path: v["app-path"] } : {}), ...(typeof v["app-slug"] === "string" ? { slug: v["app-slug"] } : {}) } };
+        }
+        ctx = buildCtx(cwd, io.env, undefined, io.ports);
+        const result = await openPage({ ctx, cwd, opener: io.opener ?? systemOpener(ctx.env, process.platform), hasDisplay: io.hasDisplay ?? hasDisplay(ctx.env, process.platform) }, target);
+        json(io, result);
         return OK;
       }
       case "_serve": {
@@ -344,7 +391,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         ctx = buildCtx(cwd, io.env);
         const store = ctx.store;
         const now = ctx.now();
-        const controller = { kind: "controller" as const };
+        const controller = { kind: "controller" as const, checkout: controllerCheckout(io.cwd) };
         let out: unknown;
         switch (operation) {
           case "tree new": out = createTree(store, { title: actual[0]!, worktree: cwd,
@@ -673,6 +720,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           brief,
           tags,
           cwd,
+          controllerCwd: io.cwd,
           detach: v.detach === true,
           ...(worktree !== undefined ? { worktree } : {}),
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
@@ -724,7 +772,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       case "inbox": {
         if (pos.length) throw new UsageError("usage: maestro inbox [--run R] [--all]");
         ctx = buildCtx(cwd, io.env);
-        const items = readInbox(ctx.store, { kind: "controller" }, ctx.now(), {
+        const items = readInbox(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, ctx.now(), {
           all: v.all === true,
           ...(typeof v.run === "string" ? { run: v.run } : {}),
         });
@@ -736,7 +784,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
-          json(io, answer(ctx.store, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
+          json(io, answer(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, pos[0]!, text, ctx.now(), runsDir(ctx.cfg)));
           return OK;
         } catch (e) {
           if (e instanceof InboxError) {
@@ -755,7 +803,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const text = await messageTextOf(io.cwd, v);
         ctx = buildCtx(cwd, io.env);
         try {
-          const out = send(ctx.store, { kind: "controller" }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
+          const out = send(ctx.store, { kind: "controller", checkout: controllerCheckout(io.cwd) }, pos[0]!, kind, text, ctx.now(), runsDir(ctx.cfg));
           if (kind === "stop") await stop(ctx, [pos[0]!], text);
           json(io, out);
           return OK;

@@ -55,6 +55,7 @@ export type DispatchOpts = {
   tags?: Record<string, string>;
   timeoutMin?: number;
   cwd: string;
+  controllerCwd?: string;
   detach: boolean;
   /** Overrides ctx.mux for this run's first attempt (and anything it inherits), e.g. the MCP `dispatch` tool's `mux` argument. */
   mux?: MuxName;
@@ -243,7 +244,7 @@ export function buildAttempt(
   // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
   // detect that mismatch up front and report it as a configuration error, not dispatch.
   const isQueueRole = role.name === MERGE_QUEUE_ROLE;
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
@@ -423,6 +424,8 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   const now = ctx.now();
   const id = newRunId(role.name, now);
   const checkout = checkoutOf(o.cwd, ctx.env);
+  let controller = checkoutOf(o.controllerCwd ?? o.cwd, ctx.env);
+  try { controller = realpathSync(controller); } catch { /* retain the unresolved checkout path */ }
   let runCheckout = checkout;
   let runCwd = o.cwd;
   let worktree: Run["worktree"];
@@ -446,6 +449,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
       [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) },
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: runCheckout,
+    controller,
     cwd: runCwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
