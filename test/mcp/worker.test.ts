@@ -15,6 +15,7 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
@@ -460,7 +461,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
 test("pr_push pushes only the claimed branch to a local origin", async () => {
   const p = makeProject();
   const remote = join(p.root, "queue-origin.git");
-  execFileSync("git", ["init", "--bare", "-q", remote]);
+  initRepo(remote, { bare: true });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   const wt = join(p.root, ".maestro", "worktrees", "push-owner");
   mkdirSync(dirname(wt), { recursive: true });
