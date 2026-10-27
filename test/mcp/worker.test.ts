@@ -498,7 +498,7 @@ test("#98: removing one merged queued worktree does not break dispatch, watch or
     const pushed = await c.call("pr_push", { cwd: nextReal });
     assert.equal(pushed.result?.isError, undefined, JSON.stringify(pushed));
 
-    // The removed worktree is pruned, never revived: a dispatch targeting it is still refused.
+    // The removed worktree is skipped, not trusted: a dispatch targeting it is still refused.
     const removed = await c.call("dispatch", { role: "qa", brief: "check", cwd: mergedReal });
     assert.equal(removed.result?.isError, true, JSON.stringify(removed));
     assert.match(removed.result.content[0].text, /not a real path/, JSON.stringify(removed));

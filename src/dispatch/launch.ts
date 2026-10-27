@@ -168,7 +168,8 @@ export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { w
  * Throws UsageError on malformed JSON, a non-array/non-string entry, or any path that is
  * no longer a real owner worktree (including a symlink escape), or Git metadata
  * that no longer matches the persisted queue_git_paths snapshot.
- * Worktrees removed after merge are pruned and never revived.
+ * A worktree that no longer exists (removed after its PR merged) is skipped, so the list only
+ * narrows; one recreated at a snapshot path must still match its persisted queue_git_paths.
  */
 export function queueWorktreesOf(run: Run, mainCheckout: string): string[] | undefined {
   const raw = run.tags[QUEUE_WORKTREES_TAG];
