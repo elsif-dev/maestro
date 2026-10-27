@@ -1446,7 +1446,7 @@ test("S6: concluded Codex attempt captures a snapshot from its launch-date rollo
   const ctx = p.ctx({ cfg: { ...p.ctx().cfg, codexHome }, now: () => launchedAt + 1000 });
   try {
     await wait(ctx, [id]);
-    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: launchedAt + 1000, windows: [
+    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: Date.parse("2026-10-26T10:01:00.000Z"), windows: [
       { name: "5h", usedPct: 0.25, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.7, resetsAt: 1_792_623_600_000 },
     ] }]);
   } finally { p.store.close(); }

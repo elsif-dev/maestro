@@ -860,7 +860,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         ctx = buildCtx(cwd, io.env);
         const now = ctx.now();
-        const result = balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
+        const result = await balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
         if (v.json === true) json(io, result);
         else io.stdout.write(balanceTable(result, now) + "\n");
         return OK;

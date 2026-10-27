@@ -19,10 +19,10 @@ export type BalanceRow = {
 
 type Billing = Record<string, { mode?: string }>;
 
-export function balance(
+export async function balance(
   cfg: Config, store: Store,
   o: { dryRun?: boolean; set?: Record<string, number>; clear?: string[]; now: number },
-): { runtimes: BalanceRow[]; excluded: string[] } {
+): Promise<{ runtimes: BalanceRow[]; excluded: string[] }> {
   const billing = (cfg.billing ?? {}) as Billing;
   const subs = Object.entries(billing).filter(([, b]) => b.mode === "subscription").map(([runtime]) => runtime);
   if (subs.length === 0) throw new UsageError("no subscription runtimes configured; set billing.<runtime>.mode: subscription");
@@ -41,7 +41,7 @@ export function balance(
 
   for (const runtime of subs) {
     let snapshot: BudgetSnapshot | null = null;
-    try { snapshot = budgetSourceFor(runtime, cfg.billing).capture(store, {}, cfg.codexHome, o.now); }
+    try { snapshot = await budgetSourceFor(runtime, cfg.billing).capture(store, {}, cfg.codexHome, o.now); }
     catch { /* A failed refresh affects this runtime's row only. */ }
     if (snapshot === null) snapshots.delete(runtime);
     else {

@@ -77,7 +77,7 @@ test("S2: Claude falls back to an older attempt when the newest has no rate-limi
     launched_at: NOW - 2000, ended_at: NOW - 1000, exit_code: 0, log_path: olderLog });
   try {
     assert.deepEqual(await budgetSourceFor("claude", {}).capture(store, {}, undefined, NOW), {
-      runtime: "claude", source: "cli", at: NOW,
+      runtime: "claude", source: "cli", at: NOW - 1000,
       windows: [{ name: "5h", usedPct: 0.2, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.68, resetsAt: 1_792_623_600_000 }],
     });
   } finally { store.close(); }

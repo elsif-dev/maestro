@@ -4,7 +4,7 @@ export type BudgetWindow = { name: string; usedPct: number; resetsAt: number | n
 export type BudgetSnapshot = { runtime: string; windows: BudgetWindow[]; source: "cli" | "configured"; at: number };
 export type BudgetSource = {
   runtime: string;
-  capture(store: Store, env: Record<string, string>, codexHome: string | undefined, now: number): BudgetSnapshot | null;
+  capture(store: Store, env: Record<string, string>, codexHome: string | undefined, now: number): Promise<BudgetSnapshot | null>;
 };
 
 /** Parses a uniform window name ("5h", "7d", "<n>m") back into hours. */

@@ -113,14 +113,11 @@ function waiter(ctx: Ctx) {
         error_kind: parsed.isError ? (parsed.errorKind ?? "other") : undefined,
       });
       if (recorded && subscriptions(cfg.billing).has(a.runtime)) {
-        try {
-          const snapshot = budgetSourceFor(a.runtime, cfg.billing).capture(
-            store, a.env ?? {}, cfg.codexHome, ctx.now(),
-          );
-          if (snapshot) store.budget.setSnapshot(snapshot);
-        } catch {
-          // Budget telemetry is best-effort and must not prevent attempt recording.
-        }
+        void budgetSourceFor(a.runtime, cfg.billing).capture(store, a.env ?? {}, cfg.codexHome, ctx.now())
+          .then((snapshot) => { if (snapshot) store.budget.setSnapshot(snapshot); })
+          .catch(() => {
+            // Budget telemetry is best-effort and must not prevent attempt recording.
+          });
       }
     }
     return parsed;
