@@ -481,6 +481,17 @@ test("pr_push pushes only the claimed branch to a local origin", async () => {
     assert.equal(pushed.result?.isError, undefined, JSON.stringify(pushed));
     assert.equal(execFileSync("git", ["--git-dir", remote, "rev-parse", "refs/heads/push-owner"], { encoding: "utf8" }).trim(), head);
 
+    const defaultBranch = execFileSync("git", ["-C", p.root, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", wtReal, "push", "origin", `HEAD:refs/heads/${defaultBranch}`]);
+    const defaultRefBefore = execFileSync("git", ["--git-dir", remote, "rev-parse", `refs/heads/${defaultBranch}`], { encoding: "utf8" }).trim();
+    const entry = p.store.mergeQueue.latest(51)!;
+    assert.equal(p.store.mergeQueue.cas(entry.id, {}, { branch: defaultBranch }), true);
+    const defaultPush = await c.call("pr_push", { cwd: wtReal });
+    assert.equal(defaultPush.result?.isError, true, JSON.stringify(defaultPush));
+    assert.equal(defaultPush.result.content[0].text, `pr_push: refusing to push default branch ${defaultBranch}`);
+    assert.equal(execFileSync("git", ["--git-dir", remote, "rev-parse", `refs/heads/${defaultBranch}`], { encoding: "utf8" }).trim(), defaultRefBefore);
+    assert.equal(p.store.mergeQueue.cas(entry.id, { branch: defaultBranch }, { branch: "push-owner" }), true);
+
     execFileSync("git", ["-C", wtReal, "remote", "set-url", "origin", join(p.root, "missing-origin.git")]);
     const failedPush = await c.call("pr_push", { cwd: wtReal });
     assert.equal(failedPush.result?.isError, true, JSON.stringify(failedPush));

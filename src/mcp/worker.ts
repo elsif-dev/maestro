@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { dispatch, runsDir as runsDirOf, queueWorktreesOf, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { wait } from "../dispatch/wait.ts";
 import {
@@ -445,6 +445,11 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const { run } = lockedQueueRun(d, ctx);
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
+    const defaultBranch = resolveQueueGitPaths(ctx.cfg.mainCheckout, [entry.worktree]).gitPaths[0]?.defaultBranch;
+    if (!defaultBranch) throw new QueueDenied(`pr_push: cannot determine the default branch for ${entry.worktree}`);
+    if (entry.branch === defaultBranch) {
+      throw new QueueDenied(`pr_push: refusing to push default branch ${defaultBranch}`);
+    }
     let branch: string;
     try { branch = execFileSync("git", ["-C", entry.worktree, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] }).trim(); }
     catch { throw new QueueDenied(`pr_push: cannot determine current branch in ${entry.worktree}`); }
