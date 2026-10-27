@@ -162,10 +162,23 @@ test("docs command passes globs to the guard and refuses unsafe paths", () => {
   ]));
   for (const path of ["", "docs/../other", "docs/**/../other"]) assert.throws(() => argv({ access: "docs", docsPaths: [path] }), /path|docs/i, path);
 });
-test("canProvide refuses writable grants and unsupported host_commands", () => {
+test("canProvide refuses writable grants but allows host_commands", () => {
   assert.equal(grok().canProvide("write", base.grants), true);
   assert.equal(grok().canProvide("write", { ...base.grants, writable: ["out"] }), false);
-  assert.equal(grok().canProvide("docs", { ...base.grants, host_commands: ["mix test"] }), false);
+  assert.equal(grok().canProvide("write", { ...base.grants, host_commands: ["mix test *"] }), true);
+});
+test("host_commands write grants are providable by codex, grok and claude", () => {
+  const grants = { network: true, writable: [], hooks: false, host_commands: ["mix test *"] };
+  for (const runtime of ["codex", "grok", "claude"] as const) {
+    assert.equal(runtimeFor(runtime).canProvide("write", grants), true, runtime);
+  }
+});
+test("grantWarning explains grok ignores host_commands while localhost is reachable", () => {
+  assert.match(grok().grantWarning({ ...base.grants, host_commands: ["mix test *"] })!, /ignores.*host_commands/i);
+  assert.match(grok().grantWarning({ ...base.grants, host_commands: ["mix test *"] })!, /localhost/i);
+  const combined = grok().grantWarning({ ...base.grants, network: true, host_commands: ["mix test *"] })!;
+  assert.match(combined, /cannot restrict network/i);
+  assert.match(combined, /ignores.*host_commands/i);
 });
 test("weakerConfinement warns for docs; grantWarning covers network and temp-dir", () => {
   const docsWarning = grok().weakerConfinement("docs", ["docs"]);
