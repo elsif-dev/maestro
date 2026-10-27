@@ -12,6 +12,7 @@ import { LAUNCH_LEASE_MS } from "./session.ts";
 import type { QueueLock } from "../store/store.ts";
 import { createQueueEventRenderer, redactQueueText, renderQueueTranscript } from "./render.ts";
 import { staleBuildCheck } from "../build-stamp.ts";
+import { readQueueProcedure } from "./procedure.ts";
 
 type Alive = boolean | "unknown";
 const TRANSCRIPT_POLL_SECONDS = 1;
@@ -220,7 +221,7 @@ export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?:
     mkdirSync(runtime, { mode: 0o500, recursive: true });
     let run_id: string;
     try {
-      const result = await deps.dispatch(ctx, { role: "merge-queue", brief: ctx.cfg.roles["merge-queue"]?.prompt ?? "Drain the merge queue.",
+      const result = await deps.dispatch(ctx, { role: "merge-queue", brief: `${ctx.cfg.roles["merge-queue"]?.prompt ?? "Drain the merge queue."}\n\n${readQueueProcedure()}`,
         cwd: runtime, detach: true, mux: "none", worktree: false, timeoutMin: 120, queueWorktrees: paths,
         tags: continuation ? { continuation: "true" } : {} });
       run_id = result.run_id;

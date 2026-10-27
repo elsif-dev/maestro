@@ -18,30 +18,9 @@ import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
 import { findMainCheckout } from '../config/checkout.ts';
+import { checkNavigate, checkNavigated } from './navigate.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[]; navigateAckTimeoutMs?: number };
-
-const NAVIGATE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
-
-/** A single `/` not followed by another `/` or `\` — i.e. a same-origin path, not a protocol-relative or backslash-disguised host switch, and not a bare relative form like `docs/a.md`, `?x=1` or `#frag`. */
-const SAME_ORIGIN_PATH_RE = /^\/(?!\/|\\)/;
-const ABSOLUTE_HTTP_RE = /^https?:\/\//i;
-
-/**
- * A same-origin path (`/...`) or a same-origin absolute `http(s)` URL; every
- * other form — a different scheme or origin, a protocol-relative
- * (`//evil.test/p`) or backslash-disguised (`/\evil.test/p`) host switch, or
- * a bare relative form (`docs/a.md`, `?x=1`, `#frag`) that would silently
- * resolve against the server's own base — is rejected before the
- * parse-and-compare origin check even runs.
- */
-function validNavigateUrl(url: unknown, expectedOrigin: string): url is string {
-  if (typeof url !== 'string' || url.length === 0) return false;
-  if (!SAME_ORIGIN_PATH_RE.test(url) && !ABSOLUTE_HTTP_RE.test(url)) return false;
-  let parsed: URL;
-  try { parsed = new URL(url, expectedOrigin); } catch { return false; }
-  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === expectedOrigin;
-}
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 const contentTypes: Record<string, string> = {
@@ -442,13 +421,9 @@ export function createDocsServer(o: ServerOpts): Server {
         if (req.headers.origin !== expectedOrigin) { res.writeHead(403).end(); req.resume(); return; }
         if (urlPath === '/__maestro/navigate') {
           readRequestJson(req, res, (value) => {
-            if (!value || typeof value !== 'object') { res.writeHead(400).end(); return; }
-            const body = value as Record<string, unknown>;
-            const id = body.id;
-            if (typeof id !== 'string' || !NAVIGATE_ID_RE.test(id)) { res.writeHead(400).end(); return; }
-            if (!validNavigateUrl(body.url, expectedOrigin)) { res.writeHead(400).end(); return; }
-            if (navigateWaiters.has(id)) { res.writeHead(409).end(); return; }
-            const url = body.url;
+            const result = checkNavigate(value, expectedOrigin, (id) => navigateWaiters.has(id));
+            if ('status' in result) { res.writeHead(result.status).end(); return; }
+            const { id, url } = result;
             for (const stream of streams) stream.write(`event: navigate\ndata: ${JSON.stringify({ id, url })}\n\n`);
             let settled = false;
             let timeout!: ReturnType<typeof setTimeout>;
@@ -466,9 +441,9 @@ export function createDocsServer(o: ServerOpts): Server {
           return;
         }
         readRequestJson(req, res, (value) => {
-          if (!value || typeof value !== 'object') { res.writeHead(400).end(); return; }
-          const id = (value as Record<string, unknown>).id;
-          if (typeof id !== 'string' || !NAVIGATE_ID_RE.test(id)) { res.writeHead(400).end(); return; }
+          const result = checkNavigated(value);
+          if ('status' in result) { res.writeHead(400).end(); return; }
+          const { id } = result;
           navigateWaiters.get(id)?.settle(true);
           res.writeHead(204).end();
         });

@@ -106,13 +106,17 @@ export const grok: RuntimeAdapter = {
     return lines;
   },
 
-  canProvide(_access: Access, grants: Grants): boolean { return grants.writable.length === 0 && !grants.host_commands?.length; },
+  canProvide(_access: Access, grants: Grants): boolean { return grants.writable.length === 0; },
   weakerConfinement(access: Access): string | null {
     const limits = "workspace temp directories remain writable, and network: false is not enforced for child processes";
     return access === "docs" ? `grok docs confinement is tool-level through a PreToolUse hook, not kernel-level; ${limits}` :
       access === "write" ? `grok ${limits}` : null;
   },
   grantWarning(grants: Grants): string | null {
-    return grants.network ? "grok cannot restrict network; workspace child processes have network access regardless" : null;
+    const warnings = [
+      grants.network ? "grok cannot restrict network; workspace child processes have network access regardless" : null,
+      grants.host_commands?.length ? "grok ignores host_commands because its workspace sandbox reaches host localhost without the grant" : null,
+    ].filter((warning): warning is string => warning !== null);
+    return warnings.length ? warnings.join("; ") : null;
   },
 };
