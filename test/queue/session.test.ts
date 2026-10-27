@@ -97,6 +97,23 @@ test("S12: dispatched queue calls use the worker token's run identity", async t 
   assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "owned" });
 });
 
+test("queue driver includes the packaged procedure in its worker brief", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/procedure`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 91, branch: "procedure", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-procedure", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  const fake = deps({ wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-procedure" }, fake);
+  const brief = (fake.dispatched[0] as { brief: string }).brief;
+  assert.match(brief, /Trivial conflicts are/);
+  assert.doesNotMatch(brief, /Load the `maestro:merge-queue` skill/);
+});
+
 test("stale build exits after a concluded run and clears the driver lock", async t => {
   const project = makeProject();
   const queue = createFakeQueue();
