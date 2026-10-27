@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { execFileSync } from "node:child_process";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { realpathSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -424,16 +425,37 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 
   server.registerTool("pr_watch", {
-    description: `${FRAMING_PREAMBLE} Watch the claimed entry's PR from its owner worktree.`,
+    description: `${FRAMING_PREAMBLE} Start PR checks; returns a run_id. Call wait with that id until it concludes; read the verdict from its report.`,
     inputSchema: z.object({ cwd: z.string(), until: z.enum(["checks", "merged"]).optional() }),
   }, (a) => guarded(async () => {
+    const ctx = hostCtx(d);
+    const { runId, run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree, tags: { [QUEUE_CHILD_TAG]: runId } };
+    if (a.until !== undefined) opts.until = a.until;
+    return startWatch(ctx, opts);
+  }));
+
+  server.registerTool("pr_push", {
+    description: `${FRAMING_PREAMBLE} Push the claimed entry branch to origin without force.`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
     const { run } = lockedQueueRun(d, ctx);
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
-    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree };
-    if (a.until !== undefined) opts.until = a.until;
-    return startWatch(ctx, opts);
+    let branch: string;
+    try { branch = execFileSync("git", ["-C", entry.worktree, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] }).trim(); }
+    catch { throw new QueueDenied(`pr_push: cannot determine current branch in ${entry.worktree}`); }
+    if (branch !== entry.branch) throw new QueueDenied(`pr_push: current branch ${branch} does not match claimed branch ${entry.branch}`);
+    try {
+      execFileSync("git", ["-C", entry.worktree, "push", "origin", `HEAD:refs/heads/${entry.branch}`], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`pr_push: git push failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    return { pushed: true, branch };
   }));
 
   server.registerTool("pr_merge", {
