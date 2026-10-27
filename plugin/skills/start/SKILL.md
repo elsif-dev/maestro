@@ -13,4 +13,6 @@ Pass your own Claude session name as `report_to`; `ListAgents` prints "This sess
 
 If the result's `controller` is `"started"`, tell the user the session is running in its workspace. If it has a `command`, give the user that command to run. Then stop; the new controller does the work.
 
+Also report the `serve` result: give the user its URL when present, or the skip reason (`disabled`, `not-a-worktree`, `no-mux`, `no-open-tab`, `lookup-failed`, `open-failed`, or `ports`). The `serve` tab runs the worktree's shared docs server, which `feature_start` and `open_page` reuse; do not tell the user to start another server. `serve_tab` defaults to on and can be set to `false` in local config to skip the tab. On reopen, an existing `serve` tab is left untouched. If a build-stamp change stops the foreground process, its pane remains open showing `stopped` and a shell prompt while the replacement server keeps serving; close and reopen that tab to attach it to the server again.
+
 If the user has a raw idea that still needs shaping, use `maestro:idea` first.

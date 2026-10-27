@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
 import { ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
+import { herdrMux } from "../../src/mux/herdr.ts";
+import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 
@@ -214,6 +217,41 @@ test("new drain omits historical bounced rows but emits their later transitions"
   const lines = output.flatMap(line => line.split("\n"));
   assert.equal(lines.some(line => line.includes("#43") && line.includes("[BOUNCED]")), false, lines.join("\n"));
   assert.equal(lines.filter(line => line.includes("#43") && line.includes("[QUEUED]")).length, 1, lines.join("\n"));
+});
+
+test("merge queue workspace never gets a serve tab and leaves the original pane untouched", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  const fake = fakeHerdr(join(project.root, "herdr-bin"));
+  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
+  const mux = herdrMux({ env, store: queue.store, runsDir: project.root, bin: fake.bin });
+  queue.mux = mux;
+  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", queue.cfg.mainCheckout, "--no-focus"], { env, encoding: "utf8" }).status, 0);
+  fake.reuseWorkspaceFor(queue.cfg.mainCheckout);
+  const original = fake.state().panes[0]!;
+  t.after(() => { project.store.close(); queue.close(); });
+  await ensureQueueDriver(context(project, queue));
+  assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
+  assert.equal(fake.state().panes.find(pane => pane.id === original.id)?.typed.length, 0);
+});
+
+test("failed queue start does not close an existing main checkout workspace", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  const fake = fakeHerdr(join(project.root, "herdr-bin"));
+  const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: project.root };
+  const mux = herdrMux({ env, store: queue.store, runsDir: project.root, bin: fake.bin });
+  queue.mux = mux;
+  assert.equal(spawnSync(fake.bin, ["workspace", "create", "--label", "main", "--cwd", queue.cfg.mainCheckout, "--no-focus"], { env, encoding: "utf8" }).status, 0);
+  fake.reuseWorkspaceFor(queue.cfg.mainCheckout);
+  const original = fake.state().panes[0]!;
+  fake.failRunOnce();
+  t.after(() => { project.store.close(); queue.close(); });
+  await ensureQueueDriver(context(project, queue));
+  assert.equal(fake.state().workspaces.length, 1);
+  assert.equal(fake.state().panes.find(pane => pane.id === original.id)?.typed.length, 0);
+  assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
+  assert.equal(fake.state().workspaces[0]?.label, "main");
 });
 
 test("S15: a dead driver is recovered immediately without the stale heartbeat grace", async t => {

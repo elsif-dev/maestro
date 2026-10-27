@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,12 +10,14 @@ import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } fr
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
-import { CONFIG, makeProject, until, type Project } from "../helpers/project.ts";
+import { CONFIG, commitInit, makeProject, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { MAIN_FILE } from "../../src/cli/context.ts";
+import { serve, stopServe } from "../../src/serve/lifecycle.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -191,7 +194,7 @@ test("Important: ask {body} waits through waitAnswer, returning the framed answe
   try {
     const askPromise = c.call("ask", { body: "which approach?" });
     const q = await until(() => openQuestions(p.store, ["r1"], Date.now())[0]);
-    answer(p.store, q.id, "approach B", Date.now(), p.runsDir);
+    answer(p.store, { kind: "controller", checkout: "c" }, q.id, "approach B", Date.now(), p.runsDir);
 
     const asked = await askPromise;
     assert.equal(asked.result.structuredContent.status, "answered");
@@ -210,7 +213,7 @@ test("Important: ask {id} resuming an already-answered question returns the fram
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
   const { id: qid } = askQuestion(p.store, { kind: "worker", runId: "r1" }, "which approach?", undefined, Date.now(), p.runsDir);
-  answer(p.store, qid, "approach B", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: "c" }, qid, "approach B", Date.now(), p.runsDir);
 
   const c = workerClient(p, token);
   await c.init();
@@ -274,7 +277,7 @@ test("send creates a note to the controller", async () => {
   try {
     const sent = await c.call("send", { body: "halfway done" });
     assert.match(sent.result.structuredContent.id, /^m_[0-9a-f]{12}$/);
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.kind === "note" && m.body === "halfway done"), true);
   } finally {
     await c.close();
@@ -285,7 +288,7 @@ test("inbox returns framed messages addressed to this run", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
-  sendMessage(p.store, { kind: "controller" }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
+  sendMessage(p.store, { kind: "controller", checkout: p.root }, "r1", "fix-request", "please adjust X", Date.now(), p.runsDir);
   const c = workerClient(p, token);
   await c.init();
   try {
@@ -490,6 +493,105 @@ test("S41: worker queue tools are visible only to queue-granted tokens", async (
   } finally { await c.close(); }
 });
 
+test("signoff tools are scoped and revoked scopes are refused", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("signoff-run", { cwd: p.root }));
+  const token = mintScopedToken(p, "signoff-run", ["inbox"]);
+  const c = workerEntryClient(p, token);
+  try {
+    await c.init();
+    const names = (await c.req("tools/list", {})).result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(!names.includes("serve"));
+    assert.ok(!names.includes("feature_signoff"));
+  } finally { await c.close(); }
+  const granted = mintScopedToken(p, "signoff-run", ["signoff"]);
+  const scoped = workerEntryClient(p, granted);
+  try {
+    await scoped.init();
+    const names = (await scoped.req("tools/list", {})).result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(names.includes("serve"));
+    assert.ok(names.includes("feature_signoff"));
+    p.store.revokeTokens("signoff-run", Date.now());
+    assert.equal((await scoped.call("serve", {})).result.isError, true);
+  } finally { await scoped.close(); }
+});
+
+test("serve worker tool reuses the host server for the token run cwd", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  p.store.insertRun(run("serve-run", { cwd: p.root }));
+  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE] });
+  const started = await serve(ctx, { cwd: p.root });
+  assert.equal(started.started, true);
+  const token = mintScopedToken(p, "serve-run", ["signoff"]);
+  const c = workerEntryClient(p, token);
+  try {
+    await c.init();
+    const result = await c.call("serve", {});
+    assert.equal(result.result.isError, undefined, result.result?.content?.[0]?.text);
+    assert.deepEqual(result.result.structuredContent, { url: started.url, port: started.port, started: false });
+  } finally {
+    await c.close();
+    await stopServe(ctx, { cwd: p.root });
+  }
+});
+
+test("feature_signoff records QA verdicts in the token run cwd and probes readiness URLs", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  p.store.insertRun(run("signoff-record", { cwd: p.root }));
+  const branch = execFileSync("git", ["-C", p.root, "branch", "--show-current"], { encoding: "utf8" }).trim();
+  const signoffPath = join(p.root, ".maestro", "signoff", `${branch.replaceAll("/", "-")}.md`);
+  mkdirSync(dirname(signoffPath), { recursive: true });
+  writeFileSync(signoffPath, `# Sign-off: ${branch}\n**Feature:** ${branch}\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | home works | manual | y | Unverified |  |  |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | \`http://127.0.0.1:\${PORT}/x\` | Open | none | none |\n`);
+  const http = createServer((_req, res) => { res.writeHead(200); res.end("ok"); });
+  await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
+  const address = http.address();
+  assert.ok(address && typeof address !== "string");
+  writeFileSync(join(p.root, ".env.worktree"), `PORT=${address.port}\n`);
+  const token = mintScopedToken(p, "signoff-record", ["signoff"]);
+  const c = workerEntryClient(p, token);
+  try {
+    await c.init();
+    const result = await c.call("feature_signoff", { set: { S1: "Pass" }, readiness: "Verified" });
+    assert.equal(result.result.isError, undefined, result.result?.content?.[0]?.text);
+    assert.equal(result.result.structuredContent.rows[0].qa, "Pass");
+    assert.equal(result.result.structuredContent.rows[0].user, "");
+    assert.match(result.result.structuredContent.probes[0].status.toString(), /200/);
+    assert.match(readFileSync(signoffPath, "utf8"), /probe: S1 .* 200/);
+    assert.doesNotMatch(readFileSync(signoffPath, "utf8"), /by: user/);
+    const remote = await c.call("feature_signoff", { readiness: "Verified", urls: ["https://example.com"] });
+    assert.equal(remote.result.isError, true);
+    assert.match(remote.result.content[0].text, /must use loopback/);
+    const userVerdict = await c.call("feature_signoff", { set: { S1: "Works" }, by: "user" });
+    assert.equal(userVerdict.result.isError, true);
+  } finally { await c.close(); await new Promise<void>(resolve => http.close(() => resolve())); }
+});
+
+test("feature_signoff refuses Verified when a loopback readiness probe fails", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  p.store.insertRun(run("signoff-failed", { cwd: p.root }));
+  const branch = execFileSync("git", ["-C", p.root, "branch", "--show-current"], { encoding: "utf8" }).trim();
+  const path = join(p.root, ".maestro", "signoff", `${branch.replaceAll("/", "-")}.md`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `# Sign-off: ${branch}\n**Feature:** ${branch}\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | page | manual | y | Unverified |  |  |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://127.0.0.1:1/ | Open | none | none |\n`);
+  const token = mintScopedToken(p, "signoff-failed", ["signoff"]);
+  const c = workerEntryClient(p, token);
+  try {
+    await c.init();
+    writeFileSync(path, readFileSync(path, "utf8").replace("http://127.0.0.1:1/", "http://[::1"));
+    const malformed = await c.call("feature_signoff", { readiness: "Verified" });
+    assert.equal(malformed.result.isError, true);
+    assert.match(malformed.result.content[0].text, /S1.*http:\/\/\[::1/);
+    writeFileSync(path, readFileSync(path, "utf8").replace("http://[::1", "http://127.0.0.1:1/"));
+    const failed = await c.call("feature_signoff", { readiness: "Verified" });
+    assert.equal(failed.result.isError, true);
+    assert.match(failed.result.content[0].text, /readiness probes failed/);
+    assert.match(readFileSync(path, "utf8"), /\*\*Readiness:\*\* Unverified/);
+  } finally { await c.close(); }
+});
+
 test("a missing token gives a tool error with exactly the inbox refusal", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
@@ -519,7 +621,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   try {
     const sent = await c.call("send", { body: "from the worktree" });
     assert.equal(sent.result.isError, undefined, JSON.stringify(sent.result));
-    const toController = readInbox(p.store, { kind: "controller" }, Date.now());
+    const toController = readInbox(p.store, { kind: "controller", checkout: "c" }, Date.now());
     assert.equal(toController.some((m) => m.body === "from the worktree"), true);
   } finally {
     await c.close();

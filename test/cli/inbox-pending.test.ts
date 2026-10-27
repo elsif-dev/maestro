@@ -48,7 +48,7 @@ function makeWorkerStore(store: Store, runId: string, checkout: string): Store {
   return store;
 }
 
-function makeControllerStore(store: Store, runs: Array<{ id: string; checkout: string }>): Store {
+function makeControllerStore(store: Store, runs: Array<{ id: string; checkout: string; controller?: string }>): Store {
   for (const r of runs) {
     store.insertRun({
       id: r.id,
@@ -58,6 +58,7 @@ function makeControllerStore(store: Store, runs: Array<{ id: string; checkout: s
       tags: {},
       brief_path: "b",
       checkout: r.checkout,
+      ...(r.controller ? { controller: r.controller } : {}),
       cwd: "w",
       timeout_s: 60,
       deadline_at: 2000,
@@ -68,8 +69,28 @@ function makeControllerStore(store: Store, runs: Array<{ id: string; checkout: s
   return store;
 }
 
+test("_inbox-pending scopes sibling git worktree controllers independently", async () => {
+  const { root, store } = tmpGitRepo();
+  const sibling = `${root}-sibling`;
+  execFileSync("git", ["-C", root, "worktree", "add", "--detach", sibling, "HEAD"]);
+  try {
+    makeControllerStore(store, [
+      { id: "worker-a", checkout: `${root}-role`, controller: realpathSync(root) },
+      { id: "worker-b", checkout: `${sibling}-role`, controller: realpathSync(sibling) },
+    ]);
+    send(store, workerWho("worker-b"), "controller", "note", "B only", 100, "/tmp");
+    const aOut = await runIoWithPayload(root, root, 200);
+    const bOut = await runIoWithPayload(root, sibling, 200);
+    assert.equal(aOut, "");
+    assert.match(bOut, /1 note from worker-b/);
+  } finally {
+    execFileSync("git", ["-C", root, "worktree", "remove", "--force", sibling]);
+    store.close();
+  }
+});
+
 function controllerWho() {
-  return { kind: "controller" as const };
+  return { kind: "controller" as const, checkout: "c" };
 }
 
 function workerWho(runId: string) {
@@ -103,6 +124,15 @@ function makeIo(stdin: string, cwd: string, env: Record<string, string> = {}): N
     cwd,
     now: () => Date.now(),
   };
+}
+
+async function runIoWithPayload(mainCwd: string, payloadCwd: string, now: number): Promise<string> {
+  let stdout = "";
+  const io = makeIo(JSON.stringify({ cwd: payloadCwd }), mainCwd);
+  io.now = () => now;
+  io.stdout.write = (s: string) => { stdout += s; return s.length; };
+  await runInboxPending(["--event", "PostToolUse", "--controller"], io);
+  return stdout ? JSON.parse(stdout).hookSpecificOutput.additionalContext : "";
 }
 
 // Test runInboxPending directly with in-memory IO

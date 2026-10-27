@@ -24,6 +24,7 @@ export type Run = {
   tags: Record<string, string>;
   brief_path: string;
   checkout: string;
+  controller?: string;
   cwd: string;
   timeout_s: number;
   deadline_at: number;

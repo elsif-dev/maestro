@@ -47,6 +47,21 @@ test("queue sandbox protects the main checkout branch when origin/HEAD is absent
   assert.ok(settings.sandbox.filesystem.denyWrite.includes(join(p.root, ".git", "refs", "heads", "main")));
 });
 
+test("dispatch records the controller checkout separately from the worker cwd checkout", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const workerCwd = `${p.root}-worker-cwd`;
+  execFileSync("git", ["-C", p.root, "worktree", "add", "--detach", workerCwd, "HEAD"]);
+  try {
+    const out = await dispatch(p.ctx(), { role: "explorer", brief: "scope", cwd: workerCwd, controllerCwd: p.root, detach: true });
+    const run = p.store.getRun(runIdOf(out))!;
+    assert.equal(run.controller, realpathSync(p.root));
+    assert.equal(realpathSync(run.checkout), realpathSync(workerCwd));
+  } finally {
+    execFileSync("git", ["-C", p.root, "worktree", "remove", "--force", workerCwd]);
+  }
+});
+
 test("grok buildAttempt writes a private per-attempt agent file for fresh, retry and resume", () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -135,6 +150,17 @@ test("buildAttempt mints issues scope only for a granted role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("issues"), false);
 });
 
+test("buildAttempt mints signoff scope only for a granting role", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "signoff-grant", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const granted = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, signoff: true } }, "b");
+  assert.ok(resolveToken(p.store, granted.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"));
+  const denied = buildAttempt(ctx, { ...run, id: "signoff-denied" }, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
+});
+
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -182,7 +208,7 @@ test("non-detached dispatch returns its open question and concludes after the an
   assert.equal("questions" in out ? out.questions.length : 0, 1);
   if (!("questions" in out)) return;
   assert.equal(out.questions[0]!.run_id, id);
-  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
   const finished = await wait(ctx, [id]);
   assert.equal(finished.reports[0]!.status, "done");
   assert.match((finished.reports[0] as Report).result, /sqlite/);
@@ -201,7 +227,7 @@ test("non-detached resume returns its open question and concludes after the answ
   assert.equal("questions" in out ? out.questions.length : 0, 1);
   if (!("questions" in out)) return;
   assert.equal(out.questions[0]!.run_id, id);
-  answer(p.store, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, out.questions[0]!.id, "sqlite", Date.now(), p.runsDir);
   const finished = await wait(ctx, [id]);
   assert.equal(finished.reports[0]!.status, "done");
   assert.match((finished.reports[0] as Report).result, /sqlite/);
@@ -1325,7 +1351,7 @@ test("Task 7: wait returns early with an open question, keeps returning it, and 
   assert.equal(p.store.getRun(id)!.status, "input_required");
   const w2 = await wait(ctx, [id]);
   assert.equal(w2.questions.length, 1, "keeps appearing until answered");
-  answer(p.store, qid, "here", Date.now(), p.runsDir);
+  answer(p.store, { kind: "controller", checkout: p.root }, qid, "here", Date.now(), p.runsDir);
   assert.equal(p.store.getRun(id)!.status, "running");
   await stop(ctx, [id]);
   const w3 = await wait(ctx, [id]);

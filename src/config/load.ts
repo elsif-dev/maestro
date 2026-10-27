@@ -165,6 +165,7 @@ export function loadConfig(cwd: string): Config {
     version: 1,
     open: final.open,
     multiplexer: final.multiplexer,
+    serve_tab: final.serve_tab,
     pr: final.pr,
     services: final.services,
     ports: final.ports,

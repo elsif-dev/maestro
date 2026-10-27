@@ -104,6 +104,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     tags: parent.tags,
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: parent.checkout,
+    ...(parent.controller !== undefined ? { controller: parent.controller } : {}),
     cwd: parent.cwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
