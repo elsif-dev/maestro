@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { expand } from "./candidates.ts";
-import { findMainCheckout } from "./checkout.ts";
+import { findCheckouts } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
@@ -91,9 +91,14 @@ function validate(data: Obj, file: string, local: Obj | undefined, dir: string, 
 }
 
 export function loadConfig(cwd: string): Config {
-  const mainCheckout = findMainCheckout(cwd);
+  const { main: mainCheckout, toplevel } = findCheckouts(cwd);
+  // State (store, runs, config.local.yml) lives in the main checkout. The committed config.yml
+  // and its prompt files come from the checkout holding `cwd`, so a branch's config takes
+  // effect in its own worktree before it merges; without one there, use the main checkout's.
   const dir = join(mainCheckout, ".maestro");
-  const committedPath = join(dir, COMMITTED);
+  const ownDir = join(toplevel, ".maestro");
+  const [srcDir, srcRoot] = existsSync(join(ownDir, COMMITTED)) ? [ownDir, toplevel] : [dir, mainCheckout];
+  const committedPath = join(srcDir, COMMITTED);
   if (!existsSync(committedPath)) throw new ConfigError([".maestro/config.yml is missing; create .maestro/config.yml; see docs/setup.md"]);
 
   const base = readYaml(committedPath, COMMITTED);
@@ -101,7 +106,7 @@ export function loadConfig(cwd: string): Config {
   const builtins = loadBuiltins();
   const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
   if (committed.errors.length) throw new ConfigError(committed.errors);
-  const first = validate(committed.data, COMMITTED, undefined, dir, mainCheckout);
+  const first = validate(committed.data, COMMITTED, undefined, srcDir, srcRoot);
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
@@ -120,7 +125,7 @@ export function loadConfig(cwd: string): Config {
       if (errors.length === 0) {
         const layered = applyBuiltins(merged, builtins, (path) => attribute(path, merged, loc.data));
         errors.push(...layered.errors);
-        const second = validate(layered.data, LOCAL_FILE, loc.data, dir, mainCheckout);
+        const second = validate(layered.data, LOCAL_FILE, loc.data, srcDir, srcRoot);
         errors.push(...second.errors);
         if (second.parsed) final = second.parsed;
       }
@@ -138,8 +143,8 @@ export function loadConfig(cwd: string): Config {
   const order = new Map(tiers.map((t, i) => [t.name, i]));
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
-    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
-    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(dir, r.prompt_append_file), "utf8") : r.prompt_append;
+    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(srcDir, r.prompt_file), "utf8") : r.prompt!;
+    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(srcDir, r.prompt_append_file), "utf8") : r.prompt_append;
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.weight !== undefined) role.weight = r.weight;
