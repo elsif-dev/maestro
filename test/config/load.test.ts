@@ -180,6 +180,18 @@ test("host_commands loads on a write role with network", () => {
   assert.deepEqual(cfg.roles.explorer?.grants.host_commands, ["mix test *"]);
 });
 
+test("prepare loads on a docs role and is absent by default", () => {
+  assert.equal(loadConfig(repoWith(BASE)).roles.explorer?.prepare, undefined);
+  const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: x\n    prepare: [mix compile, MIX_ENV=test mix compile]").replace("access: read", "access: docs")));
+  assert.deepEqual(cfg.roles.explorer?.prepare, ["mix compile", "MIX_ENV=test mix compile"]);
+});
+
+test("an empty prepare command is rejected", () => {
+  assert.deepEqual(errors(BASE.replace("prompt: You explore.", "prompt: x\n    prepare: [\"  \"]")), [
+    "config.yml: roles.explorer.prepare[0]: is empty",
+  ]);
+});
+
 test("S6: local file overrides one field of a tier", () => {
   const cfg = loadConfig(repoWith(BASE, `tiers:\n  - name: sonnet\n    context: 1000\n`));
   const t = cfg.tiers.find((x) => x.name === "sonnet")!;

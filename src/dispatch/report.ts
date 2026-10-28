@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Parsed } from "../runtimes/runtime.ts";
+import { prepareFailure } from "./prepare.ts";
 import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
 import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
 
@@ -120,7 +121,7 @@ function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {
   if (a.stop_reason !== undefined) return `killed: ${shownStopReason(a.stop_reason)}`;
   if (parsed.result) return parsed.result;
   if (a.exit_code === undefined || a.exit_code === 0) return "";
-  return `exit ${a.exit_code}`;
+  return prepareFailure(a.log_path) ?? `exit ${a.exit_code}`;
 }
 
 const ZERO: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };

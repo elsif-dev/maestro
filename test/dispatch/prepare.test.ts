@@ -1,0 +1,77 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildAttempt } from "../../src/dispatch/launch.ts";
+import { prepareLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
+import { buildReport } from "../../src/dispatch/report.ts";
+import { makeProject } from "../helpers/project.ts";
+
+function runWrapped(argv: string[], cwd: string, input?: string): { status: number | null; stdout: string } {
+  const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret" }, input: input ?? "", encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout };
+}
+
+test("withPrepare leaves the argv alone when there is nothing to prepare", () => {
+  assert.deepEqual(withPrepare(["codex", "exec"], [], "/r/x.1.jsonl"), ["codex", "exec"]);
+});
+
+test("prepare commands run in order in the cwd, outside the worker, before the worker execs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const log = join(dir, "r.1.jsonl");
+  const argv = withPrepare(["sh", "-c", 'cat a b; printf "%s" "$(cat)"', "worker"], ["echo one > a", "echo two > b; echo noisy"], log);
+  const r = runWrapped(argv, dir, "stdin-for-worker");
+  assert.equal(r.status, 0);
+  // The worker sees the prepared files and still gets its own stdin; prepare output stays out of the worker's stdout.
+  assert.equal(r.stdout, "one\ntwo\nstdin-for-worker");
+  const prep = readFileSync(prepareLogPath(log), "utf8");
+  assert.match(prep, /\$ echo one > a\n/);
+  assert.match(prep, /noisy\n/);
+});
+
+test("prepare commands do not see the worker's run token", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const argv = withPrepare(["true"], ['printf "%s" "${MAESTRO_RUN_TOKEN-unset}" > tok'], join(dir, "r.1.jsonl"));
+  assert.equal(runWrapped(argv, dir).status, 0);
+  assert.equal(readFileSync(join(dir, "tok"), "utf8"), "unset");
+});
+
+test("a failing prepare command stops before the worker and exits with its code", () => {
+  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const log = join(dir, "r.1.jsonl");
+  const argv = withPrepare(["sh", "-c", "touch worker-ran"], ["echo compiling", "exit 3", "touch later"], log);
+  assert.equal(runWrapped(argv, dir).status, 3);
+  assert.equal(existsSync(join(dir, "worker-ran")), false);
+  assert.equal(existsSync(join(dir, "later")), false);
+  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 3\): exit 3\n$/);
+});
+
+test("buildAttempt wraps the worker argv when the role has prepare commands", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = ctx.cfg.tiers[0]!;
+  const run = { id: "prep-run", role: "explorer", requested_tier: tier.name, label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const role = ctx.cfg.roles.explorer!;
+  const plain = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  const wrapped = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, { ...role, prepare: ["mix compile"] }, "brief");
+  assert.deepEqual(wrapped.argv, withPrepare(plain.argv, ["mix compile"], wrapped.log_path));
+  assert.notDeepEqual(wrapped.argv, plain.argv);
+});
+
+test("a report for a failed prepare names the failing command", () => {
+  const dir = makeProject().runsDir;
+  const run = {
+    id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
+  };
+  const a = { run_id: "r", n: 1, tier: "t", runtime: "codex", model: "m", argv: [], env: {}, mux: "none", log_path: join(dir, "r.1.jsonl"), exit_code: 1 };
+  const parse = () => ({ isError: true, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  assert.equal(buildReport(run, [a], parse, dir, 0).result, "exit 1");
+  writeFileSync(prepareLogPath(a.log_path), "$ mix compile\n** (CompileError) boom\nmaestro prepare failed (exit 1): mix compile\n");
+  const report = buildReport(run, [a], parse, dir, 0);
+  assert.equal(report.status, "error");
+  assert.equal(report.result, "maestro prepare failed (exit 1): mix compile; see r.1.prepare.log");
+});

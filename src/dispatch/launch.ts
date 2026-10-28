@@ -17,6 +17,7 @@ import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed, QueueGitPaths } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
+import { withPrepare } from "./prepare.ts";
 import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
@@ -301,7 +302,7 @@ export function buildAttempt(
     tier: place.tier.name,
     runtime: place.tier.runtime,
     model: place.model,
-    argv: cmd.argv,
+    argv: withPrepare(cmd.argv, role.prepare ?? [], log_path),
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,

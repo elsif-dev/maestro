@@ -142,6 +142,7 @@ export function loadConfig(cwd: string): Config {
     const append = r.prompt_append_file !== undefined ? readFileSync(resolve(dir, r.prompt_append_file), "utf8") : r.prompt_append;
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
+    if (r.prepare?.length) role.prepare = r.prepare;
     if (r.weight !== undefined) role.weight = r.weight;
     if (r.default_tier !== undefined) {
       role.default_tier = r.default_tier;
