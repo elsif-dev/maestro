@@ -36,7 +36,7 @@ function parseLine(line: string): BudgetWindow[] | null {
 
 export const claude: BudgetSource = {
   runtime: "claude",
-  capture(store, _env, _codexHome, now) {
+  async capture(store, _env, _codexHome, now) {
     for (const attempt of store.budget.concludedAttempts("claude", 20)) {
       let text: string;
       try {
@@ -49,7 +49,7 @@ export const claude: BudgetSource = {
         const line = lines[i]!.trim();
         if (line === "") continue;
         const windows = parseLine(line);
-        if (windows !== null) return { runtime: "claude", source: "cli", at: now, windows };
+        if (windows !== null) return { runtime: "claude", source: "cli", at: attempt.ended_at ?? now, windows };
       }
     }
     return null;

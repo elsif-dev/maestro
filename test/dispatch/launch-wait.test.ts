@@ -1430,7 +1430,7 @@ test("minor 3: a result never reads 'exit undefined'", () => {
   assert.doesNotMatch(r.result, /undefined/);
 });
 
-test("S6: concluded Claude attempt captures one budget snapshot in the once-only record path", async () => {
+test("S5: record synchronously kicks the concluded subscription runtime", async () => {
   const p = makeProject(CONFIG + "billing: {claude: {mode: subscription}}\n");
   const id = "20261026T100000-ts-writer-budget";
   const log = join(p.runsDir, "budget-claude.jsonl");
@@ -1448,16 +1448,15 @@ test("S6: concluded Claude attempt captures one budget snapshot in the once-only
     timeout_s: 60, deadline_at: now + 1000, created_at: now - 1000, status: "running" });
   p.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "claude-sonnet-5", argv: [], env: {}, mux: "none",
     launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: log });
-  const ctx = p.ctx({ now: () => now });
+  const kicks: unknown[][] = [];
+  const ctx = Object.assign(p.ctx({ now: () => now }), { budgetRefresh: { kick: (...args: unknown[]) => { kicks.push(args); } } });
   try {
     await wait(ctx, [id]);
     assert.ok(p.store.getAttempt(id, 1)?.tokens, "existing record path parsed the ended attempt");
-    const first = (p.store as any).budget?.snapshots();
-    assert.deepEqual(first, [{ runtime: "claude", source: "cli", at: now, windows: [
-      { name: "5h", usedPct: 0.2, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.68, resetsAt: 1_792_623_600_000 },
-    ] }]);
+    assert.deepEqual(kicks, [[ ["claude"], now ]]);
+    assert.deepEqual((p.store as any).budget?.snapshots(), []);
     await wait(ctx, [id]);
-    assert.deepEqual((p.store as any).budget.snapshots(), first);
+    assert.deepEqual((p.store as any).budget.snapshots(), []);
   } finally { p.store.close(); }
 });
 
@@ -1481,7 +1480,7 @@ test("S6: concluded Codex attempt captures a snapshot from its launch-date rollo
   const ctx = p.ctx({ cfg: { ...p.ctx().cfg, codexHome }, now: () => launchedAt + 1000 });
   try {
     await wait(ctx, [id]);
-    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: launchedAt + 1000, windows: [
+    assert.deepEqual(p.store.budget.snapshots(), [{ runtime: "codex", source: "cli", at: Date.parse("2026-10-26T10:01:00.000Z"), windows: [
       { name: "5h", usedPct: 0.25, resetsAt: 1_792_632_600_000 }, { name: "7d", usedPct: 0.7, resetsAt: 1_792_623_600_000 },
     ] }]);
   } finally { p.store.close(); }
@@ -1528,8 +1527,32 @@ test("dispatch uses subscription budget snapshots to choose a higher-rate runtim
   p.store.budget.setSnapshot({ runtime: "codex", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.9, resetsAt: now + 3_600_000 }] });
   p.store.budget.setSnapshot({ runtime: "claude", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0.1, resetsAt: now + 3_600_000 }] });
   try {
-    const report = await dispatch(p.ctx({ now: () => now }), { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+    const ctx = p.ctx({ now: () => now });
+    const report = await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
     assert.equal(report.runtime, "claude");
-    assert.match(report.tier_reason!, /budget:/);
+    assert.match(report.tier_reason!, /budget R:/);
+    assert.match(status(ctx, { ids: [report.run_id] })[0]!.tier_reason!, /budget R:/);
+  } finally { p.store.close(); }
+});
+
+test("S5: dispatch picks from its pre-kick snapshot copy and kicks afterward", async () => {
+  const config = CONFIG
+    .replace("roles:\n", "weights:\n  heavy: [luna, sonnet]\nroles:\n")
+    .replace("default_tier: free-cloud\n    prompt: You explore.", "weight: heavy\n    prompt: You explore.")
+    + "billing: {codex: {mode: subscription}, claude: {mode: subscription}}\n";
+  const p = makeProject(config);
+  const now = Date.now();
+  const kicks: string[][] = [];
+  const ctx = Object.assign(p.ctx({ now: () => now }), { budgetRefresh: { kick: (runtimes: string[]) => {
+    kicks.push([...runtimes]);
+    p.store.budget.setSnapshot({ runtime: "claude", source: "cli", at: now, windows: [{ name: "5h", usedPct: 0, resetsAt: now + 1000 }] });
+  } } });
+  try {
+    const report = await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
+    assert.equal(report.runtime, "codex", "the just-kicked snapshot must not affect this pick");
+    assert.ok(kicks.length === 1 || kicks.length === 2);
+    assert.deepEqual(new Set(kicks[0]), new Set(["claude", "codex"]));
+    if (kicks[1]) assert.deepEqual(kicks[1], ["codex"]);
+    assert.equal(p.store.budget.snapshots().some((snapshot) => snapshot.runtime === "claude"), true);
   } finally { p.store.close(); }
 });

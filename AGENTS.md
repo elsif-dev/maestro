@@ -48,7 +48,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d
 ```
 
-<!-- maestro:begin v=0.2.0 h=45214637 rules=worktrees,mcp-over-bash,dispatch,routing,model-rotation,balance-agents,roles,testing,workflow,finish,tracker,task-tree,report-bug,multiplexer (managed by /maestro:configure; edits inside are replaced) -->
+<!-- maestro:begin v=0.2.0 h=2cd40a0e rules=worktrees,mcp-over-bash,dispatch,routing,model-rotation,tune,roles,testing,workflow,finish,tracker,task-tree,report-bug,multiplexer (managed by /maestro:configure; edits inside are replaced) -->
 ## Working with Maestro
 
 ### Worktrees
@@ -71,13 +71,13 @@ Omit `--tier` unless the plan names a tier or model, or to escalate after a weak
 
 Roles rotate across their configured models; do not pin `--model`. Billing mode (subscription) shapes cost reports.
 
-### Budget balancing
+### Budget tuning
 
-When subscription budgets are uneven, run `/maestro:balance-agents` to review and rebalance runtime shares.
+When subscription budgets are uneven, run `/maestro:tune` to review and rebalance runtime shares.
 
 ### Roles
 
-Use this project's roles: `analyst`, `architect`, `dev`, `explorer`, `pm`, `po`, `qa`, `reviewer`, `tech-writer`, `triager`, `ux-designer`. Review each diff with `git diff` and the `reviewer` role.
+Use this project's roles: `analyst`, `architect`, `dev`, `explorer`, `merge-queue`, `pm`, `po`, `qa`, `reviewer`, `tech-writer`, `triager`, `ux-designer`. Review each diff with `git diff` and the `reviewer` role.
 
 ### Testing
 

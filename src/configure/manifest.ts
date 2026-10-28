@@ -3,6 +3,7 @@ import type { Facts } from "./facts.ts";
 export type Rule = { id: string; since: string; title: string; when(f: Facts): boolean; render(f: Facts): string };
 const always = () => true;
 export const LEGACY_RULE_IDS = ["worktrees", "dispatch", "roles", "tracker", "ports"] as const;
+export const RULE_RENAMES: Record<string, string> = { "balance-agents": "tune" };
 
 export const RULES: Rule[] = [
   { id: "worktrees", since: "0.1.0", title: "Worktrees", when: always, render: () => "Start every task, feature or bug in its own worktree with a controller session via `start_work` or `maestro start`. Do not work in the main checkout. Use `create_worktree` and `remove_worktree` to manage worktrees." },
@@ -10,7 +11,7 @@ export const RULES: Rule[] = [
   { id: "dispatch", since: "0.1.0", title: "Dispatch", when: always, render: () => "From the worktree, call `dispatch`, then `wait` with pending run IDs until none remain. Use `inbox` and `answer` for questions, `send` for corrections, `resume` to continue, `stop` to end, and `status` and `costs` to inspect runs. Use native subagents only for read-only exploration under one minute." },
   { id: "routing", since: "0.2.0", title: "Routing", when: always, render: () => "Omit `--tier` unless the plan names a tier or model, or to escalate after a weak result. Tag reviews `reviews: <run_id>` to prefer another runtime." },
   { id: "model-rotation", since: "0.2.0", title: "Model rotation", when: (f) => f.modelRotation || f.billingModes.length > 0, render: (f) => `Roles rotate across their configured models; do not pin \`--model\`. Billing mode${f.billingModes.length ? ` (${[...new Set(f.billingModes)].join(", ")})` : ""} shapes cost reports.` },
-  { id: "balance-agents", since: "0.2.0", title: "Budget balancing", when: (f) => f.billingModes.includes("subscription"), render: () => "When subscription budgets are uneven, run `/maestro:balance-agents` to review and rebalance runtime shares." },
+  { id: "tune", since: "0.2.0", title: "Budget tuning", when: (f) => f.billingModes.includes("subscription"), render: () => "When subscription budgets are uneven, run `/maestro:tune` to review and rebalance runtime shares." },
   { id: "roles", since: "0.1.0", title: "Roles", when: always, render: (f) => `Use this project's roles: ${f.roles.map((r) => `\`${r}\``).join(", ") || "none configured"}. Review each diff with \`git diff\`${f.roles.includes("reviewer") ? " and the `reviewer` role" : ""}.` },
   { id: "testing", since: "0.2.0", title: "Testing", when: always, render: (f) => `Run the full suite with \`${f.testCommand}\`.${f.roles.includes("qa") ? " Before the PR, dispatch `qa` on the cheapest cloud tier to run it once." : ""}` },
   { id: "workflow", since: "0.2.0", title: "Feature workflow", when: (f) => f.roles.includes("pm"), render: (f) => `Use \`/maestro:idea\` → \`/maestro:prd\` → \`/maestro:feature-start\`${f.roles.includes("ux-designer") ? "; run `/maestro:ux-review` before the PRD" : ""}.` },

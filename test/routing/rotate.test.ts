@@ -258,7 +258,7 @@ test("S4: budget sort swaps only measured subscription slots and explains moved 
   ]) };
   const result = rotate(cands, [], new Set(["codex", "claude", "opencode"]), tiers, "rotation", budgets);
   assert.deepEqual(result.order.map((x) => x.tier.name), ["free", "claude", "unmeasured", "codex"]);
-  assert.match(result.why, /budget:.*claude.*5h.*codex.*7d/);
+  assert.match(result.why, /budget R:.*claude.*5h.*codex.*7d/);
 });
 
 test("S4: equal sustainable rates keep load-order ties stable", () => {
@@ -271,7 +271,7 @@ test("S4: equal sustainable rates keep load-order ties stable", () => {
   }])) };
   const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), [], new Set(["codex", "claude"]), tiers, "rotation", budgets);
   assert.deepEqual(result.order.map((x) => x.tier.name), ["codex", "claude"]);
-  assert.doesNotMatch(result.why, /budget:/);
+  assert.match(result.why, /budget R:/);
 });
 
 test("S4: a free tier on a budgeted runtime is never measured, even with a snapshot for that runtime", () => {
@@ -287,5 +287,41 @@ test("S4: a free tier on a budgeted runtime is never measured, even with a snaps
   ]) };
   const result = rotate(cands, [], new Set(["opencode", "claude"]), tiers, "rotation", budgets);
   assert.deepEqual(result.order.map((x) => x.tier.name), ["free-cloud", "claude", "opencode-paid"]);
-  assert.match(result.why, /budget:.*claude.*5h.*opencode.*7d/);
+  assert.match(result.why, /budget R:.*claude.*5h.*opencode.*7d/);
+});
+
+test("S9: budget R explains equal rates, age, cooldown, stale, reset, and missing data", () => {
+  const now = 1_792_620_000_000;
+  const codex = tier("codex", "codex", ["codex"]);
+  const claude = tier("claude", "claude", ["claude"]);
+  const grok = tier("grok", "grok" as Runtime, ["grok"]);
+  const limited = tier("limited", "opencode", ["limited"]);
+  const missing = tier("missing", "watch", ["missing"]);
+  const tiers = [codex, claude, grok, limited, missing];
+  const snapshots = new Map([
+    ["codex", { runtime: "codex", source: "cli" as const, at: now - 180_000, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 168 * 3_600_000 }] }],
+    ["claude", { runtime: "claude", source: "cli" as const, at: now - 7 * 3_600_000, windows: [{ name: "5h", usedPct: 0.5, resetsAt: now + 3600_000 }] }],
+    ["grok", { runtime: "grok", source: "cli" as const, at: now, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now - 1 }] }],
+  ]);
+  const usage: ModelUsage[] = [{ runtime: "opencode", tier: "limited", model: "limited", attempts: 1, counted: 1, tokens: 1, rateLimitedAt: now - 1000 }];
+  const result = rotate(tiers.map((t) => ({ tier: t, model: t.models[0]! })), usage, new Set(["codex", "claude", "grok", "opencode", "watch"]), tiers, "rotation", {
+    now, snapshots, overrides: new Map(),
+  });
+  assert.match(result.why, /budget R:/);
+  assert.match(result.why, /codex .*%\/day \(7d, 3m old\)/);
+  assert.match(result.why, /claude stale \(7h\)/);
+  assert.match(result.why, /grok reset/);
+  assert.match(result.why, /opencode rate-limited/);
+  assert.match(result.why, /watch no data/);
+});
+
+test("S9: a single subscription candidate still carries its budget explanation", () => {
+  const now = 1_792_620_000_000;
+  const candidate = tier("codex", "codex", ["codex"]);
+  const result = rotate([{ tier: candidate, model: "codex" }], [], new Set(["codex"]), [candidate], "rotation", {
+    now,
+    overrides: new Map(),
+    snapshots: new Map([["codex", { runtime: "codex", source: "cli", at: now - 12_000, windows: [{ name: "7d", usedPct: 0.5, resetsAt: now + 168 * 3_600_000 }] }]]),
+  });
+  assert.match(result.why, /budget R: codex .*%\/day \(7d, 12s old\)/);
 });
