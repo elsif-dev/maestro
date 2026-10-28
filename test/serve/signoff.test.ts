@@ -44,7 +44,7 @@ test('index and sign-off page render workflow state and accept user verdicts', a
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root });
   mkdirSync(join(root, '.maestro/signoff'), { recursive: true });
-  writeFileSync(join(root, '.maestro/signoff/F1.local.json'), JSON.stringify({ accounts: { buyer: { username: '<buyer>', password: 'secret-value' } } }));
+  writeFileSync(join(root, '.maestro/signoff/shop-F1.local.json'), JSON.stringify({ accounts: { buyer: { username: '<buyer>', password: 'secret-value' } } }));
   const server = createDocsServer({ root, env: {}, signoffUrl: 'https://example.test/signoff' });
   const port = await listen(server);
   try {
