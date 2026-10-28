@@ -97,7 +97,7 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
     const path = branchSignoffPath(info.root, info.branch);
     if (!existsSync(path)) throw new FeatureError("gate", `no sign-off doc: ${relative(info.root, path)}`);
     const text = readFileSync(path, "utf8");
-    return { info, path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: signoffKey(info.branch), legacyKey: undefined,
+    return { info, path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: signoffKey(info.branch), credentialsKey: signoffKey(info.branch), legacyKey: undefined,
       title: `# Sign-off: ${info.branch}`, headerLine: `**Feature:** ${info.branch}`, branch: true };
   }
   const qaPath = join(info.root, feature.folder, "qa-plan.md"), path = join(info.root, feature.folder, "signoff.md");
@@ -105,13 +105,13 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
   const plan = parseDoc(qaPath, readFileSync(qaPath, "utf8"));
   const text = existsSync(path) ? readFileSync(path, "utf8") : "";
   const heading = signoffHeading(feature);
-  return { info, path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: featureCredentialsKey(feature), legacyKey: feature.id!,
+  return { info, path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: feature.id!, credentialsKey: featureCredentialsKey(feature), legacyKey: feature.id!,
     title: heading.title, headerLine: heading.headerLine, branch: false };
 }
 
 export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string, readiness?: Readiness) {
   const context = await signoffContext(cwd, env, ref);
-  const { info, path, plan, key } = context;
+  const { info, path, plan } = context;
   let rows = context.rows;
   const state = readReadinessState(context.text);
   if (readiness !== undefined) {
@@ -121,7 +121,7 @@ export async function featureSignoff(cwd: string, env: Record<string, string>, r
       const readinessPlan = readReadiness(plan);
       const problems = readinessProblems(readinessPlan, rows);
       if (problems.length) throw new FeatureError("gate", `sign-off readiness is incomplete: ${problems[0]!.message}`);
-      assertAccounts(info.root, key, readinessPlan, rows, context.legacyKey);
+      assertAccounts(info.root, context.credentialsKey, readinessPlan, rows, context.legacyKey);
     }
     state.readiness = readiness;
     if (note !== undefined) state.readinessNote = note;
@@ -146,10 +146,10 @@ export async function featureReadiness(cwd: string, env: Record<string, string>,
 
 export async function featureSignoffSheet(cwd: string, env: Record<string, string>, ref?: string): Promise<string> {
   const context = await signoffContext(cwd, env, ref);
-  const { info, key, plan } = context;
+  const { info, plan } = context;
   const verdicts = new Map(context.rows.map(row => [row.id, row.qa]));
   const readiness = readReadiness(plan);
-  const accounts = readCredentials(info.root, key, context.legacyKey).accounts;
+  const accounts = readCredentials(info.root, context.credentialsKey, context.legacyKey).accounts;
   const lines = [context.title.replace(/^# /, "")];
   if (readiness.setupCommand) lines.push(`Setup command: ${readiness.setupCommand}`);
   for (const row of context.rows.filter(row => row.userFacing)) {
