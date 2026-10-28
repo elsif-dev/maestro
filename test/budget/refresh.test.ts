@@ -71,3 +71,24 @@ test("refresh returns captures when persistence is disabled", async () => {
   assert.equal(writes, 0);
 });
 
+test("non-persisting refreshes do not suppress later captures or kicks", async () => {
+  const { createBudgetRefresher } = await import("../../src/budget/refresh.ts");
+  let captures = 0;
+  const store = { budget: { snapshots: () => [], setSnapshot: () => {} } } as any;
+  // Count actual source executions while keeping all captures deliberately unpersisted.
+  const counted = createBudgetRefresher({ store, sources: {
+    grok: async (now) => {
+      captures++;
+      return { runtime: "grok", source: "cli", at: now, windows: [] };
+    },
+  } });
+
+  await counted.refresh(["grok"], 1_000, { persist: false });
+  await counted.refresh(["grok"], 1_001, { persist: false });
+  assert.equal(captures, 2, "a completed dry-run capture must not apply the refresh TTL");
+
+  counted.kick(["grok"], 1_002);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(captures, 3, "a dry-run refresh must not suppress a persisting kick");
+});
+

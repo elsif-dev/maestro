@@ -632,12 +632,21 @@ test("S12/S14: MCP tune probes through a fake Grok executable when refresh is du
   mkdirSync(dir, { recursive: true });
   const calls = join(p.root, "grok-calls.log");
   const binary = join(dir, "grok");
+  const now = Date.now();
+  const start = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const end = new Date(now + 6 * 24 * 60 * 60 * 1000).toISOString();
+  const billingResponse = JSON.stringify({
+    jsonrpc: "2.0", id: 3, result: { config: {
+      creditUsagePercent: 48.0,
+      currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start, end },
+    } },
+  });
   writeFileSync(binary, [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> '${calls}'`,
     "IFS= read -r request; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'",
     "IFS= read -r request; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'",
-    "IFS= read -r request; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"config\":{\"creditUsagePercent\":48.0,\"currentPeriod\":{\"type\":\"USAGE_PERIOD_TYPE_WEEKLY\",\"start\":\"2026-10-20T23:27:01.246961+00:00\",\"end\":\"2026-10-27T23:27:01.246961+00:00\"}}}}'",
+    `IFS= read -r request; printf '%s\\n' '${billingResponse}'`,
   ].join("\n") + "\n");
   chmodSync(binary, 0o755);
   p.ctx().env.PATH = `${dir}:${p.ctx().env.PATH}`;
@@ -648,6 +657,10 @@ test("S12/S14: MCP tune probes through a fake Grok executable when refresh is du
     assert.equal(result.isError, undefined);
     assert.equal(result.structuredContent.runtimes.find((row: any) => row.runtime === "grok")?.source, "cli");
     assert.equal(result.structuredContent.runtimes.find((row: any) => row.runtime === "grok")?.usedPct, 0.48);
-    assert.equal(readFileSync(calls, "utf8").trim(), "agent --no-leader stdio");
+    const alias = await c.call("balance_agents", { dry_run: true });
+    const { warning: _warning, ...aliasTune } = alias.structuredContent;
+    assert.deepEqual(aliasTune.runtimes.map(({ runtime, source, window, usedPct }: any) => ({ runtime, source, window, usedPct })),
+      result.structuredContent.runtimes.map(({ runtime, source, window, usedPct }: any) => ({ runtime, source, window, usedPct })));
+    assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), ["agent --no-leader stdio", "agent --no-leader stdio"]);
   } finally { await c.close(); p.store.close(); }
 });

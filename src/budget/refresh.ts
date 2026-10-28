@@ -13,11 +13,13 @@ type Source = (now: number) => Promise<BudgetSnapshot | null>;
 export function createBudgetRefresher(o: { store: Store; sources: Record<string, Source> }): BudgetRefresher {
   const lastAttempt = new Map<string, number>();
   const inFlight = new Map<string, Promise<BudgetSnapshot | undefined>>();
+  const dryInFlight = new Map<string, Promise<BudgetSnapshot | undefined>>();
   const snapshots = () => new Map(o.store.budget.snapshots().map((s) => [s.runtime, s]));
 
   const run = (runtime: string, now: number, options: { grok?: "probe" | "skip"; persist?: boolean }): Promise<BudgetSnapshot | undefined> => {
     if (runtime === "grok" && options.grok === "skip") return Promise.resolve(undefined);
-    const active = inFlight.get(runtime);
+    const persist = options.persist !== false;
+    const active = persist ? inFlight.get(runtime) : inFlight.get(runtime) ?? dryInFlight.get(runtime);
     if (active) return active;
     const snapshot = snapshots().get(runtime);
     if ((lastAttempt.has(runtime) && now - lastAttempt.get(runtime)! < REFRESH_TTL_MS) ||
@@ -26,13 +28,16 @@ export function createBudgetRefresher(o: { store: Store; sources: Record<string,
     if (!source) return Promise.resolve(undefined);
     const promise = Promise.resolve().then(() => source(now)).then((value) => {
       if (!value) return undefined;
-      if (options.persist !== false) o.store.budget.setSnapshot(value);
+      if (persist) o.store.budget.setSnapshot(value);
       return value;
     }).catch(() => undefined).finally(() => {
-      lastAttempt.set(runtime, now);
-      inFlight.delete(runtime);
+      if (persist) {
+        lastAttempt.set(runtime, now);
+        inFlight.delete(runtime);
+      } else dryInFlight.delete(runtime);
     });
-    inFlight.set(runtime, promise);
+    if (persist) inFlight.set(runtime, promise);
+    else dryInFlight.set(runtime, promise);
     return promise;
   };
 

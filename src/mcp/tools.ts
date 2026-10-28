@@ -4,8 +4,8 @@ import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
 import { costRows } from "../costs/table.ts";
-import { balance } from "../budget/balance.ts";
-import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
+import { tune } from "../budget/tune.ts";
+import { dispatch, RoutingError, UsageError, runsDir, budgetRefresherFor, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
@@ -438,13 +438,20 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     return { rows: costRows(c.cfg, c.store, o) };
   }));
 
-  server.registerTool("balance_agents", {
-    description: "Refresh subscription runtime budgets and report current and proposed shares.",
-    inputSchema: z.object({ dry_run: z.boolean().optional(), set: z.record(z.string(), z.number()).optional(), clear: z.array(z.string()).optional() }),
-  }, (a) => guarded(() => {
+  const tuneSchema = z.object({ dry_run: z.boolean().optional(), set: z.record(z.string(), z.number()).optional(), clear: z.array(z.string()).optional() });
+  const tuneHandler = (a: { dry_run?: boolean; set?: Record<string, number>; clear?: string[] }, deprecated: boolean) => guarded(async () => {
     const c = getCtx();
-    return balance(c.cfg, c.store, { dryRun: a.dry_run, set: a.set, clear: a.clear, now: c.now() });
-  }));
+    const result = await tune(c.cfg, c.store, budgetRefresherFor(c), { dryRun: a.dry_run, set: a.set, clear: a.clear, now: c.now(), grok: "probe" });
+    return deprecated ? { ...result, warning: "balance_agents is deprecated; use tune" } : result;
+  });
+  server.registerTool("tune", {
+    description: "Refresh subscription runtime budgets and report current and proposed shares.",
+    inputSchema: tuneSchema,
+  }, (a) => tuneHandler(a, false));
+  server.registerTool("balance_agents", {
+    description: "Deprecated alias of tune. Refresh subscription runtime budgets and report current and proposed shares.",
+    inputSchema: tuneSchema,
+  }, (a) => tuneHandler(a, true));
 
   server.registerTool("inbox", {
     description: "Open questions plus undelivered notes and fix-requests addressed to the controller, oldest first.",

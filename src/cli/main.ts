@@ -10,9 +10,9 @@ import { configureCheck, hookLine, inMainCheckout } from "../configure/surface.t
 import { loadConfig } from "../config/load.ts";
 import type { BugReportInput } from "../bugreport/report.ts";
 import { costRows, costTable, type CostBy } from "../costs/table.ts";
-import { balance } from "../budget/balance.ts";
-import { balanceTable } from "../budget/table.ts";
-import { dispatch, RoutingError, UsageError, runsDir, type Ctx } from "../dispatch/launch.ts";
+import { tune } from "../budget/tune.ts";
+import { tuneTable } from "../budget/table.ts";
+import { dispatch, RoutingError, UsageError, runsDir, budgetRefresherFor, type Ctx } from "../dispatch/launch.ts";
 import { resume } from "../dispatch/resume.ts";
 import { status } from "../dispatch/status.ts";
 import { stop } from "../dispatch/stop.ts";
@@ -60,6 +60,7 @@ import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
+import { subscriptions } from "../routing/rotate.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 
 export { buildCtx };
@@ -848,8 +849,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         await runQueueDriver(ctx, { driverId: v.id, ...(recovery ? { recovery } : {}) });
         return OK;
       }
+      case "tune":
       case "balance-agents": {
-        if (pos.length) throw new UsageError("usage: maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...");
+        const deprecated = cmd === "balance-agents";
+        if (pos.length) throw new UsageError(`usage: maestro ${deprecated ? "balance-agents" : "tune"} [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...`);
         const set: Record<string, number> = Object.create(null) as Record<string, number>;
         for (const item of (v.set as string[] | undefined) ?? []) {
           const match = /^([^=]+)=([^=]+)$/.exec(item);
@@ -860,9 +863,12 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         ctx = buildCtx(cwd, io.env);
         const now = ctx.now();
-        const result = await balance(ctx.cfg, ctx.store, { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now });
+        const grokConfigured = subscriptions(ctx.cfg.billing).has("grok");
+        if (deprecated) io.stderr.write("balance-agents is deprecated; use maestro tune\n");
+        if (!deprecated && grokConfigured) io.stderr.write("grok: live probe skipped; dispatch and maestro mcp refresh it\n");
+        const result = await tune(ctx.cfg, ctx.store, budgetRefresherFor(ctx), { dryRun: v["dry-run"] === true, set, clear: (v.clear as string[] | undefined) ?? [], now, grok: "skip" });
         if (v.json === true) json(io, result);
-        else io.stdout.write(balanceTable(result, now) + "\n");
+        else io.stdout.write(tuneTable(result, now) + "\n");
         return OK;
       }
       case "_run": {
