@@ -462,7 +462,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
 test("#98: removing one merged queued worktree does not break dispatch, watch or push into another", async () => {
   const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n"));
   const remote = join(p.root, "queue-origin.git");
-  execFileSync("git", ["init", "--bare", "-q", remote]);
+  initRepo(remote, { bare: true });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
   execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
