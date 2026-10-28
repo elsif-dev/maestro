@@ -110,9 +110,14 @@ export type UxAnnotationRow = {
   addressed_at: number | null;
   reminded_at: number | null;
   updated_at: number;
+  done: boolean;
+  done_by: "agent" | "user" | null;
 };
 
-export type UxAnnotationInput = Omit<UxAnnotationRow, "seq">;
+export type UxAnnotationInput = Omit<UxAnnotationRow, "seq" | "done" | "done_by"> & {
+  done?: boolean;
+  done_by?: "agent" | "user" | null;
+};
 
 export class PortConflictError extends Error {
   port: number;

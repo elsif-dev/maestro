@@ -109,6 +109,8 @@ function annotationFromRow(row: Row): UxAnnotationRow {
     delivered_at: row.delivered_at === null ? null : base.delivered_at,
     addressed_at: row.addressed_at === null ? null : base.addressed_at,
     reminded_at: row.reminded_at === null ? null : base.reminded_at,
+    done: Boolean(row.done),
+    done_by: row.done_by === null || row.done_by === undefined ? null : (row.done_by as "agent" | "user"),
   };
 }
 
@@ -515,11 +517,13 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const maxSeqRow = db.prepare("SELECT MAX(seq) AS max_seq FROM ux_annotations WHERE checkout = ?").get(r.checkout) as { max_seq: number | null } | undefined;
           const seq = (maxSeqRow?.max_seq ?? 0) + 1;
           const now = r.updated_at;
+          const done = r.done ?? false;
+          const doneBy = r.done_by ?? null;
           db.prepare(`
-            INSERT INTO ux_annotations (id, client_id, checkout, slug, seq, state, payload, reply, created_at, delivered_at, addressed_at, reminded_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(r.id, r.client_id, r.checkout, r.slug, seq, r.state, r.payload, r.reply ?? null, r.created_at, r.delivered_at ?? null, r.addressed_at ?? null, r.reminded_at ?? null, now);
-          return { ...r, seq, updated_at: now };
+            INSERT INTO ux_annotations (id, client_id, checkout, slug, seq, state, payload, reply, created_at, delivered_at, addressed_at, reminded_at, updated_at, done, done_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(r.id, r.client_id, r.checkout, r.slug, seq, r.state, r.payload, r.reply ?? null, r.created_at, r.delivered_at ?? null, r.addressed_at ?? null, r.reminded_at ?? null, now, done ? 1 : 0, doneBy);
+          return { ...r, seq, updated_at: now, done, done_by: doneBy };
         });
       },
       byClientId(clientId) {
@@ -547,7 +551,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         const defined = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
         if (Object.keys(defined).length === 0) return false;
         const setCols = Object.keys(defined);
-        const setArgs = Object.values(defined);
+        const setArgs = Object.values(defined).map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v)) as Cell[];
         const placeholders = fromStates.map(() => "?").join(",");
         const sql = `UPDATE ux_annotations SET ${setCols.map((c) => `${c} = ?`).join(", ")} WHERE id = ? AND state IN (${placeholders})`;
         const result = db.prepare(sql).run(...setArgs, id, ...fromStates);
