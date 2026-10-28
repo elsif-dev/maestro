@@ -104,7 +104,7 @@ Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro
 
 ### Prepare a role on the host
 
-Some build tools need write access to sources that a `docs` role keeps read-only. For example, Mix touches stale sources while it compiles, so `mix compile` in the sandbox fails with `could not touch "lib/...": read-only file system` after a merge changes `lib/`. List the commands that need that access in the role's `prepare`:
+Some build tools need write access to sources that a `docs` role keeps read-only. For example, Mix touches stale sources while it compiles, so `mix compile` in the sandbox fails with `could not touch "lib/...": read-only file system` after a merge changes `lib/`. List the commands that need that access in the role's `prepare`. Only `docs` and `write` roles can use `prepare`:
 
 ```yaml
 roles:

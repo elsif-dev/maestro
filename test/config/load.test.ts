@@ -187,7 +187,7 @@ test("prepare loads on a docs role and is absent by default", () => {
 });
 
 test("an empty prepare command is rejected", () => {
-  assert.deepEqual(errors(BASE.replace("prompt: You explore.", "prompt: x\n    prepare: [\"  \"]")), [
+  assert.deepEqual(errors(BASE.replace("prompt: You explore.", "prompt: x\n    prepare: [\"  \"]").replace("access: read", "access: docs")), [
     "config.yml: roles.explorer.prepare[0]: is empty",
   ]);
 });
@@ -287,6 +287,11 @@ test("S8: validation messages", () => {
       "dotdot writable",
       BASE.replace("prompt: You explore.", "prompt: x\n    grants: {writable: [../etc]}").replace("access: read", "access: write"),
       "config.yml: roles.explorer.grants.writable[0]: must be a relative path inside the repository",
+    ],
+    [
+      "prepare under read",
+      BASE.replace("prompt: You explore.", "prompt: x\n    prepare: [mix compile]"),
+      "config.yml: roles.explorer.prepare: only applies to docs or write access",
     ],
     [
       "host_commands under read",
