@@ -6,10 +6,11 @@ import { test } from "node:test";
 import { addWorktree, commitAll, commitMessage, git, headOf, isDirty, readdWorktree, removeWorktree, worktreeTree, WorktreeError } from "../../src/worktree/worktree.ts";
 import { commitInit } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 function repo() {
   const root = tempDir("maestro-worktree-");
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   writeFileSync(join(root, "initial.txt"), "initial");
   const base = commitInit(root);
   const env = { PATH: process.env.PATH ?? "", HOME: root, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };

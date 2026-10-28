@@ -7,6 +7,7 @@ import { settle } from "../../src/ux/settle.ts";
 import { uxPaths } from "../../src/ux/paths.ts";
 import { UxError } from "../../src/ux/paths.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 const roots: string[] = [];
 after(() => {
@@ -46,7 +47,7 @@ function gitEnv(root: string): Record<string, string> {
 function setup(uxMd: string) {
   const root = tempDir("maestro-ux-");
   roots.push(root);
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   const paths = uxPaths(root, "s");
   mkdirSync(join(paths.mockups, "assets"), { recursive: true });
   writeFileSync(join(paths.mockups, "a.html"), "<html></html>");

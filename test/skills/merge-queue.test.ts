@@ -62,3 +62,8 @@ test("S33 skill and prompt describe one bounded headless drain with durable resu
   assert.doesNotMatch(prompt, /stay idle until a message arrives/i);
   assert.doesNotMatch(`${skill}\n${prompt}`, /SendMessage[^\n]*(?:result|outcome)|message `report_to` with the reason/i);
 });
+
+test("skill checks the owner worktree with worktree_status, not a raw git status that sees the worker's sandbox stubs (#100)", () => {
+  assert.match(skill, /`worktree_status \{cwd: <wt>\}`/);
+  assert.doesNotMatch(skill, /status --porcelain/);
+});
