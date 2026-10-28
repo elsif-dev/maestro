@@ -102,12 +102,14 @@ export async function readGrokBilling(o: {
     }
   };
 
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), o.timeoutMs));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), o.timeoutMs); });
   try {
     return await Promise.race([run(), timeout]);
   } catch {
     return null;
   } finally {
+    clearTimeout(timer);
     session.kill();
   }
 }

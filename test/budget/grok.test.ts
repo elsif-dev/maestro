@@ -33,6 +33,35 @@ test("S11/S14: Grok probe speaks the filtered fake JSON-RPC exchange and capture
   assert.ok(unrefCount > 0, "probe should unref its child and stdio handles");
 });
 
+test("S11: a completed probe clears its timeout timer, leaving nothing to keep a one-shot process alive", async () => {
+  const mod = await import("../../src/budget/sources/grok.ts");
+  const lines = readFileSync(fixture, "utf8").trim().split("\n");
+  const fake = () => ({
+    send() {},
+    async *lines() { for (const line of lines) yield line; },
+    kill() {}, unref() {},
+  });
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const pending = new Set<ReturnType<typeof setTimeout>>();
+  globalThis.setTimeout = ((handler: (...args: unknown[]) => void, timeout?: number, ...args: unknown[]) => {
+    const handle = realSetTimeout(handler, timeout, ...args);
+    pending.add(handle);
+    return handle;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((handle?: Parameters<typeof clearTimeout>[0]) => {
+    if (handle !== undefined) pending.delete(handle as ReturnType<typeof setTimeout>);
+    return realClearTimeout(handle);
+  }) as typeof clearTimeout;
+  try {
+    await mod.readGrokBilling({ binary: "grok", env: {}, spawn: fake, timeoutMs: 1000 });
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+  assert.equal(pending.size, 0, "a completed probe should clear its timeout timer");
+});
+
 test("S11: Grok timeout kills its child and configured fallback remains available", async () => {
   let mod;
   try { mod = await import("../../src/budget/sources/grok.ts"); }
