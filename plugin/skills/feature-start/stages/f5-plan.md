@@ -8,7 +8,7 @@ Dispatch a configured planning role to write plan.md; the controller may structu
 
 ## Check
 
-Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, then `## Waves`, and entries shaped `### Task N. <name>` with Role, Tier, Wave, Depends on, Files, Covers. Task 1 alone in wave 1 covers all automated QA scenarios and writes their failing tests; later tasks cover every automated scenario. Require committed, repeatable, idempotent setup assets; no manual one-off setup. Seeding must refuse any database outside localhost, 127.0.0.1 or a Unix socket. Generate throwaway local/dev accounts per worktree; write credentials only to gitignored `.maestro/signoff/<feature-id>.local.json` as `{ "accounts": { "<name>": { "username": "...", "password": "..." } } }`. Never commit credentials or real secrets. Review both reports and show the plan to the user.
+Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, then `## Waves`, and entries shaped `### Task N. <name>` with Role, Tier, Wave, Depends on, Files, Covers. Task 1 alone in wave 1 covers all automated QA scenarios and writes their failing tests; later tasks cover every automated scenario. Require committed, repeatable, idempotent setup assets; no manual one-off setup. Seeding must refuse any database outside localhost, 127.0.0.1 or a Unix socket. Generate throwaway local/dev accounts per worktree; write credentials only to gitignored `.maestro/signoff/<prd>-<feature-id>.local.json` (e.g. `.maestro/signoff/demo-F13.local.json`) as `{ "accounts": { "<name>": { "username": "...", "password": "..." } } }`. Never commit credentials or real secrets. Review both reports and show the plan to the user.
 
 ## Gate
 
