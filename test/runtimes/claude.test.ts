@@ -222,6 +222,7 @@ test("S41: Claude queue role allowlists identity, queue operations, and child to
     assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
   assert.ok(allowed.includes("mcp__maestro__pr_push"));
+  assert.ok(allowed.includes("mcp__maestro__worktree_status"));
   assert.ok(argv.includes("--disallowedTools"));
   assert.ok(argv.includes("Bash(gh:*)"));
 });

@@ -279,6 +279,40 @@ test("Important 6: a pre-existing (non-stub) file at a stub path is never touche
   store.close();
 });
 
+test("#100: a Claude queue worker records the stubs absent in each queue worktree and removes the ones its sandbox left there", async () => {
+  const dir = tempDir("maestro-runner-");
+  const wt = join(dir, "owner");
+  mkdirSync(wt);
+  writeFileSync(join(wt, ".bashrc"), "");
+  const store = openStore(join(dir, "maestro.db"));
+  const bin = join(dir, "claude-fake");
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require("fs");
+const path = require("path");
+fs.writeFileSync(path.join(${JSON.stringify(wt)}, ".mcp.json"), "");
+process.exit(0);
+`);
+  chmodSync(bin, 0o755);
+  const runtime = join(dir, "runtime");
+  mkdirSync(runtime);
+  store.insertRun({
+    id: "r1", role: "merge-queue", requested_tier: "t", label: "l", tags: { queue_worktrees: JSON.stringify([wt]) }, brief_path: "/b.md",
+    checkout: dir, cwd: runtime, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending",
+  });
+  const logPath = join(dir, "r1.1.jsonl");
+  store.insertAttempt({
+    run_id: "r1", n: 1, tier: "t", runtime: "claude", model: "m", argv: [bin],
+    env: { PATH: process.env.PATH ?? "" }, mux: "none", launched_at: Date.now(), log_path: logPath,
+  });
+  await runAttempt({ store, runId: "r1", n: 1, now: Date.now });
+  const recorded = JSON.parse(readFileSync(join(dir, "r1.1.queue-stubs.json"), "utf8"));
+  assert.ok(recorded[wt].includes(".mcp.json"), "an absent stub path is recorded");
+  assert.ok(!recorded[wt].includes(".bashrc"), "a path that already existed is not recorded");
+  assert.ok(!existsSync(join(wt, ".mcp.json")), "the worker's empty stub in the queue worktree is removed");
+  assert.ok(existsSync(join(wt, ".bashrc")), "a pre-existing empty file is left alone");
+  store.close();
+});
+
 const claudeStubPaths = [
   ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
   ".claude/launch.json", ".claude/loop.md", ".claude/scheduled_tasks.json", ".claude/settings.json", ".claude/settings.local.json",
