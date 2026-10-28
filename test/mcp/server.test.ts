@@ -16,6 +16,7 @@ import { withCoordination } from "../../src/worktree/coordination.ts";
 import { commitInit, CONFIG, fixture, makeProject, type Project } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 const ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
@@ -579,7 +580,7 @@ test("pr_create reports a rejected push as a tool error, not a protocol error", 
   commitInit(p.root);
   gitRoot("branch", "-M", "main");
   const originDir = join(p.root, "..", `origin-mcp-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   gitRoot("remote", "add", "origin", originDir);
   gitRoot("push", "-q", "origin", "main");
   gitRoot("checkout", "-q", "-b", "feat/x");

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 export const BASE = `version: 1
 reference_tier: sonnet
@@ -33,7 +33,7 @@ roles:
 /** A temp git repo with .maestro files; returns its path. */
 export function makeRepo(files: Record<string, string>): string {
   const root = tempDir("maestro-cfg-");
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   for (const [rel, body] of Object.entries(files)) {
     const p = join(root, ".maestro", rel);
     mkdirSync(dirname(p), { recursive: true });
