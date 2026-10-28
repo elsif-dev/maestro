@@ -75,3 +75,22 @@ test("a report for a failed prepare names the failing command", () => {
   assert.equal(report.status, "error");
   assert.equal(report.result, "maestro prepare failed (exit 1): mix compile; see r.1.prepare.log");
 });
+
+test("a wrapped worker argv still reports its inbox injection", () => {
+  const dir = makeProject().runsDir;
+  const run = {
+    id: "r", role: "x", requested_tier: "t", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir,
+    timeout_s: 1, deadline_at: 1, created_at: 0, status: "running" as const,
+  };
+  const parse = () => ({ isError: false, result: "", tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 } });
+  const log = join(dir, "r.1.jsonl");
+  const workers: [string, string[]][] = [
+    ["claude", ["claude", "--mcp-config", "{}"]],
+    ["codex", ["codex", "-c", "mcp_servers.maestro.command=node"]],
+    ["grok", ["grok", "--allow", "MCPTool(maestro__inbox)"]],
+  ];
+  for (const [runtime, argv] of workers) {
+    const a = { run_id: "r", n: 1, tier: "t", runtime, model: "m", argv: withPrepare(argv, ["mix compile"], log), env: {}, mux: "none", log_path: log, exit_code: 0 };
+    assert.equal(buildReport(run, [a], parse, dir, 0).inbox, "ok", runtime);
+  }
+});
