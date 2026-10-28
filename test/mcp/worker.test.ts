@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -19,6 +19,7 @@ import { tempDir } from "../helpers/tmp.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
 import { writePr } from "../../src/pr/state.ts";
+import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -576,9 +577,19 @@ test("worktree_status ignores empty Claude sandbox stubs and reports real change
   } }));
   p.store.mergeQueue.insert({ pr: 52, branch: "status-owner", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
   p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-status", heartbeat_at: Date.now() } as never);
+  // The owner already had an empty .gitconfig before the worker started, so the runner did not record it.
+  writeFileSync(join(wtReal, ".gitconfig"), "");
+  const logPath = join(p.root, "queue-status.1.jsonl");
+  p.store.insertAttempt({ run_id: "queue-status", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: logPath, launched_at: Date.now() });
+  writeFileSync(queueStubsPath(logPath), JSON.stringify({ [wtReal]: [".mcp.json", ".claude/settings.json", ".bashrc"] }));
   const c = workerClient(p, mintScopedToken(p, "queue-status", ["queue"]));
   await c.init();
   try {
+    const owned = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(owned.result?.isError, undefined, JSON.stringify(owned));
+    assert.deepEqual(owned.result.structuredContent, { clean: false, changes: ["?? .gitconfig"] }, "an empty file that predates the worker is owner work");
+    rmSync(join(wtReal, ".gitconfig"));
+
     // Empty mountpoint stubs from the worker's own sandbox are not owner work.
     writeFileSync(join(wtReal, ".mcp.json"), "");
     mkdirSync(join(wtReal, ".claude"), { recursive: true });

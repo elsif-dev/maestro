@@ -1,12 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, fstatSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync, writeFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
 import type { Runtime } from "../config/schema.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
-import { CLAUDE_STUB_PATHS } from "../runtimes/claude-stubs.ts";
+import { missingClaudeStubs, queueStubsPath, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { procStart, signalGroup } from "./procs.ts";
@@ -31,43 +31,17 @@ function activeClaudeAttempts(store: Store, cwd: string, exceptRunId: string): b
   });
 }
 
-/** Reject paths that would traverse a symlink or non-directory before reaching the final component. */
-function hasRealParents(cwd: string, rel: string, allowMissing: boolean): boolean {
-  const parents = rel.split("/").slice(0, -1);
-  let current = cwd;
-  for (const parent of parents) {
-    current = join(current, parent);
-    try { if (!lstatSync(current).isDirectory()) return false; }
-    catch (error) { return allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT"; }
+/** Stub paths absent before spawn in each queue worktree named by a `queue_worktrees` tag; unreadable tags record nothing. */
+function queueStubsAbsent(tag: string | undefined): Record<string, string[]> {
+  if (tag === undefined) return {};
+  let worktrees: unknown;
+  try { worktrees = JSON.parse(tag); } catch { return {}; }
+  if (!Array.isArray(worktrees)) return {};
+  const absent: Record<string, string[]> = {};
+  for (const wt of worktrees) {
+    if (typeof wt === "string" && existsSync(wt)) absent[wt] = missingClaudeStubs(wt, false);
   }
-  return true;
-}
-
-/** Stub paths absent before spawn, plus empty mountpoints from another active Claude attempt. */
-function missingClaudeStubs(cwd: string, includeEmpty: boolean): string[] {
-  return CLAUDE_STUB_PATHS.filter((rel) => {
-    if (!hasRealParents(cwd, rel, true)) return false;
-    const p = join(cwd, rel);
-    let st;
-    try { st = lstatSync(p); } catch { return true; }
-    if (!includeEmpty) return false;
-    try { return (st.isFile() && st.size === 0) || (st.isDirectory() && readdirSync(p).length === 0); }
-    catch { return false; }
-  });
-}
-
-/** Removes any of `missing` that now exist as an empty file or an empty directory; never anything with content. */
-function removeEmptyClaudeStubs(cwd: string, missing: string[]): void {
-  for (const rel of missing) {
-    if (!hasRealParents(cwd, rel, false)) continue;
-    const p = join(cwd, rel);
-    let st;
-    try { st = lstatSync(p); } catch { continue; }
-    try {
-      if (st.isFile() && st.size === 0) rmSync(p);
-      else if (st.isDirectory() && readdirSync(p).length === 0) rmSync(p, { recursive: true });
-    } catch { /* best-effort cleanup */ }
-  }
+  return absent;
 }
 
 export type RunOpts = {
@@ -253,6 +227,10 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const stubsMissing = attempt.runtime === "claude"
     ? missingClaudeStubs(run.cwd, activeClaudeAttempts(store, run.cwd, runId))
     : [];
+  // The worker's sandbox also mounts stubs in each queue worktree on --add-dir; record which were absent so
+  // worktree_status can leave out only those, and clean them up like the cwd's.
+  const queueStubs = attempt.runtime === "claude" ? queueStubsAbsent(run.tags.queue_worktrees) : {};
+  if (Object.keys(queueStubs).length) writeFileSync(queueStubsPath(attempt.log_path), JSON.stringify(queueStubs));
 
   let child: ChildProcess;
   try {
@@ -347,6 +325,9 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       closeSync(logFd);
       const settle = (): void => {
         if (stubsMissing.length && !activeClaudeAttempts(store, run.cwd, runId)) removeEmptyClaudeStubs(run.cwd, stubsMissing);
+        for (const [wt, missing] of Object.entries(queueStubs)) {
+          if (!activeClaudeAttempts(store, wt, runId)) removeEmptyClaudeStubs(wt, missing);
+        }
         view.pump(true);
         view.line(`── exit: ${finalCode(code)}`);
         resolve(finalCode(code));
