@@ -5,6 +5,9 @@ import { toolLine } from "./view.ts";
 const MODEL_UNAVAILABLE = /is not supported/i;
 const CONTEXT_EXCEEDED = /context_length_exceeded|out of room in the model's context window/i;
 const PROFILE = "docsonly";
+const READ_PROFILE = "readtmp";
+/** The :read-only base leaves no temp dir, so mktemp fails; workspace-write allows both of these. */
+const TEMP_DIRS = ['":slash_tmp"="write"', '":tmpdir"="write"'];
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json | undefined => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
@@ -27,7 +30,14 @@ const unexpressible = (paths: string[]): string[] => paths.filter((p) => normali
 
 /** `mode` is the sandbox mode, or null when a permission profile (in `overrides`) replaces it. */
 function sandboxFlags(spec: CommandSpec): { mode: string | null; overrides: string[] } {
-  if (spec.access === "read") return { mode: "read-only", overrides: [] };
+  // Plain `-s read-only` makes /tmp read-only too, so tests that mkdtemp cannot run (#112).
+  if (spec.access === "read") {
+    return { mode: null, overrides: [
+      "-c", `default_permissions=${q(READ_PROFILE)}`,
+      "-c", `permissions.${READ_PROFILE}.extends=":read-only"`,
+      "-c", `permissions.${READ_PROFILE}.filesystem={${TEMP_DIRS.join(",")}}`,
+    ] };
+  }
   if (spec.access === "docs" && unexpressible(spec.docsPaths).length === 0) {
     const rel: string[] = [];
     const abs: string[] = [];
@@ -37,8 +47,7 @@ function sandboxFlags(spec: CommandSpec): { mode: string | null; overrides: stri
     const entries: string[] = [];
     if (rel.length) entries.push(`":workspace_roots"={${rel.map((p) => `${q(p)}="write"`).join(",")}}`);
     for (const p of abs) entries.push(`${q(p)}="write"`);
-    // The :read-only base leaves no temp dir, so mktemp fails; workspace-write allows both of these.
-    entries.push('":slash_tmp"="write"', '":tmpdir"="write"');
+    entries.push(...TEMP_DIRS);
     const overrides = [
       "-c", `default_permissions=${q(PROFILE)}`,
       "-c", `permissions.${PROFILE}.extends=":read-only"`,
