@@ -16,7 +16,7 @@ function budgetFor(billing: unknown, runtime: string): { tokens: number; window:
 export function configured(runtime: string, billing: unknown): BudgetSource {
   return {
     runtime,
-    capture(store, _env, _codexHome, now) {
+    async capture(store, _env, _codexHome, now) {
       const budget = budgetFor(billing, runtime);
       if (budget === undefined) return null;
       const windowMs = (budget.window === "5h" ? 5 : 7 * 24) * 60 * 60 * 1000;

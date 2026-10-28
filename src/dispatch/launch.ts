@@ -25,6 +25,9 @@ import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
 import { addWorktree, headOf, worktreeTree } from "../worktree/worktree.ts";
 import type { Worktree } from "../worktree/worktree.ts";
 import type { WorktreeState } from "../worktree/state.ts";
+import { createBudgetRefresher, type BudgetRefresher } from "../budget/refresh.ts";
+import { budgetSourceFor } from "../budget/registry.ts";
+import { subscriptions } from "../routing/rotate.ts";
 
 export { RoutingError };
 
@@ -46,7 +49,16 @@ export type Ctx = {
   env: Record<string, string>;
   /** The argv prefix that invokes maestro; the runner is `<self…> _run <run>/<n>`. */
   self: string[];
+  budgetRefresh?: BudgetRefresher;
 };
+
+export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
+  if (ctx.budgetRefresh) return ctx.budgetRefresh;
+  return createBudgetRefresher({ store: ctx.store, sources: Object.fromEntries([...subscriptions(ctx.cfg.billing)].map((runtime) => {
+    const source = budgetSourceFor(runtime, ctx.cfg.billing);
+    return [runtime, (now: number) => source.capture(ctx.store, ctx.env, ctx.cfg.codexHome, now)];
+  })) });
+}
 
 export type DispatchOpts = {
   role: string;
@@ -426,6 +438,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   const reviewId = o.tags?.reviews;
   const reviewRun = reviewId !== undefined ? store.getRun(reviewId) : undefined;
   const reviewAttempt = reviewRun !== undefined ? store.attempts(reviewRun.id).at(-1) : undefined;
+  const snapshots = new Map(store.budget.snapshots().map((s) => [s.runtime, s]));
   const place = await pick(cfg, role, {
     requested: o.tier,
     ...(reviewAttempt ? { reviewsRuntime: reviewAttempt.runtime } : {}),
@@ -434,8 +447,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     now: ctx.now(),
     briefChars: o.brief.length,
     probe: ctx.probe,
-    budgets: { snapshots: new Map(store.budget.snapshots().map((s) => [s.runtime, s])), overrides: store.budget.overrides() },
+    budgets: { snapshots, overrides: store.budget.overrides() },
   });
+  budgetRefresherFor(ctx).kick([...subscriptions(cfg.billing)], ctx.now());
 
   const now = ctx.now();
   const id = newRunId(role.name, now);

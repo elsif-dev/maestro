@@ -178,7 +178,7 @@ export const RoleSchema = RoleObject.superRefine((r, ctx) => {
     ctx.addIssue({ code: "custom", path: ["worktree"], message: "only applies to docs or write access" });
   }
   if (r.grants.host_commands?.length) {
-    if (r.access !== "write") ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "only applies to write access" });
+    if (r.access === "read") ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "only applies to docs or write access" });
     else if (!r.grants.network) ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "needs network: true" });
   }
 });

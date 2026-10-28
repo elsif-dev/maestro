@@ -86,7 +86,7 @@ function findRolloutFile(codexHome: string, sessionId: string, launchedAt: numbe
   return matches[0]!.path;
 }
 
-function parseLine(line: string): BudgetWindow[] | null {
+function parseLine(line: string): { windows: BudgetWindow[]; timestamp?: string } | null {
   let obj: unknown;
   try {
     obj = JSON.parse(line);
@@ -111,12 +111,13 @@ function parseLine(line: string): BudgetWindow[] | null {
     if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt) || resetsAt <= 0) continue;
     windows.push({ name: nameForMinutes(minutes), usedPct: clamp01(usedPercent / 100), resetsAt: resetsAt * 1000 });
   }
-  return windows.length > 0 ? windows : null;
+  if (windows.length === 0) return null;
+  return { windows, timestamp: typeof rec.timestamp === "string" ? rec.timestamp : undefined };
 }
 
 export const codex: BudgetSource = {
   runtime: "codex",
-  capture(store, _env, codexHome, now) {
+  async capture(store, _env, codexHome, now) {
     if (codexHome === undefined) return null;
     for (const attempt of store.budget.concludedAttempts("codex", 20)) {
       if (attempt.session_id === undefined) continue;
@@ -132,8 +133,12 @@ export const codex: BudgetSource = {
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]!.trim();
         if (line === "") continue;
-        const windows = parseLine(line);
-        if (windows !== null) return { runtime: "codex", source: "cli", at: now, windows };
+        const parsed = parseLine(line);
+        if (parsed !== null) {
+          const parsedAt = parsed.timestamp === undefined ? NaN : Date.parse(parsed.timestamp);
+          const at = Number.isFinite(parsedAt) ? parsedAt : (attempt.ended_at ?? now);
+          return { runtime: "codex", source: "cli", at, windows: parsed.windows };
+        }
       }
     }
     return null;

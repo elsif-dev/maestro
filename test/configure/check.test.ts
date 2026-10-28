@@ -71,12 +71,22 @@ test("testing guidance mentions QA only when the role exists", () => {
   assert.match(withQa, /dispatch `qa`/);
 });
 
-test("budget balancing guidance appears only with a subscription billing mode", () => {
+test("S2/S3: tune guidance appears only with subscription billing and canonicalizes old stamps", async () => {
   const subscribed = renderBlock(factsFor({ ...cfg, billing: { claude: { mode: "subscription" } } } as Config, "0.2.0"));
-  assert.ok(subscribed.ids.includes("balance-agents"));
-  assert.match(subscribed.text, /\/maestro:balance-agents/);
+  assert.ok(subscribed.ids.includes("tune"));
+  assert.match(subscribed.text, /\/maestro:tune/);
   const without = renderBlock(factsFor({ ...cfg, billing: {} } as Config, "0.2.0"));
-  assert.ok(!without.ids.includes("balance-agents"));
+  assert.ok(!without.ids.includes("tune"));
+  const oldId = subscribed.text.replace(/(rules=[^\s]*?)tune/, "$1balance-agents").replaceAll("/maestro:tune", "/maestro:balance-agents");
+  const { RULE_RENAMES } = await import("../../src/configure/manifest.ts").catch(() => ({ RULE_RENAMES: undefined }));
+  assert.deepEqual(RULE_RENAMES, { "balance-agents": "tune" });
+  const report = checkInstructions({ text: oldId, facts: factsFor({ ...cfg, billing: { claude: { mode: "subscription" } } } as Config, "0.2.0"), file: "AGENTS.md" });
+  assert.equal(report.block, "outdated");
+  assert.ok(!report.missing.some((rule) => rule.id === "tune"));
+  assert.ok(!report.removed.some((rule) => rule.id === "balance-agents"));
+  assert.match(report.proposed, /\/maestro:tune/);
+  const noSubscription = checkInstructions({ text: subscribed.text, facts: factsFor({ ...cfg, billing: {} } as Config, "0.2.0"), file: "AGENTS.md" });
+  assert.ok(noSubscription.removed.some((rule) => rule.id === "tune"));
 });
 
 test("a current block without a final newline stays current and proposal gains one", () => {
