@@ -118,6 +118,15 @@ test("AnnotationInput validates payload limits", () => {
   assert.equal(AnnotationInput.safeParse(input({ kind: "region", target: { box: { x: 0, y: 0, w: 1, h: 1 }, elements: Array.from({ length: 11 }, () => ({ selector: "x", snippet: "y" })) } })).success, false);
 });
 
+test("changedSince's inclusive option includes a row updated exactly at the cursor", () => {
+  const { root, store } = setup();
+  const a = enqueue({ store, root, checkout: "co", input: AnnotationInput.parse(input()), now: 5 });
+  assert.equal(changedSince({ store, checkout: "co", after: 5 }).length, 0);
+  assert.equal(changedSince({ store, checkout: "co", after: 5, inclusive: true }).length, 1);
+  void a;
+  store.close();
+});
+
 test("listing, changedSince, and pendingCount expose state changes", () => {
   const { root, store } = setup();
   const a = enqueue({ store, root, checkout: "co", input: AnnotationInput.parse(input()), now: 1 });
