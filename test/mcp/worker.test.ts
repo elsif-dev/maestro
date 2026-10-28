@@ -343,7 +343,7 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   }
 });
 
-const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push"];
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push", "worktree_status"];
 
 test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
   const p = makeProject();
@@ -558,6 +558,44 @@ test("pr_push pushes only the claimed branch to a local origin", async () => {
     assert.match(wrongBranch.result.content[0].text, /does not match claimed branch/);
 
     const outside = await c.call("pr_push", { cwd: p.root });
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/);
+  } finally { await c.close(); }
+});
+
+test("worktree_status ignores empty Claude sandbox stubs and reports real changes in the claimed worktree (#100)", async () => {
+  const p = makeProject();
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  const wt = join(p.root, ".maestro", "worktrees", "status-owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "status-owner", wt]);
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-status", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 52, branch: "status-owner", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-status", heartbeat_at: Date.now() } as never);
+  const c = workerClient(p, mintScopedToken(p, "queue-status", ["queue"]));
+  await c.init();
+  try {
+    // Empty mountpoint stubs from the worker's own sandbox are not owner work.
+    writeFileSync(join(wtReal, ".mcp.json"), "");
+    mkdirSync(join(wtReal, ".claude"), { recursive: true });
+    writeFileSync(join(wtReal, ".claude", "settings.json"), "");
+    const clean = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(clean.result?.isError, undefined, JSON.stringify(clean));
+    assert.deepEqual(clean.result.structuredContent, { clean: true, changes: [] });
+
+    // A stub path with content, or any other untracked file, is real owner work.
+    writeFileSync(join(wtReal, ".mcp.json"), "{}");
+    writeFileSync(join(wtReal, "notes.txt"), "wip");
+    const dirty = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(dirty.result?.isError, undefined, JSON.stringify(dirty));
+    assert.equal(dirty.result.structuredContent.clean, false);
+    assert.deepEqual(dirty.result.structuredContent.changes, ["?? .mcp.json", "?? notes.txt"]);
+
+    const outside = await c.call("worktree_status", { cwd: p.root });
     assert.equal(outside.result?.isError, true, JSON.stringify(outside));
     assert.match(outside.result.content[0].text, /owner worktree/);
   } finally { await c.close(); }

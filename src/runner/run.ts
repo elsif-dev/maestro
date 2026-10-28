@@ -6,6 +6,7 @@ import { PANE_CLOSED } from "../dispatch/report.ts";
 import type { Runtime } from "../config/schema.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
+import { CLAUDE_STUB_PATHS } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { procStart, signalGroup } from "./procs.ts";
@@ -19,16 +20,6 @@ const STOP_EXIT_CODE = 137;
 const PANE_REF_POLL_MS = 50;
 const PANE_REF_MAX_POLLS = 40;
 const CRASH_REPORT_CAP_MS = 1000;
-
-/** Mirrors Claude's sandbox mountpoints, verified on 2.1.310. */
-const CLAUDE_STUB_PATHS = [
-  ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile",
-  ".gitconfig", ".gitmodules", ".ripgreprc", ".mcp.json",
-  ".idea", ".vscode",
-  ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/launch.json",
-  ".claude/loop.md", ".claude/output-styles", ".claude/routines", ".claude/scheduled_tasks.json",
-  ".claude/settings.json", ".claude/settings.local.json", ".claude/skills", ".claude/workflows",
-];
 
 function activeClaudeAttempts(store: Store, cwd: string, exceptRunId: string): boolean {
   return store.listRuns({ active: true }).some((run) => {

@@ -21,6 +21,7 @@ import { prMerge } from "../pr/merge.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { realProbe } from "../routing/probe.ts";
+import { isEmptyClaudeStub } from "../runtimes/claude-stubs.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { GitHubAuthError } from "../tracker/github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
@@ -461,6 +462,25 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       throw new QueueDenied(`pr_push: git push failed${stderr ? `: ${stderr}` : ""}`);
     }
     return { pushed: true, branch };
+  }));
+
+  server.registerTool("worktree_status", {
+    description: `${FRAMING_PREAMBLE} The claimed entry's uncommitted changes as \`git status --porcelain\` lines, without the empty sandbox stubs this worker's own Claude sandbox mounts there.`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
+    const ctx = hostCtx(d);
+    const { run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    let out: string;
+    try { out = execFileSync("git", ["-C", entry.worktree, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`worktree_status: git status failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    const changes = out.split("\n").filter(Boolean)
+      .filter((line) => !(line.startsWith("?? ") && isEmptyClaudeStub(entry.worktree, line.slice(3))));
+    return { clean: changes.length === 0, changes };
   }));
 
   server.registerTool("pr_merge", {
