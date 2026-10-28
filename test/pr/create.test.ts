@@ -12,6 +12,7 @@ import { startWatch } from "../../src/pr/watch.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 const git = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -24,7 +25,7 @@ function fixture(init?: { issue?: string }) {
   git(p.root, "branch", "-M", "main");
 
   const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   git(p.root, "remote", "add", "origin", originDir);
   git(p.root, "push", "-q", "origin", "main");
 

@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { commitInit } from '../helpers/project.ts';
+import { initRepo } from '../helpers/git.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
 import { deriveStage } from '../../src/feature/stage.ts';
 import { approvalCommit } from '../../src/feature/history.ts';
@@ -38,7 +39,7 @@ function approve(root: string, path: string, type: DocType, key: string, body: s
 
 function fixture(): { root: string; base: string; cleanup: () => void } {
   const root = tempDir('maestro-feature-stage-');
-  git(root, 'init', '-q');
+  initRepo(root);
   write(root, 'README.md', 'fixture\n');
   const base = commitInit(root);
   return { root, base, cleanup: () => rmSync(root, { recursive: true, force: true }) };
