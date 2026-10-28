@@ -48,7 +48,10 @@ function sandboxSettings(spec: CommandSpec): string {
   const hostCommands = spec.grants.host_commands ?? [];
   if (hostCommands.length) sandbox.excludedCommands = hostCommands;
   // Excluded commands go through the permission flow, which --permission-prompts none denies.
-  const permissions = hostCommands.length ? { allow: hostCommands.map((c) => `Bash(${c})`) } : undefined;
+  const queueAllows = spec.grants.queue ? (spec.queueWorktrees ?? []).flatMap((wt) => [
+    `Read(//${wt.replace(/^\/+/, "")}/**)`, `Bash(git -C ${wt}:*)`,
+  ]) : [];
+  const permissions = hostCommands.length || queueAllows.length ? { allow: [...hostCommands.map((c) => `Bash(${c})`), ...queueAllows] } : undefined;
   const hooks: Record<string, { hooks: { type: string; command: string }[] }[]> = {};
   if (spec.agentEvent) {
     hooks.SubagentStart = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }];
@@ -110,7 +113,7 @@ export const claude: RuntimeAdapter = {
         ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
         ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
         ...(spec.grants.queue
-          ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"].map((name) => `mcp__maestro__${name}`)
+          ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)
           : []),
       ];
       argv.push(
@@ -130,6 +133,10 @@ export const claude: RuntimeAdapter = {
         // list; other roles keep the historical one-tool-per-argv-item form.
         ...(spec.grants.queue ? [allowedTools.join(",")] : allowedTools),
       );
+    }
+    if (spec.grants.queue) {
+      for (const wt of spec.queueWorktrees ?? []) argv.push("--add-dir", wt);
+      argv.push("--disallowedTools", "Bash(gh:*)");
     }
     // Claude cannot read outside its cwd; a worktree cwd otherwise can't reach the runs
     // directory its own (over-100 KB) brief file lives in.

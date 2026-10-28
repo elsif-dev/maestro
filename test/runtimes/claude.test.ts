@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
 import { runtimeFor } from "../../src/runtimes/index.ts";
@@ -161,6 +162,16 @@ test("host_commands run outside the sandbox, pre-approved, and the worker is tol
   assert.match(prompt, /on its own/);
 });
 
+test("host_commands on a docs role run outside the sandbox alongside the docs-path edits", () => {
+  const grants = { network: true, writable: [], hooks: false, host_commands: ["mix test *"] };
+  const { argv } = claude.command({ ...base, access: "docs", docsPaths: ["docs/**"], grants });
+  const s = settingsOf(argv);
+  assert.deepEqual(s.sandbox.excludedCommands, ["mix test *"]);
+  assert.deepEqual(s.permissions, { allow: ["Bash(mix test *)"] });
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["docs/**"]);
+  assert.equal(argv[argv.indexOf("--allowedTools") + 1], "Edit(docs/**),Write(docs/**)");
+});
+
 test("empty host_commands adds nothing", () => {
   const s = settingsOf(claude.command({ ...base, grants: { ...base.grants, host_commands: [] } }).argv);
   assert.equal(s.sandbox.excludedCommands, undefined);
@@ -176,7 +187,7 @@ test("never bypasses permissions", () => {
 
 test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /tmp", () => {
   const main = tempDir("maestro-queue-sandbox-");
-  execFileSync("git", ["init", "-q", main]);
+  initRepo(main);
   execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   execFileSync("git", ["-C", main, "branch", "-M", "main"]);
   execFileSync("git", ["-C", main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
@@ -204,6 +215,13 @@ test("S26/S40: queue Claude sandbox allows only validated owner worktrees and /t
     join(common, "config"), join(common, "hooks"), join(common, "HEAD"), join(common, "index"), join(common, "info")]);
   assert.ok(!settings.sandbox.filesystem.allowWrite.includes(main));
   assert.ok(!argv.some(arg => /dangerously-bypass|bypassPermissions|danger-full-access/.test(arg)));
+  for (const wt of owners) assert.ok(argv.filter((arg) => arg === "--add-dir").length >= owners.length);
+  const permissionAllow = settings.permissions.allow as string[];
+  for (const wt of owners) {
+    assert.ok(permissionAllow.includes(`Read(//${wt.replace(/^\/+/, "")}/**)`));
+    assert.ok(permissionAllow.includes(`Bash(git -C ${wt}:*)`));
+  }
+  assert.ok(argv.includes("Bash(gh:*)"));
 });
 
 test("S41: Claude queue role allowlists identity, queue operations, and child tools", () => {
@@ -214,6 +232,10 @@ test("S41: Claude queue role allowlists identity, queue operations, and child to
   for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"]) {
     assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
+  assert.ok(allowed.includes("mcp__maestro__pr_push"));
+  assert.ok(allowed.includes("mcp__maestro__worktree_status"));
+  assert.ok(argv.includes("--disallowedTools"));
+  assert.ok(argv.includes("Bash(gh:*)"));
 });
 
 test("large brief goes by file", () => {

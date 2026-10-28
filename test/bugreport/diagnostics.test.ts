@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectDiagnostics, projectRootFor } from "../../src/bugreport/diagnostics.ts";
 import { fakeBin } from "../helpers/fake-bin.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 test("diagnostics use injected binaries, newest log and redact every string without config", () => {
   const root = tempDir("maestro-diagnostics-");
@@ -31,7 +31,7 @@ test("project root uses git top-level and falls back to cwd", () => {
   const root = tempDir("maestro-root-");
   const nested = join(root, "nested"); mkdirSync(nested);
   assert.equal(projectRootFor(nested), nested);
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   assert.equal(projectRootFor(nested), root);
 });
 

@@ -1,12 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { execFileSync } from "node:child_process";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { dispatch, runsDir as runsDirOf, queueWorktreesOf, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { wait } from "../dispatch/wait.ts";
 import {
@@ -20,6 +21,7 @@ import { prMerge } from "../pr/merge.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { realProbe } from "../routing/probe.ts";
+import { isEmptyStub, queueStubsPath } from "../runtimes/claude-stubs.ts";
 import { requireTracker } from "../tracker/select.ts";
 import { GitHubAuthError } from "../tracker/github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
@@ -353,6 +355,16 @@ function registerSignoffTools(server: McpServer, d: Deps): void {
   }, true));
 }
 
+/** Per queue worktree, the stub paths the runner saw absent before this run's latest attempt spawned; none when unrecorded. */
+function sandboxStubs(store: Store, runId: string): Record<string, string[]> {
+  const latest = store.attempts(runId).at(-1);
+  if (!latest) return {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(queueStubsPath(latest.log_path), "utf8"));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, string[]> : {};
+  } catch { return {}; }
+}
+
 const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
 
 /** Identity, queue fencing, and worktree-confined child operations for a queue-granted worker. */
@@ -424,16 +436,63 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 
   server.registerTool("pr_watch", {
-    description: `${FRAMING_PREAMBLE} Watch the claimed entry's PR from its owner worktree.`,
+    description: `${FRAMING_PREAMBLE} Start PR checks; returns a run_id. Call wait with that id until it concludes; read the verdict from its report.`,
     inputSchema: z.object({ cwd: z.string(), until: z.enum(["checks", "merged"]).optional() }),
   }, (a) => guarded(async () => {
+    const ctx = hostCtx(d);
+    const { runId, run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree, tags: { [QUEUE_CHILD_TAG]: runId } };
+    if (a.until !== undefined) opts.until = a.until;
+    return startWatch(ctx, opts);
+  }));
+
+  server.registerTool("pr_push", {
+    description: `${FRAMING_PREAMBLE} Push the claimed entry branch to origin without force.`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
     const { run } = lockedQueueRun(d, ctx);
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
-    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree };
-    if (a.until !== undefined) opts.until = a.until;
-    return startWatch(ctx, opts);
+    const defaultBranch = resolveQueueGitPaths(ctx.cfg.mainCheckout, [entry.worktree]).gitPaths[0]?.defaultBranch;
+    if (!defaultBranch) throw new QueueDenied(`pr_push: cannot determine the default branch for ${entry.worktree}`);
+    if (entry.branch === defaultBranch) {
+      throw new QueueDenied(`pr_push: refusing to push default branch ${defaultBranch}`);
+    }
+    let branch: string;
+    try { branch = execFileSync("git", ["-C", entry.worktree, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] }).trim(); }
+    catch { throw new QueueDenied(`pr_push: cannot determine current branch in ${entry.worktree}`); }
+    if (branch !== entry.branch) throw new QueueDenied(`pr_push: current branch ${branch} does not match claimed branch ${entry.branch}`);
+    try {
+      execFileSync("git", ["-C", entry.worktree, "push", "origin", `HEAD:refs/heads/${entry.branch}`], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`pr_push: git push failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    return { pushed: true, branch };
+  }));
+
+  server.registerTool("worktree_status", {
+    description: `${FRAMING_PREAMBLE} The claimed entry's uncommitted changes as \`git status --porcelain\` lines, without the empty stubs this worker's own Claude sandbox mounted there after it started.`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
+    const ctx = hostCtx(d);
+    const { runId, run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    const recorded = sandboxStubs(ctx.store, runId)[entry.worktree];
+    const stubs = new Set(Array.isArray(recorded) ? recorded : []);
+    let out: string;
+    try { out = execFileSync("git", ["-C", entry.worktree, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`worktree_status: git status failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    const changes = out.split("\n").filter(Boolean)
+      .filter((line) => !(line.startsWith("?? ") && stubs.has(line.slice(3)) && isEmptyStub(entry.worktree, line.slice(3))));
+    return { clean: changes.length === 0, changes };
   }));
 
   server.registerTool("pr_merge", {

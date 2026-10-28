@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
-import { buildAttempt, dispatch, hostAttempt, resolveQueueGitPaths, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildAttempt, dispatch, hostAttempt, queueWorktreesOf, resolveQueueGitPaths, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, NEVER_STARTED, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
@@ -609,6 +609,38 @@ test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async
       join(common, "hooks"), join(common, "HEAD"), join(common, "index"), join(common, "info")], `attempt ${n}`);
     assert.deepEqual(JSON.parse(p.store.getRun(r.run_id)!.tags.queue_worktrees!), [real]);
   }
+});
+
+test("merge-queue retries prune removed owner worktrees from the Claude allowlist", async () => {
+  const p = makeProject();
+  const removedDir = queueOwner(p.root);
+  const survivorDir = join(p.root, ".maestro", "worktrees", "owner-b");
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-q", "-b", "owner-b", survivorDir]);
+  const removed = realpathSync(removedDir);
+  const survivor = realpathSync(survivorDir);
+  const ctx = p.ctx();
+  const id = runIdOf(await dispatch(ctx, { role: "merge-queue", brief: "drain", cwd: p.root,
+    detach: true, queueWorktrees: [removed, survivor] }));
+  execFileSync("git", ["-C", p.root, "worktree", "remove", "--force", removedDir]);
+  execFileSync("git", ["-C", p.root, "branch", "-D", "owner-a"]);
+
+  const run = p.store.getRun(id)!;
+  assert.deepEqual(queueWorktreesOf(run, p.root), [survivor]);
+  const role = ctx.cfg.roles["merge-queue"]!;
+  const retry = buildAttempt(ctx, run, 2, { tier: ctx.cfg.tiers.find(t => t.runtime === "claude")!, model: "claude-sonnet-5" },
+    role, "retry", undefined, undefined, undefined, undefined, queueWorktreesOf(run, p.root));
+  assert.equal(retry.runtime, "claude");
+  assert.deepEqual(retry.argv.flatMap((arg, i) => arg === "--add-dir" ? [retry.argv[i + 1]] : []), [survivor]);
+  const settings = JSON.parse(retry.argv[retry.argv.indexOf("--settings") + 1]!);
+  assert.ok(settings.permissions.allow.includes(`Read(//${survivor.replace(/^\/+/, "")}/**)`));
+  assert.ok(settings.permissions.allow.includes(`Bash(git -C ${survivor}:*)`));
+  assert.ok(!settings.permissions.allow.some((rule: string) => rule.includes(removed)));
+  assert.deepEqual(settings.sandbox.filesystem.allowWrite[0], survivor);
+  assert.ok(!settings.sandbox.filesystem.allowWrite.includes(removed));
+
+  const escaping = join(p.root, ".maestro", "worktrees", "escape");
+  symlinkSync(p.binDir, escaping);
+  assert.throws(() => resolveQueueGitPaths(p.root, [escaping]), UsageError);
 });
 
 test("merge-queue retry fails closed on a malformed queue_worktrees tag, never widening allowWrite", async () => {

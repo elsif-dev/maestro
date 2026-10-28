@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 const read = (path: string): string => {
@@ -26,6 +26,12 @@ test("skill tests before pushing", () => {
 test("skill merges only through pr_merge with cwd", () => {
   assert.match(skill, /pr_merge\s*\{cwd: <wt>\}/);
   assert.match(skill, /merge except through `pr_merge`/);
+});
+
+test("worker role prompts never tell a worker to load or use a skill", () => {
+  for (const file of readdirSync(new URL("../../agents/", import.meta.url)).filter((f) => f.endsWith(".md"))) {
+    assert.doesNotMatch(readFileSync(new URL(`../../agents/${file}`, import.meta.url), "utf8"), /\bskill\b/i, file);
+  }
 });
 
 test("skill lists the trivial conflict classes and says to bounce when unsure", () => {
@@ -55,4 +61,9 @@ test("S33 skill and prompt describe one bounded headless drain with durable resu
   assert.doesNotMatch(skill, /stay idle until a message arrives/i);
   assert.doesNotMatch(prompt, /stay idle until a message arrives/i);
   assert.doesNotMatch(`${skill}\n${prompt}`, /SendMessage[^\n]*(?:result|outcome)|message `report_to` with the reason/i);
+});
+
+test("skill checks the owner worktree with worktree_status, not a raw git status that sees the worker's sandbox stubs (#100)", () => {
+  assert.match(skill, /`worktree_status \{cwd: <wt>\}`/);
+  assert.doesNotMatch(skill, /status --porcelain/);
 });

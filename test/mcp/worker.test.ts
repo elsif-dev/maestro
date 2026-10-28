@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -15,9 +15,12 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
+import { writePr } from "../../src/pr/state.ts";
+import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -342,7 +345,7 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   }
 });
 
-const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"];
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push", "worktree_status"];
 
 test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
   const p = makeProject();
@@ -404,6 +407,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
   execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
   execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
   const wtReal = realpathSync(wt);
   const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
   p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
@@ -434,6 +438,14 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
       assert.equal(outsideWatch.result?.isError, true, JSON.stringify(outsideWatch));
       assert.match(outsideWatch.result.content[0].text, /owner worktree/, JSON.stringify(outsideWatch));
     }
+    writePr(p.store, wtReal, { number: 42, url: "https://example.invalid/pull/42", branch: "feature", base: "main", rounds: 0, reruns: {} });
+    const watch = await c.call("pr_watch", { cwd: wtReal });
+    assert.equal(watch.result?.isError, undefined, JSON.stringify(watch));
+    const watchRunId = watch.result?.structuredContent?.run_id as string;
+    assert.ok(watchRunId);
+    assert.equal(p.store.getRun(watchRunId)?.tags.queue_child_of, "queue-run");
+    const waited = await c.call("wait", { ids: [watchRunId], for: 0 });
+    assert.notEqual(waited.result?.content?.[0]?.text?.includes("not dispatched by this queue run"), true, JSON.stringify(waited));
     const outside = await c.call("dispatch", { role: "qa", brief: "check", cwd: p.root });
     assert.equal(outside.result?.isError, true, JSON.stringify(outside));
     assert.match(outside.result.content[0].text, /owner worktree/, JSON.stringify(outside));
@@ -444,6 +456,160 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     const unlisted = await c.call("dispatch", { role: "qa", brief: "check", cwd: wt });
     assert.equal(unlisted.result?.isError, true, JSON.stringify(unlisted));
     assert.match(unlisted.result.content[0].text, /allowlist/, JSON.stringify(unlisted));
+  } finally { await c.close(); }
+});
+
+test("#98: removing one merged queued worktree does not break dispatch, watch or push into another", async () => {
+  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n"));
+  const remote = join(p.root, "queue-origin.git");
+  initRepo(remote, { bare: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  const merged = join(p.root, ".maestro", "worktrees", "merged");
+  const next = join(p.root, ".maestro", "worktrees", "next");
+  mkdirSync(dirname(merged), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "merged", merged]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "next", next]);
+  execFileSync("git", ["-C", next, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  const mergedReal = realpathSync(merged);
+  const nextReal = realpathSync(next);
+  const snapshot = resolveQueueGitPaths(p.root, [mergedReal, nextReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 41, branch: "merged", worktree: mergedReal, report_to: "a", enqueued_at: Date.now(), state: "merged", updated_at: Date.now() });
+  p.store.mergeQueue.insert({ pr: 42, branch: "next", worktree: nextReal, report_to: "b", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  // The merged PR's owner finishes with remove_worktree.
+  execFileSync("git", ["-C", p.root, "worktree", "remove", "--force", merged]);
+  execFileSync("git", ["-C", p.root, "branch", "-D", "merged"]);
+  const c = workerClient(p, mintScopedToken(p, "queue-run", ["queue", "inbox"]));
+  await c.init();
+  try {
+    const dispatched = await c.call("dispatch", { role: "qa", brief: "check the claimed PR", cwd: nextReal });
+    assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
+    const child = p.store.getRun(dispatched.result.structuredContent.run_id);
+    assert.equal(child?.cwd, nextReal);
+
+    writePr(p.store, nextReal, { number: 42, url: "https://example.invalid/pull/42", branch: "next", base: "main", rounds: 0, reruns: {} });
+    const watch = await c.call("pr_watch", { cwd: nextReal });
+    assert.equal(watch.result?.isError, undefined, JSON.stringify(watch));
+
+    execFileSync("git", ["-C", nextReal, "remote", "set-url", "origin", remote]);
+    const pushed = await c.call("pr_push", { cwd: nextReal });
+    assert.equal(pushed.result?.isError, undefined, JSON.stringify(pushed));
+
+    // The removed worktree is skipped, not trusted: a dispatch targeting it is still refused.
+    const removed = await c.call("dispatch", { role: "qa", brief: "check", cwd: mergedReal });
+    assert.equal(removed.result?.isError, true, JSON.stringify(removed));
+    assert.match(removed.result.content[0].text, /not a real path/, JSON.stringify(removed));
+
+    // The persisted snapshot still binds survivors: tampered git paths for the remaining worktree fail closed.
+    const tampered = snapshot.gitPaths.map((g) => ({ ...g, defaultBranch: "other" }));
+    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(tampered) } });
+    const refused = await c.call("dispatch", { role: "qa", brief: "check", cwd: nextReal });
+    assert.equal(refused.result?.isError, true, JSON.stringify(refused));
+    assert.match(refused.result.content[0].text, /queue_git_paths/, JSON.stringify(refused));
+  } finally { await c.close(); }
+});
+
+test("pr_push pushes only the claimed branch to a local origin", async () => {
+  const p = makeProject();
+  const remote = join(p.root, "queue-origin.git");
+  initRepo(remote, { bare: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  const wt = join(p.root, ".maestro", "worktrees", "push-owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "push-owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", remote]);
+  const head = execFileSync("git", ["-C", wt, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-push", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 51, branch: "push-owner", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-push", heartbeat_at: Date.now() } as never);
+  const c = workerClient(p, mintScopedToken(p, "queue-push", ["queue"]));
+  await c.init();
+  try {
+    const pushed = await c.call("pr_push", { cwd: wtReal });
+    assert.equal(pushed.result?.isError, undefined, JSON.stringify(pushed));
+    assert.equal(execFileSync("git", ["--git-dir", remote, "rev-parse", "refs/heads/push-owner"], { encoding: "utf8" }).trim(), head);
+
+    const defaultBranch = execFileSync("git", ["-C", p.root, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim();
+    execFileSync("git", ["-C", wtReal, "push", "origin", `HEAD:refs/heads/${defaultBranch}`]);
+    const defaultRefBefore = execFileSync("git", ["--git-dir", remote, "rev-parse", `refs/heads/${defaultBranch}`], { encoding: "utf8" }).trim();
+    const entry = p.store.mergeQueue.latest(51)!;
+    assert.equal(p.store.mergeQueue.cas(entry.id, {}, { branch: defaultBranch }), true);
+    const defaultPush = await c.call("pr_push", { cwd: wtReal });
+    assert.equal(defaultPush.result?.isError, true, JSON.stringify(defaultPush));
+    assert.equal(defaultPush.result.content[0].text, `pr_push: refusing to push default branch ${defaultBranch}`);
+    assert.equal(execFileSync("git", ["--git-dir", remote, "rev-parse", `refs/heads/${defaultBranch}`], { encoding: "utf8" }).trim(), defaultRefBefore);
+    assert.equal(p.store.mergeQueue.cas(entry.id, { branch: defaultBranch }, { branch: "push-owner" }), true);
+
+    execFileSync("git", ["-C", wtReal, "remote", "set-url", "origin", join(p.root, "missing-origin.git")]);
+    const failedPush = await c.call("pr_push", { cwd: wtReal });
+    assert.equal(failedPush.result?.isError, true, JSON.stringify(failedPush));
+    assert.match(failedPush.result.content[0].text, /git push failed:.*(fatal|does not appear)/i);
+
+    execFileSync("git", ["-C", wtReal, "checkout", "-qb", "wrong-branch"]);
+    const wrongBranch = await c.call("pr_push", { cwd: wtReal });
+    assert.equal(wrongBranch.result?.isError, true, JSON.stringify(wrongBranch));
+    assert.match(wrongBranch.result.content[0].text, /does not match claimed branch/);
+
+    const outside = await c.call("pr_push", { cwd: p.root });
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/);
+  } finally { await c.close(); }
+});
+
+test("worktree_status ignores empty Claude sandbox stubs and reports real changes in the claimed worktree (#100)", async () => {
+  const p = makeProject();
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  const wt = join(p.root, ".maestro", "worktrees", "status-owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "status-owner", wt]);
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-status", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 52, branch: "status-owner", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-status", heartbeat_at: Date.now() } as never);
+  // The owner already had an empty .gitconfig before the worker started, so the runner did not record it.
+  writeFileSync(join(wtReal, ".gitconfig"), "");
+  const logPath = join(p.root, "queue-status.1.jsonl");
+  p.store.insertAttempt({ run_id: "queue-status", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none", log_path: logPath, launched_at: Date.now() });
+  writeFileSync(queueStubsPath(logPath), JSON.stringify({ [wtReal]: [".mcp.json", ".claude/settings.json", ".bashrc"] }));
+  const c = workerClient(p, mintScopedToken(p, "queue-status", ["queue"]));
+  await c.init();
+  try {
+    const owned = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(owned.result?.isError, undefined, JSON.stringify(owned));
+    assert.deepEqual(owned.result.structuredContent, { clean: false, changes: ["?? .gitconfig"] }, "an empty file that predates the worker is owner work");
+    rmSync(join(wtReal, ".gitconfig"));
+
+    // Empty mountpoint stubs from the worker's own sandbox are not owner work.
+    writeFileSync(join(wtReal, ".mcp.json"), "");
+    mkdirSync(join(wtReal, ".claude"), { recursive: true });
+    writeFileSync(join(wtReal, ".claude", "settings.json"), "");
+    const clean = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(clean.result?.isError, undefined, JSON.stringify(clean));
+    assert.deepEqual(clean.result.structuredContent, { clean: true, changes: [] });
+
+    // A stub path with content, or any other untracked file, is real owner work.
+    writeFileSync(join(wtReal, ".mcp.json"), "{}");
+    writeFileSync(join(wtReal, "notes.txt"), "wip");
+    const dirty = await c.call("worktree_status", { cwd: wtReal });
+    assert.equal(dirty.result?.isError, undefined, JSON.stringify(dirty));
+    assert.equal(dirty.result.structuredContent.clean, false);
+    assert.deepEqual(dirty.result.structuredContent.changes, ["?? .mcp.json", "?? notes.txt"]);
+
+    const outside = await c.call("worktree_status", { cwd: p.root });
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/);
   } finally { await c.close(); }
 });
 

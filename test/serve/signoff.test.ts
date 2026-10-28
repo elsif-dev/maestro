@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { initRepo } from '../helpers/git.ts';
 
 type Reply = { status: number; body: string };
 function listen(server: ReturnType<typeof createDocsServer>): Promise<number> {
@@ -37,13 +38,13 @@ test('index and sign-off page render workflow state and accept user verdicts', a
   writeFileSync(join(folder, 'architecture.md'), '# Architecture\n**Status:** Draft\n**User-visible:** yes\n');
   writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Add item | AC1 | manual | y | |\n| S2 | Internal case | AC2 | manual | n | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://localhost:4000/cart | Click Add | account:buyer | seeded cart |\n\n### Setup command\nnpm run setup\n');
   writeFileSync(join(folder, 'signoff.md'), '# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Add item | manual | y | Pass | | |\n| S2 | Internal case | manual | n | Unverified | | |\n');
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: root });
   mkdirSync(join(root, '.maestro/signoff'), { recursive: true });
-  writeFileSync(join(root, '.maestro/signoff/F1.local.json'), JSON.stringify({ accounts: { buyer: { username: '<buyer>', password: 'secret-value' } } }));
+  writeFileSync(join(root, '.maestro/signoff/shop-F1.local.json'), JSON.stringify({ accounts: { buyer: { username: '<buyer>', password: 'secret-value' } } }));
   const server = createDocsServer({ root, env: {}, signoffUrl: 'https://example.test/signoff' });
   const port = await listen(server);
   try {
@@ -119,7 +120,7 @@ test('a standalone task (no PRD) resolves its own sign-off page, and a malformed
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'qa-plan.md'), '# QA\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Opens the browser | AC1 | manual | y | |\n');
   writeFileSync(join(folder, 'signoff.md'), '# Sign-off: T66\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Opens the browser | manual | y | Pass | | |\n');
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   const server = createDocsServer({ root, env: {} });
   const port = await listen(server);
   try {
