@@ -184,6 +184,8 @@ test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", 
 
 test("buildAttempt records the run cwd tree and head", () => {
   const p = makeProject();
+  // Ignore the store as real projects do: its -shm/-wal files change under the snapshot and would make the trees differ.
+  writeFileSync(join(p.root, ".gitignore"), ".maestro/maestro.db*\n.maestro/runs/\n");
   commitInit(p.root);
   writeFileSync(join(p.root, "review.txt"), "uncommitted review contents");
   const ctx = p.ctx();
