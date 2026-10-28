@@ -457,6 +457,61 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   } finally { await c.close(); }
 });
 
+test("#98: removing one merged queued worktree does not break dispatch, watch or push into another", async () => {
+  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n"));
+  const remote = join(p.root, "queue-origin.git");
+  execFileSync("git", ["init", "--bare", "-q", remote]);
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  const merged = join(p.root, ".maestro", "worktrees", "merged");
+  const next = join(p.root, ".maestro", "worktrees", "next");
+  mkdirSync(dirname(merged), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "merged", merged]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "next", next]);
+  execFileSync("git", ["-C", next, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  const mergedReal = realpathSync(merged);
+  const nextReal = realpathSync(next);
+  const snapshot = resolveQueueGitPaths(p.root, [mergedReal, nextReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 41, branch: "merged", worktree: mergedReal, report_to: "a", enqueued_at: Date.now(), state: "merged", updated_at: Date.now() });
+  p.store.mergeQueue.insert({ pr: 42, branch: "next", worktree: nextReal, report_to: "b", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  // The merged PR's owner finishes with remove_worktree.
+  execFileSync("git", ["-C", p.root, "worktree", "remove", "--force", merged]);
+  execFileSync("git", ["-C", p.root, "branch", "-D", "merged"]);
+  const c = workerClient(p, mintScopedToken(p, "queue-run", ["queue", "inbox"]));
+  await c.init();
+  try {
+    const dispatched = await c.call("dispatch", { role: "qa", brief: "check the claimed PR", cwd: nextReal });
+    assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
+    const child = p.store.getRun(dispatched.result.structuredContent.run_id);
+    assert.equal(child?.cwd, nextReal);
+
+    writePr(p.store, nextReal, { number: 42, url: "https://example.invalid/pull/42", branch: "next", base: "main", rounds: 0, reruns: {} });
+    const watch = await c.call("pr_watch", { cwd: nextReal });
+    assert.equal(watch.result?.isError, undefined, JSON.stringify(watch));
+
+    execFileSync("git", ["-C", nextReal, "remote", "set-url", "origin", remote]);
+    const pushed = await c.call("pr_push", { cwd: nextReal });
+    assert.equal(pushed.result?.isError, undefined, JSON.stringify(pushed));
+
+    // The removed worktree is skipped, not trusted: a dispatch targeting it is still refused.
+    const removed = await c.call("dispatch", { role: "qa", brief: "check", cwd: mergedReal });
+    assert.equal(removed.result?.isError, true, JSON.stringify(removed));
+    assert.match(removed.result.content[0].text, /not a real path/, JSON.stringify(removed));
+
+    // The persisted snapshot still binds survivors: tampered git paths for the remaining worktree fail closed.
+    const tampered = snapshot.gitPaths.map((g) => ({ ...g, defaultBranch: "other" }));
+    p.store.casRun("queue-run", {}, { tags: { queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(tampered) } });
+    const refused = await c.call("dispatch", { role: "qa", brief: "check", cwd: nextReal });
+    assert.equal(refused.result?.isError, true, JSON.stringify(refused));
+    assert.match(refused.result.content[0].text, /queue_git_paths/, JSON.stringify(refused));
+  } finally { await c.close(); }
+});
+
 test("pr_push pushes only the claimed branch to a local origin", async () => {
   const p = makeProject();
   const remote = join(p.root, "queue-origin.git");

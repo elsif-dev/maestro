@@ -104,8 +104,8 @@ function optionalGitDir(path: string): void {
 }
 
 /** Read linked-worktree metadata without executing Git. Every path is anchored to the main repository. */
-export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { worktrees: string[]; gitPaths: QueueGitPaths[] } {
-  if (paths.length === 0) return { worktrees: [], gitPaths: [] };
+export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { worktrees: string[]; gitPaths: QueueGitPaths[]; keptIndices: number[] } {
+  if (paths.length === 0) return { worktrees: [], gitPaths: [], keptIndices: [] };
   const main = realpathSync(mainCheckout);
   const root = realpathSync(join(main, ".maestro", "worktrees"));
   if (root !== join(main, ".maestro", "worktrees")) throw new UsageError(`${root}: owner worktree root escapes main checkout`);
@@ -132,7 +132,15 @@ export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { w
     throw new UsageError(`${main}: cannot resolve the default branch`);
   }
   const defaultBranch = defaultMatch[1]!;
-  const worktrees = paths.map((p) => validateQueueWorktree(root, p));
+  const kept = paths.flatMap((p, index) => {
+    try { lstatSync(p); }
+    catch (e) {
+      if (e instanceof Error && "code" in e && e.code === "ENOENT") return [];
+      throw e;
+    }
+    return [{ path: p, index }];
+  });
+  const worktrees = kept.map(({ path }) => validateQueueWorktree(root, path));
   const gitPaths = worktrees.map((wt) => {
     const link = regularFile(join(wt, ".git"));
     const match = /^gitdir: ([^\n]+)\n?$/.exec(link);
@@ -150,7 +158,7 @@ export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { w
     }
     return { gitdir, common, defaultBranch };
   });
-  return { worktrees, gitPaths };
+  return { worktrees, gitPaths, keptIndices: kept.map(({ index }) => index) };
 }
 
 /**
@@ -160,6 +168,8 @@ export function resolveQueueGitPaths(mainCheckout: string, paths: string[]): { w
  * Throws UsageError on malformed JSON, a non-array/non-string entry, or any path that is
  * no longer a real owner worktree (including a symlink escape), or Git metadata
  * that no longer matches the persisted queue_git_paths snapshot.
+ * A worktree that no longer exists (removed after its PR merged) is skipped, so the list only
+ * narrows; one recreated at a snapshot path must still match its persisted queue_git_paths.
  */
 export function queueWorktreesOf(run: Run, mainCheckout: string): string[] | undefined {
   const raw = run.tags[QUEUE_WORKTREES_TAG];
@@ -172,7 +182,11 @@ export function queueWorktreesOf(run: Run, mainCheckout: string): string[] | und
   }
   const resolved = resolveQueueGitPaths(mainCheckout, parsed);
   const gitPaths = run.tags[QUEUE_GIT_PATHS_TAG];
-  if (gitPaths === undefined || gitPaths !== JSON.stringify(resolved.gitPaths)) {
+  let persisted: unknown;
+  try { persisted = gitPaths === undefined ? undefined : JSON.parse(gitPaths); } catch { persisted = undefined; }
+  const surviving = Array.isArray(persisted) && persisted.length === parsed.length
+    ? resolved.keptIndices.map((index) => persisted[index]) : undefined;
+  if (gitPaths === undefined || surviving === undefined || JSON.stringify(surviving) !== JSON.stringify(resolved.gitPaths)) {
     throw new UsageError(`${run.id}: ${QUEUE_GIT_PATHS_TAG} tag does not match validated worktrees`);
   }
   return resolved.worktrees;
@@ -249,6 +263,7 @@ export function buildAttempt(
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;
   const spec: CommandSpec = {
     prompt: role.prompt,
     brief,
@@ -263,8 +278,8 @@ export function buildAttempt(
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
     toolGuard: [ctx.self[0]!, BIN_FILE, "_tool-guard"],
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
-    ...(isQueueRole ? { queueWorktrees: queueWorktrees ?? [],
-      queueGitPaths: resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []).gitPaths, runsDir: dir } : {}),
+    ...(queueSnapshot ? { queueWorktrees: queueSnapshot.worktrees,
+      queueGitPaths: queueSnapshot.gitPaths, runsDir: dir } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) {
