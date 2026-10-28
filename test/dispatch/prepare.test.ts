@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt } from "../../src/dispatch/launch.ts";
 import { prepareLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
 import { makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 function runWrapped(argv: string[], cwd: string, input?: string): { status: number | null; stdout: string } {
   const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret" }, input: input ?? "", encoding: "utf8" });
@@ -19,7 +19,7 @@ test("withPrepare leaves the argv alone when there is nothing to prepare", () =>
 });
 
 test("prepare commands run in order in the cwd, outside the worker, before the worker execs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const dir = tempDir("prep-");
   const log = join(dir, "r.1.jsonl");
   const argv = withPrepare(["sh", "-c", 'cat a b; printf "%s" "$(cat)"', "worker"], ["echo one > a", "echo two > b; echo noisy"], log);
   const r = runWrapped(argv, dir, "stdin-for-worker");
@@ -32,14 +32,14 @@ test("prepare commands run in order in the cwd, outside the worker, before the w
 });
 
 test("prepare commands do not see the worker's run token", () => {
-  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const dir = tempDir("prep-");
   const argv = withPrepare(["true"], ['printf "%s" "${MAESTRO_RUN_TOKEN-unset}" > tok'], join(dir, "r.1.jsonl"));
   assert.equal(runWrapped(argv, dir).status, 0);
   assert.equal(readFileSync(join(dir, "tok"), "utf8"), "unset");
 });
 
 test("a failing prepare command stops before the worker and exits with its code", () => {
-  const dir = mkdtempSync(join(tmpdir(), "prep-"));
+  const dir = tempDir("prep-");
   const log = join(dir, "r.1.jsonl");
   const argv = withPrepare(["sh", "-c", "touch worker-ran"], ["echo compiling", "exit 3", "touch later"], log);
   assert.equal(runWrapped(argv, dir).status, 3);
