@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1176,26 +1176,30 @@ test("S6: one-shot dispatch exits with a pending fake Grok probe", async () => {
   mkdirSync(dir, { recursive: true });
   const log = join(p.root, "grok-invoked.log");
   const binary = join(dir, "grok");
-  writeFileSync(binary, `#!/bin/sh\nprintf '%s' "$*" > "$GROK_CALL_LOG"\nexec sleep 15\n`);
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s' "$*" > "$GROK_CALL_LOG"\nexec cat >/dev/null\n`);
   chmodSync(binary, 0o755);
   const env = { ...p.ctx().env, PATH: `${dir}:${p.ctx().env.PATH}`, GROK_CALL_LOG: log };
   try {
     const result = await new Promise<{ code: number | null; timedOut: boolean; started: boolean; elapsed: number }>((resolve) => {
-      const child = spawn(process.execPath, [MAIN, "dispatch", "explorer", "--brief", "pending", "--detach", "--json"], {
+      const child = spawn(process.execPath, [MAIN, "dispatch", "explorer", "--brief-text", "pending", "--detach"], {
         cwd: p.root, env, stdio: ["ignore", "ignore", "pipe"],
       });
       let timedOut = false;
-      let probeStartedAt: number | undefined;
       const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 5000);
-      const check = setInterval(() => {
-        if (probeStartedAt === undefined && existsSync(log)) {
-          probeStartedAt = Date.now();
-          setTimeout(() => { if (child.exitCode === null) { timedOut = true; child.kill("SIGKILL"); } }, 1200);
-        }
-      }, 10);
       child.once("close", (code) => {
-        clearTimeout(timer); clearInterval(check);
-        resolve({ code, timedOut, started: probeStartedAt !== undefined, elapsed: probeStartedAt === undefined ? 0 : Date.now() - probeStartedAt });
+        const closeTime = Date.now();
+        clearTimeout(timer);
+        const deadline = Date.now() + 3000;
+        const checkMarker = (): void => {
+          const started = existsSync(log);
+          if (started || Date.now() >= deadline) {
+            const elapsed = started ? Math.max(0, closeTime - statSync(log).mtimeMs) : 0;
+            resolve({ code, timedOut, started, elapsed });
+          } else {
+            setTimeout(checkMarker, 10);
+          }
+        };
+        checkMarker();
       });
     });
     assert.equal(result.started, true, "dispatch did not start the fake subscription probe");

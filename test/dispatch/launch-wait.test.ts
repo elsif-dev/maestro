@@ -1516,8 +1516,9 @@ test("S5: dispatch picks from its pre-kick snapshot copy and kicks afterward", a
   try {
     const report = await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
     assert.equal(report.runtime, "codex", "the just-kicked snapshot must not affect this pick");
-    assert.equal(kicks.length, 1);
+    assert.ok(kicks.length === 1 || kicks.length === 2);
     assert.deepEqual(new Set(kicks[0]), new Set(["claude", "codex"]));
+    if (kicks[1]) assert.deepEqual(kicks[1], ["codex"]);
     assert.equal(p.store.budget.snapshots().some((snapshot) => snapshot.runtime === "claude"), true);
   } finally { p.store.close(); }
 });

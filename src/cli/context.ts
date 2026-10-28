@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config/load.ts";
-import { runsDir, type Ctx } from "../dispatch/launch.ts";
+import { budgetRefresherFor, runsDir, type Ctx } from "../dispatch/launch.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { muxFor } from "../mux/select.ts";
 import { realProbe } from "../routing/probe.ts";
@@ -19,5 +19,7 @@ export function buildCtx(cwd: string, env: Record<string, string>, muxOverride?:
   const store = openStore(join(cfg.dir, "maestro.db"));
   const o = { runsDir: runsDir(cfg), store, env };
   const mux = typeof muxOverride === "object" ? muxOverride : muxFor(muxOverride ?? cfg.multiplexer, o);
-  return { cfg, store, mux, probe: realProbe(env), now: Date.now, env, self: [process.execPath, MAIN_FILE], ...(ports ? { ports } : {}) };
+  const ctx: Ctx = { cfg, store, mux, probe: realProbe(env), now: Date.now, env, self: [process.execPath, MAIN_FILE], ...(ports ? { ports } : {}) };
+  ctx.budgetRefresh = budgetRefresherFor(ctx);
+  return ctx;
 }

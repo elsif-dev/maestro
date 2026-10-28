@@ -53,3 +53,21 @@ test("S5: kick returns before deferred capture settles and does not mutate the c
   assert.equal(nextPickMap.has("grok"), true);
 });
 
+test("refresh returns captures when persistence is disabled", async () => {
+  const { createBudgetRefresher } = await import("../../src/budget/refresh.ts");
+  const snapshot = { runtime: "grok", source: "cli" as const, at: 1000, windows: [] };
+  let writes = 0;
+  let captures = 0;
+  const store = { budget: { snapshots: () => [], setSnapshot: () => { writes++; } } } as any;
+  const refresh = createBudgetRefresher({ store, sources: { grok: async () => { captures++; return snapshot; } } });
+
+  const first = refresh.refresh(["grok"], 1000, { persist: false });
+  const joined = refresh.refresh(["grok"], 1000, { persist: false });
+  const [captured, joinedCapture] = await Promise.all([first, joined]);
+
+  assert.equal(captured.get("grok"), snapshot);
+  assert.equal(joinedCapture.get("grok"), snapshot);
+  assert.equal(captures, 1);
+  assert.equal(writes, 0);
+});
+

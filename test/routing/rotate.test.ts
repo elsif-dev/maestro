@@ -311,8 +311,8 @@ test("S9: budget R explains equal rates, age, cooldown, stale, reset, and missin
   assert.match(result.why, /codex .*%\/day \(7d, 3m old\)/);
   assert.match(result.why, /claude stale \(7h\)/);
   assert.match(result.why, /grok reset/);
-  assert.match(result.why, /limited rate-limited/);
-  assert.match(result.why, /missing no data/);
+  assert.match(result.why, /opencode rate-limited/);
+  assert.match(result.why, /watch no data/);
 });
 
 test("S9: a single subscription candidate still carries its budget explanation", () => {

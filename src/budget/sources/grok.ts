@@ -103,7 +103,10 @@ export async function readGrokBilling(o: {
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), o.timeoutMs); });
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), o.timeoutMs);
+    timer.unref?.();
+  });
   try {
     return await Promise.race([run(), timeout]);
   } catch {
@@ -166,17 +169,12 @@ function processSpawn(): SpawnLines {
         };
       },
     };
-    const onBeforeExit = (): void => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-    };
-    process.once("beforeExit", onBeforeExit);
     return {
       send(line) {
         try { child.stdin?.write(`${line}\n`); } catch { /* the child may already be gone */ }
       },
       lines() { return iterable; },
       kill() {
-        process.removeListener("beforeExit", onBeforeExit);
         try { child.kill(); } catch { /* already exited */ }
       },
       unref() {
