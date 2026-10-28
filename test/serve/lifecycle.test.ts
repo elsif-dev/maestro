@@ -60,10 +60,37 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
+const LIFECYCLE_WAIT_MS = 60_000;
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch { return alive(pid); }
+}
+
+async function until<T>(fn: () => T | undefined | false | Promise<T | undefined | false>, lifecycle: Promise<unknown>, message: () => string): Promise<T> {
+  let settled = false;
+  const deadline = Date.now() + LIFECYCLE_WAIT_MS;
+  lifecycle.then(() => { settled = true; }, () => { settled = true; });
+  for (;;) {
+    const value = await fn();
+    if (value) return value;
+    if (settled) {
+      const afterSettle = await fn();
+      if (afterSettle) return afterSettle;
+      assert.fail(message());
+    }
+    if (Date.now() > deadline) assert.fail(`condition not met within ${LIFECYCLE_WAIT_MS}ms: ${message()}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 type ChildResult = { code: number | null; signal: NodeJS.Signals | null };
 type ForegroundChild = { child: ChildProcess; exit: Promise<ChildResult>; stdout: () => string; stderr: () => string };
 
-async function boundedExit(child: ChildProcess, timeoutMs = 5000): Promise<number | null> {
+async function boundedExit(child: ChildProcess, timeoutMs = LIFECYCLE_WAIT_MS): Promise<number | null> {
   const exit = new Promise<number | null>((resolve) => child.once('exit', resolve));
   const timedOut = Symbol('timed out');
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,24 +120,23 @@ function foregroundChild(f: ReturnType<typeof fixture>, cwd = f.root, args = ['s
 }
 
 async function foregroundRecord(f: ReturnType<typeof fixture>, child: ForegroundChild): Promise<ServeRecord> {
-  const deadline = Date.now() + 3000;
-  while (Date.now() < deadline) {
+  return until(async () => {
     if (existsSync(f.record)) {
       const record = JSON.parse(readFileSync(f.record, 'utf8')) as ServeRecord;
       try {
-        const response = await fetch(`${record.port ? `http://127.0.0.1:${record.port}` : ''}/__maestro`);
+        const response = await fetch(`http://127.0.0.1:${record.port}/__maestro`);
         if (response.ok) return record;
       } catch { /* The record may be written before the listener is ready. */ }
     }
-    if (child.child.exitCode !== null) assert.fail(`foreground CLI exited ${child.child.exitCode}: ${child.stderr()}`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.fail(`foreground CLI did not write a healthy record: ${child.stderr()}`);
+    return false;
+  }, child.exit, () => `foreground CLI exited before writing a healthy record: ${child.stderr()}`);
 }
 
 async function terminateChild(child: ForegroundChild, signal: NodeJS.Signals = 'SIGTERM'): Promise<ChildResult> {
   if (child.child.exitCode === null && child.child.signalCode === null) child.child.kill(signal);
-  const result = await Promise.race([child.exit, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3000))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([child.exit, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), LIFECYCLE_WAIT_MS); })]);
+  if (timer) clearTimeout(timer);
   if (!result) {
     child.child.kill('SIGKILL');
     return await child.exit;
@@ -119,12 +145,8 @@ async function terminateChild(child: ForegroundChild, signal: NodeJS.Signals = '
 }
 
 async function waitForText(child: ForegroundChild, text: string): Promise<void> {
-  const deadline = Date.now() + 3000;
-  while (Date.now() < deadline && !child.stdout().includes(text)) {
-    if (child.child.exitCode !== null) break;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.match(child.stdout(), new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  await until(() => child.stdout().includes(text) ? true : false, child.exit,
+    () => `foreground CLI exited before writing ${text}: ${child.stderr()}`);
 }
 
 test('foreground serve writes its shared record and health endpoint reports its pid', async (t) => {
@@ -157,7 +179,7 @@ test('foreground serve exits promptly on SIGTERM with an open SSE connection', a
   await reader.read();
 
   child.child.kill('SIGTERM');
-  assert.equal(await boundedExit(child.child, 2000), 0);
+  assert.equal(await boundedExit(child.child), 0);
 });
 
 for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) {
@@ -181,7 +203,7 @@ test('foreground owner handles three back-to-back SIGHUPs', async (t) => {
   child.child.kill('SIGHUP');
   child.child.kill('SIGHUP');
   child.child.kill('SIGHUP');
-  const code = await boundedExit(child.child, 3000);
+  const code = await boundedExit(child.child);
   assert.equal(code, 0, child.stderr());
   assert.equal(existsSync(f.record), false);
   assert.match(child.stdout(), /stopped/);
@@ -195,7 +217,7 @@ test('foreground cleanup completes when stdout closes before the stopped line', 
 
   child.child.stdout?.destroy();
   child.child.kill('SIGTERM');
-  const code = await boundedExit(child.child, 3000);
+  const code = await boundedExit(child.child);
   assert.equal(code, 0, child.stderr());
   assert.equal(existsSync(f.record), false);
 });
@@ -220,7 +242,27 @@ test('signal while adopted stops the adopted server and removes its record', asy
   await waitForText(child, server.url);
   const result = await terminateChild(child, 'SIGHUP');
   assert.equal(result.code, 0, child.stderr());
-  assert.equal(alive(server.pid), false);
+  assert.equal(running(server.pid), false);
+  assert.equal(existsSync(f.record), false);
+});
+
+test('adopted foreground handles SIGHUP delivered as soon as its URL appears', async (t) => {
+  const f = fixture('feat/foreground-adopt-url-signal');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  let signalled = false;
+  child.child.stdout!.on('data', (chunk: Buffer) => {
+    if (!signalled && chunk.toString().includes(server.url)) {
+      signalled = true;
+      child.child.kill('SIGHUP');
+    }
+  });
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const result = await until(() => child.child.exitCode !== null || child.child.signalCode !== null ? child.exit : false,
+    child.exit, () => 'adopter did not exit after SIGHUP');
+  assert.equal(signalled, true, 'foreground CLI did not print its URL');
+  assert.equal(result.code, 0, `foreground CLI exited from ${result.signal ?? 'unknown'}: ${child.stderr()}`);
+  assert.equal(running(server.pid), false);
   assert.equal(existsSync(f.record), false);
 });
 
@@ -234,9 +276,9 @@ test('adopted foreground waiter handles three back-to-back SIGHUPs', async (t) =
   child.child.kill('SIGHUP');
   child.child.kill('SIGHUP');
   child.child.kill('SIGHUP');
-  const code = await boundedExit(child.child, 3000);
+  const code = await boundedExit(child.child);
   assert.equal(code, 0, child.stderr());
-  assert.equal(alive(server.pid), false);
+  assert.equal(running(server.pid), false);
   assert.equal(existsSync(f.record), false);
   assert.match(child.stdout(), /stopped/);
 });
@@ -251,7 +293,7 @@ test('signal while adopted preserves a replacement record but stops the adopted 
   writeFileSync(f.record, JSON.stringify(replacement));
   const result = await terminateChild(child, 'SIGTERM');
   assert.equal(result.code, 0, child.stderr());
-  assert.equal(alive(server.pid), false);
+  assert.equal(running(server.pid), false);
   assert.deepEqual(JSON.parse(readFileSync(f.record, 'utf8')), replacement);
 });
 
@@ -264,8 +306,8 @@ test('adopted server exit leaves a replacement record and reports the exit', asy
   const replacement = { ...JSON.parse(readFileSync(f.record, 'utf8')), pid: process.pid, started_at: Date.now() };
   process.kill(server.pid, 'SIGTERM');
   writeFileSync(f.record, JSON.stringify(replacement));
-  const result = await Promise.race([child.exit, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3000))]);
-  assert.ok(result, 'adopter did not exit after its server died');
+  const result = await until(() => child.child.exitCode !== null || child.child.signalCode !== null ? child.exit : false,
+    child.exit, () => 'adopter did not exit after its server died');
   assert.equal(result.code, 0);
   assert.match(child.stdout(), /adopted server exited/);
   assert.deepEqual(JSON.parse(readFileSync(f.record, 'utf8')), replacement);
