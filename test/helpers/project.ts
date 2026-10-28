@@ -10,6 +10,7 @@ import type { Probe } from "../../src/routing/probe.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Store } from "../../src/store/store.ts";
 import { fakeBin, type FakeConfig } from "./fake-bin.ts";
+import { initRepo } from "./git.ts";
 import { tempDir } from "./tmp.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -106,7 +107,7 @@ export type Project = {
 /** A temp git repo with a six-tier `.maestro/config.yml` and fake runtimes replaying the Shin fixtures. */
 export function makeProject(config = CONFIG): Project {
   const root = tempDir("maestro-proj-");
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   mkdirSync(join(root, ".maestro", "runs"), { recursive: true });
   writeFileSync(join(root, ".maestro", "config.yml"), config);
   const binDir = join(root, "bin");

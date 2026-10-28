@@ -9,6 +9,7 @@ import { FeatureError, type FeatureRef } from '../../src/feature/ref.ts';
 import { scaffold } from '../../src/feature/scaffold.ts';
 import { featureNew, featureStage } from '../../src/feature/surface.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { initRepo } from '../helpers/git.ts';
 
 const headings: Record<DocType, string[]> = {
   prd: ['Problem', 'Who it serves', 'Outcomes', 'Sub-features', 'Out of scope', 'Risks and open questions'],
@@ -28,7 +29,7 @@ const ref: FeatureRef = {
 
 function repository(): { root: string; sha: string; cleanup: () => void } {
   const root = tempDir('maestro-scaffold-');
-  execFileSync('git', ['init', '-q', root]);
+  initRepo(root);
   execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'init']);
   const sha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   return { root, sha, cleanup: () => rmSync(root, { recursive: true, force: true }) };

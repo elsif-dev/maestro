@@ -9,6 +9,7 @@ import { changedSinceApproval } from "../../src/feature/history.ts";
 import { deriveStage } from "../../src/feature/stage.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { initRepo } from "../helpers/git.ts";
 
 const env = { ...process.env } as Record<string, string>;
 const rel = ".maestro/docs/prd/2026-10-20-demo.md";
@@ -17,7 +18,7 @@ const ref: FeatureRef = { kind: "prd", prd: "demo", prdPath: rel, id: null, titl
 
 function repo(text = original) {
   const root = tempDir("maestro-approve-");
-  execFileSync("git", ["init", "-q", root]);
+  initRepo(root);
   execFileSync("git", ["-C", root, "config", "user.name", "t"]);
   execFileSync("git", ["-C", root, "config", "user.email", "t@t"]);
   const path = join(root, rel);

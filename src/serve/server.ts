@@ -11,7 +11,7 @@ import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
 import { featureRoot } from '../feature/surface.ts';
-import { readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
+import { featureCredentialsKey, readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
 import { branchSignoffPath, readCredentials, readReadiness, readReadinessState, readinessFor, signoffKey } from '../feature/signoff.ts';
 import { expandEnvFile } from './expand.ts';
 import { MOCKUP_RE } from '../ux/check.ts';
@@ -205,7 +205,7 @@ export function signoffData(root: string, featurePath: string) {
     const path = join(root, '.maestro/signoff', `${slug}.md`);
     if (!existsSync(path) || isSymlinkPath(path)) return null;
     const text = readFileSync(path, 'utf8');
-    return { path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: slug,
+    return { path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: slug, legacyKey: undefined,
       title: `# Sign-off: ${slug}`, headerLine: `**Feature:** ${slug}` };
   }
   const ref = featureRouteRef(root, featurePath);
@@ -217,13 +217,13 @@ export function signoffData(root: string, featurePath: string) {
   if (isSymlinkPath(path)) return null;
   const plan = parseDoc(qaPath, readFileSync(qaPath, 'utf8'));
   const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  return { path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: ref.id!, ...signoffHeading(ref) };
+  return { path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: featureCredentialsKey(ref), legacyKey: ref.id!, ...signoffHeading(ref) };
 }
 
-function renderSignoffPage(root: string, title: string, key: string, rows: SignoffRow[], plan: ReturnType<typeof parseDoc>, verified: boolean, signoffUrl?: string): string {
+function renderSignoffPage(root: string, title: string, key: string, legacyKey: string | undefined, rows: SignoffRow[], plan: ReturnType<typeof parseDoc>, verified: boolean, signoffUrl?: string): string {
   const visible = rows.filter((row) => row.userFacing);
   const readiness = readReadiness(plan);
-  const accounts = readCredentials(root, key).accounts;
+  const accounts = readCredentials(root, key, legacyKey).accounts;
   const items = visible.map((row) => {
     const entry = readinessFor(readiness, row.id);
     const url = entry ? expandEnvFile(entry.url, root) : signoffUrl ?? '';
@@ -601,7 +601,7 @@ export function createDocsServer(o: ServerOpts): Server {
         const data = signoffData(o.root, featureName);
         if (!data) { res.writeHead(404).end(); return; }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(overlay(renderSignoffPage(o.root, data.title, data.key, data.rows, data.plan, readReadinessState(data.text).readiness === 'Verified', o.signoffUrl)));
+        res.end(overlay(renderSignoffPage(o.root, data.title, data.key, data.legacyKey, data.rows, data.plan, readReadinessState(data.text).readiness === 'Verified', o.signoffUrl)));
         return;
       }
       const target = resolveServedPage(o.root, urlPath);
