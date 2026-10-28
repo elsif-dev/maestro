@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   describeElement, elementsInRegion, annotationPayload, liveOverlayScript, nextRetryDelay,
   groupByUrl, visibleRows, pinsForCurrentPage, resolveAnchor, pinLabel, doneBadgeLabel,
-  rowDescriptor, pinDescriptor, applyEvent, focusTargets,
+  rowDescriptor, pinDescriptor, applyEvent, focusTargets, pageBoxToViewport,
 } from '../../src/serve/live-overlay.ts';
 import { AnnotationInput } from '../../src/ux/annotations.ts';
 import type { SelectorElement } from '../../src/serve/overlay.ts';
@@ -397,4 +397,104 @@ test('liveOverlayScript posts the done route and fetches the panel session-wide,
   const script = liveOverlayScript();
   assert.match(script, /\/__maestro\/annotations\/.*\/done/);
   assert.doesNotMatch(script, /annotations\?url=/);
+});
+
+// --- Fix round: pin drift, visible seq, keyboard focus, aria-label/glyph, done-route errors, loading errors ---
+
+test('pageBoxToViewport subtracts the scroll offset from a stored page box', () => {
+  assert.deepEqual(pageBoxToViewport({ x: 100, y: 200, w: 10, h: 20 }, { x: 10, y: 30 }), { x: 90, y: 170 });
+  assert.deepEqual(pageBoxToViewport({ x: 5, y: 5, w: 1, h: 1 }, { x: 0, y: 0 }), { x: 5, y: 5 });
+});
+
+test('pinLabel includes a short text summary when given one, alongside number and lost/done', () => {
+  const open = { id: 'a_1', seq: 3, done: false, lost: false };
+  assert.match(pinLabel(open, 'Fix this button'), /\b3\b/);
+  assert.match(pinLabel(open, 'Fix this button'), /Fix this button/);
+
+  const lost = { id: 'a_2', seq: 5, done: false, lost: true };
+  assert.match(pinLabel(lost, 'Gone now'), /Gone now/);
+  assert.match(pinLabel(lost, 'Gone now'), /moved|lost/i);
+});
+
+test('pinDescriptor glyph shows the number plus a visible check for done and a hint for lost', () => {
+  const openPin = { id: 'a_1', seq: 7, done: false, lost: false, box: { x: 1, y: 2, w: 3, h: 4 } };
+  assert.equal(pinDescriptor(openPin).glyph, '7');
+
+  const donePin = { ...openPin, done: true };
+  assert.match(pinDescriptor(donePin).glyph, /7/);
+  assert.notEqual(pinDescriptor(donePin).glyph, '7');
+
+  const lostPin = { ...openPin, lost: true };
+  assert.match(pinDescriptor(lostPin).glyph, /7/);
+  assert.match(pinDescriptor(lostPin).glyph, /\?/);
+});
+
+test('pinDescriptor forwards an optional text summary into its ariaLabel', () => {
+  const pin = { id: 'a_1', seq: 2, done: false, lost: false, box: { x: 0, y: 0, w: 1, h: 1 } };
+  assert.match(pinDescriptor(pin, 'Align the header').ariaLabel, /Align the header/);
+});
+
+test('liveOverlayScript repositions pins on scroll/resize with passive, rAF-throttled listeners', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /addEventListener\('scroll',\s*\w+,\s*\{\s*passive:\s*true\s*\}\)/);
+  assert.match(script, /addEventListener\('resize',\s*\w+,\s*\{\s*passive:\s*true\s*\}\)/);
+  assert.match(script, /requestAnimationFrame/);
+});
+
+test('liveOverlayScript positions pins from a live getBoundingClientRect when the selector resolves', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /getBoundingClientRect/);
+  assert.match(script, /pageBoxToViewport/);
+});
+
+test('scroll/resize reposition cached pins in place instead of rebuilding the pin buttons', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /addEventListener\('scroll',\s*repositionPins,\s*\{\s*passive:\s*true\s*\}\)/);
+  assert.match(script, /addEventListener\('resize',\s*repositionPins,\s*\{\s*passive:\s*true\s*\}\)/);
+  assert.match(script, /pinCache/);
+
+  const start = script.indexOf('function updatePinPositions');
+  assert.ok(start >= 0, 'updatePinPositions must exist');
+  const nextFn = script.indexOf('function ', start + 'function updatePinPositions'.length);
+  const body = script.slice(start, nextFn);
+  assert.doesNotMatch(body, /pinsForCurrentPage/, 'reposition must not recompute the pin set every frame');
+  assert.doesNotMatch(body, /pinsLayer\.innerHTML/, 'reposition must not recreate pin buttons');
+  assert.match(body, /pinCache/);
+  assert.match(body, /isConnected/, 're-resolves a selector only once its cached element is disconnected');
+});
+
+test('renderPins rebuilds buttons and caches each pin\'s resolved element for cheap repositioning', () => {
+  const script = liveOverlayScript();
+  const start = script.indexOf('function renderPins');
+  assert.ok(start >= 0, 'renderPins must exist');
+  const nextFn = script.indexOf('function ', start + 'function renderPins'.length);
+  const body = script.slice(start, nextFn);
+  assert.match(body, /pinsForCurrentPage/);
+  assert.match(body, /pinsLayer\.innerHTML/);
+  assert.match(body, /pinCache\.set/);
+});
+
+test('liveOverlayScript renders the row seq number in each list row', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /row-number/);
+});
+
+test('liveOverlayScript moves focus to the row when its pin is activated', () => {
+  const script = liveOverlayScript();
+  const pinClick = script.slice(script.indexOf("pinBtn.addEventListener('click'"));
+  assert.match(pinClick.slice(0, pinClick.indexOf(';') + 200), /focusRowBySeq/);
+  assert.match(script, /rowEl\.focus\(\)/);
+});
+
+test('liveOverlayScript disables the done checkbox while in flight and restores it with an error on failure', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /checkbox\.disabled = true/);
+  assert.match(script, /checkbox\.disabled = false/);
+  assert.match(script, /response\.ok/);
+});
+
+test('liveOverlayScript announces loading/refresh/error state through a polite live region', () => {
+  const script = liveOverlayScript();
+  assert.match(script, /aria-live/);
+  assert.match(script, /'polite'/);
 });
