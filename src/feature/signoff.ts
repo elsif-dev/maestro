@@ -51,20 +51,26 @@ export function readReadinessState(text: string): ReadinessState {
 export function signoffKey(branch: string): string { return branch.replaceAll("/", "-"); }
 export function branchSignoffPath(root: string, branch: string): string { return join(root, ".maestro/signoff", `${signoffKey(branch)}.md`); }
 export function credentialsPath(root: string, key: string): string { return join(root, ".maestro/signoff", `${key}.local.json`); }
+export function featureCredentialsKey(ref: FeatureRef): string { return `${ref.prd}-${ref.id}`; }
+function credentialsReadPath(root: string, key: string, legacyKey?: string): string {
+  const scopedPath = credentialsPath(root, key);
+  return existsSync(scopedPath) || !legacyKey || !existsSync(credentialsPath(root, legacyKey)) ? scopedPath : credentialsPath(root, legacyKey);
+}
 
 const credentialsSchema = z.strictObject({ accounts: z.record(z.string(), z.strictObject({ username: z.string(), password: z.string() })) });
-export function readCredentials(root: string, key: string): z.infer<typeof credentialsSchema> {
-  const path = credentialsPath(root, key);
+export function readCredentials(root: string, key: string, legacyKey?: string): z.infer<typeof credentialsSchema> {
+  const path = credentialsReadPath(root, key, legacyKey);
   if (!existsSync(path)) return { accounts: {} };
   try { return credentialsSchema.parse(JSON.parse(readFileSync(path, "utf8"))); }
   catch (error) { throw new UsageError(`invalid credentials file ${path}: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
-export function assertAccounts(root: string, key: string, plan: ReadinessPlan, rows: Pick<SignoffRow, "id" | "userFacing">[]): void {
-  const accounts = readCredentials(root, key).accounts;
+export function assertAccounts(root: string, key: string, plan: ReadinessPlan, rows: Pick<SignoffRow, "id" | "userFacing">[], legacyKey?: string): void {
+  const accounts = readCredentials(root, key, legacyKey).accounts;
+  const path = credentialsReadPath(root, key, legacyKey);
   for (const row of rows.filter(row => row.userFacing)) {
     const login = readinessFor(plan, row.id)?.login ?? "";
-    if (login.startsWith("account:") && !accounts[login.slice(8)]) throw new UsageError(`missing account ${login.slice(8)} in ${credentialsPath(root, key)}`);
+    if (login.startsWith("account:") && !accounts[login.slice(8)]) throw new UsageError(`missing account ${login.slice(8)} in ${path}`);
   }
 }
 
