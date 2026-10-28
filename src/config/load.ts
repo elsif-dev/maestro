@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { expand } from "./candidates.ts";
-import { findMainCheckout } from "./checkout.ts";
+import { findCheckouts } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
@@ -35,14 +35,19 @@ function readYaml(path: string, file: string): { data?: Obj; errors: string[] } 
   return { data: data as Obj, errors: [] };
 }
 
+type PromptField = "prompt_file" | "prompt_append_file";
+/** The `.maestro/` dir and repo root a role's prompt file resolves from. */
+type PromptBase = (role: string, field: PromptField) => { dir: string; root: string };
+
 /** prompt_file checks: relative to .maestro/, must stay inside the repo, must exist. */
-function checkPromptFiles(data: Obj, dir: string, root: string, fileFor: (role: string) => string): string[] {
+function checkPromptFiles(data: Obj, base: PromptBase, fileFor: (role: string) => string): string[] {
   const out: string[] = [];
   for (const [name, role] of Object.entries((data.roles ?? {}) as Obj)) {
     for (const field of ["prompt_file", "prompt_append_file"] as const) {
       const pf = role?.[field];
       if (typeof pf !== "string" || pf === "") continue;
       const at = `${fileFor(name)}: roles.${name}.${field}`;
+      const { dir, root } = base(name, field);
       const abs = resolve(dir, pf);
       const rel = relative(root, abs);
       if (isAbsolute(pf) || rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
@@ -77,7 +82,7 @@ function attribute(path: PropertyKey[], merged: Obj, local: Obj | undefined): st
   return COMMITTED;
 }
 
-function validate(data: Obj, file: string, local: Obj | undefined, dir: string, root: string) {
+function validate(data: Obj, file: string, local: Obj | undefined, base: PromptBase) {
   const parsed = ConfigSchema.safeParse(data);
   const errors: string[] = [];
   if (!parsed.success) {
@@ -86,14 +91,23 @@ function validate(data: Obj, file: string, local: Obj | undefined, dir: string, 
       errors.push(...formatIssues([issue], data, f));
     }
   }
-  errors.push(...checkPromptFiles(data, dir, root, (role) => (file === COMMITTED ? COMMITTED : attribute(["roles", role], data, local))));
+  errors.push(...checkPromptFiles(data, base, (role) => (file === COMMITTED ? COMMITTED : attribute(["roles", role], data, local))));
   return { parsed: parsed.success ? parsed.data : undefined, errors };
 }
 
 export function loadConfig(cwd: string): Config {
-  const mainCheckout = findMainCheckout(cwd);
+  const { main: mainCheckout, toplevel } = findCheckouts(cwd);
+  // State (store, runs, config.local.yml) lives in the main checkout. The committed config.yml
+  // and its prompt files come from the checkout holding `cwd`, so a branch's config takes
+  // effect in its own worktree before it merges; without one there, use the main checkout's.
   const dir = join(mainCheckout, ".maestro");
-  const committedPath = join(dir, COMMITTED);
+  const ownDir = join(toplevel, ".maestro");
+  const [srcDir, srcRoot] = existsSync(join(ownDir, COMMITTED)) ? [ownDir, toplevel] : [dir, mainCheckout];
+  const committedPath = join(srcDir, COMMITTED);
+  // Prompt files named in config.local.yml resolve from the main checkout, beside it.
+  let local: Obj | undefined;
+  const promptBase: PromptBase = (role, field) =>
+    local?.roles?.[role]?.[field] !== undefined ? { dir, root: mainCheckout } : { dir: srcDir, root: srcRoot };
   if (!existsSync(committedPath)) throw new ConfigError([".maestro/config.yml is missing; create .maestro/config.yml; see docs/setup.md"]);
 
   const base = readYaml(committedPath, COMMITTED);
@@ -101,7 +115,7 @@ export function loadConfig(cwd: string): Config {
   const builtins = loadBuiltins();
   const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
   if (committed.errors.length) throw new ConfigError(committed.errors);
-  const first = validate(committed.data, COMMITTED, undefined, dir, mainCheckout);
+  const first = validate(committed.data, COMMITTED, undefined, promptBase);
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
@@ -115,12 +129,13 @@ export function loadConfig(cwd: string): Config {
       const mismatch = versionMismatch(base.data, loc.data);
       if (mismatch) errors.push(mismatch);
     } else {
+      local = loc.data;
       const { merged, errors: mergeErrors } = mergeConfig(base.data, loc.data);
       errors.push(...mergeErrors);
       if (errors.length === 0) {
         const layered = applyBuiltins(merged, builtins, (path) => attribute(path, merged, loc.data));
         errors.push(...layered.errors);
-        const second = validate(layered.data, LOCAL_FILE, loc.data, dir, mainCheckout);
+        const second = validate(layered.data, LOCAL_FILE, loc.data, promptBase);
         errors.push(...second.errors);
         if (second.parsed) final = second.parsed;
       }
@@ -138,8 +153,8 @@ export function loadConfig(cwd: string): Config {
   const order = new Map(tiers.map((t, i) => [t.name, i]));
   const roles: Record<string, Role> = {};
   for (const [name, r] of Object.entries(final.roles)) {
-    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(dir, r.prompt_file), "utf8") : r.prompt!;
-    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(dir, r.prompt_append_file), "utf8") : r.prompt_append;
+    const prompt = r.prompt_file !== undefined ? readFileSync(resolve(promptBase(name, "prompt_file").dir, r.prompt_file), "utf8") : r.prompt!;
+    const append = r.prompt_append_file !== undefined ? readFileSync(resolve(promptBase(name, "prompt_append_file").dir, r.prompt_append_file), "utf8") : r.prompt_append;
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.weight !== undefined) role.weight = r.weight;
