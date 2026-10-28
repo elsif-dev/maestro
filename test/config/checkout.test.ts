@@ -62,3 +62,16 @@ test("#102: prompt files resolve from the worktree's .maestro/", () => {
   assert.equal(loadConfig(wt).roles.writer?.prompt, "branch prompt");
   assert.equal(loadConfig(main).roles.writer?.prompt, "main prompt");
 });
+
+test("#102: prompt files named by config.local.yml resolve from the main checkout's .maestro/", () => {
+  const main = realpathSync(repoWith(BASE));
+  git(main, "add", ".maestro/config.yml");
+  git(main, "commit", "-q", "-m", "init");
+  mkdirSync(join(main, ".maestro", "local"));
+  writeFileSync(join(main, ".maestro", "local", "x.md"), "local prompt");
+  writeFileSync(join(main, ".maestro", "local", "a.md"), "local append");
+  writeFileSync(join(main, ".maestro", "config.local.yml"), "version: 1\nroles:\n  explorer:\n    prompt_file: local/x.md\n    prompt_append_file: local/a.md\n");
+  const wt = join(tempDir("maestro-wt-"), "wt");
+  git(main, "worktree", "add", "-q", wt, "-b", "side");
+  assert.equal(loadConfig(wt).roles.explorer?.prompt, "local prompt\n\nlocal append");
+});
