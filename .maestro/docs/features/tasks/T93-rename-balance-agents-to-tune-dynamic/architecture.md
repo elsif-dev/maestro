@@ -1,5 +1,5 @@
 # Architecture: rename balance-agents to tune and refresh budgets dynamically
-**Status:** Draft
+**Status:** Approved
 **Task:** T93 Rename balance-agents to tune and refresh budgets dynamically (#93)
 **PRD:** #93@3313988
 **User-visible:** yes — the command, MCP tool, skill, and managed AGENTS.md rule change name; unpinned rotation's `tier_reason` gains a budget basis; a stale or freshly probed subscription budget can change which runtime is picked.
