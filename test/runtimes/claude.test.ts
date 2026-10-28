@@ -161,6 +161,16 @@ test("host_commands run outside the sandbox, pre-approved, and the worker is tol
   assert.match(prompt, /on its own/);
 });
 
+test("host_commands on a docs role run outside the sandbox alongside the docs-path edits", () => {
+  const grants = { network: true, writable: [], hooks: false, host_commands: ["mix test *"] };
+  const { argv } = claude.command({ ...base, access: "docs", docsPaths: ["docs/**"], grants });
+  const s = settingsOf(argv);
+  assert.deepEqual(s.sandbox.excludedCommands, ["mix test *"]);
+  assert.deepEqual(s.permissions, { allow: ["Bash(mix test *)"] });
+  assert.deepEqual(s.sandbox.filesystem.allowWrite, ["docs/**"]);
+  assert.equal(argv[argv.indexOf("--allowedTools") + 1], "Edit(docs/**),Write(docs/**)");
+});
+
 test("empty host_commands adds nothing", () => {
   const s = settingsOf(claude.command({ ...base, grants: { ...base.grants, host_commands: [] } }).argv);
   assert.equal(s.sandbox.excludedCommands, undefined);
