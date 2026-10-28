@@ -1,7 +1,7 @@
 # Sign-off: T93 Rename balance-agents to tune, dynamic budget tuning at dispatch, real grok usage
 **Feature:** T93 Rename balance-agents to tune, dynamic budget tuning at dispatch, real grok usage (#93)
-**Readiness:** Unverified
-**Readiness note:** Task 10 automated verification: targeted command 258 passed/0 failed; full suite 1970 passed/0 failed. S15 remains manual controller review. Static boundary grep found pre-existing bootstrap reads in src/cli/main.ts and src/cli/bin.ts; migrations unchanged.
+**Readiness:** Verified
+**Readiness note:** S15 readiness verified. Ran `node scripts/qa-tune.ts`, then all three printed commands in /tmp/maestro-qa-tune; each exited 0. tune --dry-run --json and balance-agents --dry-run --json returned matching Claude/Codex/Grok rows and excluded opencode, with only tiny wall-clock-driven rate/share float drift; alias stdout carried equivalent JSON rows and stderr printed `balance-agents is deprecated; use maestro tune`. tune --dry-run displayed claude and codex source=cli rows and a grok source=configured row; stderr noted the live probe was skipped. Left S15 QA/user verdicts unchanged.; probe: S15 n/a (CLI) not probed
 
 | Id | Scenario | Mode | User-facing | QA | User | Note |
 |---|---|---|---|---|---|---|
