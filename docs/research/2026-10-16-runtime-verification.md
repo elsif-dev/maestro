@@ -169,6 +169,23 @@ Results (cwd = scratch dir with `docs/` and `src/`):
   `-c` value is parsed as TOML. The docs-glob form (`"docs/**"`) was not
   needed; a plain subpath `"docs"` covers the subtree.
 
+**Read access, verified 2026-10-28 (codex-cli 0.165.0, Linux, #112):** plain
+`-s read-only` also makes `/tmp` read-only, so `mktemp -d` and
+`npm run test:file` fail with EROFS. The `readtmp` profile keeps temp dirs
+writable and everything else read-only:
+
+```
+codex sandbox \
+  -c 'default_permissions="readtmp"' \
+  -c 'permissions.readtmp.extends=":read-only"' \
+  -c 'permissions.readtmp.filesystem={":slash_tmp"="write",":tmpdir"="write"}' \
+  -- sh -c '...'
+```
+
+Results (cwd = a worktree): `mktemp -d /tmp/x-XXXX` and `mktemp -d` ok;
+`touch ./probe` and `touch $HOME/.probe` "Read-only file system";
+`npm run test:file -- test/runtimes/codex.test.ts` passes.
+
 ## Notes for later tasks
 - OpenCode adapter: parse `tool_use` / `text`; get usage and `outcome` from
   `session export --standalone`; treat `step_finish` as informational.

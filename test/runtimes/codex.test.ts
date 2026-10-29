@@ -38,9 +38,16 @@ test("fresh write run: -s, brief on stdin, hooks enabled, no grants", () => {
   assert.deepEqual(c.env, {});
 });
 
-test("read uses -s read-only", () => {
+// Plain `-s read-only` leaves /tmp read-only too, so test suites fail on mkdtemp (#112).
+test("read: read-only profile with writable temp dirs, no -s", () => {
   const { argv } = codex.command({ ...base, access: "read" });
-  assert.deepEqual(argv.slice(5, 7), ["-s", "read-only"]);
+  assert.deepEqual(argv.slice(5, 11), [
+    "-c", 'default_permissions="readtmp"',
+    "-c", 'permissions.readtmp.extends=":read-only"',
+    "-c", 'permissions.readtmp.filesystem={":slash_tmp"="write",":tmpdir"="write"}',
+  ]);
+  assert.ok(!argv.includes("-s"));
+  assert.ok(!argv.some((a) => a.startsWith("sandbox_mode") || a.startsWith("sandbox_workspace_write")));
 });
 
 test("resume: exec resume <sid>, sandbox_mode via -c, no -s, brief only", () => {
@@ -144,9 +151,9 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
   const sandbox =
     access === "docs"
       ? ["-c", 'default_permissions="docsonly"', "-c", 'permissions.docsonly.extends=":read-only"', "-c", 'permissions.docsonly.filesystem={":workspace_roots"={"docs"="write"},":slash_tmp"="write",":tmpdir"="write"}']
-      : resumeSession
-        ? ["-c", `sandbox_mode="${access === "read" ? "read-only" : "workspace-write"}"`]
-        : ["-s", access === "read" ? "read-only" : "workspace-write"];
+      : access === "read"
+        ? ["-c", 'default_permissions="readtmp"', "-c", 'permissions.readtmp.extends=":read-only"', "-c", 'permissions.readtmp.filesystem={":slash_tmp"="write",":tmpdir"="write"}']
+        : resumeSession ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"];
   const rest = ["-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-"];
   return [...head, ...sandbox, ...rest];
 }
