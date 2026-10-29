@@ -181,12 +181,19 @@ export function pageBoxToViewport(box: Box, scroll: { x: number; y: number }): {
   return { x: box.x - scroll.x, y: box.y - scroll.y };
 }
 
-/** The plain data a list row renders, derived straight from `row`. */
+/**
+ * The plain data a list row renders, derived straight from `row`. Lost-anchor
+ * detection only applies to rows on the current page: `resolve` queries the
+ * live document, which has no bearing on a row saved against another URL, so
+ * `onCurrentPage: false` always reports its saved location with no
+ * found/lost judgement.
+ */
 export function rowDescriptor(
   row: OverlayRow,
   resolve: (selector: string) => boolean,
+  onCurrentPage = true,
 ): { seq: number; text: string; location: string; state: OverlayRow['state']; doneLabel: string | null; notFound: boolean; savedLocation: string | null } {
-  const anchor = resolveAnchor(row.target, resolve);
+  const anchor = onCurrentPage ? resolveAnchor(row.target, resolve) : { lost: false, box: row.target.box };
   const location =
     row.kind === 'element'
       ? (row.target.selector ?? '')
@@ -624,7 +631,7 @@ export function liveOverlayScript(): string {
     else emphasizeSeq(seq);
   }
 
-  function renderRowGroup(groupTitle, rows) {
+  function renderRowGroup(groupTitle, rows, onCurrentPage) {
     if (groupTitle) {
       const header = document.createElement('div');
       header.className = 'group-title';
@@ -632,7 +639,7 @@ export function liveOverlayScript(): string {
       list.appendChild(header);
     }
     rows.forEach((item) => {
-      const d = rowDescriptor(item, resolveSelector);
+      const d = rowDescriptor(item, resolveSelector, onCurrentPage);
       const rowEl = document.createElement('div');
       rowEl.className = 'item';
       rowEl.tabIndex = 0;
@@ -785,10 +792,10 @@ export function liveOverlayScript(): string {
     const grouped = groupByUrl(panelItems, currentUrl());
     currentGroupRows = grouped.current;
 
-    renderRowGroup('Current page', visibleRows(grouped.current, { hideDone: hideDone }));
+    renderRowGroup('Current page', visibleRows(grouped.current, { hideDone: hideDone }), true);
     if (showOtherPages) {
       grouped.otherGroups.forEach((group) => {
-        renderRowGroup(group.url, visibleRows(group.items, { hideDone: hideDone }));
+        renderRowGroup(group.url, visibleRows(group.items, { hideDone: hideDone }), false);
       });
     }
 

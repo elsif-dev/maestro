@@ -316,6 +316,13 @@ test('rowDescriptor marks a lost anchor as not found with its saved location as 
   assert.equal(found.savedLocation, null);
 });
 
+test('rowDescriptor never labels an other-page row as not found, even when its selector fails to resolve', () => {
+  const otherPageRow = row({ seq: 13, target: { selector: '#gone', snippet: 'Gone', box: { x: 15, y: 25, w: 1, h: 1 } } });
+  const d = rowDescriptor(otherPageRow, () => false, false);
+  assert.equal(d.notFound, false);
+  assert.equal(d.savedLocation, null);
+});
+
 test('pinDescriptor reflects done/lost state in its classes and positions by the pin box top-left', () => {
   const openPin = { id: 'a_1', seq: 1, done: false, lost: false, box: { x: 10, y: 20, w: 5, h: 5 } };
   const openDescriptor = pinDescriptor(openPin);
