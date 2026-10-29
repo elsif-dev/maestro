@@ -1556,3 +1556,37 @@ test("S5: dispatch picks from its pre-kick snapshot copy and kicks afterward", a
     assert.equal(p.store.budget.snapshots().some((snapshot) => snapshot.runtime === "claude"), true);
   } finally { p.store.close(); }
 });
+
+// #113
+const reviewerOver = (models: string) => CONFIG.replace("roles:\n", `roles:\n  reviewer:\n    description: Reviews code.\n    access: read\n    models: [${models}]\n    prompt: Review.\n`);
+const freeCloudDown = (p: ReturnType<typeof makeProject>) => {
+  const unavailable = '{"type":"step_start","timestamp":1793029450600,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1793029450673,"sessionID":"ses_x","error":{"type":"provider.invalid-request","message":"Upstream request failed: Model is unavailable.","status":400,"response":{"body":"{\\"error\\":{\\"type\\":\\"server_error\\",\\"message\\":\\"Upstream request failed: Model is unavailable.\\"}}"}}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: {
+    "-m opencode/big-pickle": { stdout: midTaskRateLimit, status: 1 },
+    "-m opencode/nemotron-free": { stdout: unavailable, status: 1 },
+  } });
+};
+
+test("a review's fallback after failed free-cloud attempts stays off the reviewed runtime", async () => {
+  const p = makeProject(reviewerOver("free-cloud, luna, sonnet"));
+  const ctx = p.ctx();
+  const original = (await dispatch(ctx, { role: "explorer", tier: "luna", brief: "work", cwd: p.root, detach: false })) as Report;
+  freeCloudDown(p);
+  const review = (await dispatch(ctx, { role: "reviewer", tags: { reviews: original.run_id }, brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.equal(original.runtime, "codex");
+  assert.equal(review.status, "done");
+  assert.equal(review.runtime, "claude");
+  assert.ok(review.attempts.every((a) => a.tier !== "luna"), JSON.stringify(review.attempts));
+  assert.doesNotMatch(review.tier_reason!, /reviewed runtime/);
+});
+
+test("a review that must come back to the reviewed runtime says so in tier_reason", async () => {
+  const p = makeProject(reviewerOver("free-cloud, luna"));
+  const ctx = p.ctx();
+  const original = (await dispatch(ctx, { role: "explorer", tier: "luna", brief: "work", cwd: p.root, detach: false })) as Report;
+  freeCloudDown(p);
+  const review = (await dispatch(ctx, { role: "reviewer", tags: { reviews: original.run_id }, brief: "review", cwd: p.root, detach: false })) as Report;
+  assert.equal(review.status, "done");
+  assert.equal(review.tier, "luna");
+  assert.match(review.tier_reason!, /other runtime than codex.*; fell back to luna gpt-6-luna on the reviewed runtime codex: no other runtime was usable$/);
+});
