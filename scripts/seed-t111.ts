@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { loadConfig } from "../src/config/load.ts";
 import { openStore } from "../src/store/sqlite.ts";
-import { AnnotationInput, address, enqueue, setDone } from "../src/ux/annotations.ts";
+import { AnnotationInput, address, enqueue, setDone, type Annotation } from "../src/ux/annotations.ts";
 
 export const SLUG = "annotator-list-markers";
 const FIXTURE_URL = "/ux/annotator-list-markers/list-markers.html";
@@ -63,34 +63,46 @@ export function seed(o: { dbPath: string; root: string; checkout: string; now: n
   const raw = new DatabaseSync(o.dbPath);
   try {
     raw.prepare(
-      `DELETE FROM ux_annotations WHERE checkout = ? AND client_id IN (${Object.values(ids).map(() => "?").join(",")})`,
-    ).run(o.checkout, ...Object.values(ids));
+      `DELETE FROM ux_annotations WHERE checkout = ? AND slug = ? AND client_id IN (${Object.values(ids).map(() => "?").join(",")})`,
+    ).run(o.checkout, SLUG, ...Object.values(ids));
   } finally {
     raw.close();
   }
 
   const store = openStore(o.dbPath);
   try {
-    const s1 = enqueue({
+    // enqueue()/insert() dedupe by client_id alone, ignoring checkout and slug, so a row from
+    // another checkout or slug that happens to share one of our derived client ids (a hash
+    // collision) must never be adopted here. Annotation doesn't carry `checkout`, so check the
+    // underlying row.
+    function ownRow(a: Annotation): Annotation {
+      const row = store.uxAnnotations.get(a.id);
+      if (!row || row.checkout !== o.checkout || row.slug !== SLUG) {
+        throw new Error(`client_id collision: ${a.id} belongs to checkout ${row?.checkout} slug ${row?.slug}, not ${o.checkout}/${SLUG}`);
+      }
+      return a;
+    }
+
+    const s1 = ownRow(enqueue({
       store, root: o.root, checkout: o.checkout, now: o.now,
       input: elementInput({ client_id: ids.s1, url: FIXTURE_URL, selector: "h1", title: "Heading", text: "Can this heading wrap cleanly on narrow screens?" }),
-    });
-    const s2 = enqueue({
+    }));
+    const s2 = ownRow(enqueue({
       store, root: o.root, checkout: o.checkout, now: o.now,
       input: elementInput({ client_id: ids.s2, url: FIXTURE_URL, selector: ".status", title: "Status badge", text: "Please recheck the status badge copy." }),
-    });
-    const s3 = enqueue({
+    }));
+    const s3 = ownRow(enqueue({
       store, root: o.root, checkout: o.checkout, now: o.now,
       input: regionInput({ client_id: ids.s3, url: FIXTURE_URL, selector: ".metric-row", title: "Metric row", text: "Please make the completion metric easier to compare." }),
-    });
-    const s4 = enqueue({
+    }));
+    const s4 = ownRow(enqueue({
       store, root: o.root, checkout: o.checkout, now: o.now,
       input: elementInput({ client_id: ids.s4, url: FIXTURE_URL, selector: "#does-not-exist", title: "Missing element", text: "The action buttons feel crowded here." }),
-    });
-    const s5 = enqueue({
+    }));
+    const s5 = ownRow(enqueue({
       store, root: o.root, checkout: o.checkout, now: o.now,
       input: elementInput({ client_id: ids.s5, url: OTHER_URL, selector: "body", title: "Other page", text: "The active tab could use a clearer indicator." }),
-    });
+    }));
 
     for (const row of [s1, s2, s3, s4, s5]) {
       store.uxAnnotations.cas(row.id, ["queued"], { state: "delivered", delivered_at: o.now, updated_at: o.now });
