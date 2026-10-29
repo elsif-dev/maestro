@@ -102,6 +102,20 @@ Set `worktree: true` on a `docs` or `write` role to isolate its run. Override th
 
 Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
 
+### Prepare a role on the host
+
+Some build tools need write access to sources that a `docs` role keeps read-only. For example, Mix touches stale sources while it compiles, so `mix compile` in the sandbox fails with `could not touch "lib/...": read-only file system` after a merge changes `lib/`. List the commands that need that access in the role's `prepare`. Only `docs` and `write` roles can use `prepare`:
+
+```yaml
+roles:
+  qa:
+    access: docs
+    grants: {network: true, writable: [_build]}
+    prepare: [mix compile, MIX_ENV=test mix compile]
+```
+
+Before each attempt, including reruns and resumes, Maestro runs these commands in order in the run's cwd, outside the runtime's sandbox and without the worker's run token. The worker then starts against the compiled build. Output goes to `<run>.<n>.prepare.log` beside the attempt's log. If a command fails, the worker does not start, the attempt exits with that command's code, and the report's `result` names the failing command. The prepare commands count against the run's timeout, and `stop` ends them. Prepare commands run with your permissions, so list only commands you trust.
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:

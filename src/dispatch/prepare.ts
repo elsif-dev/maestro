@@ -1,0 +1,40 @@
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+
+/** The line the wrapper writes last when a prepare command fails. */
+export const PREPARE_FAILED = "maestro prepare failed";
+
+/** Where an attempt's prepare output goes: beside its jsonl log, never in it. */
+export const prepareLogPath = (logPath: string): string => logPath.replace(/\.jsonl$/, "") + ".prepare.log";
+
+// $1 is the prepare log, $2 the command count, then the commands, then the worker argv.
+// Each command runs on the host (the runtime's sandbox only wraps the worker's own tools)
+// without the run token and with /dev/null stdin, so the worker still gets its piped stdin.
+// exec keeps the worker in this pid and process group, so stop and timeout still reach it.
+const SCRIPT = `log=$1; n=$2; shift 2
+while [ "$n" -gt 0 ]; do
+  printf '$ %s\\n' "$1" >>"$log"
+  (unset MAESTRO_RUN_TOKEN; exec sh -c "$1") </dev/null >>"$log" 2>&1 || {
+    s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$1" >>"$log"; exit "$s"; }
+  shift; n=$((n - 1))
+done
+exec "$@"`;
+
+/**
+ * The worker argv behind a role's `prepare` commands. They run first, in the run's cwd
+ * and outside the runtime's sandbox, so a docs role with read-only sources can still have
+ * them compiled (Mix touches stale sources while it compiles). A failure ends the attempt
+ * with that command's exit code and the worker never starts.
+ */
+export function withPrepare(argv: string[], prepare: string[], logPath: string): string[] {
+  if (!prepare.length) return argv;
+  return ["/bin/sh", "-c", SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), ...prepare, ...argv];
+}
+
+/** The failure line from an attempt's prepare log, with where to read the rest; null when prepare did not fail. */
+export function prepareFailure(logPath: string): string | null {
+  let text: string;
+  try { text = readFileSync(prepareLogPath(logPath), "utf8"); } catch { return null; }
+  const last = text.trimEnd().split("\n").at(-1) ?? "";
+  return last.startsWith(PREPARE_FAILED) ? `${last}; see ${basename(prepareLogPath(logPath))}` : null;
+}
