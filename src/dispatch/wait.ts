@@ -190,7 +190,10 @@ function waiter(ctx: Ctx) {
       return null;
     }
     const tried = store.attempts(run.id).map((x) => ({ tier: x.tier, model: x.model }));
-    const place = await after(cfg, role, { tier, model: a.model, errorKind, tried }, brief.length, ctx.probe);
+    // A review keeps preferring another runtime than the run it reviews, as pick() did.
+    const reviewId = run.tags.reviews;
+    const reviewsRuntime = reviewId !== undefined ? store.attempts(reviewId).at(-1)?.runtime : undefined;
+    const place = await after(cfg, role, { tier, model: a.model, errorKind, tried, ...(reviewsRuntime !== undefined ? { reviewsRuntime } : {}) }, brief.length, ctx.probe);
     if (!place) return null;
     // A corrupted or hand-edited tag fails the retry closed rather than silently narrowing
     // or widening the queue role's write allowlist: the run concludes with its last error.
@@ -208,6 +211,10 @@ function waiter(ctx: Ctx) {
         ? join(runsDir(cfg), `${run.id}.${a.n + 1}.brief.md`) : undefined;
       const next = buildAttempt(ctx, run, a.n + 1, place, role, retryBrief, place.reason ?? undefined, undefined, a.mux, retryFile, queueWorktrees);
       store.insertAttempt(next);
+      if (place.note !== undefined) {
+        const cur = store.getRun(run.id)!.tier_reason;
+        store.casRun(run.id, { tier_reason: cur }, { tier_reason: cur === undefined ? place.note : `${cur}; ${place.note}` });
+      }
       return next;
     });
   };

@@ -37,6 +37,8 @@ export type Role = {
   models?: string[];
   candidates?: Candidate[];
   worktree: boolean;
+  /** Host-side commands run in the run's cwd before each attempt's worker starts. */
+  prepare?: string[];
   prompt: string;
 };
 export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number; user_facing_paths: string[] };
@@ -156,6 +158,7 @@ export const RoleObject = z.strictObject({
   prompt_append: z.string().trim().min(1, "is empty").optional(),
   prompt_append_file: z.string().min(1).optional(),
   worktree: z.boolean(BOOL_MSG).default(false),
+  prepare: z.array(z.string().trim().min(1, "is empty")).optional(),
 });
 
 export const RoleSchema = RoleObject.superRefine((r, ctx) => {
@@ -173,6 +176,10 @@ export const RoleSchema = RoleObject.superRefine((r, ctx) => {
   }
   if (r.access === "read" && r.worktree) {
     ctx.addIssue({ code: "custom", path: ["worktree"], message: "only applies to docs or write access" });
+  }
+  // prepare runs on the host outside the sandbox, so a read role cannot have it.
+  if (r.access === "read" && r.prepare?.length) {
+    ctx.addIssue({ code: "custom", path: ["prepare"], message: "only applies to docs or write access" });
   }
   if (r.grants.host_commands?.length) {
     if (r.access === "read") ctx.addIssue({ code: "custom", path: ["grants", "host_commands"], message: "only applies to docs or write access" });

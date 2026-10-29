@@ -231,3 +231,36 @@ test("after: context_exceeded skips rungs that fit the estimate but are no large
   const m = await after(c, role(), { tier: c.tiers[0]!, model: "m", errorKind: "model_unavailable" }, 1000, probe(), adapters());
   assert.equal(m?.tier.name, "b");
 });
+
+// #113
+test("after: a review keeps preferring other runtimes than the reviewed one after a failure", async () => {
+  const tiers = [...LADDER, tier("grok", "grok", ["grok-fast"])];
+  const reviewer = role({ candidates: [
+    { tier: "free-cloud", model: "nemotron" }, { tier: "free-cloud", model: "big-pickle" },
+    { tier: "luna", model: "luna" }, { tier: "sonnet", model: "sonnet" }, { tier: "grok", model: "grok-fast" },
+  ] });
+  const tried = [{ tier: "free-cloud", model: "nemotron" }, { tier: "free-cloud", model: "big-pickle" }];
+  const n = await after(cfg(tiers), reviewer, { tier: LADDER[1]!, model: "big-pickle", errorKind: "rate_limited", tried, reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([n?.tier.name, n?.model, n?.reason, n?.note], ["sonnet", "sonnet", "rate_limited", undefined]);
+
+  const grok = await after(cfg(tiers), reviewer, { tier: LADDER[3]!, model: "sonnet", errorKind: "rate_limited", tried: [...tried, { tier: "sonnet", model: "sonnet" }], reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([grok?.tier.name, grok?.model], ["grok", "grok-fast"]);
+
+  const back = await after(cfg(tiers), reviewer, { tier: tiers[5]!, model: "grok-fast", errorKind: "rate_limited", tried: [...tried, { tier: "sonnet", model: "sonnet" }, { tier: "grok", model: "grok-fast" }], reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([back?.tier.name, back?.model], ["luna", "luna"]);
+  assert.match(back?.note ?? "", /reviewed runtime codex/);
+});
+
+test("after: a review's ladder climb skips the reviewed runtime while another rung is usable", async () => {
+  const n = await after(cfg(), role(), { tier: LADDER[1]!, model: "nemotron", errorKind: "model_unavailable", tried: [{ tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" }], reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([n?.tier.name, n?.model, n?.note], ["sonnet", "sonnet", undefined]);
+  const ctx = await after(cfg(), role(), { tier: LADDER[1]!, model: "big-pickle", errorKind: "context_exceeded", reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([ctx?.tier.name, ctx?.note], ["sonnet", undefined]);
+});
+
+test("after: a review comes back to a reviewed-runtime candidate before leaving the role's allowlist", async () => {
+  const reviewer = role({ candidates: [{ tier: "free-cloud", model: "big-pickle" }, { tier: "luna", model: "luna" }] });
+  const n = await after(cfg(), reviewer, { tier: LADDER[1]!, model: "big-pickle", errorKind: "rate_limited", tried: [{ tier: "free-cloud", model: "big-pickle" }, { tier: "free-cloud", model: "nemotron" }], reviewsRuntime: "codex" }, 1, probe(), adapters());
+  assert.deepEqual([n?.tier.name, n?.model], ["luna", "luna"]);
+  assert.match(n?.note ?? "", /^fell back to luna luna on the reviewed runtime codex/);
+});
