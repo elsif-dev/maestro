@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { USAGE } from "../src/cli/args.ts";
 
@@ -63,16 +63,30 @@ test("skill CLI commands and MCP tool names exist in the checked-in interfaces",
   }
 });
 
-test("balance-agents skill explains preview, exclusions, and confirmation before changes", () => {
-  const body = read("balance-agents/SKILL.md");
-  assert.match(body, /^---\nname: balance-agents\ndescription: Use when /);
+test("S2: tune is the sole budget tuning skill and explains preview and confirmation", () => {
+  const body = read("tune/SKILL.md");
+  assert.equal(existsSync(new URL("balance-agents/", root)), false);
+  assert.match(body, /^---\nname: tune\ndescription: Use when /);
+  assert.match(body, /maestro tune/);
   for (const column of ["runtime", "source", "window", "used", "resets in", "R (%/day)", "current share", "new share"])
     assert.ok(body.includes(column), `missing table column ${column}`);
-  assert.match(body, /balance_agents \{ dry_run: true \}/);
+  assert.match(body, /tune \{ dry_run: true \}/);
   assert.match(body, /AskUserQuestion/);
   assert.match(body, /billing\.<rt>\.budget/);
   assert.match(body, /no subscription runtimes configured/);
   assert.match(body, /source: none/);
+  const agents = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+  assert.match(agents, /maestro:begin[^\n]*rules=[^\n]*\btune\b/);
+  assert.match(agents, /^### Budget tuning$/m);
+});
+
+test("S13: setup documentation explains tune, Grok refresh, staleness, and budget routing", () => {
+  const setup = readFileSync(new URL("../docs/setup.md", import.meta.url), "utf8");
+  assert.match(setup, /maestro tune/);
+  assert.match(setup, /grok.*live probe|live probe.*grok/i);
+  assert.match(setup, /configured.*fallback|fallback.*configured/i);
+  assert.match(setup, /six hours|6 hours|6h/i);
+  assert.match(setup, /budget R:/);
 });
 
 test("feature subcommands must occur in the feature usage entry", () => {

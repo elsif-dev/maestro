@@ -9,14 +9,13 @@ import { after } from "../routing/after.ts";
 import { subscriptions } from "../routing/rotate.ts";
 import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
-import { budgetSourceFor } from "../budget/registry.ts";
 import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { BRIEF_FILE_BYTES, buildAttempt, hostAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, hostAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -71,6 +70,7 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number, opts: { tas
 /** One wait call's state: when each pane was last asked about, and stops in flight. */
 function waiter(ctx: Ctx) {
   const { cfg, store } = ctx;
+  const budgetRefresh = budgetRefresherFor(ctx);
   const checked = new Map<string, number>();
   const stops = new Map<string, Promise<void>>();
   const key = (a: Attempt) => `${a.run_id}/${a.n}`;
@@ -113,14 +113,7 @@ function waiter(ctx: Ctx) {
         error_kind: parsed.isError ? (parsed.errorKind ?? "other") : undefined,
       });
       if (recorded && subscriptions(cfg.billing).has(a.runtime)) {
-        try {
-          const snapshot = budgetSourceFor(a.runtime, cfg.billing).capture(
-            store, a.env ?? {}, cfg.codexHome, ctx.now(),
-          );
-          if (snapshot) store.budget.setSnapshot(snapshot);
-        } catch {
-          // Budget telemetry is best-effort and must not prevent attempt recording.
-        }
+        budgetRefresh.kick([a.runtime], ctx.now());
       }
     }
     return parsed;

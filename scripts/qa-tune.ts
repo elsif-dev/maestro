@@ -7,15 +7,16 @@ import { fileURLToPath } from "node:url";
 import { openStore } from "../src/store/sqlite.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dir = join(tmpdir(), "maestro-qa-balance-agents");
+const dir = join(tmpdir(), "maestro-qa-tune");
 const now = Date.now();
 const codexHome = join(dir, "codex");
 const fixtureDir = join(repo, "test/fixtures/budget");
 
+// This helper owns this one disposable directory and its sqlite database.
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(join(dir, ".maestro"), { recursive: true });
-
 execFileSync("git", ["init", "-q", dir]);
+
 writeFileSync(join(dir, ".maestro/config.yml"), `version: 1
 tiers:
   - name: claude
@@ -45,6 +46,7 @@ billing:
     mode: subscription
     budget: {tokens: 2000000, window: 7d}
   opencode: {mode: api}
+agents: [explorer]
 roles:
   explorer:
     description: Sign-off fixture role.
@@ -67,11 +69,13 @@ const local = new Date(now);
 const year = String(local.getFullYear());
 const month = String(local.getMonth() + 1).padStart(2, "0");
 const day = String(local.getDate()).padStart(2, "0");
-const sessionId = "qa-balance-agents";
+const sessionId = "qa-tune";
 const rollout = join(codexHome, "sessions", year, month, day, `rollout-qa-${sessionId}.jsonl`);
 mkdirSync(dirname(rollout), { recursive: true });
 let codexReset = 0;
+const codexObservedAt = new Date(now - 60_000).toISOString();
 const codexLog = readFileSync(join(fixtureDir, "codex.jsonl"), "utf8")
+  .replace(/"timestamp":"[^"]+"/g, `"timestamp":"${codexObservedAt}"`)
   .replace(/"resets_at":\d+/g, () =>
     `"resets_at":${Math.floor((now + (codexReset++ % 2 === 0 ? 2 * 60 * 60_000 : 5 * 24 * 60 * 60_000)) / 1000)}`);
 writeFileSync(rollout, codexLog);
@@ -98,4 +102,6 @@ copyFileSync(join(fixtureDir, "empty.jsonl"), join(dir, "grok.jsonl"));
 store.close();
 
 const cli = join(repo, "src/cli/bin.ts");
-console.log(`cd ${dir} && CODEX_HOME=${codexHome} ${process.execPath} ${cli} balance-agents --dry-run`);
+console.log(`cd ${dir} && CODEX_HOME=${codexHome} ${process.execPath} ${cli} tune --dry-run --json`);
+console.log(`cd ${dir} && CODEX_HOME=${codexHome} ${process.execPath} ${cli} balance-agents --dry-run --json`);
+console.log(`cd ${dir} && CODEX_HOME=${codexHome} ${process.execPath} ${cli} tune --dry-run`);

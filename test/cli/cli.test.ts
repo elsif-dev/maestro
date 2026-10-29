@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { initRepo } from "../helpers/git.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
@@ -515,7 +516,7 @@ test("pr create pushes the branch and opens a PR", async () => {
   commitInit(p.root);
   gitRoot("branch", "-M", "main");
   const originDir = join(p.root, "..", `origin-${Math.random().toString(36).slice(2)}.git`);
-  execFileSync("git", ["init", "--bare", "-q", originDir]);
+  initRepo(originDir, { bare: true });
   gitRoot("remote", "add", "origin", originDir);
   gitRoot("push", "-q", "origin", "main");
   gitRoot("checkout", "-q", "-b", "feat/x");
@@ -1037,16 +1038,16 @@ function seedBalanceClaude(p: Project): void {
     launched_at: Date.now() - 1000, ended_at: Date.now(), exit_code: 0, log_path: log });
 }
 
-test("S7: balance-agents table and JSON show subscription rows, required columns and excluded API runtimes", async () => {
+test("S7: tune table and JSON show subscription rows, required columns and excluded API runtimes", async () => {
   const p = makeProject(CONFIG + BALANCE_BILLING);
   try {
-    const table = await maestroWithPorts(p, ["balance-agents", "--dry-run"]);
+    const table = await maestroWithPorts(p, ["tune", "--dry-run"]);
     assert.equal(table.code, 0, table.stderr);
     for (const header of ["runtime", "source", "window", "used", "resets", "current", "new"]) assert.match(table.stdout.toLowerCase(), new RegExp(header));
     assert.match(table.stdout, /claude/);
     assert.match(table.stdout, /codex/);
     assert.match(table.stdout, /opencode.*excluded|excluded.*opencode/i);
-    const json = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    const json = await maestroWithPorts(p, ["tune", "--dry-run", "--json"]);
     assert.equal(json.code, 0, json.stderr);
     assert.deepEqual(json.json.runtimes.map((r: any) => r.runtime).sort(), ["claude", "codex"]);
     assert.ok(json.json.excluded.includes("opencode"));
@@ -1059,16 +1060,16 @@ test("S7: balance-agents table and JSON show subscription rows, required columns
   } finally { p.store.close(); }
 });
 
-test("S7: balance-agents with no subscriptions exits with usage code", async () => {
+test("S7: tune with no subscriptions exits with usage code", async () => {
   const p = makeProject(CONFIG);
   try {
-    const result = await maestroWithPorts(p, ["balance-agents", "--json"]);
+    const result = await maestroWithPorts(p, ["tune", "--json"]);
     assert.equal(result.code, 2);
     assert.match(result.stderr, /no subscription runtimes/i);
   } finally { p.store.close(); }
 });
 
-test("S7: balance-agents reads a configured rolling budget and recorded tokens", async () => {
+test("S7: tune reads a configured rolling budget and recorded tokens", async () => {
   const p = makeProject(CONFIG + "billing: {opencode: {mode: subscription, budget: {tokens: 1000, window: 7d}}}\n");
   try {
     const now = Date.now();
@@ -1077,14 +1078,14 @@ test("S7: balance-agents reads a configured rolling budget and recorded tokens",
     p.store.insertAttempt({ run_id: "configured-budget", n: 1, tier: "free-local", runtime: "opencode", model: "local/qwen",
       argv: [], env: {}, mux: "none", launched_at: now - 1000, ended_at: now, exit_code: 0, log_path: "unused",
       tokens: { input: 200, output: 50, cache_read: 0, cache_write: 0 } });
-    const json = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    const json = await maestroWithPorts(p, ["tune", "--dry-run", "--json"]);
     assert.equal(json.code, 0, json.stderr);
     assert.equal(json.json.runtimes.length, 1);
     assert.equal(json.json.runtimes[0].source, "configured");
     assert.equal(json.json.runtimes[0].window, "7d");
     assert.equal(json.json.runtimes[0].resetsAt, null);
     assert.equal(json.json.runtimes[0].usedPct, 0.25);
-    const table = await maestroWithPorts(p, ["balance-agents", "--dry-run"]);
+    const table = await maestroWithPorts(p, ["tune", "--dry-run"]);
     assert.equal(table.code, 0, table.stderr);
     assert.match(table.stdout, /opencode.*configured.*7d.*25\.0%.*rolling/);
   } finally { p.store.close(); }
@@ -1094,7 +1095,7 @@ test("S8: dry-run set previews a weight without persisting snapshots or override
   const p = makeProject(CONFIG + BALANCE_BILLING);
   try {
     seedBalanceClaude(p);
-    const result = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--set", "codex=2", "--json"]);
+    const result = await maestroWithPorts(p, ["tune", "--dry-run", "--set", "codex=2", "--json"]);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.json.runtimes.find((r: any) => r.runtime === "codex")?.weight, 2);
     assert.deepEqual((p.store as any).budget.overrides(), new Map());
@@ -1106,12 +1107,12 @@ test("S8: valid set and clear persist only outside dry-run", async () => {
   const p = makeProject(CONFIG + BALANCE_BILLING);
   try {
     seedBalanceClaude(p);
-    assert.equal((await maestroWithPorts(p, ["balance-agents", "--set", "codex=2"])).code, 0);
+    assert.equal((await maestroWithPorts(p, ["tune", "--set", "codex=2"])).code, 0);
     assert.equal((p.store as any).budget.overrides().get("codex"), 2);
     assert.equal((p.store as any).budget.snapshots().find((s: any) => s.runtime === "claude")?.source, "cli");
-    assert.equal((await maestroWithPorts(p, ["balance-agents", "--dry-run", "--clear", "codex"])).code, 0);
+    assert.equal((await maestroWithPorts(p, ["tune", "--dry-run", "--clear", "codex"])).code, 0);
     assert.equal((p.store as any).budget.overrides().get("codex"), 2);
-    assert.equal((await maestroWithPorts(p, ["balance-agents", "--clear", "codex"])).code, 0);
+    assert.equal((await maestroWithPorts(p, ["tune", "--clear", "codex"])).code, 0);
     assert.equal((p.store as any).budget.overrides().has("codex"), false);
   } finally { p.store.close(); }
 });
@@ -1120,7 +1121,7 @@ test("S7: current share uses recent concluded picks; an unmeasured runtime has n
   const p = makeProject(CONFIG + BALANCE_BILLING);
   try {
     seedBalanceClaude(p);
-    const result = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    const result = await maestroWithPorts(p, ["tune", "--dry-run", "--json"]);
     assert.equal(result.code, 0, result.stderr);
     const claude = result.json.runtimes.find((r: any) => r.runtime === "claude");
     const codex = result.json.runtimes.find((r: any) => r.runtime === "codex");
@@ -1138,11 +1139,74 @@ test("S8: malformed, non-positive, unknown and API overrides fail before any wri
   try {
     for (const args of [["--set", "codex"], ["--set", "codex=0"], ["--set", "codex=-1"], ["--set", "codex=oops"],
       ["--set", "unknown=2"], ["--set", "opencode=2"], ["--clear", "unknown"], ["--clear", "opencode"]]) {
-      const result = await maestroWithPorts(p, ["balance-agents", ...args]);
+      const result = await maestroWithPorts(p, ["tune", ...args]);
       assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`);
       assert.doesNotMatch(result.stderr, /unknown command/);
       assert.deepEqual((p.store as any).budget.overrides(), new Map());
       assert.deepEqual((p.store as any).budget.snapshots(), []);
     }
+  } finally { p.store.close(); }
+});
+
+test("S1/S11/S12: tune and deprecated CLI alias preserve stdout; tune skips the live Grok probe", async () => {
+  const p = makeProject(CONFIG + "billing: {grok: {mode: subscription, budget: {tokens: 1000, window: 7d}}}\n");
+  const dir = join(p.root, "fake-grok-bin");
+  mkdirSync(dir, { recursive: true });
+  const marker = join(p.root, "grok-called.log");
+  const fake = join(dir, "grok");
+  writeFileSync(fake, `#!/bin/sh\nprintf called > '${marker}'\n`);
+  chmodSync(fake, 0o755);
+  p.ctx().env.PATH = `${dir}:${p.ctx().env.PATH}`;
+  try {
+    const tuned = await maestroWithPorts(p, ["tune", "--dry-run", "--json"]);
+    const alias = await maestroWithPorts(p, ["balance-agents", "--dry-run", "--json"]);
+    assert.equal(tuned.code, 0, tuned.stderr);
+    assert.equal(alias.code, tuned.code);
+    assert.equal(alias.stdout, tuned.stdout);
+    assert.match(alias.stderr, /balance-agents is deprecated; use maestro tune/);
+    assert.match(tuned.stderr, /grok: live probe skipped; dispatch and maestro mcp refresh it/);
+    assert.doesNotMatch(tuned.stdout, /live probe skipped/);
+    assert.equal(existsSync(marker), false, "CLI tune must not start the fake Grok executable");
+    assert.equal(tuned.json.runtimes[0].source, "configured");
+  } finally { p.store.close(); }
+});
+
+test("S6: one-shot dispatch exits with a pending fake Grok probe", async () => {
+  const p = makeProject(CONFIG + "billing: {grok: {mode: subscription}}\n");
+  const dir = join(p.root, "fake-grok-bin");
+  mkdirSync(dir, { recursive: true });
+  const log = join(p.root, "grok-invoked.log");
+  const binary = join(dir, "grok");
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s' "$*" > "$GROK_CALL_LOG"\nexec cat >/dev/null\n`);
+  chmodSync(binary, 0o755);
+  const env = { ...p.ctx().env, PATH: `${dir}:${p.ctx().env.PATH}`, GROK_CALL_LOG: log };
+  try {
+    const result = await new Promise<{ code: number | null; timedOut: boolean; started: boolean; elapsed: number }>((resolve) => {
+      const child = spawn(process.execPath, [MAIN, "dispatch", "explorer", "--brief-text", "pending", "--detach"], {
+        cwd: p.root, env, stdio: ["ignore", "ignore", "pipe"],
+      });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 5000);
+      child.once("close", (code) => {
+        const closeTime = Date.now();
+        clearTimeout(timer);
+        const deadline = Date.now() + 3000;
+        const checkMarker = (): void => {
+          const started = existsSync(log);
+          if (started || Date.now() >= deadline) {
+            const elapsed = started ? Math.max(0, closeTime - statSync(log).mtimeMs) : 0;
+            resolve({ code, timedOut, started, elapsed });
+          } else {
+            setTimeout(checkMarker, 10);
+          }
+        };
+        checkMarker();
+      });
+    });
+    assert.equal(result.started, true, "dispatch did not start the fake subscription probe");
+    assert.equal(result.timedOut, false, "pending probe kept one-shot dispatch alive");
+    assert.equal(result.code, 0);
+    assert.ok(result.elapsed <= 1200, `dispatch remained alive ${result.elapsed}ms after starting the probe`);
+    assert.equal(readFileSync(log, "utf8"), "agent --no-leader stdio");
   } finally { p.store.close(); }
 });

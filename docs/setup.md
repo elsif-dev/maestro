@@ -16,6 +16,8 @@ npm link        # puts `maestro` on PATH
 
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
+Maestro reads `.maestro/config.yml` and the prompt files it names from the checkout you run it in, so a branch's config changes take effect for dispatches from that branch's worktree before they merge. A worktree without its own `.maestro/config.yml` uses the main checkout's. The git-ignored `.maestro/config.local.yml`, the run store and run logs always come from the main checkout.
+
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
 `maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.
@@ -270,6 +272,8 @@ roles:
     prompt_append: "Also check the project's review rules."
 ```
 
+A docs or write role that needs host services, such as a database or dev server its tests use, can list `grants: {network: true, host_commands: ["mix test *"]}`. Claude runs these command patterns outside its sandbox, so on a docs role they can write outside `docs_paths`; `config check` warns about this. Read roles cannot have `host_commands`.
+
 Use `agents: []` to disable every built-in while keeping custom roles. A built-in patch may set any role field. `prompt` or `prompt_file` replaces its built-in prompt; `prompt_append` or `prompt_append_file` adds text after it, separated by a blank line. Give only one append field. Append files are resolved from `.maestro/`. Weights merge by key from `config.local.yml`, while a local `agents` list replaces the configured list.
 
 A role can replace its weight pool with an explicit list of acceptable models:
@@ -303,22 +307,22 @@ The roster and each agent's weight are in [`agents/agents.yml`](../agents/agents
 
 ### Balancing subscription runtimes by budget
 
-`maestro balance-agents` (or the MCP `balance_agents` tool) reports, and optionally nudges, how rotation splits work across subscription runtimes, so one runtime doesn't burn through its plan early while another sits unused:
+`maestro tune` (or the MCP `tune` tool) reports, and optionally nudges, how rotation splits work across subscription runtimes, so one runtime doesn't burn through its plan early while another sits unused. `maestro balance-agents` and MCP `balance_agents` remain deprecated aliases; they return the same output and add a deprecation warning (on stderr for the CLI, or as `warning` in the MCP result):
 
 ```
-maestro balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
+maestro tune [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
 ```
 
 - `--dry-run` computes the table without writing anything — no refreshed snapshot, no persisted override — so you can probe `--set` hypotheticals or re-check repeatedly without changing state.
 - `--json` prints `{ runtimes, excluded }` instead of the table.
 - `--set runtime=weight` (repeatable) stores a multiplier on that runtime's rate, persisted in the local store (not `maestro.yml`) until cleared; `--clear runtime` (repeatable) removes it. Both reject an unknown or non-subscription runtime. Without `--dry-run`, `--set`/`--clear` persist immediately; with it, they only affect this one invocation's printed table.
 
-Without any flags, running it refreshes every subscription runtime's usage snapshot and prints the table. The `/maestro:balance-agents` skill walks through a dry run, explains the table and asks before applying changes.
+Without flags, `maestro tune` refreshes subscription snapshots and prints the table. CLI tune skips Grok's live probe and prints `grok: live probe skipped; dispatch and maestro mcp refresh it` on stderr; it shows Grok's stored snapshot or configured fallback. MCP `tune` probes Grok when a refresh is due. Dispatch also refreshes Grok's live billing snapshot. If that probe fails or times out, Maestro uses `billing.grok.budget` when configured, otherwise it keeps the previously stored snapshot. The `/maestro:tune` skill walks through a dry run, explains the table and asks before applying changes.
 
 Each subscription runtime needs a way to measure its remaining budget:
 - `claude` reads the `rate_limit_event` recorded in the attempt's own log.
 - `codex` reads the Codex rollout file for the attempt's session, under `CODEX_HOME` (defaults to `~/.codex`).
-- Every other runtime — including `grok` — has no CLI-reported figure, so it needs a configured budget: `billing.<runtime>.budget: { tokens, window }`, `window` one of `"5h"` or `"7d"`. Maestro tracks usage itself (its own recorded tokens over a rolling window anchored to now) and compares it against `tokens`, usually in the git-ignored `.maestro/config.local.yml`:
+- Every other runtime with no live billing probe needs a configured budget: `billing.<runtime>.budget: { tokens, window }`, `window` one of `"5h"` or `"7d"`. Maestro tracks usage itself (its own recorded tokens over a rolling window anchored to now) and compares it against `tokens`, usually in the git-ignored `.maestro/config.local.yml`:
 
 ```yaml
 billing:
@@ -331,17 +335,17 @@ billing:
     mode: subscription
 ```
 
-A runtime with no CLI signal and no configured `budget` shows `source: none` in the table and keeps its position in today's load-order rotation — it is never budget-ranked.
+Grok's live probe runs during dispatch and MCP `tune`; CLI `maestro tune` skips it as described above. A runtime with no usable snapshot and no configured `budget` shows `source: none` in the table and keeps its position in load-order rotation — it is never budget-ranked. Snapshots at least six hours old are stale: the table marks them `stale`, shows their previous binding-window details, and leaves their proposed share unavailable. Rotation does not use stale snapshots to rank budgets.
 
 The ranking metric, `R`, is each runtime's *share of budget left, divided by hours until that budget resets* — not just how much is left, but how fast it needs to be spent before the window closes, using whichever of a runtime's windows is tightest (the **binding window**). A runtime close to reset with headroom left ranks ahead of one with more headroom but days to go, since it has less time to use what it has.
 
 Worked example: grok is 5% used on a 7d window with 1 day (24h) left: `R = (1 - 0.05) / 24 ≈ 0.0396/h`. Codex is 50% used on a 7d window with 168h left: `R = 0.5 / 168 ≈ 0.00298/h`. Claude has two windows — 5h at 20% used with 2h left, and 7d at 68% used with 120h left — and takes the lower of the two: `min(0.8/2, 0.32/120) = min(0.4, 0.00267) ≈ 0.00267/h`, bound by its 7d window. Normalized against each other, grok ends up with roughly 88% of the proposed share, codex roughly 7%, claude roughly 6% — grok dominates even though it's the *least*-used of the three, because it's also the closest to losing its headroom. A runtime within `rotate()`'s existing rate-limit cooldown is treated as `R = 0` regardless of its windows, until the cooldown expires or the window resets.
 
-This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only the subscription runtimes that have a budget signal, trading places with each other by descending `R`. Free tiers and subscription runtimes with no signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget: ...` clause naming only the runtimes that actually moved.
+This runs automatically on every dispatch pick, not just when you run the command: `rotate()` reorders only subscription candidates with a usable budget signal, trading places with each other by descending `R`. Free tiers and subscription runtimes with no usable signal keep their existing load-order position — a budgeted runtime can move ahead of or behind another measured one, but never crosses a free tier or an unmeasured runtime. API-billed runtimes are unaffected and stay last, as elsewhere in rotation. `tier_reason`/`why` gains a `; budget R: ...` suffix listing subscription runtimes in post-reorder order, even when no candidate moved. Each entry gives its measured daily rate and window age, or `rate-limited`, `stale (<age>)`, `reset` or `no data` when it cannot be measured.
 
 An override set with `--set` multiplies `R` directly (`--set codex=2` doubles codex's effective rate) and lives in the store, so it survives until `--clear`, not in `.maestro/config.yml`.
 
-The table's columns: `runtime`; `source` (`cli`, `configured`, `rate_limited`, or `none`); `window`, the binding window's name (e.g. `5h` or `7d`, including for a configured budget); `used`, that window's used fraction; `resets in`, hours or days until it resets (`rolling` for a configured budget, which has no fixed reset instant); `R %/day`, the rate as a daily percentage; `current share`, each runtime's share of the last 20 concluded picks among subscription runtimes; `new share`, the proposed share from `R` (`—` for `source: none`, excluded from normalization; `0` for a rate-limited runtime, which is included). Implemented in [`src/budget/balance.ts`](../src/budget/balance.ts), [`src/budget/effective.ts`](../src/budget/effective.ts) (`sustainableRate`), [`src/budget/sources/`](../src/budget/sources/) (`claude.ts`, `codex.ts`, `configured.ts`) and the budgeted reorder in [`src/routing/rotate.ts`](../src/routing/rotate.ts).
+The table's columns: `runtime`; `source` (`cli`, `configured`, `rate_limited`, `stale`, or `none`); `window`, the binding window's name (e.g. `5h` or `7d`, including for a configured budget); `used`, that window's used fraction; `resets in`, hours or days until it resets (`rolling` for a configured budget, which has no fixed reset instant); `R %/day`, the rate as a daily percentage; `current share`, each runtime's share of the last 20 concluded picks among subscription runtimes; `new share`, the proposed share from `R` (`—` when unavailable; `0` for a rate-limited runtime, which is included). Implemented in [`src/budget/tune.ts`](../src/budget/tune.ts), [`src/budget/sources/grok.ts`](../src/budget/sources/grok.ts), [`src/budget/effective.ts`](../src/budget/effective.ts) (`sustainableRate`) and the budgeted reorder in [`src/routing/rotate.ts`](../src/routing/rotate.ts).
 
 ## Claude Code
 
@@ -351,7 +355,7 @@ Load the plugin from this repo for a session (it registers the MCP server and th
 claude --plugin-dir ./plugin
 ```
 
-The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `balance-agents`, `idea`, `pull-request`, `prd` and `feature-start`. `balance-agents` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
+The plugin includes `maestro-dispatch`, `start`, `configure`, `ports`, `tune`, `idea`, `pull-request`, `prd` and `feature-start`. `tune` reviews and rebalances subscription runtime budgets; `idea` shapes a raw idea into a concept before a PRD; `pull-request` opens a PR for a finished branch and drives its checks to green; `prd` and `feature-start` run the feature workflow (see "Feature workflow"). An installed plugin is a snapshot. After a version bump, refresh it with `claude plugin update maestro@maestro`.
 
 Or register only the server, with a project `.mcp.json`:
 

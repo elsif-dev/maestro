@@ -1,4 +1,4 @@
-import { sustainableRate } from "../budget/effective.ts";
+import { ageLabel, STALE_MAX_AGE_MS, sustainableRate } from "../budget/effective.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Tier } from "../config/schema.ts";
 import type { ModelUsage } from "../store/store.ts";
@@ -21,6 +21,27 @@ export function subscriptions(billing: unknown): Set<string> {
 export function isFree(t: Tier): boolean {
   if (t.price === undefined) return false;
   return Object.values(t.price).every((v) => v === 0);
+}
+
+function budgetSuffix(
+  prepaid: { tier: Tier; model: string }[], subs: Set<string>,
+  budgets: { snapshots: Map<string, BudgetSnapshot>; overrides: Map<string, number>; now: number }, usage: ModelUsage[],
+): string {
+  const runtimes = [...new Set(prepaid.filter((c) => subs.has(c.tier.runtime) && !isFree(c.tier)).map((c) => c.tier.runtime))];
+  if (!runtimes.length) return "";
+  const parts = runtimes.map((runtime) => {
+    const snapshot = budgets.snapshots.get(runtime);
+    const rate = sustainableRate(runtime, snapshot, budgets.overrides.get(runtime) ?? 1, usage, budgets.now);
+    if (rate?.source === "rate_limited") return `${runtime} rate-limited`;
+    if (rate?.binding) {
+      const perDay = rate.ratePerHour * 24 * 100;
+      return `${runtime} ${perDay.toFixed(1)}%/day (${rate.binding.name}, ${ageLabel(budgets.now - snapshot!.at)} old)`;
+    }
+    if (snapshot && budgets.now - snapshot.at >= STALE_MAX_AGE_MS) return `${runtime} stale (${ageLabel(budgets.now - snapshot.at)})`;
+    if (snapshot && snapshot.windows.length > 0 && snapshot.windows.every((w) => w.resetsAt !== null && w.resetsAt <= budgets.now)) return `${runtime} reset`;
+    return `${runtime} no data`;
+  });
+  return `; budget R: ${parts.join(", ")}`;
 }
 
 function fmt(n: number): string {
@@ -52,7 +73,8 @@ export function rotate(
   if (cands.length === 1) {
     const c = cands[0]!;
     const cls = subs.size === 0 ? "prepaid" : classOf(c.tier, subs);
-    return { order: [{ ...c, cls }], why: `${label}: ${c.tier.name} ${c.model} (only candidate)` };
+    const suffix = budgets !== undefined && cls === "prepaid" ? budgetSuffix([c], subs, budgets, usage) : "";
+    return { order: [{ ...c, cls }], why: `${label}: ${c.tier.name} ${c.model} (only candidate)${suffix}` };
   }
 
   if (subs.size === 0) {
@@ -125,20 +147,11 @@ export function rotate(
       }))
       .filter((m): m is { idx: number; rate: NonNullable<(typeof m)["rate"]> } => m.rate !== null);
     if (measured.length > 1) {
-      const originalOrder = measured.map((m) => m.idx);
       const sorted = [...measured].sort((a, b) => b.rate.ratePerHour - a.rate.ratePerHour);
-      const before = originalOrder.map((idx) => prepaid[idx]!);
       const after = sorted.map((m) => prepaid[m.idx]!);
-      originalOrder.forEach((idx, k) => { prepaid[idx] = after[k]!; });
-      const movedParts: string[] = [];
-      for (let k = 0; k < sorted.length; k++) {
-        if (before[k] !== after[k]) {
-          const win = sorted[k]!.rate.binding !== undefined ? ` (${sorted[k]!.rate.binding!.name})` : "";
-          movedParts.push(`${after[k]!.tier.runtime} ${sorted[k]!.rate.ratePerHour.toFixed(3)}/h${win}`);
-        }
-      }
-      if (movedParts.length > 0) budgetWhy = `; budget: ${movedParts.join(" vs ")}`;
+      measured.forEach((m, k) => { prepaid[m.idx] = after[k]!; });
     }
+    budgetWhy = budgetSuffix(prepaid, subs, budgets, usage);
   }
 
   const ordered = [...prepaid, ...api];
