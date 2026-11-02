@@ -572,7 +572,7 @@ test("#133: a worktree entry reached through a symlink still maps to the main ch
   assert.deepEqual(driverSelf(ctx), [process.execPath, realpathSync(stable)]);
 });
 
-test("#133: a main-checkout entry that resolves back into a worktree is not stable", async t => {
+test("#133: a mapped main-checkout entry that resolves back into a worktree is not stable", async t => {
   const project = makeProject();
   const queue = createFakeQueue();
   t.after(() => { project.store.close(); queue.close(); });
