@@ -410,7 +410,7 @@ test('replacing a stalled serve leaves no orphan', async (t) => {
   process.kill(first.pid, 'SIGSTOP');
   const resume = setTimeout(() => { try { process.kill(first.pid, 'SIGCONT'); } catch { /* Already exited. */ } }, 1300);
   t.after(() => clearTimeout(resume));
-  const second = await serve(f.ctx, { cwd: f.root, waitMs: 5000 });
+  const second = await serve(f.ctx, { cwd: f.root });
   pids.push(second.pid);
   assert.notEqual(second.pid, first.pid);
   await stopServe(f.ctx, { cwd: f.root });
@@ -667,4 +667,38 @@ test('stopServe stops both docs server and proxy', async (t) => {
   assert.equal(stopped.proxyStopped, true);
   assert.equal(existsSync(f.record), false);
   assert.equal(existsSync(f.proxyRecord), false);
+});
+
+/** A CLI entry that starts like a cold `maestro` on a loaded machine: it waits before running the real `main`. Its path ends in `src/cli/main.ts` so `stopServe` still owns the process. */
+function slowEntry(dir: string, delayMs: number): string {
+  const entry = join(dir, 'slow-cli', 'src', 'cli', 'main.ts');
+  mkdirSync(join(entry, '..'), { recursive: true });
+  writeFileSync(entry, [
+    `await new Promise((resolve) => setTimeout(resolve, ${delayMs}));`,
+    `const { main } = await import(${JSON.stringify(new URL('../../src/cli/main.ts', import.meta.url).href)});`,
+    `const env = Object.fromEntries(Object.entries(process.env).filter((e) => e[1] !== undefined));`,
+    `process.exitCode = await main(process.argv.slice(2), { stdout: process.stdout, stderr: process.stderr, env, cwd: process.cwd() });`,
+  ].join('\n'));
+  return entry;
+}
+
+test('serve and serveProxy wait past five seconds by default for a server that starts slowly under load', async (t) => {
+  const f = proxyFixture('feat/serve-slow-start');
+  const ctx = { ...f.ctx, self: [process.execPath, slowEntry(f.project.root, 6000)] };
+  t.after(async () => { await stopServe(ctx, { cwd: f.root }); f.project.store.close(); });
+  const [docs, proxy] = await Promise.all([serve(ctx, { cwd: f.root }), serveProxy(ctx, { cwd: f.root, target: 'app', slug: 'checkout' })]);
+  assert.equal(docs.started, true);
+  assert.equal(proxy.started, true);
+});
+
+test('serve reclaims a fresh startup lock whose owner process has exited', async (t) => {
+  const f = fixture('feat/serve-dead-lock');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const dead = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => dead.once('exit', resolve));
+  mkdirSync(join(f.record, '..'), { recursive: true });
+  writeFileSync(f.record + '.lock', String(dead.pid));
+  const started = await serve(f.ctx, { cwd: f.root, waitMs: 4000 });
+  assert.equal(started.started, true);
+  assert.equal(existsSync(f.record + '.lock'), false);
 });
