@@ -120,7 +120,7 @@ export const codex: RuntimeAdapter = {
     let sessionId: string | undefined;
     let isError = true;
     let result = "";
-    // The failure's own text, so an earlier agent message never decides the error kind.
+    // Every error and turn.failed message, so an earlier agent message never decides the error kind.
     let failure = "";
     let tokens = tokensFrom(undefined);
     for (const line of jsonl.split("\n")) {
@@ -147,13 +147,13 @@ export const codex: RuntimeAdapter = {
           break;
         case "error":
           isError = true;
-          if (typeof ev.message === "string") result = failure = ev.message;
+          if (typeof ev.message === "string") { result = ev.message; failure += `${ev.message}\n`; }
           break;
         case "turn.failed": {
           isError = true;
           const m = obj(ev.error)?.message;
           if (typeof m === "string") {
-            failure = m;
+            failure += `${m}\n`;
             if (!result) result = m;
           }
           break;

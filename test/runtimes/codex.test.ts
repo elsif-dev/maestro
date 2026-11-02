@@ -258,6 +258,10 @@ test("an earlier agent message does not decide the error kind of a failed turn",
   assert.equal(p.errorKind, undefined);
   const limited = JSON.stringify({ type: "turn.failed", error: { message: "unexpected status 402 Payment Required" } });
   assert.equal(codex.parse(`${said}\n${limited}`).errorKind, "rate_limited");
+  const generic = JSON.stringify({ type: "turn.failed", error: { message: "turn failed" } });
+  for (const [message, kind] of [["unexpected status 402 Payment Required", "rate_limited"], ["context_length_exceeded", "context_exceeded"]]) {
+    assert.equal(codex.parse(`${JSON.stringify({ type: "error", message })}\n${generic}`).errorKind, kind, message);
+  }
 });
 
 test("parse context_length_exceeded", () => {
