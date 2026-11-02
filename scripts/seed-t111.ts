@@ -123,6 +123,9 @@ export function seed(o: { dbPath: string; root: string; checkout: string; now: n
 
 async function main(): Promise<void> {
   const root = realpathSync(execFileSync("git", ["-C", process.cwd(), "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
+  // The proxy opens resolve(cfg.dir, "maestro.db") in src/cli/main.ts;
+  // loadConfig points cfg.dir at the main checkout's shared .maestro,
+  // even when root is a worktree.
   const dbPath = join(loadConfig(root).dir, "maestro.db");
   if (dbPath === ":memory:" || !existsSync(dbPath)) {
     throw new Error(`${dbPath}: no existing local maestro.db to seed; run from a checkout that has already been set up`);
