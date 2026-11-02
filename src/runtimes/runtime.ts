@@ -9,7 +9,7 @@ export type ErrorKind = "model_unavailable" | "context_exceeded" | "rate_limited
  * Capacity failures: rate limits, and an exhausted balance, credit or quota (HTTP 402).
  * Both fall back to another tier and put the runtime in its rate-limit cooldown.
  */
-export const RATE_LIMITED = /rate[ _-]?limit|usage limit|hit your (usage )?limit|too many requests|quota exceeded|(?:error|status)\W{0,3}(?:429|402)\b|payment required|insufficient (?:balance|credits?|funds|quota)|(?:balance|credits?|quota) (?:is |are |has been |have been )?(?:exhausted|depleted|used up|too low)/i;
+export const RATE_LIMITED = /rate[ _-]?limit|usage limit|hit your (usage )?limit|too many requests|quota exceeded|(?:error|status|http)(?: code)?\W{0,3}(?:429|402)\b|payment required|insufficient (?:balance|credits?|funds|quota)|(?:balance|credits?|quota) (?:is |are |has been |have been )?(?:exhausted|depleted|used up|too low)/i;
 
 export type QueueGitPaths = { gitdir: string; common: string; defaultBranch: string };
 

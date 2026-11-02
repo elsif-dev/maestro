@@ -243,10 +243,21 @@ test("parse model_unavailable", () => {
 });
 
 test("parse rate-limited errors", () => {
-  for (const result of ["You've hit your usage limit", "429 Too Many Requests", "stream error: exceeded retry limit, last status: 429 Too Many Requests", "rate limit", "unexpected status 402 Payment Required: insufficient balance", "Your credits are exhausted"]) {
+  for (const result of ["You've hit your usage limit", "429 Too Many Requests", "stream error: exceeded retry limit, last status: 429 Too Many Requests", "rate limit", "unexpected status 402 Payment Required: insufficient balance", "Your credits are exhausted", "HTTP 402", "status code: 402"]) {
     const p = codex.parse(JSON.stringify({ type: "turn.failed", error: { message: result } }));
     assert.equal(p.errorKind, "rate_limited", result);
   }
+});
+
+test("an earlier agent message does not decide the error kind of a failed turn", () => {
+  const said = JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Checked the payment required and rate limit handling." } });
+  const failed = JSON.stringify({ type: "turn.failed", error: { message: "stream disconnected before completion" } });
+  const p = codex.parse(`${said}\n${failed}`);
+  assert.equal(p.isError, true);
+  assert.equal(p.result, "Checked the payment required and rate limit handling.");
+  assert.equal(p.errorKind, undefined);
+  const limited = JSON.stringify({ type: "turn.failed", error: { message: "unexpected status 402 Payment Required" } });
+  assert.equal(codex.parse(`${said}\n${limited}`).errorKind, "rate_limited");
 });
 
 test("parse context_length_exceeded", () => {

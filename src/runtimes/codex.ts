@@ -120,6 +120,8 @@ export const codex: RuntimeAdapter = {
     let sessionId: string | undefined;
     let isError = true;
     let result = "";
+    // The failure's own text, so an earlier agent message never decides the error kind.
+    let failure = "";
     let tokens = tokensFrom(undefined);
     for (const line of jsonl.split("\n")) {
       if (!line.trim()) continue;
@@ -145,21 +147,24 @@ export const codex: RuntimeAdapter = {
           break;
         case "error":
           isError = true;
-          if (typeof ev.message === "string") result = ev.message;
+          if (typeof ev.message === "string") result = failure = ev.message;
           break;
         case "turn.failed": {
           isError = true;
           const m = obj(ev.error)?.message;
-          if (!result && typeof m === "string") result = m;
+          if (typeof m === "string") {
+            failure = m;
+            if (!result) result = m;
+          }
           break;
         }
       }
     }
     let errorKind: ErrorKind | undefined;
     if (isError) {
-      if (CONTEXT_EXCEEDED.test(result)) errorKind = "context_exceeded";
-      else if (RATE_LIMITED.test(result)) errorKind = "rate_limited";
-      else if (MODEL_UNAVAILABLE.test(result)) errorKind = "model_unavailable";
+      if (CONTEXT_EXCEEDED.test(failure)) errorKind = "context_exceeded";
+      else if (RATE_LIMITED.test(failure)) errorKind = "rate_limited";
+      else if (MODEL_UNAVAILABLE.test(failure)) errorKind = "model_unavailable";
     }
     const out: Parsed = { isError, result, tokens };
     if (sessionId !== undefined) out.sessionId = sessionId;
