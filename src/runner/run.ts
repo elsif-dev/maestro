@@ -13,6 +13,7 @@ import { procStart, signalGroup } from "./procs.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
+const RESULT_GRACE_MS = 2000;
 const SPAWN_FAILED = 127;
 const STOP_EXIT_CODE = 137;
 /** How long to wait for a late-arriving `pane_ref` at exit: a fixed poll count on real
@@ -108,7 +109,7 @@ export function installCrashHandlers(mux: Multiplexer, getRef: () => unknown, ru
   };
 }
 
-/** Reads new complete lines from the log and renders them; any failure disables the view. */
+/** Reads new complete lines from the log and renders them when an output stream is available. */
 class LiveView {
   private offset = 0;
   private rest = "";
@@ -117,17 +118,19 @@ class LiveView {
   private readonly path: string;
   private readonly runtime: string;
   private readonly out?: NodeJS.WritableStream;
-  constructor(path: string, runtime: string, out?: NodeJS.WritableStream) {
+  private readonly onEvent: (event: unknown) => void;
+  constructor(path: string, runtime: string, out: NodeJS.WritableStream | undefined, onEvent: (event: unknown) => void) {
     this.path = path;
     this.runtime = runtime;
     this.out = out;
-    this.dead = !out;
-    out?.on("error", () => { this.outputFailed = true; this.dead = true; });
+    this.onEvent = onEvent;
+    this.dead = false;
+    out?.on("error", () => { this.outputFailed = true; });
   }
 
   line(line: string): void {
     if (!this.out || this.outputFailed) return;
-    try { this.out.write(line + "\n"); } catch { this.outputFailed = true; this.dead = true; }
+    try { this.out.write(line + "\n"); } catch { this.outputFailed = true; }
   }
 
   pump(final = false): void {
@@ -152,11 +155,12 @@ class LiveView {
         if (!line.trim()) continue;
         let ev: unknown;
         try { ev = JSON.parse(line); } catch { continue; }
-        for (const l of adapter.view(ev)) this.out!.write(l + "\n");
+        this.onEvent(ev);
+        if (this.out && !this.outputFailed) for (const l of adapter.view(ev)) this.line(l);
       }
-      if (final) {
+      if (final && this.out && !this.outputFailed) {
         const usage = usageLine(adapter.parse(readFileSync(this.path, "utf8")).tokens);
-        if (usage) this.out!.write(usage + "\n");
+        if (usage) this.line(usage);
       }
     } catch {
       this.dead = true;
@@ -221,7 +225,8 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const stdinPath = attempt.log_path.replace(/\.jsonl$/, ".stdin");
   const stdinData = stdinPath !== attempt.log_path && existsSync(stdinPath) ? readFileSync(stdinPath) : undefined;
   const logFd = openSync(attempt.log_path, "a");
-  const view = new LiveView(attempt.log_path, attempt.runtime, o.view);
+  let onEvent: (event: unknown) => void = () => {};
+  const view = new LiveView(attempt.log_path, attempt.runtime, o.view, (event) => onEvent(event));
   view.line(`── started: ${run.role}@${attempt.tier} (${attempt.runtime}/${attempt.model})`);
 
   const stubsMissing = attempt.runtime === "claude"
@@ -252,6 +257,8 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     let terminating = false;
     let finished = false;
     let killTimer: NodeJS.Timeout | undefined;
+    let resultTimer: NodeJS.Timeout | undefined;
+    let endedAfterResult = false;
     let poll: NodeJS.Timeout | undefined;
 
     const signal = (sig: NodeJS.Signals): void => {
@@ -268,6 +275,19 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       terminating = true;
       signal("SIGTERM");
       killTimer = setTimeout(() => signal("SIGKILL"), KILL_AFTER_MS);
+    };
+
+    onEvent = (event) => {
+      if (resultTimer) return;
+      let endsSession: boolean;
+      try { endsSession = runtimeFor(attempt.runtime).endsSession?.(event) ?? false; }
+      catch { return; }
+      if (!endsSession) return;
+      resultTimer = setTimeout(() => {
+        if (finished) return;
+        if (store.getAttempt(runId, n)?.stop_requested_at === undefined) endedAfterResult = true;
+        terminate();
+      }, RESULT_GRACE_MS);
     };
 
     const requestStop = (reason: string): void => {
@@ -320,6 +340,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       finished = true;
       clearInterval(poll);
       clearTimeout(killTimer);
+      clearTimeout(resultTimer);
       for (const [s, h] of handlers) process.off(s, h);
       uninstallCrashHandlers();
       closeSync(logFd);
@@ -358,7 +379,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       if (child.pid !== undefined) {
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ }
       }
-      finish(exitCodeOf(code, sig));
+      finish(endedAfterResult && store.getAttempt(runId, n)?.stop_requested_at === undefined ? 0 : exitCodeOf(code, sig));
     });
 
     if (child.pid !== undefined) {

@@ -115,6 +115,46 @@ test("nonzero exit code is recorded and returned", async () => {
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
 });
 
+test("Claude result ends a lingering worker and its background child normally", async () => {
+  const line = JSON.stringify({ type: "result", is_error: false, result: "ok" }) + "\n";
+  const s = setup({ stdout: line, sleep: "forever" }, { run: { deadline_at: Date.now() + 8_000 } });
+  const started = Date.now();
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(Date.now() - started < 5_000, "result should end the attempt before its deadline");
+  assert.equal(code, 0);
+  const attempt = s.store.getAttempt("r1", 1)!;
+  assert.equal(attempt.exit_code, 0);
+  assert.equal(attempt.stop_reason, undefined);
+  const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
+  await until(() => !alive(grandchild));
+});
+
+test("Claude worker exiting after its result keeps its own exit code", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: 100, status: 7 });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
+});
+
+test("a user stop during Claude's result grace keeps the stop outcome", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: "forever" });
+  const other = openStore(s.dbPath);
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  await until(() => {
+    try { return readFileSync(s.log, "utf8").includes('"type":"result"'); } catch { return false; }
+  });
+  assert.ok(other.casAttempt("r1", 1, { stop_requested_at: undefined },
+    { stop_requested_at: Date.now(), stop_reason: "user" }));
+  assert.notEqual(await done, 0);
+  assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
+});
+
+test("other runtimes do not end on a result-shaped line", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: 2600, status: 7 },
+    { attempt: { runtime: "codex" }, run: { deadline_at: Date.now() + 8_000 } });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.stop_reason, undefined);
+});
+
 test("stdin file next to the log is piped to the child", async () => {
   const s = setup({});
   writeFileSync(join(s.dir, "r1.1.stdin"), "the brief");
