@@ -1,6 +1,6 @@
 # QA Plan: T131 kickoff and wrapup skills resume all worktrees
 
-**Status:** Draft
+**Status:** Approved
 **Task:** T131 Kickoff and wrapup skills: resume all worktrees at session start, shut them down and summarise the work at session end (#131)
 **PRD:** issue #131@8ae54e434ddf29820e73a3087440b695d923f75a
 
