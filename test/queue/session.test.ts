@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
@@ -491,4 +491,64 @@ test("spawn failure retains the prior driver's pane and process identity for reu
   assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "owned" });
   assert.equal(queue.store.mergeQueue.lock()?.driver_pid, 41);
   assert.equal(queue.store.mergeQueue.lock()?.driver_start, "start-41");
+});
+
+// #133: a driver launched from a feature worktree's CLI must not run (or dispatch) from that worktree.
+function worktreeEntry(main: string): string {
+  const entry = `${main}/.maestro/worktrees/fix-125-gone/src/cli/main.ts`;
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, "");
+  return entry;
+}
+
+test("#133: a driver started from a worktree's CLI runs from the main checkout's entry", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const main = queue.cfg.mainCheckout;
+  const stable = `${main}/src/cli/main.ts`;
+  mkdirSync(dirname(stable), { recursive: true });
+  writeFileSync(stable, "");
+  const ctx = { ...context(project, queue), self: [process.execPath, worktreeEntry(main)] };
+  const fake = deps();
+  const result = await ensureQueueDriver(ctx, fake);
+  assert.equal(result.status, "started");
+  const argv = (fake.launches[0] as { argv: string[] }).argv;
+  assert.deepEqual(argv.slice(0, 3), [process.execPath, realpathSync(stable), "_queue-drive"]);
+});
+
+test("#133: a worktree CLI with no main-checkout entry refuses to start the driver", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = { ...context(project, queue), self: [process.execPath, worktreeEntry(queue.cfg.mainCheckout)] };
+  const fake = deps();
+  const result = await ensureQueueDriver(ctx, fake);
+  assert.equal(result.status, "manual");
+  assert.match(String((result as { diagnostic?: string }).diagnostic), /worktree/);
+  assert.equal(fake.launches.length, 0);
+  assert.equal(queue.store.mergeQueue.lock(), undefined);
+});
+
+test("#133: a foreground driver from a worktree CLI dispatches its workers from the main checkout's entry", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const main = queue.cfg.mainCheckout;
+  const stable = `${main}/src/cli/main.ts`;
+  mkdirSync(dirname(stable), { recursive: true });
+  writeFileSync(stable, "");
+  const ctx = { ...context(project, queue), self: [process.execPath, worktreeEntry(main)] };
+  const worktree = `${main}/.maestro/worktrees/feature`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 92, branch: "feature", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-133", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  const selves: string[][] = [];
+  const fake = deps({
+    dispatch: async (c: Ctx) => { selves.push(c.self); return { run_id: "run_from_token" }; },
+    wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }),
+  });
+  await runQueueDriver(ctx, { driverId: "driver-133" }, fake);
+  assert.deepEqual(selves[0], [process.execPath, realpathSync(stable)]);
 });

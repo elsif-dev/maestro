@@ -59,6 +59,24 @@ function manualCommand(ctx: Ctx): string {
   return `cd '${ctx.cfg.mainCheckout.replaceAll("'", "'\\''")}' && maestro queue resume --foreground`;
 }
 
+/**
+ * The argv prefix the driver (and every worker it dispatches) runs from. A CLI
+ * started from a feature worktree under `.maestro/worktrees/` would die with
+ * that worktree, so its entry maps to the same path in the main checkout;
+ * `undefined` when the main checkout has no such entry (#133).
+ */
+export function driverSelf(ctx: Ctx): string[] | undefined {
+  const [node, entry, ...rest] = ctx.self;
+  if (node === undefined || entry === undefined) return ctx.self;
+  const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
+  const root = real(join(ctx.cfg.mainCheckout, ".maestro", "worktrees"));
+  const resolved = real(entry);
+  if (!resolved.startsWith(root + sep)) return ctx.self;
+  const inWorktree = resolved.slice(root.length + 1).split(sep).slice(1);
+  const stable = join(ctx.cfg.mainCheckout, ...inWorktree);
+  return inWorktree.length && existsSync(stable) ? [node, real(stable), ...rest] : undefined;
+}
+
 function observed(lock: QueueLock, status: "pending" | "running", diagnostic?: string) {
   return { status, driver_id: lock.driver_id, generation: lock.generation, run_id: lock.run_id,
     pane_ref: lock.pane_ref, recovered: 0, ...(diagnostic ? { diagnostic } : {}) };
@@ -94,6 +112,11 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
   if (ctx.mux.name === "none" && !options.foreground && !injected?.spawnDriver) {
     return { status: "manual" as const, command: manualCommand(ctx) };
   }
+  const self = driverSelf(ctx);
+  if (!self) {
+    return { status: "manual" as const, command: manualCommand(ctx),
+      diagnostic: `${ctx.self[1]} runs from a removable worktree and the main checkout has no matching entry; start the queue from the main checkout` };
+  }
   const claimed = ctx.store.tx(() => {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== prior?.driver_id || lock?.generation !== prior?.generation || lock?.state !== prior?.state) return undefined;
@@ -122,7 +145,7 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
   try {
     if (!reason && !injected?.spawnDriver) {
       try {
-        const pane = await ctx.mux.host({ runId: claimed.driver_id, n: claimed.generation, argv: [...ctx.self, "_queue-drive", "--id", claimed.driver_id],
+        const pane = await ctx.mux.host({ runId: claimed.driver_id, n: claimed.generation, argv: [...self, "_queue-drive", "--id", claimed.driver_id],
           cwd: ctx.cfg.mainCheckout, env, label: "merge-queue", screen: "merge-queue", workspace,
           priorGone: async () => {
             if (!prior?.driver_pid || !prior.driver_start) return "unknown";
@@ -139,7 +162,7 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
         return { status: "started" as const, ...claimed, workspace: workspace!.workspace, tab: "merge-queue", pane_ref: pane };
       } catch (e) { reason = `queue tab unavailable: ${String(e)}`; }
     }
-    const launched = await deps.spawnDriver({ argv: [...ctx.self, "_queue-drive", "--id", claimed.driver_id], cwd: ctx.cfg.mainCheckout, env, logPath: log_path });
+    const launched = await deps.spawnDriver({ argv: [...self, "_queue-drive", "--id", claimed.driver_id], cwd: ctx.cfg.mainCheckout, env, logPath: log_path });
     ctx.store.tx(() => {
       const lock = ctx.store.mergeQueue.lock();
       if (lock?.driver_id === claimed.driver_id && lock.generation === claimed.generation && lock.state === "launching") {
@@ -171,7 +194,8 @@ function allowlist(ctx: Ctx): string[] {
   }))];
 }
 
-export async function runQueueDriver(ctx: Ctx, o: { driverId: string; recovery?: { count: number; reason: string } }, injected?: Partial<DriverDeps>): Promise<void> {
+export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; recovery?: { count: number; reason: string } }, injected?: Partial<DriverDeps>): Promise<void> {
+  const ctx: Ctx = { ...driverCtx, self: driverSelf(driverCtx) ?? driverCtx.self };
   const deps = { ...defaults(ctx), ...injected };
   const transcriptPath = join(runsDir(ctx.cfg), "merge-queue", `${o.driverId}.log`);
   mkdirSync(join(runsDir(ctx.cfg), "merge-queue"), { recursive: true });
