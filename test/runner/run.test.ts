@@ -767,9 +767,16 @@ test("crash end event waits behind a delayed lifecycle event", async () => {
 
 test("crash exit remains capped when an earlier event never settles", async () => {
   const dir = tempDir("maestro-crash-cap-");
-  const started = Date.now();
-  const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), join(dir, "unused"), "stalled"], { stdio: "ignore" });
+  const marker = join(dir, "crashed-at.marker");
+  const child = spawn(process.execPath, [join(import.meta.dirname, "crash-harness.ts"), marker, "stalled"], { stdio: "ignore" });
   const code = await new Promise<number>((resolve) => child.on("exit", (c) => resolve(c ?? -1)));
+  const exitedAt = Date.now();
   assert.equal(code, 1);
-  assert.ok(Date.now() - started < 2500, `crash took ${Date.now() - started} ms`);
+  // Measure from the harness's own crash mark, not from spawn, so Node startup
+  // and TypeScript stripping on a loaded runner do not count against the cap.
+  // The cap is 1000 ms (CRASH_REPORT_CAP_MS in src/runner/run.ts); it is written
+  // out here so a longer production cap fails this test instead of moving its bounds.
+  const elapsed = exitedAt - Number(readFileSync(marker, "utf8"));
+  assert.ok(elapsed >= 950, `crash exited after ${elapsed} ms, before the 1000 ms cap`);
+  assert.ok(elapsed < 2000, `crash took ${elapsed} ms after the crash mark`);
 });
