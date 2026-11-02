@@ -400,7 +400,7 @@ test("queue scope is re-checked on every call, not only at registration", async 
 });
 
 test("S3: queue child dispatch is restricted to qa/reviewer in the validated owner worktree and inbox remains available", async () => {
-  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n"));
+  const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n"));
   const wt = join(p.root, ".maestro", "worktrees", "owner");
   mkdirSync(dirname(wt), { recursive: true });
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
@@ -425,9 +425,10 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     assert.ok(names.includes("inbox"), "queue token must retain inbox");
     assert.equal((await c.call("inbox", {})).result.isError, undefined);
     for (const role of ["qa", "reviewer"]) {
-      const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt });
+      const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt, ...(role === "qa" ? { setup: true } : {}) });
       assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
       assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^\d{8}T\d{6}-(qa|reviewer)-[0-9a-f]{6}$/);
+      if (role === "qa") assert.equal(p.store.getRun(dispatched.result.structuredContent.run_id)?.tags.setup, "true");
     }
     for (const name of ["pr_watch", "pr_merge"]) {
       const accepted = await c.call(name, { cwd: wt });

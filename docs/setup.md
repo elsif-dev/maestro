@@ -116,6 +116,8 @@ roles:
 
 Before each attempt, including reruns and resumes, Maestro runs these commands in order in the run's cwd, outside the runtime's sandbox and without the worker's run token. The worker then starts against the compiled build. Output goes to `<run>.<n>.prepare.log` beside the attempt's log. If a command fails, the worker does not start, the attempt exits with that command's code, and the report's `result` names the failing command. The prepare commands count against the run's timeout, and `stop` ends them. Prepare commands run with your permissions, so list only commands you trust.
 
+Set `workflow.setup_command` to an idempotent dependency setup command, such as `mix deps.get` or `npm ci`. `maestro dispatch --setup` (or MCP `dispatch {setup: true}`) runs it on the host in the run's cwd before role `prepare`, including on reruns and resumes. It is a no-op when unset and is available only to `docs` or `write` roles. The merge queue requests setup for QA when merging main changes a dependency lockfile or manifest.
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
@@ -235,6 +237,7 @@ Optional `workflow:` key in `.maestro/config.yml`:
 ```yaml
 workflow:
   test_command: npm test                     # what qa verify runs; the default
+  setup_command: npm ci                       # optional dependency setup before QA
   signoff_url: http://127.0.0.1:${WEB_PORT}  # optional, linked from /signoff
 ```
 
