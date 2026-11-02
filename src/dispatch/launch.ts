@@ -66,6 +66,7 @@ export type DispatchOpts = {
   brief: string;
   label?: string;
   tags?: Record<string, string>;
+  setup?: boolean;
   timeoutMin?: number;
   cwd: string;
   controllerCwd?: string;
@@ -81,6 +82,7 @@ export type DispatchOpts = {
 /** `run.tags` key the validated queue worktree snapshot is persisted under, so every attempt (including retries) can read it back. */
 const QUEUE_WORKTREES_TAG = "queue_worktrees";
 const QUEUE_GIT_PATHS_TAG = "queue_git_paths";
+const SETUP_TAG = "setup";
 
 /** `p`, realpath-resolved and required to sit under realpath-resolved `root`; throws on a missing path or a symlink escape. */
 function validateQueueWorktree(root: string, p: string): string {
@@ -314,7 +316,10 @@ export function buildAttempt(
     tier: place.tier.name,
     runtime: place.tier.runtime,
     model: place.model,
-    argv: withPrepare(cmd.argv, role.prepare ?? [], log_path),
+    argv: withPrepare(cmd.argv, [
+      ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [ctx.cfg.workflow.setup_command] : []),
+      ...(role.prepare ?? []),
+    ], log_path),
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
@@ -423,13 +428,16 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
 export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; questions: WaitResult["questions"] };
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for a report or question. */
-export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report | QuestionPending> {
+export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: string } | Report | QuestionPending) & { warning?: string }> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   if (o.task !== undefined) validateTask(store, o.task);
   await sweepWorktrees(ctx);
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
+  if (o.setup && role.access === "read") throw new UsageError(o.role + ": setup only applies to docs or write access");
+  const warning = o.setup && !cfg.workflow.setup_command
+    ? "setup requested but workflow.setup_command is not set; dependencies were not refreshed" : undefined;
   if (o.queueWorktrees !== undefined && role.name !== MERGE_QUEUE_ROLE) {
     throw new UsageError(`${o.role}: queueWorktrees is only accepted for the ${MERGE_QUEUE_ROLE} role`);
   }
@@ -475,7 +483,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     requested_tier: o.tier ?? place.requested,
     tier_reason: place.why,
     label: o.label ?? "",
-    tags: { ...(o.tags ?? {}), ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees),
+    tags: { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG)),
+      ...(o.setup ? { [SETUP_TAG]: "true" } : {}),
+      ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees),
       [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) },
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: runCheckout,
@@ -505,7 +515,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
-  if (o.detach) return { run_id: id };
+  if (o.detach) return { run_id: id, ...(warning ? { warning } : {}) };
   const result = await wait(ctx, [id], undefined, { tasks: false });
-  return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
+  return { ...(result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions }), ...(warning ? { warning } : {}) };
 }

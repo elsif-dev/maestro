@@ -405,6 +405,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     inputSchema: z.object({
       role: z.string(), brief: z.string(), cwd: z.string(),
       label: z.string().optional(), tags: z.record(z.string(), z.string()).optional(),
+      setup: z.boolean().optional().describe("Run workflow.setup_command on the host in cwd before the worker starts; no-op when unset"),
     }),
   }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
@@ -419,6 +420,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       tags: { ...(a.tags ?? {}), [QUEUE_CHILD_TAG]: runId },
     };
     if (a.label !== undefined) opts.label = a.label;
+    if (a.setup !== undefined) opts.setup = a.setup;
     return dispatch(ctx, opts);
   }));
 
