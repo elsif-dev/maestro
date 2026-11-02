@@ -90,6 +90,17 @@ test("dispatch persists only its trusted setup flag and rejects setup for read r
   await assert.rejects(dispatch(ctx, { role: "explorer", brief: "check", cwd: p.root, detach: true, setup: true }), UsageError);
 });
 
+test("dispatch warns only when setup was requested without a configured command", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
+  const missing = await dispatch(ctx, { ...opts, setup: true });
+  assert.deepEqual(missing, { run_id: missing.run_id, warning: "setup requested but workflow.setup_command is not set; dependencies were not refreshed" });
+  assert.equal("warning" in await dispatch(ctx, opts), false);
+  ctx.cfg.workflow.setup_command = "true";
+  assert.equal("warning" in await dispatch(ctx, { ...opts, setup: true }), false);
+});
+
 test("a report for a failed prepare names the failing command", () => {
   const dir = makeProject().runsDir;
   const run = {

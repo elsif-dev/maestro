@@ -29,7 +29,7 @@ test("queue refreshes dependencies when integration changes a manifest or lockfi
     assert.ok(skill.includes(name), name);
   }
   assert.match(skill, /dispatch `qa`[^\n]*setup: true/);
-  assert.match(skill, /workflow\.setup_command[^\n]*re-enqueue/);
+  assert.match(skill, /qa dispatch returns a `warning` and QA is red[^\n]*changed lockfiles and the warning[^\n]*workflow\.setup_command[^\n]*re-enqueue/i);
 });
 
 test("skill merges only through pr_merge with cwd", () => {

@@ -428,7 +428,10 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
       const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt, ...(role === "qa" ? { setup: true } : {}) });
       assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
       assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^\d{8}T\d{6}-(qa|reviewer)-[0-9a-f]{6}$/);
-      if (role === "qa") assert.equal(p.store.getRun(dispatched.result.structuredContent.run_id)?.tags.setup, "true");
+      if (role === "qa") {
+        assert.equal(p.store.getRun(dispatched.result.structuredContent.run_id)?.tags.setup, "true");
+        assert.equal(dispatched.result.structuredContent.warning, "setup requested but workflow.setup_command is not set; dependencies were not refreshed");
+      } else assert.equal(dispatched.result.structuredContent.warning, undefined);
     }
     for (const name of ["pr_watch", "pr_merge"]) {
       const accepted = await c.call(name, { cwd: wt });

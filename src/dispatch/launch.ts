@@ -428,7 +428,7 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
 export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; questions: WaitResult["questions"] };
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for a report or question. */
-export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: string } | Report | QuestionPending> {
+export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: string } | Report | QuestionPending) & { warning?: string }> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   if (o.task !== undefined) validateTask(store, o.task);
@@ -436,6 +436,8 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
   if (o.setup && role.access === "read") throw new UsageError(o.role + ": setup only applies to docs or write access");
+  const warning = o.setup && !cfg.workflow.setup_command
+    ? "setup requested but workflow.setup_command is not set; dependencies were not refreshed" : undefined;
   if (o.queueWorktrees !== undefined && role.name !== MERGE_QUEUE_ROLE) {
     throw new UsageError(`${o.role}: queueWorktrees is only accepted for the ${MERGE_QUEUE_ROLE} role`);
   }
@@ -513,7 +515,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<{ run_id: str
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
-  if (o.detach) return { run_id: id };
+  if (o.detach) return { run_id: id, ...(warning ? { warning } : {}) };
   const result = await wait(ctx, [id], undefined, { tasks: false });
-  return result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions };
+  return { ...(result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions }), ...(warning ? { warning } : {}) };
 }
