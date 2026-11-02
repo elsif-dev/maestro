@@ -114,6 +114,11 @@ test("parse sets errorKind for unknown model, rate limit and context exceeded", 
     assert.equal(p.result, message);
   }
 });
+test("a 402 usage balance exhausted error is a capacity failure, so it falls back", () => {
+  // The exact text grok 1.0.70 printed for issue #119.
+  const result = 'Internal error: {\n  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",\n  "http_status": 402\n}';
+  assert.equal(grok().parse(JSON.stringify({ type: "result", is_error: true, result })).errorKind, "rate_limited");
+});
 test("no result line leaves isError true", () => assert.equal(grok().parse('{"type":"system","subtype":"init"}').isError, true));
 test("view renders assistant text and tool_use lines like claude", () => {
   const event = JSON.parse(fixture("tool_calls").trim().split("\n")[0]!);

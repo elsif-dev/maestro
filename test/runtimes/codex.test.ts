@@ -243,7 +243,7 @@ test("parse model_unavailable", () => {
 });
 
 test("parse rate-limited errors", () => {
-  for (const result of ["You've hit your usage limit", "429 Too Many Requests", "stream error: exceeded retry limit, last status: 429 Too Many Requests", "rate limit"]) {
+  for (const result of ["You've hit your usage limit", "429 Too Many Requests", "stream error: exceeded retry limit, last status: 429 Too Many Requests", "rate limit", "unexpected status 402 Payment Required: insufficient balance", "Your credits are exhausted"]) {
     const p = codex.parse(JSON.stringify({ type: "turn.failed", error: { message: result } }));
     assert.equal(p.errorKind, "rate_limited", result);
   }
