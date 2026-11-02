@@ -48,9 +48,10 @@ test("queue status --json prints entries in order", async t => {
   assert.equal(status.json.entries[0].pr, 1);
   assert.equal(status.json.entries[0].state, "queued");
   assert.equal(status.json.lock, null);
+  assert.equal(status.json.driver.state, "dead");
 });
 
-test("queue status without --json prints one line per entry", async t => {
+test("queue status without --json prints driver health before entries", async t => {
   const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
   t.after(() => p.store.close());
   commitInit(p.root);
@@ -62,7 +63,7 @@ test("queue status without --json prints one line per entry", async t => {
   await maestro(p, ["queue", "enqueue", "--report-to", "controller"], { env });
   const status = await maestro(p, ["queue", "status"], { env });
   assert.equal(status.code, 0, status.stderr);
-  assert.equal(status.stdout.trimEnd(), "#2 queued");
+  assert.match(status.stdout, /^driver: dead \(no driver\); .*maestro queue resume\n#2 queued\n$/);
 });
 
 test("queue status exposes a retained idle lock without calling it a live driver", async t => {

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
-import { ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
+import { DRIVER_STALE_HEARTBEAT_MS, ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
@@ -114,7 +114,7 @@ test("queue driver includes the packaged procedure in its worker brief", async t
   assert.doesNotMatch(brief, /Load the `maestro:merge-queue` skill/);
 });
 
-test("stale build exits after a concluded run and clears the driver lock", async t => {
+test("stale build relaunches once when a concluded run leaves queued work", async t => {
   const project = makeProject();
   const queue = createFakeQueue();
   t.after(() => { project.store.close(); queue.close(); });
@@ -129,9 +129,58 @@ test("stale build exits after a concluded run and clears the driver lock", async
     wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
   await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
   assert.equal(fake.dispatched.length, 1);
-  assert.equal(queue.store.mergeQueue.lock()?.driver_id, undefined);
+  assert.equal(fake.launches.length, 1);
+  assert.notEqual(queue.store.mergeQueue.lock()?.driver_id, "driver-a");
   assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
-  assert.ok(output.includes("[STALE BUILD] build changed; driver exiting for relaunch"));
+  assert.ok(output.includes("[STALE BUILD] build changed; relaunching driver"));
+});
+
+test("repeated drains without progress stall durably and waiters cannot relaunch", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/stuck`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 134, branch: "stuck", worktree, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-stuck", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  const fake = deps({ wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-stuck" }, fake);
+  assert.equal(queue.store.mergeQueue.lock()?.state, "legacy");
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, "repeated drain without progress");
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_at, queue.clock.now());
+  assert.equal((await ensureQueueDriver(ctx, fake)).status, "stalled");
+  assert.equal(fake.launches.length, 0);
+  assert.equal((await queueDriverHealth(ctx, fake)).state, "stalled");
+  assert.equal((await ensureQueueDriver(ctx, fake, { restartStalled: true })).status, "started");
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
+});
+
+test("pane check error preserves proven process death", async t => {
+  const project = makeProject(); const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "old", generation: 1, state: "running", heartbeat_at: queue.clock.now(), driver_pid: 41, driver_start: "start", pane_ref: { pane: "old" } });
+  queue.mux.alive = async () => { throw new Error("pane query failed"); };
+  const fake = deps();
+  assert.equal((await ensureQueueDriver(ctx, fake)).status, "started");
+  assert.equal(fake.launches.length, 1);
+});
+
+test("stale heartbeat recovers unknown liveness but reports a live process as hung", async t => {
+  const project = makeProject(); const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.setLock({ driver_id: "old", generation: 1, state: "running", heartbeat_at: queue.clock.now(), driver_pid: 41, driver_start: "start" });
+  queue.clock.advance(DRIVER_STALE_HEARTBEAT_MS + 1);
+  const live = deps({ processAlive: async () => true });
+  const hung = await ensureQueueDriver(ctx, live);
+  assert.equal(hung.status, "running");
+  assert.match("diagnostic" in hung ? hung.diagnostic : "", /heartbeat.*41.*queue tab\/log/i);
+  assert.equal(live.launches.length, 0);
+  const unknown = deps({ processAlive: async () => "unknown" });
+  assert.equal((await ensureQueueDriver(ctx, unknown)).status, "started");
+  assert.equal(unknown.launches.length, 1);
 });
 
 test("S42: driver emits each observed queue transition before its activity tail", async t => {
@@ -464,6 +513,9 @@ test("repeated dispatch failures back off on the fake clock and release the clai
   const queue = createFakeQueue();
   t.after(() => { project.store.close(); queue.close(); });
   const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/failing`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 134, branch: "failing", worktree, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
   queue.store.mergeQueue.setLock({ driver_id: "driver-fail", generation: 4, state: "running", heartbeat_at: queue.clock.now() });
   const delays: number[] = [];
   let calls = 0;
@@ -476,6 +528,20 @@ test("repeated dispatch failures back off on the fake clock and release the clai
   assert.deepEqual(delays, [2_000, 4_000]);
   assert.equal(queue.store.mergeQueue.lock()?.driver_id, undefined);
   assert.equal(queue.store.mergeQueue.lock()?.state, "legacy");
+  assert.match(queue.store.mergeQueue.lock()?.stalled_reason ?? "", /dispatch failed 3 times/);
+  assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
+});
+
+test("an invalid queue worktree stalls the driver and leaves work queued", async t => {
+  const project = makeProject(); const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  queue.store.mergeQueue.insert({ pr: 134, branch: "invalid", worktree: project.root, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-invalid", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  await runQueueDriver(ctx, { driverId: "driver-invalid" }, deps());
+  assert.equal(queue.store.mergeQueue.lock()?.state, "legacy");
+  assert.match(queue.store.mergeQueue.lock()?.stalled_reason ?? "", /queue allowlist error/);
+  assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
 });
 
 test("spawn failure retains the prior driver's pane and process identity for reuse", async t => {
