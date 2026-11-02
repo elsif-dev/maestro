@@ -191,6 +191,7 @@ test("provider errors after a step are retryable without changing earlier-error 
   assert.equal(opencode.parse(`${step}\n${error(provider)}`).errorKind, "provider_error");
   assert.equal(opencode.parse(error(provider)).errorKind, "model_unavailable");
   assert.equal(opencode.parse(`${step}\n${error({ ...provider, status: 429 })}`).errorKind, "rate_limited");
+  assert.equal(opencode.parse(`${step}\n${error({ message: "Payment Required", status: 402 })}`).errorKind, "rate_limited");
   assert.equal(opencode.parse(`${step}\n${error({ message: "finish_reason:error" })}`).errorKind, "provider_error");
   assert.equal(opencode.parse(`${step}\n${error({ message: "Unexpected server error" })}`).errorKind, undefined);
 });
