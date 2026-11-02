@@ -340,6 +340,13 @@ export const migrations: Migration[] = [
         FROM runs WHERE runs.id = messages.run_scope AND messages.recipient = 'controller';
     `,
   },
+  {
+    id: "2026-10-28-ux-annotations-done",
+    sql: `
+      ALTER TABLE ux_annotations ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE ux_annotations ADD COLUMN done_by TEXT CHECK (done_by IN ('agent','user'));
+    `,
+  },
 ];
 
 /**

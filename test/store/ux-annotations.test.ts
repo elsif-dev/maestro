@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import { migrations } from "../../src/store/migrations.ts";
-import type { UxAnnotationRow, UxAnnotationState } from "../../src/store/store.ts";
+import type { UxAnnotationInput, UxAnnotationRow, UxAnnotationState } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function dbPath(): string { return join(tempDir("maestro-ux-annotations-"), "db.sqlite"); }
@@ -23,6 +23,8 @@ function row(over: Partial<UxAnnotationRow> = {}): UxAnnotationRow {
     addressed_at: null,
     reminded_at: null,
     updated_at: 1000,
+    done: false,
+    done_by: null,
   };
   return { ...base, ...over };
 }
@@ -126,6 +128,63 @@ test("cas moves queued→delivered once; a second cas from queued returns false"
   store.close();
 });
 
+test("insert persists and returns done/done_by", () => {
+  const store = openStore(dbPath());
+  const now = 1000;
+
+  const r = store.uxAnnotations.insert({ ...row({ id: "a_1", checkout: "co1", client_id: "c1", done: true, done_by: "user" }), created_at: now, updated_at: now });
+  assert.equal(r.done, true);
+  assert.equal(r.done_by, "user");
+
+  const fetched = store.uxAnnotations.get(r.id);
+  assert.equal(fetched?.done, true);
+  assert.equal(fetched?.done_by, "user");
+
+  store.close();
+});
+
+test("insert with a literal omitting done/done_by defaults to done:false, done_by:null", () => {
+  const store = openStore(dbPath());
+  const now = 1000;
+
+  // Exercises UxAnnotationInput's optional done/done_by fields: this literal
+  // deliberately omits both.
+  const input: UxAnnotationInput = {
+    id: "a_1", client_id: "c1", checkout: "co1", slug: "test-slug",
+    state: "queued", payload: '{"text": "test"}', reply: null,
+    created_at: now, delivered_at: null, addressed_at: null, reminded_at: null, updated_at: now,
+  };
+  const r = store.uxAnnotations.insert(input);
+  assert.equal(r.done, false);
+  assert.equal(r.done_by, null);
+
+  const fetched = store.uxAnnotations.get(r.id);
+  assert.equal(fetched?.done, false);
+  assert.equal(fetched?.done_by, null);
+
+  store.close();
+});
+
+test("cas flips done/done_by independent of the current transport state, leaving state/reply/addressed_at untouched", () => {
+  const store = openStore(dbPath());
+  const now = 1000;
+
+  const r = store.uxAnnotations.insert({ ...row({ id: "a_1", checkout: "co1", client_id: "c1" }), created_at: now, updated_at: now });
+  assert.equal(r.state, "queued");
+
+  const ok = store.uxAnnotations.cas(r.id, ["queued", "delivered", "addressed"], { done: true, done_by: "user", updated_at: now + 10 });
+  assert.equal(ok, true);
+
+  const after = store.uxAnnotations.get(r.id);
+  assert.equal(after?.done, true);
+  assert.equal(after?.done_by, "user");
+  assert.equal(after?.state, "queued");
+  assert.equal(after?.reply, null);
+  assert.equal(after?.addressed_at, null);
+
+  store.close();
+});
+
 test("stampReminded stamps only queued rows with null reminded_at and returns 2 then 0", () => {
   const store = openStore(dbPath());
   const now = 1000;
@@ -147,7 +206,7 @@ test("stampReminded stamps only queued rows with null reminded_at and returns 2 
   store.close();
 });
 
-test("inbox controller scope migration is last and earlier ids are unchanged", () => {
+test("ux-annotations-done migration is last and earlier ids are unchanged", () => {
 
   const store = openStore(dbPath());
   const applied = store.unknownMigrations;
@@ -156,7 +215,7 @@ test("inbox controller scope migration is last and earlier ids are unchanged", (
 
   // Verify the migration is present in the list
   const ids = migrations.map((m) => m.id);
-  assert.equal(ids[ids.length - 1], "2026-10-26-inbox-controller-scope");
+  assert.equal(ids[ids.length - 1], "2026-10-28-ux-annotations-done");
   const index = ids.indexOf("2026-10-21-ux-annotations");
   assert.notEqual(index, -1);
 

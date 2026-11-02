@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { AnnotationInput, changedSince, enqueue, listAnnotations } from "../ux/annotations.ts";
+import { AnnotationInput, changedSince, enqueue, listAnnotations, setDone } from "../ux/annotations.ts";
 import type { Store } from "../store/store.ts";
 import type { LocalHandler } from "./proxy.ts";
 import { liveOverlayScript } from "./live-overlay.ts";
@@ -17,11 +17,18 @@ export function createLocalHandler(o: {
   pollMs?: number;
   navigateAckTimeoutMs?: number;
   log: (line: string) => void;
-}): LocalHandler & { close(): void } {
+}): LocalHandler & { close(): void; pendingEmittedCount(): number } {
   const clients = new Set<ServerResponse>();
   const navigateWaiters = new Map<string, (acked: boolean) => void>();
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastUpdated = 0;
+  // Keyed by annotation id, so a row changing again at the same updated_at as a
+  // previous poll (same millisecond) still gets re-broadcast once its content differs.
+  // Only entries at the current cursor (updatedAt === lastUpdated) can ever be
+  // re-fetched by the inclusive query, so entries left behind by an advancing
+  // cursor are pruned immediately; the whole map is dropped once no client is
+  // left to receive events, consistent with polling itself stopping then.
+  const lastEmitted = new Map<string, { updatedAt: number; event: string }>();
   let closed = false;
 
   function stopPolling(): void {
@@ -32,14 +39,24 @@ export function createLocalHandler(o: {
   function poll(): void {
     if (closed || clients.size === 0) return;
     try {
-      for (const annotation of changedSince({ store: o.store, checkout: o.checkout, after: lastUpdated })) {
+      let maxSeen = lastUpdated;
+      for (const annotation of changedSince({ store: o.store, checkout: o.checkout, after: lastUpdated, inclusive: true })) {
         const row = o.store.uxAnnotations.get(annotation.id);
         if (!row) continue;
-        lastUpdated = Math.max(lastUpdated, row.updated_at);
+        maxSeen = Math.max(maxSeen, row.updated_at);
         if (annotation.slug !== o.slug) continue;
-        const event = JSON.stringify({ id: annotation.id, state: annotation.state, reply: annotation.reply });
+        const event = JSON.stringify({ id: annotation.id, state: annotation.state, reply: annotation.reply, done: annotation.done, done_by: annotation.done_by });
+        const previous = lastEmitted.get(annotation.id);
+        if (previous?.event === event) continue;
+        lastEmitted.set(annotation.id, { updatedAt: row.updated_at, event });
         for (const client of clients) {
           if (!client.destroyed) client.write(`data: ${event}\n\n`);
+        }
+      }
+      if (maxSeen > lastUpdated) {
+        lastUpdated = maxSeen;
+        for (const [id, entry] of lastEmitted) {
+          if (entry.updatedAt !== lastUpdated) lastEmitted.delete(id);
         }
       }
     } catch (error) {
@@ -58,7 +75,10 @@ export function createLocalHandler(o: {
     res.write(": connected\n\n");
     res.on("close", () => {
       clients.delete(res);
-      if (clients.size === 0) stopPolling();
+      if (clients.size === 0) {
+        stopPolling();
+        lastEmitted.clear();
+      }
     });
     if (timer === undefined) timer = setInterval(poll, o.pollMs ?? 500);
   }
@@ -216,6 +236,40 @@ export function createLocalHandler(o: {
       });
       return;
     }
+    const doneMatch = method === "POST" ? /^\/__maestro\/annotations\/([^/]+)\/done$/.exec(path) : null;
+    if (doneMatch) {
+      const host = req.headers.host;
+      if (!host || req.headers.origin !== `http://${host}`) {
+        json(res, 403, { error: "Origin must match proxy origin" });
+        req.resume();
+        return;
+      }
+      const id = doneMatch[1]!;
+      void readBody(req, res).then((body) => {
+        if (!body || res.writableEnded) return;
+        let raw: unknown;
+        try { raw = JSON.parse(body.toString("utf8")); }
+        catch { json(res, 400, { error: "invalid JSON" }); return; }
+        if (typeof raw !== "object" || raw === null || typeof (raw as { done?: unknown }).done !== "boolean") {
+          json(res, 400, { error: "done must be a boolean" });
+          return;
+        }
+        const row = o.store.uxAnnotations.get(id);
+        if (!row || row.checkout !== o.checkout || row.slug !== o.slug) {
+          json(res, 404, { error: "not found" });
+          return;
+        }
+        const annotation = setDone({ store: o.store, checkout: o.checkout, id, done: (raw as { done: boolean }).done, now: o.now() });
+        json(res, 200, annotation);
+      }).catch((error: unknown) => {
+        if (req.aborted || (error instanceof Error && error.name === "AbortError") || res.destroyed) {
+          if (!res.destroyed && !res.writableEnded) res.end();
+          return;
+        }
+        fail(res, error);
+      });
+      return;
+    }
     if (method === "GET" && path === "/__maestro/annotations") {
       json(res, 200, listAnnotations({
         store: o.store, checkout: o.checkout, slug: o.slug,
@@ -234,7 +288,7 @@ export function createLocalHandler(o: {
     json(res, 404, { error: "not found" });
   }
 
-  const handler: LocalHandler & { close(): void } = (req, res) => {
+  const handler: LocalHandler & { close(): void; pendingEmittedCount(): number } = (req, res) => {
     try {
       route(req, res);
     } catch (error) {
@@ -246,10 +300,13 @@ export function createLocalHandler(o: {
     if (closed) return;
     closed = true;
     stopPolling();
+    lastEmitted.clear();
     for (const settle of navigateWaiters.values()) settle(false);
     for (const client of clients) client.end();
     clients.clear();
   };
+
+  handler.pendingEmittedCount = () => lastEmitted.size;
 
   return handler;
 }

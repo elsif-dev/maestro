@@ -83,6 +83,174 @@ export function nextRetryDelay(current: number): number {
   return Math.min(current * 2, MAX_RETRY_DELAY_MS);
 }
 
+export type AnchorTarget = {
+  selector?: string;
+  snippet?: string;
+  box: Box;
+  elements?: { selector: string; snippet?: string }[];
+};
+
+export type OverlayRow = {
+  id: string;
+  seq: number;
+  state: 'queued' | 'delivered' | 'addressed';
+  done: boolean;
+  done_by: 'agent' | 'user' | null;
+  reply: string | null;
+  text: string;
+  url: string;
+  kind: 'element' | 'region';
+  target: AnchorTarget;
+};
+
+export type Pin = { id: string; seq: number; done: boolean; lost: boolean; box: Box };
+
+function sortOpenBeforeDone(rows: OverlayRow[]): OverlayRow[] {
+  return rows.slice().sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    return a.seq - b.seq;
+  });
+}
+
+/**
+ * Splits `items` into the current-page group (open rows before done, by
+ * `seq`) and other-URL groups in first-seen order, each sorted the same way.
+ */
+export function groupByUrl(
+  items: OverlayRow[],
+  currentUrl: string,
+): { current: OverlayRow[]; otherGroups: { url: string; items: OverlayRow[] }[] } {
+  const current = sortOpenBeforeDone(items.filter((r) => r.url === currentUrl));
+  const otherUrls: string[] = [];
+  const byUrl = new Map<string, OverlayRow[]>();
+  for (const r of items) {
+    if (r.url === currentUrl) continue;
+    if (!byUrl.has(r.url)) {
+      byUrl.set(r.url, []);
+      otherUrls.push(r.url);
+    }
+    byUrl.get(r.url)!.push(r);
+  }
+  const otherGroups = otherUrls.map((url) => ({ url, items: sortOpenBeforeDone(byUrl.get(url)!) }));
+  return { current, otherGroups };
+}
+
+/** Pure display filter: drops done rows when `hideDone`, never mutates. */
+export function visibleRows(rows: OverlayRow[], o: { hideDone: boolean }): OverlayRow[] {
+  return o.hideDone ? rows.filter((r) => !r.done) : rows.slice();
+}
+
+/**
+ * Resolves an anchor target's lost/box state. Element targets are lost when
+ * `resolve(selector)` is falsy; region targets are never lost and always use
+ * their stored box, since the region was computed at creation time.
+ */
+export function resolveAnchor(target: AnchorTarget, resolve: (selector: string) => boolean): { lost: boolean; box: Box } {
+  if (typeof target.selector === 'string') {
+    return { lost: !resolve(target.selector), box: target.box };
+  }
+  return { lost: false, box: target.box };
+}
+
+/** One pin per row, numbered by the row's stable `seq`, never array position. */
+export function pinsForCurrentPage(currentGroupRows: OverlayRow[], resolve: (selector: string) => boolean): Pin[] {
+  return currentGroupRows.map((r) => {
+    const anchor = resolveAnchor(r.target, resolve);
+    return { id: r.id, seq: r.seq, done: r.done, lost: anchor.lost, box: anchor.box };
+  });
+}
+
+/** "Addressed by agent" / "Done by you" / `null` when the row is open. */
+export function doneBadgeLabel(row: { done_by: 'agent' | 'user' | null }): string | null {
+  if (row.done_by === 'agent') return 'Addressed by agent';
+  if (row.done_by === 'user') return 'Done by you';
+  return null;
+}
+
+/** Accessible label for a pin button: its number, an optional text summary, and a lost/done indication. */
+export function pinLabel(pin: { seq: number; done: boolean; lost: boolean }, text?: string): string {
+  const parts = [`Annotation ${pin.seq}`];
+  if (text) parts.push(text);
+  if (pin.lost) parts.push('moved?');
+  else if (pin.done) parts.push('done');
+  return parts.join(', ');
+}
+
+/** Converts a stored page-coordinate box to viewport coordinates for a `position: fixed` pin. */
+export function pageBoxToViewport(box: Box, scroll: { x: number; y: number }): { x: number; y: number } {
+  return { x: box.x - scroll.x, y: box.y - scroll.y };
+}
+
+/**
+ * The plain data a list row renders, derived straight from `row`. Lost-anchor
+ * detection only applies to rows on the current page: `resolve` queries the
+ * live document, which has no bearing on a row saved against another URL, so
+ * `onCurrentPage: false` always reports its saved location with no
+ * found/lost judgement.
+ */
+export function rowDescriptor(
+  row: OverlayRow,
+  resolve: (selector: string) => boolean,
+  onCurrentPage = true,
+): { seq: number; text: string; location: string; state: OverlayRow['state']; doneLabel: string | null; notFound: boolean; savedLocation: string | null } {
+  const anchor = onCurrentPage ? resolveAnchor(row.target, resolve) : { lost: false, box: row.target.box };
+  const location =
+    row.kind === 'element'
+      ? (row.target.selector ?? '')
+      : (row.target.elements ?? []).map((e) => e.selector).join(', ') || 'Region';
+  return {
+    seq: row.seq,
+    text: row.text,
+    location,
+    state: row.state,
+    doneLabel: doneBadgeLabel(row),
+    notFound: anchor.lost,
+    savedLocation: anchor.lost ? `(${anchor.box.x}, ${anchor.box.y})` : null,
+  };
+}
+
+/**
+ * The plain data a pin button renders: its classes, inline position
+ * (`pin.box` is expected to already be in the coordinate space the caller
+ * positions pins in, e.g. viewport coordinates for a `position: fixed` pin),
+ * a visible glyph (number plus a check/moved-hint) and an accessible label.
+ */
+export function pinDescriptor(
+  pin: Pin,
+  text?: string,
+): { classes: string[]; style: { left: string; top: string }; ariaLabel: string; glyph: string } {
+  const classes: string[] = [];
+  if (pin.lost) classes.push('lost');
+  else if (pin.done) classes.push('done');
+  const glyph = pin.lost ? `${pin.seq}?` : pin.done ? `${pin.seq}✓` : `${pin.seq}`;
+  return {
+    classes,
+    style: { left: `${pin.box.x}px`, top: `${pin.box.y}px` },
+    ariaLabel: pinLabel(pin, text),
+    glyph,
+  };
+}
+
+/**
+ * Pure reducer applying an incoming SSE/poll event to `rows`: returns a new
+ * array with the matching row's `state`/`reply`/`done`/`done_by` replaced.
+ * Rows and the input array are never mutated; an unknown `id` still returns
+ * a new (but `deepEqual`) array so callers can always re-render from the result.
+ */
+export function applyEvent(
+  rows: OverlayRow[],
+  event: { id: string; state: OverlayRow['state']; reply: string | null; done: boolean; done_by: 'agent' | 'user' | null },
+): OverlayRow[] {
+  return rows.map((r) =>
+    r.id === event.id ? { ...r, state: event.state, reply: event.reply, done: event.done, done_by: event.done_by } : r,
+  );
+}
+
+/** The matching pin/row selector pair for `seq`, used for bidirectional focus wiring. */
+export function focusTargets(seq: number): { pinSelector: string; rowSelector: string } {
+  return { pinSelector: `.pin[data-maestro-seq="${seq}"]`, rowSelector: `.item[data-maestro-seq="${seq}"]` };
+}
+
 /**
  * The self-contained overlay bundle served from `/__maestro/overlay.js`. It
  * inlines the helpers above plus `buildSelector`/`escapeCssIdent` with
@@ -97,6 +265,18 @@ export function liveOverlayScript(): string {
   const elementsInRegion = ${elementsInRegion.toString()}
   const nextRetryDelay = ${nextRetryDelay.toString()}
   const annotationPayload = ${annotationPayload.toString()}
+  const sortOpenBeforeDone = ${sortOpenBeforeDone.toString()}
+  const groupByUrl = ${groupByUrl.toString()}
+  const visibleRows = ${visibleRows.toString()}
+  const resolveAnchor = ${resolveAnchor.toString()}
+  const pinsForCurrentPage = ${pinsForCurrentPage.toString()}
+  const doneBadgeLabel = ${doneBadgeLabel.toString()}
+  const pinLabel = ${pinLabel.toString()}
+  const pageBoxToViewport = ${pageBoxToViewport.toString()}
+  const rowDescriptor = ${rowDescriptor.toString()}
+  const pinDescriptor = ${pinDescriptor.toString()}
+  const applyEvent = ${applyEvent.toString()}
+  const focusTargets = ${focusTargets.toString()}
 
   const scriptEl = document.currentScript;
   let slug = scriptEl && scriptEl.dataset ? scriptEl.dataset.maestroSlug : '';
@@ -122,19 +302,30 @@ export function liveOverlayScript(): string {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync([
     ':host { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; font: 14px system-ui, sans-serif; }',
-    '.toolbar, .notebox, .panel { pointer-events: auto; }',
+    '.toolbar, .notebox, .panel, .pin { pointer-events: auto; }',
     '.toolbar { position: fixed; right: 1rem; bottom: 1rem; display: flex; gap: .4rem; background: #222; padding: .4rem; border-radius: .4rem; }',
     '.toolbar button { cursor: pointer; color: #eee; background: #333; border: 1px solid #555; border-radius: .3rem; }',
     '.toolbar button[aria-pressed="true"] { outline: 2px solid #e4572e; }',
     '.notebox { position: fixed; right: 1rem; bottom: 4rem; width: 20rem; background: white; border: 1px solid #888; padding: .6rem; box-shadow: 0 2px 12px #0004; }',
     '.notebox textarea { display: block; width: 100%; height: 5rem; margin-bottom: .4rem; }',
     '.panel { position: fixed; right: 1rem; top: 1rem; width: 22rem; max-height: 70vh; overflow: auto; background: white; border: 1px solid #888; padding: .4rem; }',
+    '.panel .filters { display: flex; gap: .8rem; padding: .3rem 0; border-bottom: 1px solid #ddd; }',
+    '.panel .loading { font-size: .85em; color: #666; padding: .2rem 0; }',
+    '.panel .group-title { font-weight: 600; font-size: .85em; color: #555; margin-top: .4rem; }',
     '.panel .item { border-bottom: 1px solid #ddd; padding: .3rem 0; }',
+    '.panel .item.focused { outline: 2px solid #e4572e; outline-offset: 2px; }',
+    '.panel .done-label { font-size: .8em; color: #2e7d32; }',
+    '.row-number { font-weight: 600; margin-right: .3rem; }',
+    '.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }',
     '.badge { font-size: .8em; padding: .1rem .4rem; border-radius: .3rem; color: white; }',
     '.badge.queued { background: #999; }',
     '.badge.delivered { background: #3a7bd5; }',
     '.badge.addressed { background: #2e7d32; }',
     '.not-found { color: #b00020; font-size: .85em; }',
+    '.pin { position: fixed; width: 1.4rem; height: 1.4rem; border-radius: 50%; background: #e4572e; color: white; border: 1px solid #a6391b; font-size: .75em; cursor: pointer; padding: 0; }',
+    '.pin.done { background: #2e7d32; border-color: #1b5e20; opacity: .6; }',
+    '.pin.lost { background: transparent; border: 2px dashed #888; color: #888; }',
+    '.pin.focused { outline: 2px solid #222; outline-offset: 2px; }',
   ].join('\\n'));
   shadow.adoptedStyleSheets = [sheet];
 
@@ -163,6 +354,45 @@ export function liveOverlayScript(): string {
   panel.hidden = true;
   shadow.appendChild(panel);
 
+  const filters = document.createElement('div');
+  filters.className = 'filters';
+  const hideDoneLabel = document.createElement('label');
+  const hideDoneCheckbox = document.createElement('input');
+  hideDoneCheckbox.type = 'checkbox';
+  hideDoneLabel.append(hideDoneCheckbox, ' Hide done');
+  const otherPagesLabel = document.createElement('label');
+  const otherPagesCheckbox = document.createElement('input');
+  otherPagesCheckbox.type = 'checkbox';
+  otherPagesCheckbox.checked = true;
+  otherPagesLabel.append(otherPagesCheckbox, ' Other pages');
+  filters.append(hideDoneLabel, otherPagesLabel);
+  panel.appendChild(filters);
+
+  const loadingEl = document.createElement('div');
+  loadingEl.className = 'loading';
+  loadingEl.hidden = true;
+  loadingEl.textContent = 'Loading…';
+  panel.appendChild(loadingEl);
+
+  const statusEl = document.createElement('div');
+  statusEl.className = 'sr-only';
+  statusEl.setAttribute('aria-live', 'polite');
+  panel.appendChild(statusEl);
+
+  function announce(message) {
+    statusEl.textContent = message;
+  }
+
+  const list = document.createElement('div');
+  panel.appendChild(list);
+
+  const pinsLayer = document.createElement('div');
+  pinsLayer.className = 'pins';
+  shadow.appendChild(pinsLayer);
+
+  hideDoneCheckbox.addEventListener('change', () => { hideDone = hideDoneCheckbox.checked; renderPanel(); });
+  otherPagesCheckbox.addEventListener('change', () => { showOtherPages = otherPagesCheckbox.checked; renderPanel(); });
+
   let picking = false;
   let regioning = false;
   let hovered = null;
@@ -171,6 +401,8 @@ export function liveOverlayScript(): string {
   let pendingTarget = null;
   let regionStart = null;
   let panelItems = [];
+  let hideDone = false;
+  let showOtherPages = true;
 
   function setHover(el) {
     hovered = el;
@@ -341,41 +573,33 @@ export function liveOverlayScript(): string {
     retryDelays.set(payload.client_id, nextRetryDelay(delay));
   }
 
-  function loadPanel() {
-    fetch('/__maestro/annotations?url=' + encodeURIComponent(currentUrl()))
-      .then((response) => response.json())
-      .then((items) => {
-        panelItems = items.slice().sort((a, b) => b.seq - a.seq);
-        renderPanel();
-      });
+  function resolveSelector(selector) {
+    try { return !!document.querySelector(selector); } catch (error) { return false; }
   }
 
-  function renderPanel() {
-    panel.innerHTML = '';
-    panelItems.forEach((item) => {
-      const row = document.createElement('div');
-      row.className = 'item';
-      const badge = document.createElement('span');
-      badge.className = 'badge ' + item.state;
-      badge.textContent = item.state;
-      const text = document.createElement('div');
-      text.textContent = item.text;
-      row.append(badge, text);
-      if (item.reply) {
-        const reply = document.createElement('div');
-        reply.textContent = 'Reply: ' + item.reply;
-        row.appendChild(reply);
-      }
-      if (item.notFound) {
-        const notFound = document.createElement('div');
-        notFound.className = 'not-found';
-        notFound.textContent = 'element not found';
-        row.appendChild(notFound);
-      }
-      row.addEventListener('mouseenter', () => highlightItem(item));
-      row.addEventListener('mouseleave', () => clearHover());
-      panel.appendChild(row);
-    });
+  let currentGroupRows = [];
+  let pinsRafScheduled = false;
+
+  function loadPanel() {
+    loadingEl.hidden = false;
+    loadingEl.textContent = 'Loading…';
+    announce('Loading annotations…');
+    fetch('/__maestro/annotations')
+      .then((response) => {
+        if (!response.ok) throw new Error('load failed');
+        return response.json();
+      })
+      .then((items) => {
+        panelItems = items;
+        loadingEl.hidden = true;
+        renderPanel();
+        announce('Loaded ' + items.length + ' annotations.');
+      })
+      .catch(() => {
+        loadingEl.hidden = false;
+        loadingEl.textContent = 'Could not load annotations.';
+        announce('Could not load annotations.');
+      });
   }
 
   function highlightItem(item) {
@@ -384,18 +608,202 @@ export function liveOverlayScript(): string {
     if (!selector) return;
     let el = null;
     try { el = document.querySelector(selector); } catch (error) { el = null; }
-    if (!el) {
-      if (!item.notFound) { item.notFound = true; renderPanel(); }
-      return;
-    }
+    if (!el) return;
     setHover(el);
   }
 
+  function emphasizeSeq(seq) {
+    const targets = focusTargets(seq);
+    const previouslyFocusedRow = list.querySelector('.item.focused');
+    if (previouslyFocusedRow) previouslyFocusedRow.classList.remove('focused');
+    const previouslyFocusedPin = pinsLayer.querySelector('.pin.focused');
+    if (previouslyFocusedPin) previouslyFocusedPin.classList.remove('focused');
+    const rowEl = list.querySelector(targets.rowSelector);
+    if (rowEl) { rowEl.classList.add('focused'); rowEl.scrollIntoView({ block: 'nearest' }); }
+    const pinEl = pinsLayer.querySelector(targets.pinSelector);
+    if (pinEl) pinEl.classList.add('focused');
+  }
+
+  function focusRowBySeq(seq) {
+    const targets = focusTargets(seq);
+    const rowEl = list.querySelector(targets.rowSelector);
+    if (rowEl) rowEl.focus();
+    else emphasizeSeq(seq);
+  }
+
+  function renderRowGroup(groupTitle, rows, onCurrentPage) {
+    if (groupTitle) {
+      const header = document.createElement('div');
+      header.className = 'group-title';
+      header.textContent = groupTitle;
+      list.appendChild(header);
+    }
+    rows.forEach((item) => {
+      const d = rowDescriptor(item, resolveSelector, onCurrentPage);
+      const rowEl = document.createElement('div');
+      rowEl.className = 'item';
+      rowEl.tabIndex = 0;
+      rowEl.setAttribute('data-maestro-seq', String(d.seq));
+      const number = document.createElement('span');
+      number.className = 'row-number';
+      number.textContent = String(d.seq);
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + d.state;
+      badge.textContent = d.state;
+      const text = document.createElement('div');
+      text.textContent = d.text;
+      const location = document.createElement('div');
+      location.textContent = d.location;
+      rowEl.append(number, badge, text, location);
+      if (item.reply) {
+        const reply = document.createElement('div');
+        reply.textContent = 'Reply: ' + item.reply;
+        rowEl.appendChild(reply);
+      }
+      if (d.doneLabel) {
+        const doneLabel = document.createElement('span');
+        doneLabel.className = 'done-label';
+        doneLabel.textContent = d.doneLabel;
+        rowEl.appendChild(doneLabel);
+      }
+      if (d.notFound) {
+        const notFound = document.createElement('div');
+        notFound.className = 'not-found';
+        notFound.textContent = 'Anchor not found (' + d.savedLocation + ')';
+        rowEl.appendChild(notFound);
+      }
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = item.done;
+      checkbox.setAttribute('aria-label', (item.done ? 'Reopen annotation ' : 'Mark annotation ') + d.seq + (item.done ? '' : ' done'));
+      let doneErrorEl = null;
+      checkbox.addEventListener('click', (event) => { event.stopPropagation(); });
+      checkbox.addEventListener('change', () => {
+        const done = checkbox.checked;
+        checkbox.disabled = true;
+        if (doneErrorEl) { doneErrorEl.remove(); doneErrorEl = null; }
+        fetch('/__maestro/annotations/' + item.id + '/done', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ done }),
+        }).then((response) => {
+          if (!response.ok) throw new Error('done request failed');
+          return response.json();
+        }).then((updated) => {
+          panelItems = applyEvent(panelItems, updated);
+          renderPanel();
+        }).catch(() => {
+          checkbox.checked = !done;
+          checkbox.disabled = false;
+          doneErrorEl = document.createElement('div');
+          doneErrorEl.className = 'not-found';
+          doneErrorEl.textContent = 'Could not update — try again.';
+          rowEl.appendChild(doneErrorEl);
+        });
+      });
+      rowEl.appendChild(checkbox);
+      rowEl.addEventListener('mouseenter', () => highlightItem(item));
+      rowEl.addEventListener('mouseleave', () => clearHover());
+      rowEl.addEventListener('focus', () => emphasizeSeq(d.seq));
+      list.appendChild(rowEl);
+    });
+  }
+
+  let pinCache = new Map();
+
+  function tryQuerySelector(selector) {
+    try { return document.querySelector(selector); } catch (error) { return null; }
+  }
+
+  function resolveLiveEl(row) {
+    if (!row || row.kind !== 'element' || !row.target || typeof row.target.selector !== 'string') return null;
+    return tryQuerySelector(row.target.selector);
+  }
+
+  function pinBoxFromLiveEl(liveEl, storedBox) {
+    if (liveEl) {
+      const rect = liveEl.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+    }
+    const viewport = pageBoxToViewport(storedBox, { x: window.scrollX, y: window.scrollY });
+    return { x: viewport.x, y: viewport.y, w: storedBox.w, h: storedBox.h };
+  }
+
+  // Rebuilds the pin buttons from the current annotation set/state. Caches
+  // each pin's resolved live element (or null) and selector so scroll/resize
+  // reposition work (updatePinPositions) never re-queries the DOM for a
+  // still-connected element and never recreates buttons, which would drop
+  // keyboard focus mid-scroll.
+  function renderPins() {
+    pinsLayer.innerHTML = '';
+    pinCache = new Map();
+    const rowsById = new Map(currentGroupRows.map((r) => [r.id, r]));
+    const pins = pinsForCurrentPage(currentGroupRows, resolveSelector);
+    pins.forEach((pin) => {
+      const row = rowsById.get(pin.id);
+      const liveEl = resolveLiveEl(row);
+      const box = pinBoxFromLiveEl(liveEl, pin.box);
+      const d = pinDescriptor({ ...pin, box: box }, row ? row.text : undefined);
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = ['pin'].concat(d.classes).join(' ');
+      pinBtn.style.left = d.style.left;
+      pinBtn.style.top = d.style.top;
+      pinBtn.setAttribute('aria-label', d.ariaLabel);
+      pinBtn.setAttribute('data-maestro-seq', String(pin.seq));
+      pinBtn.textContent = d.glyph;
+      pinBtn.addEventListener('click', () => focusRowBySeq(pin.seq));
+      pinsLayer.appendChild(pinBtn);
+      pinCache.set(pin.id, { pinBtn: pinBtn, liveEl: liveEl, storedBox: pin.box, selector: row && row.target ? row.target.selector : null });
+    });
+  }
+
+  // Scroll/resize handler: moves each already-rendered pin in place by
+  // updating its style.left/style.top from the cached live element's
+  // getBoundingClientRect() (or the stored box). Re-resolves a selector
+  // only when the cached element has become disconnected; never recreates
+  // buttons, never calls pinsForCurrentPage/querySelector per pin
+  // otherwise, so keyboard focus on a pin survives scrolling.
+  function updatePinPositions() {
+    pinCache.forEach((entry) => {
+      if (entry.liveEl && !entry.liveEl.isConnected) {
+        entry.liveEl = entry.selector ? tryQuerySelector(entry.selector) : null;
+      }
+      const box = pinBoxFromLiveEl(entry.liveEl, entry.storedBox);
+      entry.pinBtn.style.left = box.x + 'px';
+      entry.pinBtn.style.top = box.y + 'px';
+    });
+  }
+
+  function repositionPins() {
+    if (pinsRafScheduled) return;
+    pinsRafScheduled = true;
+    requestAnimationFrame(() => {
+      pinsRafScheduled = false;
+      updatePinPositions();
+    });
+  }
+
+  window.addEventListener('scroll', repositionPins, { passive: true });
+  window.addEventListener('resize', repositionPins, { passive: true });
+
+  function renderPanel() {
+    list.innerHTML = '';
+    const grouped = groupByUrl(panelItems, currentUrl());
+    currentGroupRows = grouped.current;
+
+    renderRowGroup('Current page', visibleRows(grouped.current, { hideDone: hideDone }), true);
+    if (showOtherPages) {
+      grouped.otherGroups.forEach((group) => {
+        renderRowGroup(group.url, visibleRows(group.items, { hideDone: hideDone }), false);
+      });
+    }
+
+    renderPins();
+  }
+
   function updateFromEvent(data) {
-    const item = panelItems.find((candidate) => candidate.id === data.id);
-    if (!item) return;
-    item.state = data.state;
-    if (data.reply !== undefined) item.reply = data.reply;
+    panelItems = applyEvent(panelItems, data);
     renderPanel();
   }
 

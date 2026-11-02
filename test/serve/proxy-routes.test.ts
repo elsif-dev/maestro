@@ -19,12 +19,12 @@ const input = (clientId: string, url = "/a", slug = "demo"): AnnotationInput => 
   text: "Please change this",
 });
 
-function setup(pollMs = 20, navigateAckTimeoutMs = 30) {
+function setup(pollMs = 20, navigateAckTimeoutMs = 30, now: () => number = () => Date.now()) {
   const root = tempDir("maestro-proxy-routes-");
   const store = openStore(":memory:");
   const target = new URL("http://127.0.0.1:65530/");
   const logLines: string[] = [];
-  const local = createLocalHandler({ store, root, checkout: "checkout-a", slug: "demo", target, now: () => Date.now(), pollMs, navigateAckTimeoutMs, log: (line) => logLines.push(line) });
+  const local = createLocalHandler({ store, root, checkout: "checkout-a", slug: "demo", target, now, pollMs, navigateAckTimeoutMs, log: (line) => logLines.push(line) });
   const server = createProxyServer({ target, slug: "demo", local });
   return { root, store, local, server, logLines };
 }
@@ -46,8 +46,8 @@ function get(port: number, path: string, options: { method?: string; headers?: R
   });
 }
 
-async function withServer(fn: (port: number, state: ReturnType<typeof setup>) => Promise<void>, pollMs?: number, navigateAckTimeoutMs?: number) {
-  const state = setup(pollMs, navigateAckTimeoutMs);
+async function withServer(fn: (port: number, state: ReturnType<typeof setup>) => Promise<void>, pollMs?: number, navigateAckTimeoutMs?: number, now?: () => number) {
+  const state = setup(pollMs, navigateAckTimeoutMs, now);
   const port = await listen(state.server);
   try { await fn(port, state); }
   finally {
@@ -60,6 +60,14 @@ async function withServer(fn: (port: number, state: ReturnType<typeof setup>) =>
 
 function post(port: number, body: string, origin: string | null = `http://127.0.0.1:${port}`) {
   return get(port, "/__maestro/annotations", {
+    method: "POST",
+    headers: { ...(origin === null ? {} : { Origin: origin }), "Content-Type": "application/json" },
+    body,
+  });
+}
+
+function postDone(port: number, id: string, body: string, origin: string | null = `http://127.0.0.1:${port}`) {
+  return get(port, `/__maestro/annotations/${id}/done`, {
     method: "POST",
     headers: { ...(origin === null ? {} : { Origin: origin }), "Content-Type": "application/json" },
     body,
@@ -136,6 +144,136 @@ test("GET events publishes an addressed annotation within one poll and scopes to
   assert.doesNotMatch(event, new RegExp(other.id));
   response.destroy();
 }, 20));
+
+test("POST annotations/:id/done rejects wrong and missing Origin", async () => withServer(async (port, state) => {
+  const a = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("done-origin"), now: 1 });
+  assert.equal((await postDone(port, a.id, JSON.stringify({ done: true }), "http://wrong.test")).status, 403);
+  assert.equal((await postDone(port, a.id, JSON.stringify({ done: true }), null)).status, 403);
+}));
+
+test("POST annotations/:id/done flips done then reopens, for a row in this handler's checkout and slug", async () => withServer(async (port, state) => {
+  const a = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("done-flip"), now: 1 });
+
+  const marked = await postDone(port, a.id, JSON.stringify({ done: true }));
+  assert.equal(marked.status, 200);
+  const markedBody = JSON.parse(marked.body);
+  assert.equal(markedBody.done, true);
+  assert.equal(markedBody.done_by, "user");
+
+  const reopened = await postDone(port, a.id, JSON.stringify({ done: false }));
+  assert.equal(reopened.status, 200);
+  const reopenedBody = JSON.parse(reopened.body);
+  assert.equal(reopenedBody.done, false);
+  assert.equal(reopenedBody.done_by, null);
+}));
+
+test("POST annotations/:id/done 404s for a different checkout or a different slug within the same checkout, without changing the row", async () => withServer(async (port, state) => {
+  const foreignCheckout = enqueue({ store: state.store, root: state.root, checkout: "checkout-b", input: input("done-foreign-checkout"), now: 1 });
+  const foreignSlug = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("done-foreign-slug", "/a", "other"), now: 2 });
+
+  assert.equal((await postDone(port, foreignCheckout.id, JSON.stringify({ done: true }))).status, 404);
+  assert.equal(state.store.uxAnnotations.get(foreignCheckout.id)?.done, false);
+
+  assert.equal((await postDone(port, foreignSlug.id, JSON.stringify({ done: true }))).status, 404);
+  assert.equal(state.store.uxAnnotations.get(foreignSlug.id)?.done, false);
+}));
+
+test("GET events includes done/done_by after address() addresses an annotation", async () => withServer(async (port, state) => {
+  const ours = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("done-sse-address"), now: 1 });
+  const stream = await within(openEvents(port, (chunk) => chunk.includes(`"id":"${ours.id}"`) && chunk.includes('"done"')), "SSE connection timed out", 2000);
+  address({ store: state.store, checkout: "checkout-a", id: ours.id, reply: "Done", now: 10 });
+  const event = await within(stream.body, "SSE done event timed out", 2000);
+  assert.match(event, new RegExp(`"id":"${ours.id}".*"done":true.*"done_by":"agent"`));
+  stream.response.destroy();
+}, 20));
+
+test("GET events includes done/done_by after the manual done route toggles a row", async () => withServer(async (port, state) => {
+  const ours = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("done-sse-route"), now: 1 });
+  const stream = await within(openEvents(port, (chunk) => chunk.includes(`"id":"${ours.id}"`) && chunk.includes('"done"')), "SSE connection timed out", 2000);
+  await postDone(port, ours.id, JSON.stringify({ done: true }));
+  const event = await within(stream.body, "SSE done event timed out", 2000);
+  assert.match(event, new RegExp(`"id":"${ours.id}".*"done":true.*"done_by":"user"`));
+  stream.response.destroy();
+}, 20));
+
+test("GET events delivers done changes for two different rows updated at the same now, across separate polls", async () => {
+  let clock = 1;
+  await withServer(async (port, state) => {
+    const a = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("same-ms-a"), now: 1 });
+    const b = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("same-ms-b"), now: 1 });
+    const doneA = new RegExp(`"id":"${a.id}".*"done":true`);
+    const firstStream = await within(openEvents(port, (chunk) => doneA.test(chunk)), "SSE connection timed out", 2000);
+    clock = 500;
+    assert.equal((await postDone(port, a.id, JSON.stringify({ done: true }))).status, 200);
+    await within(firstStream.body, "first row's SSE done event timed out", 2000);
+
+    const doneB = new RegExp(`"id":"${b.id}".*"done":true`);
+    const secondStream = await within(openEvents(port, (chunk) => doneB.test(chunk)), "second SSE connection timed out", 2000);
+    assert.equal((await postDone(port, b.id, JSON.stringify({ done: true }))).status, 200);
+    await within(secondStream.body, "second row's SSE done event timed out", 2000);
+
+    firstStream.response.destroy();
+    secondStream.response.destroy();
+  }, 20, 30, () => clock);
+});
+
+test("GET events emits the latest state when the same row changes twice at the same now, across separate polls", async () => {
+  let clock = 1;
+  await withServer(async (port, state) => {
+    const a = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("same-ms-repeat"), now: 1 });
+    const doneTrue = new RegExp(`"id":"${a.id}".*"done":true`);
+    const firstStream = await within(openEvents(port, (chunk) => doneTrue.test(chunk)), "SSE connection timed out", 2000);
+    clock = 500;
+    assert.equal((await postDone(port, a.id, JSON.stringify({ done: true }))).status, 200);
+    await within(firstStream.body, "first SSE done event timed out", 2000);
+
+    const doneFalse = new RegExp(`"id":"${a.id}".*"done":false.*"done_by":null`);
+    const secondStream = await within(openEvents(port, (chunk) => doneFalse.test(chunk)), "second SSE connection timed out", 2000);
+    assert.equal((await postDone(port, a.id, JSON.stringify({ done: false }))).status, 200);
+    await within(secondStream.body, "second SSE done event timed out", 2000);
+
+    firstStream.response.destroy();
+    secondStream.response.destroy();
+  }, 20, 30, () => clock);
+});
+
+test("lastEmitted drops entries below the cursor once it advances, and clears once the last SSE client disconnects", async () => {
+  let clock = 1;
+  await withServer(async (port, state) => {
+    const a = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("prune-a"), now: 1 });
+    const b = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("prune-b"), now: 1 });
+    const c = enqueue({ store: state.store, root: state.root, checkout: "checkout-a", input: input("prune-c"), now: 1 });
+
+    const doneA = new RegExp(`"id":"${a.id}".*"done":true`);
+    const firstStream = await within(openEvents(port, (chunk) => doneA.test(chunk)), "SSE connection timed out", 2000);
+    clock = 500;
+    assert.equal((await postDone(port, a.id, JSON.stringify({ done: true }))).status, 200);
+    await within(firstStream.body, "first row's SSE done event timed out", 2000);
+
+    const doneB = new RegExp(`"id":"${b.id}".*"done":true`);
+    const secondStream = await within(openEvents(port, (chunk) => doneB.test(chunk)), "second SSE connection timed out", 2000);
+    assert.equal((await postDone(port, b.id, JSON.stringify({ done: true }))).status, 200);
+    await within(secondStream.body, "second row's SSE done event timed out", 2000);
+
+    assert.equal(state.local.pendingEmittedCount(), 2);
+
+    const doneC = new RegExp(`"id":"${c.id}".*"done":true`);
+    const thirdStream = await within(openEvents(port, (chunk) => doneC.test(chunk)), "third SSE connection timed out", 2000);
+    clock = 900;
+    assert.equal((await postDone(port, c.id, JSON.stringify({ done: true }))).status, 200);
+    await within(thirdStream.body, "third row's SSE done event timed out", 2000);
+
+    assert.equal(state.local.pendingEmittedCount(), 1, "entries at the stale cursor value should have been pruned");
+
+    firstStream.response.destroy();
+    secondStream.response.destroy();
+    thirdStream.response.destroy();
+    await within(new Promise<void>((resolve) => {
+      const check = () => { if (state.local.pendingEmittedCount() === 0) resolve(); else setTimeout(check, 10); };
+      check();
+    }), "lastEmitted was not cleared after the last client disconnected", 2000);
+  }, 20, 30, () => clock);
+});
 
 test("close stops SSE polling and ends connected clients", async () => withServer(async (port, state) => {
   const ux = state.store.uxAnnotations;

@@ -216,15 +216,16 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-10-26-inbox-controller-scope", () => {
+test("last migration id is 2026-10-28-ux-annotations-done", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-10-26-inbox-controller-scope");
+  assert.equal(last?.id, "2026-10-28-ux-annotations-done");
 });
 
 test("inbox controller scope migration rehomes legacy deliveries to the run checkout", () => {
   const db = new DatabaseSync(tmpDb());
   try {
-    migrate(db, migrations.slice(0, -1));
+    const beforeRehome = migrations.findIndex((m) => m.id === "2026-10-26-inbox-controller-scope");
+    migrate(db, migrations.slice(0, beforeRehome));
     db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
       deadline_at, created_at, status) VALUES ('r1','impl','luna','','{}','b','/repo/worktree','/repo/worktree',60,9999,1,'running')`).run();
     db.prepare(`INSERT INTO messages (id,kind,run_scope,sender,recipient,body,created_at)

@@ -1,0 +1,21 @@
+:root {
+  color-scheme: light;
+  --overlay-ink: #222;
+  --overlay-control: #333;
+  --overlay-control-border: #555;
+  --overlay-text: #eee;
+  --overlay-accent: #e4572e;
+  --overlay-paper: #fff;
+  --overlay-edge: #888;
+  --overlay-rule: #ddd;
+  --overlay-queued: #999;
+  --overlay-delivered: #3a7bd5;
+  --overlay-addressed: #2e7d32;
+  --overlay-not-found: #b00020;
+  --page-ink: #20303a;
+  --page-muted: #5d6b73;
+  --page-bg: #f4f7f8;
+  --page-card: #fff;
+  --page-accent: #176b87;
+  --page-border: #d9e2e6;
+}

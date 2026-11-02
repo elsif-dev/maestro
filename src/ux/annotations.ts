@@ -44,6 +44,8 @@ export type Annotation = {
   text: string;
   reply: string | null;
   created_at: number;
+  done: boolean;
+  done_by: "agent" | "user" | null;
 };
 
 export function toAnnotation(row: UxAnnotationRow): Annotation {
@@ -52,6 +54,7 @@ export function toAnnotation(row: UxAnnotationRow): Annotation {
     id: row.id, seq: row.seq, state: row.state, slug: row.slug, url: input.url,
     kind: input.kind, title: input.title, viewport: input.viewport, target: input.target,
     text: input.text, reply: row.reply, created_at: row.created_at,
+    done: row.done, done_by: row.done_by,
   };
 }
 
@@ -97,10 +100,19 @@ export function address(o: { store: Store; checkout: string; id: string; reply: 
   const row = o.store.uxAnnotations.get(o.id);
   if (!row || row.checkout !== o.checkout) throw new UxError(`unknown annotation ${o.id}`);
   if (row.state === "addressed") {
-    o.store.uxAnnotations.cas(row.id, ["addressed"], { reply: o.reply, addressed_at: o.now, updated_at: o.now });
+    o.store.uxAnnotations.cas(row.id, ["addressed"], { reply: o.reply, addressed_at: o.now, updated_at: o.now, done: true, done_by: "agent" });
   } else {
-    o.store.uxAnnotations.cas(row.id, ["queued", "delivered"], { state: "addressed", reply: o.reply, addressed_at: o.now, updated_at: o.now });
+    o.store.uxAnnotations.cas(row.id, ["queued", "delivered"], { state: "addressed", reply: o.reply, addressed_at: o.now, updated_at: o.now, done: true, done_by: "agent" });
   }
+  return toAnnotation(o.store.uxAnnotations.get(o.id)!);
+}
+
+export function setDone(o: { store: Store; checkout: string; id: string; done: boolean; now: number }): Annotation {
+  const row = o.store.uxAnnotations.get(o.id);
+  if (!row || row.checkout !== o.checkout) throw new UxError(`unknown annotation ${o.id}`);
+  o.store.uxAnnotations.cas(row.id, ["queued", "delivered", "addressed"], {
+    done: o.done, done_by: o.done ? "user" : null, updated_at: o.now,
+  });
   return toAnnotation(o.store.uxAnnotations.get(o.id)!);
 }
 
@@ -108,8 +120,9 @@ export function listAnnotations(o: { store: Store; checkout: string; slug: strin
   return o.store.uxAnnotations.list({ checkout: o.checkout, slug: o.slug }).map(toAnnotation).filter((a) => o.url === undefined || a.url === o.url);
 }
 
-export function changedSince(o: { store: Store; checkout: string; after: number }): Annotation[] {
-  return o.store.uxAnnotations.list({ checkout: o.checkout, updatedAfter: o.after }).map(toAnnotation);
+export function changedSince(o: { store: Store; checkout: string; after: number; inclusive?: boolean }): Annotation[] {
+  const after = o.inclusive ? o.after - 1 : o.after;
+  return o.store.uxAnnotations.list({ checkout: o.checkout, updatedAfter: after }).map(toAnnotation);
 }
 
 export { pendingCount };
