@@ -23,6 +23,15 @@ test("skill tests before pushing", () => {
   assert.ok(skill.indexOf("test_command") < skill.indexOf("If green: push"));
 });
 
+test("queue refreshes dependencies when integration changes a manifest or lockfile", () => {
+  assert.match(skill, /git -C <wt> diff --name-only <pre-merge head> HEAD/);
+  for (const name of ["mix.lock", "package-lock.json", "Gemfile.lock", "Cargo.lock", "poetry.lock", "uv.lock", "go.sum", "mix.exs", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"]) {
+    assert.ok(skill.includes(name), name);
+  }
+  assert.match(skill, /dispatch `qa`[^\n]*setup: true/);
+  assert.match(skill, /qa dispatch returns a `warning` and QA is red[^\n]*changed lockfiles and the warning[^\n]*workflow\.setup_command[^\n]*re-enqueue/i);
+});
+
 test("skill merges only through pr_merge with cwd", () => {
   assert.match(skill, /pr_merge\s*\{cwd: <wt>\}/);
   assert.match(skill, /merge except through `pr_merge`/);

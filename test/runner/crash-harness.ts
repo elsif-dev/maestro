@@ -39,4 +39,9 @@ if (mode === "ordered") {
   installCrashHandlers(mux, () => ({ surface: "x" }), "claude");
 }
 
-setTimeout(() => { throw new Error("boom"); }, 10);
+setTimeout(() => {
+  // In stalled mode the marker records the crash time, so the test can time the
+  // capped exit without counting Node startup.
+  if (mode === "stalled") writeFileSync(markerPath!, String(Date.now()));
+  throw new Error("boom");
+}, 10);

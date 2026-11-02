@@ -62,7 +62,7 @@ export type Config = {
   agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
-  workflow: { test_command: string; signoff_url?: string };
+  workflow: { test_command: string; setup_command?: string; signoff_url?: string };
   codexHome?: string;
   mainCheckout: string;
   dir: string;
@@ -213,6 +213,7 @@ const IssueTracker = z.discriminatedUnion("kind", [
 const RoleKey = z.string().regex(NAME_RE, `name ${NAME_MSG}`);
 const Workflow = z.strictObject({
   test_command: z.string().trim().min(1, "must be a non-empty string").default("npm test"),
+  setup_command: z.string().trim().min(1, "must be a non-empty string").optional(),
   signoff_url: z.string().refine((url) => url.startsWith("http://") || url.startsWith("https://"), "must start with http:// or https://").optional(),
 });
 
