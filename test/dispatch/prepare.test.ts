@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildAttempt } from "../../src/dispatch/launch.ts";
+import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
 import { prepareLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
 import { makeProject } from "../helpers/project.ts";
@@ -59,6 +59,46 @@ test("buildAttempt wraps the worker argv when the role has prepare commands", ()
   const wrapped = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, { ...role, prepare: ["mix compile"] }, "brief");
   assert.deepEqual(wrapped.argv, withPrepare(plain.argv, ["mix compile"], wrapped.log_path));
   assert.notDeepEqual(wrapped.argv, plain.argv);
+});
+
+test("setup tagged attempts run workflow setup before role prepare, including retries", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.setup_command = "npm ci";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = { ...ctx.cfg.roles["ts-writer"]!, prepare: ["mix compile"] };
+  const run = { id: "setup-run", role: role.name, requested_tier: tier.name, label: "", tags: { setup: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  for (const n of [1, 2]) {
+    const a = buildAttempt(ctx, run, n, { tier, model: tier.models[0]! }, role, "brief");
+    const unprepared = buildAttempt(ctx, { ...run, tags: {} }, n + 2, { tier, model: tier.models[0]! }, { ...role, prepare: undefined }, "brief");
+    assert.deepEqual(a.argv, withPrepare(unprepared.argv, ["npm ci", "mix compile"], a.log_path));
+  }
+  ctx.cfg.workflow.setup_command = undefined;
+  const withoutCommand = buildAttempt(ctx, run, 5, { tier, model: tier.models[0]! }, role, "brief");
+  const baseline = buildAttempt(ctx, { ...run, tags: {} }, 5, { tier, model: tier.models[0]! }, role, "brief");
+  assert.deepEqual(withoutCommand.argv, baseline.argv);
+});
+
+test("dispatch persists only its trusted setup flag and rejects setup for read roles", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, setup: true, tags: { setup: "false" } }) as { run_id: string };
+  assert.equal(p.store.getRun(good.run_id)?.tags.setup, "true");
+  const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { setup: "true" } }) as { run_id: string };
+  assert.equal(p.store.getRun(spoof.run_id)?.tags.setup, undefined);
+  await assert.rejects(dispatch(ctx, { role: "explorer", brief: "check", cwd: p.root, detach: true, setup: true }), UsageError);
+});
+
+test("dispatch warns only when setup was requested without a configured command", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
+  const missing = await dispatch(ctx, { ...opts, setup: true });
+  assert.deepEqual(missing, { run_id: missing.run_id, warning: "setup requested but workflow.setup_command is not set; dependencies were not refreshed" });
+  assert.equal("warning" in await dispatch(ctx, opts), false);
+  ctx.cfg.workflow.setup_command = "true";
+  assert.equal("warning" in await dispatch(ctx, { ...opts, setup: true }), false);
 });
 
 test("a report for a failed prepare names the failing command", () => {

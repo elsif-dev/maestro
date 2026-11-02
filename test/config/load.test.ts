@@ -192,6 +192,15 @@ test("an empty prepare command is rejected", () => {
   ]);
 });
 
+test("workflow.setup_command is optional, trimmed, and rejects an empty command", () => {
+  assert.equal(loadConfig(repoWith(BASE)).workflow.setup_command, undefined);
+  const configured = loadConfig(repoWith(`${BASE}\nworkflow:\n  setup_command: "  npm ci  "\n`));
+  assert.equal(configured.workflow.setup_command, "npm ci");
+  assert.deepEqual(errors(`${BASE}\nworkflow:\n  setup_command: "  "\n`), [
+    "config.yml: workflow.setup_command: must be a non-empty string",
+  ]);
+});
+
 test("host_commands loads on a docs role with network", () => {
   const cfg = loadConfig(repoWith(BASE.replace("prompt: You explore.", "prompt: x\n    grants: {network: true, host_commands: [mix test *]}").replace("access: read", "access: docs")));
   assert.deepEqual(cfg.roles.explorer?.grants.host_commands, ["mix test *"]);
