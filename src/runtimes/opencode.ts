@@ -140,7 +140,7 @@ export const opencode: RuntimeAdapter & {
           const err = obj(ev.error);
           const m = obj(err?.data)?.message ?? err?.message;
           if (typeof m === "string") errorMessage = m;
-          rateLimited ||= err?.status === 429 || err?.type === "provider.quota" || (typeof m === "string" && RATE_LIMITED.test(m));
+          rateLimited ||= err?.status === 429 || err?.status === 402 || err?.type === "provider.quota" || (typeof m === "string" && RATE_LIMITED.test(m));
           providerError ||= err?.type === "provider.unknown" || (typeof m === "string" && /finish_reason:?\s*error/i.test(m));
           break;
         }

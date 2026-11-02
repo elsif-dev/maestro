@@ -321,7 +321,7 @@ test("parse model_unavailable", () => {
 });
 
 test("parse rate-limited results", () => {
-  for (const result of ["Claude AI usage limit reached|1760000000", "You've hit your limit · resets 3pm", 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}']) {
+  for (const result of ["Claude AI usage limit reached|1760000000", "You've hit your limit · resets 3pm", 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}', "Credit balance is too low", "API Error: 402 Payment Required"]) {
     const p = claude.parse(JSON.stringify({ type: "result", is_error: true, result }));
     assert.equal(p.errorKind, "rate_limited", result);
   }

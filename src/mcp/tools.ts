@@ -290,6 +290,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       cwd: z.string().optional().describe("Directory the worker runs in; defaults to the server's cwd"),
       mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Multiplexer override; defaults to the config's"),
       worktree: z.boolean().optional().describe("Override the role's worktree setting"),
+      setup: z.boolean().optional().describe("Run workflow.setup_command on the host in cwd before the worker starts, e.g. after merging main changed a lockfile; no-op when unset"),
       task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {
@@ -300,6 +301,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     if (a.timeout_min !== undefined) o.timeoutMin = a.timeout_min;
     if (a.mux !== undefined) o.mux = a.mux;
     if (a.worktree !== undefined) o.worktree = a.worktree;
+    if (a.setup !== undefined) o.setup = a.setup;
     if (a.task !== undefined) o.task = a.task;
     return dispatch(getCtx(), o);
   }));
