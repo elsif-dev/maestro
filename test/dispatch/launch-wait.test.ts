@@ -457,6 +457,18 @@ test("rate-limited OpenCode attempt falls back and remains clear in the report",
   assert.equal(r.attempts[0]?.outcome, "rate_limited");
 });
 
+test("a 402 exhausted balance falls back like a rate limit and is recorded in the report (#119)", async () => {
+  const p = makeProject();
+  const exhausted = '{"type":"step_start","timestamp":1792612223261,"sessionID":"ses_x","part":{"type":"step-start"}}\n{"type":"error","timestamp":1792612223313,"sessionID":"ses_x","error":{"type":"provider.unknown","message":"API error (status 402 Payment Required): usage balance exhausted","status":402}}';
+  p.bin("opencode", { stdout: fixture("opencode", "success"), byArgs: { "-m opencode/big-pickle": { stdout: exhausted, status: 1 } } });
+  const id = runIdOf(await dispatch(p.ctx(), { role: "explorer", brief: "b", cwd: p.root, detach: false }));
+  const r = p.store.getRun(id)!.report as Report;
+  assert.equal(r.status, "done");
+  assert.equal(r.fell_back, true);
+  assert.equal(r.fell_back_reason, "rate_limited");
+  assert.equal(r.attempts[0]?.outcome, "rate_limited");
+});
+
 test("provider error reruns with a partial-edit note and retains the original brief", async () => {
   const p = makeProject();
   const provider = ['{"type":"step_start","sessionID":"s"}', '{"type":"error","sessionID":"s","error":{"type":"provider.unknown","message":"Provider reported an error (finish_reason: error)","status":200}}'].join("\n");
