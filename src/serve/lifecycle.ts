@@ -30,6 +30,16 @@ const STARTUP_WAIT_MS = 20_000;
 /** A lock older than this is abandoned: a live holder keeps it at most until its startup deadline. */
 const STALE_LOCK_MS = STARTUP_WAIT_MS + 10_000;
 
+/** True when a startup lock can be taken over: its owner process has exited, or it is older than any live holder keeps it. */
+function lockAbandoned(lock: string): boolean {
+  const owner = Number(readFileSync(lock, 'utf8'));
+  if (Number.isInteger(owner) && owner > 0) {
+    try { process.kill(owner, 0); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true; }
+  }
+  return Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS;
+}
+
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const url = (port: number) => 'http://127.0.0.1:' + port;
 const currentBranch = (root: string, env: Record<string, string>) => git(root, env, 'branch', '--show-current') || git(root, env, 'rev-parse', '--short', 'HEAD');
@@ -152,7 +162,7 @@ async function startDetached<T extends ServeRecord>(o: {
     try { writeFileSync(o.lock, String(process.pid), { flag: 'wx' }); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try { if (Date.now() - statSync(o.lock).mtimeMs > STALE_LOCK_MS) rmSync(o.lock, { force: true }); }
+      try { if (lockAbandoned(o.lock)) rmSync(o.lock, { force: true }); }
       catch { /* Another caller released the lock. */ }
       if (Date.now() >= o.deadline) throw startupError(o.log);
       await pause(50);
@@ -328,7 +338,7 @@ export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string;
     try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      try { if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) rmSync(lock, { force: true }); }
+      try { if (lockAbandoned(lock)) rmSync(lock, { force: true }); }
       catch { /* Another caller released the lock. */ }
       if (Date.now() >= lockDeadline) throw new UsageError(`timed out waiting for serve lock ${lock}`);
       await pause(50);

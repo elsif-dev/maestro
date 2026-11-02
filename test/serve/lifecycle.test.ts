@@ -690,3 +690,15 @@ test('serve and serveProxy wait past five seconds by default for a server that s
   assert.equal(docs.started, true);
   assert.equal(proxy.started, true);
 });
+
+test('serve reclaims a fresh startup lock whose owner process has exited', async (t) => {
+  const f = fixture('feat/serve-dead-lock');
+  t.after(async () => { await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  const dead = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => dead.once('exit', resolve));
+  mkdirSync(join(f.record, '..'), { recursive: true });
+  writeFileSync(f.record + '.lock', String(dead.pid));
+  const started = await serve(f.ctx, { cwd: f.root, waitMs: 4000 });
+  assert.equal(started.started, true);
+  assert.equal(existsSync(f.record + '.lock'), false);
+});
