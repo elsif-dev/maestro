@@ -50,6 +50,77 @@ test("passing check refused", async () => {
   await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && e.message === "no failed check named test");
 });
 
+test("stuck pending Actions run is cancelled, waited on, rerun, and recorded", async () => {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const sha = "head-sha";
+  const gh = fakeGh(tempDir("pr-rerun-stuck-"), {
+    pulls: [{ number: 12, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha }],
+    checks: { [sha]: [[{ name: "test", status: "in_progress", conclusion: null, started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" }]] },
+  });
+  const ctx = p.ctx();
+  ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
+  writePr(ctx.store, p.root, { number: 12, url: "url", branch: "feat/x", base: "main", rounds: 0, reruns: {} });
+  const result = await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
+  assert.deepEqual(result, { check: "test", workflow_run: 456, reruns: 1, cancelled: "cancel" });
+  assert.deepEqual(gh.state().cancelled, [456]);
+  assert.deepEqual(gh.state().reruns, [456]);
+  assert.equal(readPr(ctx.store, p.root)?.reruns.test, 1);
+});
+
+function stuckFixture(extra: Parameters<typeof fakeGh>[1] = {}) {
+  const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
+  commitInit(p.root);
+  const sha = "head-sha";
+  const gh = fakeGh(tempDir("pr-rerun-stuck-"), {
+    pulls: [{ number: 12, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha }],
+    checks: { [sha]: [[{ name: "test", status: "in_progress", conclusion: null, started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" }]] },
+    ...extra,
+  });
+  const ctx = p.ctx(); ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
+  writePr(ctx.store, p.root, { number: 12, url: "url", branch: "feat/x", base: "main", rounds: 0, reruns: {} });
+  return { p, gh, ctx };
+}
+
+test("cancel failure falls back to force-cancel", async () => {
+  const { p, gh, ctx } = stuckFixture({ cancelFailure: { status: 502 } });
+  const result = await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
+  assert.equal(result.cancelled, "force-cancel");
+  assert.deepEqual(gh.state().cancelled ?? [], []);
+  assert.deepEqual(gh.state().forceCancelled, [456]);
+  assert.deepEqual(gh.state().reruns, [456]);
+});
+
+test("both cancellation attempts failing refuses without rerun or recording", async () => {
+  const { p, gh, ctx } = stuckFixture({ cancelFailure: { status: 502 }, failOnce: { path: "repos/o/r/actions/runs/456/force-cancel", stderr: "gh: Gateway Timeout (HTTP 504)", exit: 1 } });
+  await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && /GitHub refused/.test(e.message) && /HTTP 502/.test(e.message) && /HTTP 504/.test(e.message));
+  assert.deepEqual(gh.state().reruns ?? [], []);
+  assert.deepEqual(readPr(ctx.store, p.root)?.reruns, {});
+});
+
+test("still-running cancellation times out without recording", async () => {
+  const { p, gh, ctx } = stuckFixture({ runs: { "456": { status: "in_progress", conclusion: null } } });
+  let now = ctx.now(); ctx.now = () => now;
+  await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }, { waitMs: 10, pollMs: 5, sleep: async (ms) => { now += ms; } }), (e: unknown) => e instanceof UsageError && /still cancelling.*retry pr_rerun later/.test(e.message));
+  assert.deepEqual(gh.state().reruns ?? [], []);
+  assert.equal(readPr(ctx.store, p.root)?.reruns.test, undefined);
+});
+
+test("pending Actions check younger than stuck_s is refused", async () => {
+  const { p, gh, ctx } = stuckFixture();
+  const recent = new Date(ctx.now() - 60_000).toISOString();
+  gh.set({ checks: { "head-sha": [[{ name: "test", status: "in_progress", conclusion: null, started_at: recent, details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" }]] } });
+  await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && /still running.*only cancels runs stuck longer than 1800s/.test(e.message));
+  assert.deepEqual(gh.state().cancelled ?? [], []);
+});
+
+test("stuck sibling cap is checked before cancellation", async () => {
+  const { p, gh, ctx } = stuckFixture();
+  writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, reruns: { test: 1 } });
+  await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && e.message === "rerun cap reached for test");
+  assert.deepEqual(gh.state().cancelled ?? [], []);
+});
+
 /** Two failed checks whose job URLs point at the same Actions workflow run. */
 function siblingFixture() {
   const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
@@ -93,4 +164,16 @@ test("refuses when any check sharing the workflow run is already at the cap", as
     (e: unknown) => e instanceof UsageError && /rerun cap reached for (unit|lint)/.test(e.message),
   );
   assert.deepEqual(readPr(ctx.store, p.root)?.reruns, { unit: 1, lint: 1 });
+});
+
+test("normal failed rerun ignores pending sibling checks", async () => {
+  const { p, gh, ctx } = siblingFixture();
+  gh.set({ checks: { "head-sha": [[
+    { name: "unit", status: "completed", conclusion: "failure", details_url: "https://github.com/o/r/actions/runs/456/job/1", html_url: "url" },
+    { name: "lint", status: "in_progress", conclusion: null, details_url: "https://github.com/o/r/actions/runs/456/job/2", html_url: "url" },
+  ]] } });
+  writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, reruns: { lint: 1 } });
+  const result = await prRerun(ctx, { cwd: p.root, check: "unit" });
+  assert.equal(result.reruns, 1);
+  assert.deepEqual(readPr(ctx.store, p.root)?.reruns, { lint: 1, unit: 1 });
 });

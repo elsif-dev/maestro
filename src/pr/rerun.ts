@@ -12,7 +12,8 @@ import { readPr, worktreeOf, writePr } from "./state.ts";
 export async function prRerun(
   ctx: Ctx,
   o: { cwd: string; check: string; bin?: string },
-): Promise<{ check: string; workflow_run: number; reruns: number }> {
+  options: { sleep?: (ms: number) => Promise<void>; waitMs?: number; pollMs?: number } = {},
+): Promise<{ check: string; workflow_run: number; reruns: number; cancelled?: "cancel" | "force-cancel" }> {
   const { cfg, env, store } = ctx;
   const worktree = worktreeOf(o.cwd, env);
   const pr = readPr(store, worktree);
@@ -22,15 +23,53 @@ export async function prRerun(
   const pull = await client.get(pr.number);
   const checks = await client.checks(pull.head);
   const check = checks.find((item) => item.name === o.check);
-  if (!check || check.state !== "fail") throw new UsageError(`no failed check named ${o.check}`);
+  if (!check) throw new UsageError(`no failed check named ${o.check}`);
+  if (check.state === "pass") throw new UsageError(`no failed check named ${o.check}`);
   if (check.workflow_run === undefined) throw new UsageError(`${o.check} is not a GitHub Actions check`);
 
-  const siblings = checks.filter((c) => c.state === "fail" && c.workflow_run === check.workflow_run);
+  const stuck = check.state === "pending" && check.started_at !== undefined
+    && ctx.now() - Date.parse(check.started_at) >= cfg.pr.stuck_s * 1000;
+  if (check.state === "pending" && !stuck) {
+    const age = check.started_at ? Math.max(0, Math.floor((ctx.now() - Date.parse(check.started_at)) / 60_000)) : 0;
+    throw new UsageError(`${o.check} is still running (started ${age}m ago); pr_rerun only cancels runs stuck longer than ${cfg.pr.stuck_s}s`);
+  }
+  const siblings = checks.filter((c) => (stuck ? c.state !== "pass" : c.state === "fail") && c.workflow_run === check.workflow_run);
   for (const c of siblings) {
     if ((pr.reruns[c.name] ?? 0) >= cfg.pr.rerun_cap) throw new UsageError(`rerun cap reached for ${c.name}`);
   }
 
-  await client.rerunFailed(check.workflow_run);
+  let cancelled: "cancel" | "force-cancel" | undefined;
+  if (stuck) {
+    let cancelError: unknown;
+    try {
+      await client.cancelRun(check.workflow_run);
+      cancelled = "cancel";
+    } catch (error) {
+      if (/HTTP 409/.test((error as Error).message)) cancelled = "cancel";
+      else {
+        cancelError = error;
+        try {
+          await client.forceCancelRun(check.workflow_run);
+          cancelled = "force-cancel";
+        } catch (forceError) {
+          throw new UsageError(`GitHub refused to cancel workflow run ${check.workflow_run}: ${(cancelError as Error).message}; force-cancel: ${(forceError as Error).message}. Retry pr_rerun later`);
+        }
+      }
+    }
+    const started = ctx.now(), waitMs = options.waitMs ?? 120_000, pollMs = options.pollMs ?? 5_000;
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    while (true) {
+      if ((await client.run(check.workflow_run)).status === "completed") break;
+      if (ctx.now() - started >= waitMs) throw new UsageError(`workflow run ${check.workflow_run} is still cancelling after cancel/force-cancel; retry pr_rerun later`);
+      await sleep(Math.min(pollMs, waitMs - (ctx.now() - started)));
+    }
+  }
+  try {
+    await client.rerunFailed(check.workflow_run);
+  } catch (error) {
+    if (stuck) throw new UsageError(`GitHub refused to rerun workflow run ${check.workflow_run}: ${(error as Error).message}. Retry pr_rerun later`);
+    throw error;
+  }
   const now = ctx.now();
   const reruns = { ...pr.reruns };
   const rerun_at = { ...pr.rerun_at };
@@ -39,5 +78,5 @@ export async function prRerun(
     rerun_at[c.name] = now;
   }
   writePr(store, worktree, { ...pr, reruns, rerun_at });
-  return { check: o.check, workflow_run: check.workflow_run, reruns: reruns[o.check]! };
+  return { check: o.check, workflow_run: check.workflow_run, reruns: reruns[o.check]!, ...(cancelled ? { cancelled } : {}) };
 }

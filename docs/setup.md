@@ -148,7 +148,7 @@ The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fi
 
 `kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A bug or chore PR touching `pr.user_facing_paths` needs a committed branch sign-off doc, Verified readiness and user sign-off before merge.
 
-Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
+Configure PR behavior under `pr` in `.maestro/config.yml`. `stuck_s` is the number of seconds a pending GitHub Actions check must run before `pr_rerun` cancels and reruns it; it defaults to 1800. `user_facing_paths` defaults to an empty list:
 
 ```yaml
 pr:

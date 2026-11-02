@@ -34,6 +34,10 @@ export type FakeGhState = {
   statuses?: Record<string, { context: string; state: string; target_url: string | null }[]>;
   jobLogs?: Record<string, string>;
   reruns?: number[];
+  runs?: Record<string, { status: string; conclusion: string | null }>;
+  cancelled?: number[];
+  forceCancelled?: number[];
+  cancelFailure?: { status: 502 | 504; force?: boolean };
   failOnce?: { path: string; stderr: string; exit: number };
   refs?: Record<string, string>;
 };
@@ -162,6 +166,16 @@ function route(s) {
   }
   const rerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(path || '');
   if (rerun && method === 'POST') { s.reruns = s.reruns || []; s.reruns.push(Number(rerun[1])); return { silent: true }; }
+  const cancel = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/(cancel|force-cancel)$/.exec(path || '');
+  if (cancel && method === 'POST') {
+    const force = cancel[2] === 'force-cancel';
+    if (s.cancelFailure && (s.cancelFailure.force ?? false) === force) return fail(1, 'gh: Bad Gateway (HTTP ' + s.cancelFailure.status + ')');
+    const key = force ? 'forceCancelled' : 'cancelled'; s[key] = s[key] || []; s[key].push(Number(cancel[1]));
+    s.runs = s.runs || {}; if (!s.runs[cancel[1]]) s.runs[cancel[1]] = { status: 'completed', conclusion: 'cancelled' };
+    return { silent: true };
+  }
+  const run = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)$/.exec(path || '');
+  if (run && method === 'GET') return ok((s.runs && s.runs[run[1]]) || { status: 'in_progress', conclusion: null });
   if (path === root + '/labels?per_page=100' && method === 'GET') return ok(args.includes('--slurp') ? [s.labels] : s.labels);
   if (path === root + '/labels' && method === 'POST') {
     const b = body();

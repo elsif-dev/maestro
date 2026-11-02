@@ -59,6 +59,7 @@ For each failed check:
   (`rerun cap reached for <check>`), treat the check as not ours. A flake
   that passes on rerun is filed with `issue_create` (kind `bug`, label
   `flaky`).
+- A check pending past `pr.stuck_s` (for example, a lost runner) can be recovered with `pr_rerun {check}`; it cancels, waits, and reruns. If GitHub refuses or the run is still cancelling, retry later.
 - **Ours**: the failing lines trace to the diff → fix round. Exception: a
   check that already used its rerun and fails again is not ours, even if
   its failing lines trace to the diff — it is never sent to a fix round in

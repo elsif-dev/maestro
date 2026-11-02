@@ -140,6 +140,15 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
     async rerunFailed(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun-failed-jobs`]);
     },
+    async cancelRun(workflowRun: number): Promise<void> {
+      await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/cancel`]);
+    },
+    async forceCancelRun(workflowRun: number): Promise<void> {
+      await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/force-cancel`]);
+    },
+    async run(workflowRun: number): Promise<{ status: string; conclusion: string | null }> {
+      return await call([`${base}/actions/runs/${workflowRun}`]) as { status: string; conclusion: string | null };
+    },
     async ensureLabel(label: string, color: string, description: string): Promise<void> {
       try {
         await call(["--method", "POST", `${base}/labels`, "--input", "-"], { name: label, color, description });
