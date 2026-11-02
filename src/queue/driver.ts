@@ -69,12 +69,16 @@ export function driverSelf(ctx: Ctx): string[] | undefined {
   const [node, entry, ...rest] = ctx.self;
   if (node === undefined || entry === undefined) return ctx.self;
   const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-  const root = real(join(ctx.cfg.mainCheckout, ".maestro", "worktrees"));
-  const resolved = real(entry);
-  if (!resolved.startsWith(root + sep)) return ctx.self;
-  const inWorktree = resolved.slice(root.length + 1).split(sep).slice(1);
+  const lexicalRoot = join(ctx.cfg.mainCheckout, ".maestro", "worktrees");
+  const roots = [lexicalRoot, real(lexicalRoot)];
+  const inside = (path: string) => roots.some(root => path.startsWith(root + sep));
+  // The lexical path is what gets spawned; the real path is what node loaded. Either in a worktree is removable.
+  const match = [entry, real(entry)].flatMap(path => roots.filter(root => path.startsWith(root + sep)).map(root => path.slice(root.length + 1)))[0];
+  if (match === undefined) return ctx.self;
+  const inWorktree = match.split(sep).slice(1);
+  if (!inWorktree.length) return undefined;
   const stable = join(ctx.cfg.mainCheckout, ...inWorktree);
-  return inWorktree.length && existsSync(stable) ? [node, real(stable), ...rest] : undefined;
+  return existsSync(stable) && !inside(real(stable)) ? [node, real(stable), ...rest] : undefined;
 }
 
 function observed(lock: QueueLock, status: "pending" | "running", diagnostic?: string) {

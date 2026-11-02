@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
-import { ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
+import { driverSelf, ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
@@ -551,4 +552,33 @@ test("#133: a foreground driver from a worktree CLI dispatches its workers from 
   });
   await runQueueDriver(ctx, { driverId: "driver-133" }, fake);
   assert.deepEqual(selves[0], [process.execPath, realpathSync(stable)]);
+});
+
+test("#133: a worktree entry reached through a symlink still maps to the main checkout", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const main = queue.cfg.mainCheckout;
+  const stable = `${main}/src/cli/main.ts`;
+  mkdirSync(dirname(stable), { recursive: true });
+  writeFileSync(stable, "");
+  const elsewhere = mkdtempSync(join(tmpdir(), "maestro-133-"));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  mkdirSync(`${elsewhere}/src/cli`, { recursive: true });
+  writeFileSync(`${elsewhere}/src/cli/main.ts`, "");
+  mkdirSync(`${main}/.maestro/worktrees`, { recursive: true });
+  symlinkSync(elsewhere, `${main}/.maestro/worktrees/linked`);
+  const ctx = { ...context(project, queue), self: [process.execPath, `${main}/.maestro/worktrees/linked/src/cli/main.ts`] };
+  assert.deepEqual(driverSelf(ctx), [process.execPath, realpathSync(stable)]);
+});
+
+test("#133: a main-checkout entry that resolves back into a worktree is not stable", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const main = queue.cfg.mainCheckout;
+  const entry = worktreeEntry(main);
+  symlinkSync(dirname(dirname(entry)), `${main}/src`);
+  const ctx = { ...context(project, queue), self: [process.execPath, entry] };
+  assert.equal(driverSelf(ctx), undefined);
 });
