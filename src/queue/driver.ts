@@ -121,6 +121,11 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
     return { status: "manual" as const, command: manualCommand(ctx),
       diagnostic: `${ctx.self[1]} runs from a removable worktree and the main checkout has no matching entry; start the queue from the main checkout` };
   }
+  if (options.foreground && self !== ctx.self) {
+    // A foreground driver runs in this process, whose modules (hook bins, runtime plugins) live in the worktree.
+    return { status: "manual" as const, command: manualCommand(ctx),
+      diagnostic: `${ctx.self[1]} runs from a removable worktree; run the foreground driver from the main checkout` };
+  }
   const claimed = ctx.store.tx(() => {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== prior?.driver_id || lock?.generation !== prior?.generation || lock?.state !== prior?.state) return undefined;

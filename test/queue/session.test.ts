@@ -581,3 +581,17 @@ test("#133: a mapped main-checkout entry that resolves back into a worktree is n
   const ctx = { ...context(project, queue), self: [process.execPath, entry] };
   assert.equal(driverSelf(ctx), undefined);
 });
+
+test("#133: a foreground driver from a worktree CLI is refused, since its loaded modules live in the worktree", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const main = queue.cfg.mainCheckout;
+  mkdirSync(`${main}/src/cli`, { recursive: true });
+  writeFileSync(`${main}/src/cli/main.ts`, "");
+  const ctx = { ...context(project, queue), self: [process.execPath, worktreeEntry(main)] };
+  const result = await ensureQueueDriver(ctx, deps(), { foreground: true });
+  assert.equal(result.status, "manual");
+  assert.match(String((result as { diagnostic?: string }).diagnostic), /foreground/);
+  assert.equal(queue.store.mergeQueue.lock(), undefined);
+});
