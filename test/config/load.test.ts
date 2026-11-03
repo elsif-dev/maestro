@@ -45,13 +45,13 @@ test("serve_tab defaults on and local config can override either committed value
 
 test("pr config defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE)).pr, {
-    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [],
+    max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [],
   });
 });
 
 test("pr config accepts overrides and keeps other defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
-    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, user_facing_paths: [],
+    max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [],
   });
 });
 
