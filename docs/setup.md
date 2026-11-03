@@ -18,6 +18,8 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 Maestro reads `.maestro/config.yml` and the prompt files it names from the checkout you run it in, so a branch's config changes take effect for dispatches from that branch's worktree before they merge. A worktree without its own `.maestro/config.yml` uses the main checkout's. The git-ignored `.maestro/config.local.yml`, the run store and run logs always come from the main checkout.
 
+Worktree ports come from `ports: {range: [lo, hi], block: n}`, which defaults to `[20000, 29999]` in blocks of 10. When config.yml sets no `ports.range`, the `MAESTRO_PORTS_RANGE` environment variable (`lo-hi`, for example `10000-19999`) replaces that default. This repo's test setup uses it to keep test servers off the ports that live worktree servers use.
+
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
 `maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.

@@ -95,6 +95,25 @@ function validate(data: Obj, file: string, local: Obj | undefined, base: PromptB
   return { parsed: parsed.success ? parsed.data : undefined, errors };
 }
 
+/**
+ * MAESTRO_PORTS_RANGE ("lo-hi") replaces the default `ports.range` when config.yml sets none, so
+ * a test run can keep its ports apart from live worktree servers on the same machine (#142).
+ * A range set in config.local.yml still overrides it.
+ */
+function defaultPortRange(data: Obj, value: string | undefined): void {
+  if (value === undefined || value === "") return;
+  const match = /^(\d+)-(\d+)$/.exec(value.trim());
+  if (!match) throw new ConfigError([`MAESTRO_PORTS_RANGE must be lo-hi, e.g. 10000-19999; got ${JSON.stringify(value)}`]);
+  const ports = data.ports;
+  if (ports !== undefined && (typeof ports !== "object" || ports === null || Array.isArray(ports))) return;
+  if (ports?.range !== undefined) return;
+  const [lo, hi] = [Number(match[1]), Number(match[2])];
+  const block = typeof ports?.block === "number" && ports.block > 0 ? ports.block : 10;
+  if (lo < 1024 || lo >= hi || hi > 65535) throw new ConfigError([`MAESTRO_PORTS_RANGE ${value}: range must satisfy 1024 <= lo < hi <= 65535`]);
+  if ((hi - lo + 1) % block !== 0) throw new ConfigError([`MAESTRO_PORTS_RANGE ${value}: range size must be a multiple of block (${block})`]);
+  data.ports = { ...ports, range: [lo, hi] };
+}
+
 export function loadConfig(cwd: string): Config {
   const { main: mainCheckout, toplevel } = findCheckouts(cwd);
   // State (store, runs, config.local.yml) lives in the main checkout. The committed config.yml
@@ -112,6 +131,7 @@ export function loadConfig(cwd: string): Config {
 
   const base = readYaml(committedPath, COMMITTED);
   if (!base.data) throw new ConfigError(base.errors);
+  defaultPortRange(base.data, process.env.MAESTRO_PORTS_RANGE);
   const builtins = loadBuiltins();
   const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
   if (committed.errors.length) throw new ConfigError(committed.errors);
