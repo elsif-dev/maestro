@@ -624,6 +624,13 @@ test("dispatch prints the report and exits 0", async () => {
   assert.equal(p.calls("claude").length, 1);
 });
 
+test("dispatch --test persists the trusted test tag", async () => {
+  const p = makeProject();
+  const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "check", "--detach", "--test", "--tag", "test=false"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(p.store.getRun(out.json.run_id)?.tags.test, "true");
+});
+
 test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");

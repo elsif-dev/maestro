@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
-import { prepareLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
+import { prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -48,6 +48,25 @@ test("a failing prepare command stops before the worker and exits with its code"
   assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 3\): exit 3\n$/);
 });
 
+test("host test runs after prepare, records output and exit code, and still execs worker with stdin", () => {
+  const dir = tempDir("test-command-");
+  const log = join(dir, "r.1.jsonl");
+  const argv = withPrepare(["sh", "-c", 'printf "worker:%s" "$(cat)"'], ["echo prepared > marker"], log, 'cat marker; echo "token:${MAESTRO_RUN_TOKEN-unset}"; echo test-output; exit 7');
+  const r = runWrapped(argv, dir, "worker-input");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "worker:worker-input");
+  assert.equal(readFileSync(testLogPath(log), "utf8"), '$ cat marker; echo "token:${MAESTRO_RUN_TOKEN-unset}"; echo test-output; exit 7\nprepared\ntoken:unset\ntest-output\nmaestro test exit 7\n');
+});
+
+test("a failing prepare command prevents the host test and worker", () => {
+  const dir = tempDir("test-command-");
+  const log = join(dir, "r.1.jsonl");
+  const argv = withPrepare(["touch", "worker-ran"], ["exit 3"], log, "touch test-ran");
+  assert.equal(runWrapped(argv, dir).status, 3);
+  assert.equal(existsSync(join(dir, "worker-ran")), false);
+  assert.equal(existsSync(join(dir, "test-ran")), false);
+});
+
 test("buildAttempt wraps the worker argv when the role has prepare commands", () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -80,6 +99,23 @@ test("setup tagged attempts run workflow setup before role prepare, including re
   assert.deepEqual(withoutCommand.argv, baseline.argv);
 });
 
+test("test tagged attempts run host tests after preparation and add the attempt log to the brief", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = ctx.cfg.roles["ts-writer"]!;
+  const run = { id: "test-run", role: role.name, requested_tier: tier.name, label: "", tags: { test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const a = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  assert.equal(a.argv[0], "/bin/sh");
+  assert.match(a.argv[2]!, /test_command=\$4/);
+  assert.ok(a.argv.includes("npm run test:quiet"));
+  const brief = a.argv.join("\n");
+  assert.match(brief, /Maestro already ran `npm run test:quiet` on the host/);
+  assert.match(brief, /test-run\.2\.test\.log/);
+});
+
 test("dispatch persists only its trusted setup flag and rejects setup for read roles", async () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -88,6 +124,16 @@ test("dispatch persists only its trusted setup flag and rejects setup for read r
   const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { setup: "true" } }) as { run_id: string };
   assert.equal(p.store.getRun(spoof.run_id)?.tags.setup, undefined);
   await assert.rejects(dispatch(ctx, { role: "explorer", brief: "check", cwd: p.root, detach: true, setup: true }), UsageError);
+});
+
+test("dispatch persists only its trusted test flag and rejects test for read roles", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, test: true, tags: { test: "false" } }) as { run_id: string };
+  assert.equal(p.store.getRun(good.run_id)?.tags.test, "true");
+  const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { test: "true" } }) as { run_id: string };
+  assert.equal(p.store.getRun(spoof.run_id)?.tags.test, undefined);
+  await assert.rejects(dispatch(ctx, { role: "explorer", brief: "check", cwd: p.root, detach: true, test: true }), UsageError);
 });
 
 test("dispatch warns only when setup was requested without a configured command", async () => {
@@ -99,6 +145,19 @@ test("dispatch warns only when setup was requested without a configured command"
   assert.equal("warning" in await dispatch(ctx, opts), false);
   ctx.cfg.workflow.setup_command = "true";
   assert.equal("warning" in await dispatch(ctx, { ...opts, setup: true }), false);
+});
+
+test("dispatch warns when test output is unavailable and combines missing-command warnings", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
+  ctx.cfg.workflow.test_command = "";
+  const testOnly = await dispatch(ctx, { ...opts, test: true });
+  assert.equal(testOnly.warning, "test requested but workflow.test_command is not set; the worker was given no test output");
+  const both = await dispatch(ctx, { ...opts, setup: true, test: true });
+  assert.equal(both.warning, "setup requested but workflow.setup_command is not set; dependencies were not refreshed; test requested but workflow.test_command is not set; the worker was given no test output");
+  ctx.cfg.workflow.test_command = "true";
+  assert.equal((await dispatch(ctx, { ...opts, test: true })).warning, undefined);
 });
 
 test("a report for a failed prepare names the failing command", () => {
