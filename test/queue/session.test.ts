@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
 import { driverSelf, ensureQueueDriver, runQueueDriver } from "../../src/queue/driver.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
@@ -562,8 +562,7 @@ test("#133: a worktree entry reached through a symlink still maps to the main ch
   const stable = `${main}/src/cli/main.ts`;
   mkdirSync(dirname(stable), { recursive: true });
   writeFileSync(stable, "");
-  const elsewhere = mkdtempSync(join(tmpdir(), "maestro-133-"));
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const elsewhere = tempDir("maestro-133-");
   mkdirSync(`${elsewhere}/src/cli`, { recursive: true });
   writeFileSync(`${elsewhere}/src/cli/main.ts`, "");
   mkdirSync(`${main}/.maestro/worktrees`, { recursive: true });
