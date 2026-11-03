@@ -206,7 +206,7 @@ test("stampReminded stamps only queued rows with null reminded_at and returns 2 
   store.close();
 });
 
-test("ux-annotations-done migration follows its predecessor and earlier ids are unchanged", () => {
+test("ux-annotations-done migration follows ux-annotations and earlier ids are unchanged", () => {
 
   const store = openStore(dbPath());
   const applied = store.unknownMigrations;
@@ -220,6 +220,7 @@ test("ux-annotations-done migration follows its predecessor and earlier ids are 
   assert.equal(ids[doneIndex - 1], "2026-10-26-inbox-controller-scope");
   const index = ids.indexOf("2026-10-21-ux-annotations");
   assert.notEqual(index, -1);
+  assert.ok(ids.indexOf("2026-10-28-ux-annotations-done") > index);
 
   // Verify earlier ids are unchanged
   assert.deepEqual(ids.slice(0, index + 1), [

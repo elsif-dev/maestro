@@ -348,6 +348,13 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    id: "2026-11-02-merge-queue-stall",
+    sql: `
+      ALTER TABLE merge_queue_lock ADD COLUMN stalled_reason TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN stalled_at INTEGER;
+    `,
+  },
+  {
     id: "2026-11-02-session-markers",
     sql: `
       CREATE TABLE session_lock (
