@@ -66,15 +66,17 @@ export async function prRerun(
         }
       }
     }
+  }
+  if (fullRerun) {
+    // Wait for the run itself, not just this check: a job can read `cancelled` while the run is
+    // still cancelling, and GitHub refuses to rerun an active run.
     const started = ctx.now(), waitMs = options.waitMs ?? 120_000, pollMs = options.pollMs ?? 5_000;
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     while (true) {
       if ((await client.run(check.workflow_run)).status === "completed") break;
-      if (ctx.now() - started >= waitMs) throw new UsageError(`workflow run ${check.workflow_run} is still cancelling after cancel/force-cancel; retry pr_rerun later`);
+      if (ctx.now() - started >= waitMs) throw new UsageError(`workflow run ${check.workflow_run} is still cancelling; retry pr_rerun later`);
       await sleep(Math.min(pollMs, waitMs - (ctx.now() - started)));
     }
-  }
-  if (fullRerun) {
     try {
       await client.rerunAll(check.workflow_run);
     } catch (error) {

@@ -160,8 +160,12 @@ test("a retry that finds the stuck run already cancelled reruns the whole run", 
   gh.set({ checks: { "head-sha": [[
     { name: "test", status: "completed", conclusion: "cancelled", started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" },
     { name: "lint", status: "completed", conclusion: "success", started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/790", html_url: "url" },
-  ]] } });
-  const result = await prRerun(ctx, { cwd: p.root, check: "test" });
+  ]] }, runs: { "456": { status: "in_progress", conclusion: null } } });
+  let polls = 0;
+  const result = await prRerun(ctx, { cwd: p.root, check: "test" }, {
+    sleep: async () => { polls++; gh.set({ runs: { "456": { status: "completed", conclusion: "cancelled" } } }); },
+  });
+  assert.equal(polls, 1, "waits for the run itself to finish cancelling before rerunning");
   assert.equal(result.cancelled, undefined, "nothing left to cancel");
   assert.deepEqual(gh.state().cancelled ?? [], []);
   assert.deepEqual(gh.state().fullReruns, [456], "rerun-failed-jobs may skip cancelled jobs");

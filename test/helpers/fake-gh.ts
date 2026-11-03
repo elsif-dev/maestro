@@ -168,6 +168,7 @@ function route(s) {
   const rerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(path || '');
   if (rerun && method === 'POST') { s.reruns = s.reruns || []; s.reruns.push(Number(rerun[1])); return { silent: true }; }
   const fullRerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun$/.exec(path || '');
+  if (fullRerun && method === 'POST' && s.runs && s.runs[fullRerun[1]] && s.runs[fullRerun[1]].status !== 'completed') return fail(1, 'gh: This workflow is already running (HTTP 403)');
   if (fullRerun && method === 'POST') { s.fullReruns = s.fullReruns || []; s.fullReruns.push(Number(fullRerun[1])); return { silent: true }; }
   const cancel = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/(cancel|force-cancel)$/.exec(path || '');
   if (cancel && method === 'POST') {
