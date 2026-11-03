@@ -198,6 +198,16 @@ test("wait reports a stalled driver immediately without changing its lock", asyn
   assert.equal(f.p.store.mergeQueue.lock()?.generation, 2);
 });
 
+test("wait surfaces an uncertain driver launch instead of a bare pending", async t => {
+  const f = fixture(t);
+  f.p.store.mergeQueue.insert({ pr: 136, branch: "b136", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), launch_at: f.clock.now(), state: "launching", generation: 4, driver_id: "driver-x" });
+  const result = await queueWait(f, 136, 0);
+  assert.equal(result.pending, true);
+  assert.equal(result.driver?.status, "pending");
+  assert.match(result.driver?.diagnostic ?? "", /not yet disproved/);
+});
+
 test("a newly enqueued entry retries a stalled driver and clears its marker", async t => {
   const f = fixture(t);
   seedPr(f, 135);
@@ -238,7 +248,7 @@ test("driver recovery leaves a stale active entry untouched when its reset loses
   assert.equal(f.p.store.mergeQueue.open(1)?.state, "integrating");
 });
 
-type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string } };
+type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
 function queueWait(f: ReturnType<typeof fixture>, pr: number, seconds = 0): Promise<WaitResult> {
   const wait = (queueOps as unknown as { queueWait: (ctx: typeof f.ctx, o: { pr: number; for?: number }) => Promise<WaitResult> }).queueWait;
   return wait(f.ctx, { pr, for: seconds });

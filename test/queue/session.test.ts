@@ -675,3 +675,41 @@ test("#133: a foreground driver from a worktree CLI is refused, since its loaded
   assert.match(String((result as { diagnostic?: string }).diagnostic), /foreground/);
   assert.equal(queue.store.mergeQueue.lock(), undefined);
 });
+
+test("a headless launch drops the prior pane so its later closure cannot condemn the new driver", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const base = context(project, queue);
+  queue.store.mergeQueue.insert({ pr: 46, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ state: "legacy", generation: 3, heartbeat_at: queue.clock.now(),
+    pane_ref: { pane: "old" }, driver_pid: 40, driver_start: "start-40" });
+  const fake = deps();
+  assert.equal((await ensureQueueDriver(base, fake)).status, "started");
+  assert.equal(queue.store.mergeQueue.lock()?.pane_ref, undefined);
+  const ctx = { ...base, mux: { ...base.mux, alive: async () => false } } as Ctx;
+  assert.equal((await queueDriverHealth(ctx, deps({ processAlive: async () => true }))).state, "running");
+  assert.equal((await ensureQueueDriver(ctx, deps({ processAlive: async () => true }))).status, "running");
+});
+
+test("stale build relaunch hosts the new driver in a fresh queue pane", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const worktree = `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`;
+  mkdirSync(worktree, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 47, branch: "feature", worktree, report_to: "owner",
+    enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 1, state: "running", heartbeat_at: queue.clock.now(), pane_ref: { pane: "old" } });
+  queue.mux.name = "herdr";
+  queue.mux.findWorkspaceForCwd = async () => ({ session: null, workspace: "main" });
+  const hosted: unknown[] = [];
+  queue.mux.host = async opts => { hosted.push(opts.argv); return { pane: "new" }; };
+  const { spawnDriver: _spawn, ...hostDeps } = deps({ staleCheck: () => "build changed", processAlive: async () => true,
+    wait: async () => ({ reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] }) });
+  await runQueueDriver(ctx, { driverId: "driver-a" }, hostDeps);
+  assert.equal(hosted.length, 1);
+  assert.notEqual(queue.store.mergeQueue.lock()?.driver_id, "driver-a");
+  assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "new" });
+});

@@ -186,7 +186,8 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
     ctx.store.tx(() => {
       const lock = ctx.store.mergeQueue.lock();
       if (lock?.driver_id === claimed.driver_id && lock.generation === claimed.generation && lock.state === "launching") {
-        ctx.store.mergeQueue.setLock({ ...lock, state: "running", driver_pid: launched.pid, driver_start: launched.start });
+        // A headless driver owns no pane; a retained prior pane_ref would let that pane's closure condemn this driver.
+        ctx.store.mergeQueue.setLock({ ...lock, state: "running", driver_pid: launched.pid, driver_start: launched.start, pane_ref: undefined });
       }
     });
     return reason && ctx.mux.name !== "none" ? { status: "headless" as const, ...claimed, log_path, reason }
@@ -413,7 +414,8 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     if (staleMessage) {
       if (ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
         writeLine(`[STALE BUILD] ${staleMessage}; relaunching driver`);
-        await ensureQueueDriver(ctx, { ...injected, spawnDriver: deps.spawnDriver });
+        // Normal launch path: hosted in a fresh queue pane when the mux allows it (this process still owns the old one).
+        await ensureQueueDriver(ctx, injected);
       } else writeLine(`[STALE BUILD] ${staleMessage}; driver exiting`);
       return;
     }

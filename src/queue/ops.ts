@@ -129,11 +129,13 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   const deadline = ctx.now() + duration;
   for (;;) {
     let driver: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } | undefined;
+    let uncertain: { status: string; diagnostic: string } | undefined;
     if (["queued", "integrating", "testing", "reviewing", "merging"].includes(ctx.store.mergeQueue.get(selected.id)?.state ?? "")) {
       const ensured = await ensureQueueDriver(ctx);
       if (ensured.status === "stalled") driver = { status: ensured.status, reason: ensured.reason, next_step: ensured.next_step };
       else if (ensured.status === "manual") driver = { status: ensured.status, command: ensured.command, ...("diagnostic" in ensured ? { diagnostic: ensured.diagnostic } : {}) };
       else if (ensured.status === "configuration_error") driver = { status: ensured.status, diagnostic: ensured.diagnostic };
+      else if (ensured.status === "pending" && "diagnostic" in ensured && ensured.diagnostic) uncertain = { status: "pending", diagnostic: ensured.diagnostic };
       else if (ensured.status === "running" && ensured.diagnostic) driver = { status: "hung", diagnostic: ensured.diagnostic, next_step: "check the queue tab/log, then run merge_queue_resume (maestro queue resume)" };
     }
     const entry = ctx.store.mergeQueue.get(selected.id)!;
@@ -141,7 +143,11 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
     if (entry.state === "bounced") return { entry_id: entry.id, pr: entry.pr, state: "bounced", reason: entry.reason!, next_step: "fix, then merge_queue_enqueue again" };
     if (entry.state === "failed") return { entry_id: entry.id, pr: entry.pr, state: "failed", reason: entry.reason! };
     if (entry.state === "dequeued") return { entry_id: entry.id, pr: entry.pr, state: "dequeued" };
-    if (driver || ctx.now() >= deadline) return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr), ...(driver ? { driver } : {}) };
+    // A launch still being confirmed is transient, so keep waiting, but explain it if the deadline arrives first.
+    if (driver || ctx.now() >= deadline) {
+      const reported = driver ?? uncertain;
+      return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr), ...(reported ? { driver: reported } : {}) };
+    }
     await sleep(100);
   }
 }
