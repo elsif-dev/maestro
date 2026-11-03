@@ -1,5 +1,5 @@
 # Plan: kickoff and wrapup skills: resume all worktrees at session start, shut them down and summarise the work at session end
-**Status:** Draft
+**Status:** Approved
 **Task:** T131 Kickoff and wrapup skills: resume all worktrees at session start, shut them down and summarise the work at session end (#131)
 **PRD:** .maestro/docs/features/tasks/T131-kickoff-and-wrapup-skills-resume-all/qa-plan.md@ce8295f
 
