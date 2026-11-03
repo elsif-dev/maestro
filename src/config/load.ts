@@ -98,7 +98,6 @@ function validate(data: Obj, file: string, local: Obj | undefined, base: PromptB
 /**
  * MAESTRO_PORTS_RANGE ("lo-hi") replaces the default `ports.range` when config.yml sets none, so
  * a test run can keep its ports apart from live worktree servers on the same machine (#142).
- * A range set in config.local.yml still overrides it.
  */
 function defaultPortRange(data: Obj, value: string | undefined): void {
   if (value === undefined || value === "") return;
