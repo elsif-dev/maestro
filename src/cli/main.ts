@@ -595,13 +595,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           return OK;
         }
         if (sub === "status") {
-          const out = queueStatus(ctx);
+          const out = await queueStatus(ctx);
           if (v.json === true) json(io, out);
-          else io.stdout.write(`${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          else io.stdout.write(`driver: ${out.driver.state}${out.driver.reason ? ` (${out.driver.reason})` : ""}${out.driver.next_step ? `; ${out.driver.next_step}` : ""}\n${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
           return OK;
         }
         if (sub === "resume") {
-          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true });
+          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true });
           if (v.foreground === true && result.status === "started" && result.driver_id) {
             await runQueueDriver(ctx, { driverId: result.driver_id,
               ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {
