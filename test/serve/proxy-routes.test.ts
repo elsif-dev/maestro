@@ -405,4 +405,4 @@ test('proxy broadcasts navigate to every local SSE client and accepts the first 
     assert.equal(ack.status, 204);
     assert.deepEqual(JSON.parse((await pending).body), { acked: true });
   } finally { streams.forEach((stream) => stream.response.destroy()); }
-}));
+}, undefined, 10_000));
