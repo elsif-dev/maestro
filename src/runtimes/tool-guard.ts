@@ -26,7 +26,8 @@ function realGlob(glob: string): string {
 }
 
 const mutators = new Set(["write", "search_replace", "hashline_edit", "Delete", "StrReplace", "EditNotebook", "write_file"]);
-const indirect = new Set(["run_terminal_command", "spawn_subagent", "image_gen", "image_edit", "workflow"]);
+// The shell is allowed so docs roles (qa) can run tests (#143); the guard confines file tools only.
+const indirect = new Set(["spawn_subagent", "image_gen", "image_edit", "workflow"]);
 
 export function toolGuardDecision(payload: unknown, roots: string[], globs: string[] = []): Decision {
   try {

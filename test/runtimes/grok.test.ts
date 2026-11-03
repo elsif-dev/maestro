@@ -145,12 +145,13 @@ test("disallowed tools use one comma-separated flag in every access mode", () =>
     if (access !== "write") assert.ok(values[0]!.includes(","), `${access}: expected a comma-separated list`);
   }
 });
-test("docs access uses a PreToolUse guard for resolved roots and disallows shell", () => {
+test("docs access uses a PreToolUse guard for resolved roots and keeps the shell (#143)", () => {
   const docsPaths = ["docs/a: b/**", "docs/#x"];
   const toolGuard = ["/bin/node", "/maestro/a b'c/bin.js", "_tool-guard"];
   const a = argv({ access: "docs", docsPaths, toolGuard } as Partial<CommandSpec>);
   assert.equal(flag(a, "--sandbox"), "workspace");
-  assert.ok(deniedTools(a).includes("run_terminal_command"));
+  assert.ok(!deniedTools(a).includes("run_terminal_command"), "docs roles (qa) must run tests");
+  for (const tool of ["spawn_subagent", "image_gen", "image_edit", "workflow"]) assert.ok(deniedTools(a).includes(tool), tool);
   const hooks = agent({ access: "docs", docsPaths, toolGuard } as Partial<CommandSpec>).front.hooks;
   assert.equal(hooks.PreToolUse[0].hooks[0].type, "command");
   assert.equal(hooks.PreToolUse[0].hooks[0].command,
@@ -192,6 +193,7 @@ test("weakerConfinement warns for docs; grantWarning covers network and temp-dir
   assert.match(docsWarning!, /kernel/i);
   assert.match(docsWarning!, /temp|\/tmp/i);
   assert.match(docsWarning!, /network: false.*not enforced/i);
+  assert.match(docsWarning!, /docs can still write through the shell/i);
   assert.match(grok().weakerConfinement("write")!, /temp|\/tmp/i);
   assert.match(grok().weakerConfinement("write")!, /network: false.*not enforced/i);
   assert.equal(grok().weakerConfinement("read"), null);
