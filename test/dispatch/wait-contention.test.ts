@@ -89,3 +89,22 @@ test("wait retries building its result when advancing the task cursor hits SQLIT
   assert.deepEqual(result.tasks.map((e) => e.kind), ["claimed"]);
   assert.ok(p.store.tasks.cursor(`controller:${tree}`) > 0, "the cursor advanced on the retry");
 });
+
+test("a pane_ref save still busy at the startup deadline closes the pane and fails the host, not drops the ref", async () => {
+  const p = makeProject();
+  const mux = inertMux();
+  const closed: unknown[] = [];
+  mux.close = async (ref) => { closed.push(ref); return "gone"; };
+  let clock = Date.now();
+  const ctx = p.ctx({ mux, now: () => (clock += 20_000) });
+  const real = p.store.casAttempt.bind(p.store);
+  p.store.casAttempt = (runId, n, where, set) => {
+    if ("pane_ref" in set) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+    return real(runId, n, where, set);
+  };
+  const out = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }).catch((e: Error) => e);
+  const run_id = out instanceof Error ? p.store.listRuns({}).at(-1)!.id : (out as { run_id: string }).run_id;
+  const a = p.store.attempts(run_id).at(-1)!;
+  assert.deepEqual(closed, [{ inert: true }], "the untracked pane was closed");
+  assert.match(a.stop_reason ?? "", /^host failed: database is locked/);
+});

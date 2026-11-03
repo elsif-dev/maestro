@@ -411,31 +411,43 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       ...(workspace != null ? { workspace } : {}),
     });
   } catch (e) {
-    const at = ctx.now();
-    store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
-      stop_requested_at: at,
-      stop_reason: `host failed: ${e instanceof Error ? e.message : String(e)}`,
-      exit_code: 127,
-      ended_at: at,
-    });
+    recordHostFailure(ctx, run, a, e);
     throw e;
   }
   if (ref === undefined || ref === null) return;
   // The worker is running now: losing a lock race on its pane_ref is not a host failure (#137).
-  for (let tries = 1; ; tries++) {
+  // Keep retrying until the startup deadline, so the ref is not silently dropped.
+  const deadline = ctx.now() + PANE_REF_DEADLINE_MS;
+  for (let delay = 50; ; delay = Math.min(delay * 2, 1000)) {
     try {
       store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
       break;
     } catch (e) {
-      // Still busy after several busy_timeouts: go on without the ref; wait treats an unknown pane as alive.
       if (!isBusy(e)) throw e;
-      if (tries >= PANE_REF_TRIES) break;
+      if (ctx.now() >= deadline) {
+        // A worker nobody can track must not keep running: close its pane and fail the host.
+        try { await mux.close(ref); } catch { /* best effort: the pane may already be gone */ }
+        try { recordHostFailure(ctx, run, a, e); } catch { /* still locked: wait ends it as never started */ }
+        throw e;
+      }
+      await new Promise((r) => setTimeout(r, delay));
     }
   }
   await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
 }
 
-const PANE_REF_TRIES = 3;
+/** How long hostAttempt keeps retrying a busy pane_ref save; matches wait's startup limit. */
+export const PANE_REF_DEADLINE_MS = 60_000;
+
+function recordHostFailure(ctx: Ctx, run: Run, a: Attempt, e: unknown): void {
+  const at = ctx.now();
+  ctx.store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
+    stop_requested_at: at,
+    stop_reason: `host failed: ${e instanceof Error ? e.message : String(e)}`,
+    exit_code: 127,
+    ended_at: at,
+  });
+}
 
 /** An ended attempt's parse, tolerant of a log that was never written. */
 function parseAttempt(a: Attempt): Parsed {
