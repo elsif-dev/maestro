@@ -147,6 +147,19 @@ test("dispatch warns only when setup was requested without a configured command"
   assert.equal("warning" in await dispatch(ctx, { ...opts, setup: true }), false);
 });
 
+test("dispatch warns when test output is unavailable and combines missing-command warnings", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
+  ctx.cfg.workflow.test_command = "";
+  const testOnly = await dispatch(ctx, { ...opts, test: true });
+  assert.equal(testOnly.warning, "test requested but workflow.test_command is not set; the worker was given no test output");
+  const both = await dispatch(ctx, { ...opts, setup: true, test: true });
+  assert.equal(both.warning, "setup requested but workflow.setup_command is not set; dependencies were not refreshed; test requested but workflow.test_command is not set; the worker was given no test output");
+  ctx.cfg.workflow.test_command = "true";
+  assert.equal((await dispatch(ctx, { ...opts, test: true })).warning, undefined);
+});
+
 test("a report for a failed prepare names the failing command", () => {
   const dir = makeProject().runsDir;
   const run = {

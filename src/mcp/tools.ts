@@ -291,7 +291,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       mux: z.enum(["cmux", "herdr", "none"]).optional().describe("Multiplexer override; defaults to the config's"),
       worktree: z.boolean().optional().describe("Override the role's worktree setting"),
       setup: z.boolean().optional().describe("Run workflow.setup_command on the host in cwd before the worker starts, e.g. after merging main changed a lockfile; no-op when unset"),
-      test: z.boolean().optional().describe("Run workflow.test_command on the host in cwd before the worker starts and give the worker its output; use for long test suites"),
+      test: z.boolean().optional().describe("Run workflow.test_command on the host in cwd before the worker starts and give the worker its output; if unset, no test runs and a warning is returned"),
       task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {

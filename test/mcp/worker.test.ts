@@ -431,6 +431,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
       if (role === "qa") {
         assert.equal(p.store.getRun(dispatched.result.structuredContent.run_id)?.tags.setup, "true");
         assert.equal(p.store.getRun(dispatched.result.structuredContent.run_id)?.tags.test, "true");
+        assert.equal(p.ctx().cfg.workflow.test_command, "npm test");
         assert.equal(dispatched.result.structuredContent.warning, "setup requested but workflow.setup_command is not set; dependencies were not refreshed");
       } else assert.equal(dispatched.result.structuredContent.warning, undefined);
     }
