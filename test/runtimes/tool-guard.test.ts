@@ -67,7 +67,7 @@ test("tool guard denies write aliases without a safe file_path", async () => {
   const cwd = tempDir("maestro-guard-");
   const docs = join(cwd, "docs"); mkdirSync(docs);
   for (const tool of ["write", "search_replace", "hashline_edit", "Delete", "StrReplace", "EditNotebook", "write_file"]) {
-    assert.equal((await decide(payload(cwd, tool, "docs/page.md"), [docs])).permissionDecision, "deny", tool);
+    assert.equal((await decide(payload(cwd, tool), [docs])).permissionDecision, "deny", tool);
     assert.equal((await decide(payload(cwd, tool, "../outside.md"), [docs])).permissionDecision, "deny", tool);
     assert.equal((await decide(payload(cwd, tool, "docs/page.md"), [docs])).permissionDecision, "allow", tool);
   }
