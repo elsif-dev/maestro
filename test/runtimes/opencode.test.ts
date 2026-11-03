@@ -60,11 +60,9 @@ test("read: edit denied", () => {
   assert.deepEqual(cfg(opencode.command({ ...base, access: "read" })), { permission: { edit: "deny" } });
 });
 
-test("docs: edit denied except docs paths; bash and shell denied", () => {
+test("docs: edit denied except docs paths; shell left allowed so docs roles can run commands (#136)", () => {
   const c = cfg(opencode.command({ ...base, access: "docs", docsPaths: ["docs/**", "notes/**"] }));
-  assert.deepEqual(c.permission.edit, { "*": "deny", "docs/**": "allow", "notes/**": "allow" });
-  assert.equal(c.permission.bash, "deny");
-  assert.equal(c.permission.shell, "deny");
+  assert.deepEqual(c.permission, { edit: { "*": "deny", "docs/**": "allow", "notes/**": "allow" } });
 });
 
 test("write: empty config", () => {
@@ -93,7 +91,7 @@ function expectedArgv(resumeSession: string | undefined): string[] {
 }
 function expectedEnv(access: "read" | "docs" | "write"): string {
   if (access === "read") return JSON.stringify({ permission: { edit: "deny" } });
-  if (access === "docs") return JSON.stringify({ permission: { edit: { "*": "deny", "docs/**": "allow" }, bash: "deny", shell: "deny" } });
+  if (access === "docs") return JSON.stringify({ permission: { edit: { "*": "deny", "docs/**": "allow" } } });
   return "{}";
 }
 
@@ -142,6 +140,10 @@ test("grantWarning is null: there is no sandbox to step outside", () => {
 
 test("weakerConfinement is non-null for every access level", () => {
   for (const a of ["read", "docs", "write"] as const) assert.ok(opencode.weakerConfinement(a));
+});
+
+test("weakerConfinement warns that read and docs can still write through the shell", () => {
+  for (const a of ["read", "docs"] as const) assert.match(opencode.weakerConfinement(a)!, /can still write through the shell/);
 });
 
 test("parse success (v1): tokens, session, no export needed", () => {

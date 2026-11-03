@@ -113,7 +113,7 @@ export const claude: RuntimeAdapter = {
         ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
         ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
         ...(spec.grants.queue
-          ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)
+          ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)
           : []),
       ];
       argv.push(
@@ -157,6 +157,7 @@ export const claude: RuntimeAdapter = {
     let isError = true;
     let result = "";
     let tokens = tokensFrom(undefined);
+    let sawResult = false;
     for (const line of jsonl.split("\n")) {
       if (!line.trim()) continue;
       let ev: Json | undefined;
@@ -170,10 +171,19 @@ export const claude: RuntimeAdapter = {
         if (typeof ev.model === "string") model = ev.model;
         if (typeof ev.session_id === "string") sessionId = ev.session_id;
       } else if (ev.type === "result") {
-        if (typeof ev.session_id === "string") sessionId = ev.session_id;
-        isError = ev.is_error !== false;
-        result = typeof ev.result === "string" ? ev.result : "";
-        tokens = tokensFrom(obj(ev.usage));
+        if (!sawResult) {
+          sawResult = true;
+          if (typeof ev.session_id === "string") sessionId = ev.session_id;
+          isError = ev.is_error !== false;
+          result = typeof ev.result === "string" ? ev.result : "";
+        }
+        const usage = tokensFrom(obj(ev.usage));
+        tokens = {
+          input: tokens.input + usage.input,
+          output: tokens.output + usage.output,
+          cache_read: tokens.cache_read + usage.cache_read,
+          cache_write: tokens.cache_write + usage.cache_write,
+        };
       }
     }
     let errorKind: ErrorKind | undefined;
@@ -187,6 +197,10 @@ export const claude: RuntimeAdapter = {
     if (sessionId !== undefined) out.sessionId = sessionId;
     if (errorKind) out.errorKind = errorKind;
     return out;
+  },
+
+  endsSession(event: unknown): boolean {
+    return obj(event)?.type === "result";
   },
 
   view(event: unknown): string[] {
