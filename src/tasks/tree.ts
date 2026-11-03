@@ -332,18 +332,21 @@ export const WAKING = (event: TaskEvent): boolean =>
   event.kind === "released" || event.kind === "tree_closed";
 
 export function taskEvents(store: Store, treeIds: string[], consumer: string, advance: boolean): TaskEvent[] {
-  return store.tx(() => {
+  const read = (write: boolean): TaskEvent[] => {
     const events = [...new Set(treeIds)].flatMap(treeId => {
       const visible = store.tasks.events({ treeIds: [treeId], afterSeq: store.tasks.cursor(`${consumer}:${treeId}`) })
         .filter(event => event.actor !== "controller");
-      if (advance && visible.length > 0) store.tasks.setCursor(`${consumer}:${treeId}`, visible.at(-1)!.seq);
+      if (write && visible.length > 0) store.tasks.setCursor(`${consumer}:${treeId}`, visible.at(-1)!.seq);
       return visible;
     }).sort((a, b) => a.seq - b.seq)
       .map(event => event.note === undefined ? event : {
         ...event, note: frame({ id: `e${event.seq}`, kind: "task", from: event.actor, body: event.note! }),
       });
     return events;
-  });
+  };
+  // Peek without BEGIN IMMEDIATE (wait polls this every tick); lock only to advance a cursor (#137).
+  const peek = read(false);
+  return advance && peek.length > 0 ? store.tx(() => read(true)) : peek;
 }
 
 export function readTree(store: Store, who: Who, treeId: string): TreeView {
