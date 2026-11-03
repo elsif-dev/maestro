@@ -19,8 +19,8 @@ test("skill integrates with git merge origin/main, not rebase", () => {
 });
 
 test("skill tests before pushing", () => {
-  assert.ok(skill.indexOf("test_command") >= 0);
-  assert.ok(skill.indexOf("test_command") < skill.indexOf("If green: push"));
+  assert.ok(skill.indexOf("test: true") >= 0);
+  assert.ok(skill.indexOf("host-side test output") < skill.indexOf("If green: push"));
 });
 
 test("queue refreshes dependencies when integration changes a manifest or lockfile", () => {
@@ -28,7 +28,7 @@ test("queue refreshes dependencies when integration changes a manifest or lockfi
   for (const name of ["mix.lock", "package-lock.json", "Gemfile.lock", "Cargo.lock", "poetry.lock", "uv.lock", "go.sum", "mix.exs", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"]) {
     assert.ok(skill.includes(name), name);
   }
-  assert.match(skill, /dispatch `qa`[^\n]*setup: true/);
+  assert.match(skill, /dispatch `qa`[^\n]*test: true[^\n]*setup: true/);
   assert.match(skill, /qa dispatch returns a `warning` and QA is red[^\n]*changed lockfiles and the warning[^\n]*workflow\.setup_command[^\n]*re-enqueue/i);
 });
 

@@ -9,7 +9,7 @@ export const USAGE = `usage: maestro <command> [options]
   open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
   feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
-           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--setup] [--task T] [--detach]
+           [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--setup] [--test] [--task T] [--detach]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
@@ -81,6 +81,7 @@ const SPECS: Record<string, Spec> = {
     worktree: { type: "boolean" },
     "no-worktree": { type: "boolean" },
     setup: { type: "boolean" },
+    test: { type: "boolean" },
     task: { type: "string" },
   },
   wait: { for: { type: "string" } },

@@ -80,6 +80,15 @@ test("without inboxNudge there are no PostToolUse or Stop hooks", () => {
   assert.equal(settings.hooks.Stop, undefined);
 });
 
+test("test output runs directory is readable and remains denied for writes without a brief file", () => {
+  const runsDir = "/home/me/.maestro/runs";
+  const command = claude.command({ ...base, testLogPath: `${runsDir}/run.1.test.log` });
+  assert.ok(command.argv.some((arg, i) => arg === "--add-dir" && command.argv[i + 1] === runsDir));
+  const settings = settingsOf(command.argv);
+  assert.ok(settings.sandbox.filesystem.denyWrite.includes(runsDir));
+  assert.ok(command.argv.some((arg) => arg.includes(`Edit(//home/me/.maestro/runs/**)`)));
+});
+
 test("fresh write run: exact argv, brief on stdin", () => {
   const c = claude.command(base);
   assert.deepEqual(c.argv, [

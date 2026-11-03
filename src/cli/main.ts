@@ -787,6 +787,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           controllerCwd: io.cwd,
           detach: v.detach === true,
           setup: v.setup === true,
+          test: v.test === true,
           ...(worktree !== undefined ? { worktree } : {}),
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
           ...(typeof v.label === "string" ? { label: v.label } : {}),
