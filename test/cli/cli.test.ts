@@ -79,6 +79,25 @@ test("session CLI rejects newline and CR in outcome status", async (t) => {
   }
 });
 
+test("session CLI and outcomes file reject HTML comment tokens in SAFE status", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  t.after(() => p.store.close());
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const file = join(p.root, "outcomes.json");
+  for (const status of ["ready <!--", "ready -->", `ready <!-- maestro-session:${id} -->`]) {
+    writeFileSync(file, JSON.stringify({ [path]: { outcome: "safe", status } }));
+    for (const args of [["--outcome", `${path}=safe:${status}`], ["--outcomes-file", file]]) {
+      const result = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), ...args, "--json"]);
+      assert.equal(result.code, 2, result.stderr);
+      assert.match(result.stderr, /outcome status.*HTML comment/i);
+      assert.deepEqual(p.store.session.outcomes(id), {});
+    }
+  }
+});
+
 test("serve CLI prints start and stop JSON", async (t) => {
   const p = makeProject();
   commitInit(p.root);

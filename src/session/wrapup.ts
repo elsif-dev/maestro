@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { stop } from "../dispatch/stop.ts";
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
@@ -7,7 +7,7 @@ import { stopServe } from "../serve/lifecycle.ts";
 import { sessionActivity, type Activity, type ActivityCursor } from "./activity.ts";
 import type { SessionDeps } from "./deps.ts";
 import { listWorktrees } from "./enumerate.ts";
-import { buildSummary, writeSummary } from "./summary.ts";
+import { buildSummary, issueDigest, writeSummary } from "./summary.ts";
 import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
 import type { SessionOutcome } from "../store/store.ts";
 
@@ -44,7 +44,8 @@ function activeRuns(ctx: Ctx, path: string): string[] {
 function checkoutRuns(ctx: Ctx, path: string) {
   return ctx.store.listRuns({}).filter(run => run.cwd === path || run.checkout === path);
 }
-function stopReason(outcome: Outcome): string {
+function stopReason(outcome: Outcome | "no controller"): string {
+  if (outcome === "no controller") return outcome;
   return outcome === "timeout" || outcome === "unreachable" ? `wrapup ${outcome}` : `wrapup: controller reported ${outcome}`;
 }
 function normalizeOutcome(value: OutcomeInput): SessionOutcome {
@@ -52,6 +53,7 @@ function normalizeOutcome(value: OutcomeInput): SessionOutcome {
   const status = typeof value === "string" ? undefined : value?.status;
   if (outcome !== "safe" && outcome !== "idle" && outcome !== "timeout" && outcome !== "unreachable") throw new UsageError("invalid wrapup outcome");
   if (status !== undefined && (typeof status !== "string" || !status.trim() || /[\r\n]/.test(status))) throw new UsageError("outcome status must be one nonempty line");
+  if (status?.includes("<!--") || status?.includes("-->")) throw new UsageError("outcome status must not contain HTML comment delimiters");
   return { outcome, ...(status === undefined ? {} : { status: status.trim() }) };
 }
 function recordStep(ctx: Ctx, sessionId: number, step: string, key: string, state: "done" | "failed", reason?: string): void {
@@ -90,7 +92,7 @@ async function controllerState(deps: SessionDeps, path: string): Promise<{ state
   catch (error) { if (error instanceof MuxUnavailable) return { state: "unknown" }; throw error; }
 }
 
-async function finalizeWorktree(deps: SessionDeps, ctx: Ctx, sessionId: number, worktree: Worktree, outcome: Outcome): Promise<Result> {
+async function finalizeWorktree(deps: SessionDeps, ctx: Ctx, sessionId: number, worktree: Worktree, outcome: Outcome | "no controller"): Promise<Result> {
   const path = worktree.path;
   const ids = activeRuns(ctx, path);
   const reason = stopReason(outcome);
@@ -158,7 +160,9 @@ async function finalizeWorktree(deps: SessionDeps, ctx: Ctx, sessionId: number, 
     });
     const merged = isMerged(ctx.cfg.mainCheckout, ctx.env, branch);
     const clean = deps.git(path, ctx.env, "status", "--porcelain", "--untracked-files=all").trim() === "";
-    if (merged && clean) await step(ctx, sessionId, "remove", path, () => removeNamedWorktree(ctx, { branch }));
+    if (!merged) return { skipped: true, reason: "not merged" };
+    if (!clean) return { skipped: true, reason: "dirty" };
+    await step(ctx, sessionId, "remove", path, () => removeNamedWorktree(ctx, { branch }));
     return { ok: true };
   } catch (error) { return { failed: true, reason: error instanceof Error ? error.message : String(error) }; }
 }
@@ -179,10 +183,10 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
     for (let index = cursor; index < worktrees.length; index++) {
       if (index > cursor && callBudget.expired()) return { done: false, next: String(index), results };
       const worktree = worktrees[index]!;
-      if (worktree.status !== "live") { results[worktree.path] = { skipped: true, reason: "worktree was not live in prepared snapshot" }; continue; }
-      const outcome = outcomes[worktree.path]!;
-      ctx.store.session.setOutcome(o.sessionId, worktree.path, outcome, ctx.now());
-      results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, outcome.outcome);
+      if (worktree.status === "unknown") { results[worktree.path] = { skipped: true, reason: "controller state unknown in prepared snapshot" }; continue; }
+      const outcome = outcomes[worktree.path];
+      if (outcome) ctx.store.session.setOutcome(o.sessionId, worktree.path, outcome, ctx.now());
+      results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, outcome?.outcome ?? "no controller");
     }
     if (!callBudget.expired()) {
       await step(ctx, o.sessionId, "queue-stop", String(o.sessionId), () => deps.queueDriver.stop());
@@ -207,8 +211,8 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
     const worktrees = [...current, ...prepared.filter(row => !current.some(worktree => worktree.path === row.path))];
     const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity });
     const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
-    const basePath = join(dir, `${summary.date}.md`);
-    const path = await step(ctx, o.sessionId, "summary", basePath, () => writeSummary(ctx, summary), () => existingSummaryPath(dir, summary.date) !== undefined);
+    const docPath = summaryPath(ctx, o.sessionId, dir, summary.date);
+    await step(ctx, o.sessionId, "summary", docPath, () => writeSummary(ctx, summary, docPath), () => existsSync(docPath));
     const refs = [...new Set(activity.touchedIssues ?? [])];
     const digestIndex = cursor.digestIndex ?? 0;
     for (let index = digestIndex; index < refs.length; index++) {
@@ -218,20 +222,31 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
         if (!deps.tracker || !deps.prClient) return;
         const issue = await deps.tracker.get(ref);
         if (issue.state !== "open" || await hasMarker(deps, ref, o.sessionId)) return;
-        await deps.tracker.comment(ref, `Session ${o.sessionId} wrapup digest.\n\n<!-- maestro-session:${o.sessionId} -->`);
+        const wipCommits = new Set(worktrees.filter(worktree => {
+          if (ctx.store.session.stepState(o.sessionId, "commit", worktree.path) !== "done" || ctx.store.session.stepState(o.sessionId, "remove", worktree.path) === "done") return false;
+          try { return deps.git(worktree.path, ctx.env, "log", "-1", "--format=%B").includes(`wip: wrapup ${o.sessionId}`); }
+          catch { return false; }
+        }).map(worktree => worktree.path));
+        await deps.tracker.comment(ref, issueDigest(ref, o.sessionId, docPath, worktrees, ctx.store.session.outcomes(o.sessionId), summary.activity, wipCommits));
       }, () => hasMarker(deps, ref, o.sessionId));
     }
-    const foundPath = typeof path === "string" ? path : existingSummaryPath(dir, summary.date);
-    return { done: true, docPath: foundPath ?? basePath, ...(activity.note ? { note: activity.note } : {}) };
+    return { done: true, docPath, ...(activity.note ? { note: activity.note } : {}) };
   } finally { release(ctx, held); }
 }
 
-function existingSummaryPath(dir: string, date: string): string | undefined {
-  for (let suffix = 1; suffix <= 100; suffix++) {
-    const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
-    if (existsSync(path)) return path;
+function summaryPath(ctx: Ctx, sessionId: number, dir: string, date: string): string {
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".md")) continue;
+      const path = join(dir, name);
+      if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
+    }
   }
-  return undefined;
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
+    if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
+    if (!existsSync(path)) return path;
+  }
 }
 
 async function hasMarker(deps: SessionDeps, ref: string, sessionId: number): Promise<boolean> {

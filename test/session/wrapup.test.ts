@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, statSync, writeFile
 import { join } from "node:path";
 import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/wrapup.ts";
 import { sessionActivity, hasSessionComment } from "../../src/session/activity.ts";
-import { mapToWorktrees, buildSummary, writeSummary } from "../../src/session/summary.ts";
+import { mapToWorktrees, buildSummary, issueDigest, writeSummary } from "../../src/session/summary.ts";
 import * as summaryModule from "../../src/session/summary.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -202,6 +202,31 @@ test("all four outcomes run the full stop, verify, status, commit, serve, close,
   }
 });
 
+test("prepared absent worktree is finalized without a controller outcome", async () => {
+  const setup = fixture({ names: ["a", "b"], dirtyPaths: [] });
+  const [absent, live] = setup.worktrees;
+  setup.ctx.store.session.getPrepare = () => [{ ...absent, status: "absent" }, { ...live, status: "live" }];
+  const find = setup.deps.mux.findController;
+  setup.deps.mux.findController = async (input: { cwd: string }) => input.cwd === absent!.path ? { state: "absent" } : find(input);
+  const git = setup.deps.git;
+  let committed = false;
+  setup.deps.git = (cwd: string, env: Record<string, string>, ...args: string[]) => {
+    if (cwd === absent!.path && args.includes("commit")) committed = true;
+    if (cwd === absent!.path && args[0] === "status") { git(cwd, env, ...args); return committed ? "" : " M changed.txt\n"; }
+    return git(cwd, env, ...args);
+  };
+  setup.ctx.env.SESSION_MERGED_PATHS = JSON.stringify([absent!.path]);
+  setup.createServeRecord(absent!);
+  const result = await wrapupFinalize(setup.deps, setup.ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [live!.path]: "safe" } });
+  assert.deepEqual(result.results[absent!.path], { ok: true });
+  const events = readFileSync(setup.eventLog, "utf8").trim().split("\n");
+  const chain = ["stop-runs", "git-status", "wip-commit", "serve-stop", "workspace-close", "removal-check", "worktree-remove"].map(name => events.indexOf(`${name}:${absent!.path}`));
+  assert.ok(chain.every((index, i) => index >= 0 && (i === 0 || chain[i - 1]! < index)), String(chain));
+  assert.equal(setup.ctx.store.session.state, "finalized");
+  const summary = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.match(readFileSync(summary.docPath!, "utf8"), /no controller/);
+});
+
 test("unverified pane re-check, including MuxUnavailable, skips every cleanup step", async () => {
   const { ctx, deps, events, worktrees } = fixture({ paneRecheckUnknownPath: "a" });
   const path = worktrees[0]!.path;
@@ -313,7 +338,7 @@ test("per-worktree failure is isolated and the remaining checkout completes", as
   const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
   const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
   assert.equal(result.results[failedPath].failed, true);
-  assert.ok(result.results[worktrees[1]!.path].ok);
+  assert.deepEqual(result.results[worktrees[1]!.path], { skipped: true, reason: "not merged" });
   assert.equal(ctx.store.session.state, "partial");
   assert.ok(events.includes(`git-status:${worktrees[1]!.path}`));
 });
@@ -344,6 +369,8 @@ test("removal requires merged and clean check results from git", async () => {
   assert.ok(result.results[mergedClean!.path]);
   assert.ok(result.results[mergedDirty!.path]);
   assert.ok(result.results[unmergedClean!.path]);
+  assert.deepEqual(result.results[mergedDirty!.path], { skipped: true, reason: "dirty" });
+  assert.deepEqual(result.results[unmergedClean!.path], { skipped: true, reason: "not merged" });
   const events = readFileSync(eventLog, "utf8").trim().split("\n");
   assert.ok(events.includes(`worktree-remove:${mergedClean!.path}`));
   assert.equal(events.includes(`worktree-remove:${mergedDirty!.path}`), false);
@@ -417,6 +444,21 @@ test("safe reply status survives finalize and appears in the session summary", a
   assert.match(readFileSync(result.docPath!, "utf8"), /safe: review complete/);
 });
 
+test("rendered SAFE status cannot create an HTML comment or a session marker", () => {
+  const project = makeProject();
+  try {
+    const status = "ready <!-- maestro-session:7 --> -->";
+    const worktrees = [{ path: "/repo/wt/a", branch: "feat/a", issue: "#1" }];
+    const outcomes = { "/repo/wt/a": { outcome: "safe" as const, status } };
+    const summary = buildSummary(project.ctx(), { marker: { startedAt: 1 }, worktrees, outcomes, activity: {} });
+    const digest = issueDigest("#1", 7, "/summary.md", worktrees, outcomes, {}, new Set());
+    for (const body of [summary.body, digest]) {
+      assert.match(body, /ready &lt;!-- maestro-session:7 --&gt; --&gt;/);
+    }
+    assert.equal(digest.match(/<!-- maestro-session:7 -->/g)?.length, 1);
+  } finally { project.store.close(); }
+});
+
 test("outcome ledger persists status in the sqlite store", () => {
   const project = makeProject();
   try {
@@ -453,6 +495,36 @@ test("summary writes a collision-safe doc and posts digests only for open, unmar
   assert.match(path, /2026-11-03-1234(?:-2)?\.md$/);
   assert.deepEqual(comments.map(comment => comment.ref), ["#1", "#2"]);
   assert.ok(comments.every(comment => comment.body.includes("<!-- maestro-session:7 -->")));
+});
+
+test("summary retry keeps this session's suffixed doc when another session owns the base filename", async () => {
+  const setup = fixture({ names: ["a"] });
+  const date = "1970-01-01-0000";
+  const dir = join(setup.ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  mkdirSync(dir, { recursive: true });
+  const foreign = join(dir, `${date}.md`);
+  writeFileSync(foreign, "another session");
+  const first = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(first.docPath, join(dir, `${date}-2.md`));
+  setup.stepStates.set(`summary:${first.docPath}`, "started");
+  setup.setNow(60_000);
+  const retry = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(retry.docPath, first.docPath);
+  assert.equal(readFileSync(foreign, "utf8"), "another session");
+  assert.equal(setup.completedSteps.has(`summary:${first.docPath}`), true);
+});
+
+test("issue digest names its worktree, outcome, kept WIP commit, merged PR and summary doc", async () => {
+  const setup = fixture({ names: ["a"] });
+  const path = setup.worktrees[0]!.path;
+  setup.ctx.store.session.setOutcome(7, path, { outcome: "safe", status: "review complete" });
+  setup.stepStates.set(`commit:${path}`, "done");
+  const comments: string[] = [];
+  setup.deps.tracker = { search: async ({ kind }: { kind?: string }) => kind ? [] : [{ ref: "#1" }], get: async () => ({ state: "open" }), comment: async (_ref: string, body: string) => { comments.push(body); } };
+  setup.deps.prClient = { listMergedSince: async () => ({ done: true, pulls: [{ number: 163, branch: "feat/a" }] }), hasComment: async () => false };
+  const result = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(comments.length, 1);
+  for (const fragment of [path, "feat/a", "safe: review complete", "wip: wrapup 7", "#163", result.docPath!, "<!-- maestro-session:7 -->"]) assert.ok(comments[0]!.includes(fragment), fragment);
 });
 
 test("summary activity omits tracker and PR sections with a note when integrations are unavailable", async () => {

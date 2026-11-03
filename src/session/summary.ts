@@ -20,9 +20,9 @@ export function mapToWorktrees<A extends SummaryActivity>(activity: A, worktrees
 }
 
 function outcomeLabel(value: SessionOutcome | undefined, fallback: string): string {
-  if (!value) return fallback;
+  if (!value) return fallback === "absent" ? "no controller" : fallback;
   if (value.outcome === "idle") return "idle: no status";
-  return value.outcome === "safe" && value.status ? `safe: ${value.status}` : value.outcome;
+  return value.outcome === "safe" && value.status ? `safe: ${value.status.replaceAll("<!--", "&lt;!--").replaceAll("-->", "--&gt;")}` : value.outcome;
 }
 
 export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, SessionOutcome>; activity: SummaryActivity }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
@@ -49,9 +49,24 @@ export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; workt
   return { date, body: lines.join("\n") + "\n", costs, activity };
 }
 
-export function writeSummary(ctx: Ctx, summary: { date: string; body: string }): string {
+export function issueDigest(ref: string, sessionId: number, docPath: string, worktrees: Worktree[], outcomes: Record<string, SessionOutcome>, activity: SummaryActivity, wipCommits: ReadonlySet<string>): string {
+  const related = worktrees.filter(worktree => worktree.issue === ref);
+  const lines = [`Session ${sessionId} wrapup for ${ref}`, "", `Summary: ${docPath}`];
+  for (const worktree of related) {
+    lines.push(`- Worktree: ${worktree.path} (${worktree.branch ?? "unknown branch"}) — ${outcomeLabel(outcomes[worktree.path], worktree.status ?? "unknown")}`);
+    if (wipCommits.has(worktree.path)) lines.push(`  - Kept WIP commit: wip: wrapup ${sessionId}`);
+    for (const pull of activity.pulls ?? []) {
+      if (pull.branch === worktree.branch) lines.push(`  - Merged PR: #${pull.number}`);
+    }
+  }
+  lines.push("", `<!-- maestro-session:${sessionId} -->`);
+  return lines.join("\n");
+}
+
+export function writeSummary(ctx: Ctx, summary: { date: string; body: string }, resolvedPath?: string): string {
   const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
   mkdirSync(dir, { recursive: true });
+  if (resolvedPath) { writeFileSync(resolvedPath, summary.body, { flag: "wx" }); return resolvedPath; }
   for (let suffix = 1; ; suffix++) {
     const path = join(dir, `${summary.date}${suffix === 1 ? "" : `-${suffix}`}.md`);
     try { writeFileSync(path, summary.body, { flag: "wx" }); return path; }
