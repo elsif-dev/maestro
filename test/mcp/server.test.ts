@@ -240,13 +240,13 @@ test('open_page passes a fake opener through createServer and returns the open r
 
 test('open_page resolves a task ref through the tracker, the same key with an omitted ref, and requires ref for ux/mockup', async (t) => {
   const p = makeProject(CONFIG + '\nissue_tracker: {kind: github, repo: o/r}\n');
-  const folder = join(p.root, '.maestro/docs/features/tasks/T66-demo-task');
+  const folder = join(p.root, '.maestro/docs/features/tasks/T66-mcp-demo-task');
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'plan.md'), '# Plan\n**Status:** Approved\n');
   commitInit(p.root);
-  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
+  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'MCP demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
   const cwd = join(p.root, 'linked');
-  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-mcp-demo-task', cwd]);
   const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
   ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
   const server = createServer(() => ctx, cwd, ctx.env, { opener: async () => true, hasDisplay: true });
@@ -267,7 +267,7 @@ test('open_page resolves a task ref through the tracker, the same key with an om
   await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
   await clientTransport.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const task = await request('tools/call', { name: 'open_page', arguments: { cwd, ref: 'T66', kind: 'plan' } });
-  assert.match(task.result.structuredContent.url, /\/docs\/features\/tasks\/T66-demo-task\/plan\.md$/, JSON.stringify(task));
+  assert.match(task.result.structuredContent.url, /\/docs\/features\/tasks\/T66-mcp-demo-task\/plan\.md$/, JSON.stringify(task));
   const omitted = await request('tools/call', { name: 'open_page', arguments: { cwd, kind: 'plan' } });
   assert.equal(omitted.result.structuredContent.url, task.result.structuredContent.url);
   const ux = await request('tools/call', { name: 'open_page', arguments: { cwd, kind: 'ux' } });
