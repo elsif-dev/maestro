@@ -782,7 +782,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   const wt = join(tempDir("maestro-wt-"), "wt");
-  git("worktree", "add", "-q", wt, "-b", "side");
+  git("worktree", "add", "-q", wt, "-b", "worker-side");
 
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
