@@ -266,7 +266,10 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       phase: z.enum(["prepare", "finalize", "summary"]),
       session_id: z.number().int().positive().optional(),
       prepare_seq: z.number().int().positive().optional(),
-      outcomes: z.record(z.string(), z.enum(["safe", "idle", "timeout", "unreachable"])).optional(),
+      outcomes: z.record(z.string(), z.union([
+        z.enum(["safe", "idle", "timeout", "unreachable"]),
+        z.object({ outcome: z.enum(["safe", "idle", "timeout", "unreachable"]), status: z.string().optional() }),
+      ])).optional(),
       cursor: z.string().optional(),
     }),
   }, (a) => guarded(() => {

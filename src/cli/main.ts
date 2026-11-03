@@ -65,6 +65,7 @@ import { featureApprove, featureCheck, featureNew, featureResolve, featureSignof
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
+import type { OutcomeInput } from "../session/wrapup.ts";
 
 export { buildCtx };
 
@@ -263,7 +264,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (sub === "wrapup" && phase === "prepare" && (sessionId !== undefined || prepareSeq !== undefined || v.cursor !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session wrapup prepare accepts only --phase and --json");
         if (sub === "wrapup" && phase === "summary" && (sessionId === undefined || prepareSeq !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session wrapup summary needs --session ID");
         if (sub === "wrapup" && phase === "finalize" && (sessionId === undefined || prepareSeq === undefined)) throw new UsageError("session wrapup finalize needs --session ID --prepare SEQ");
-        let outcomes: Record<string, "safe" | "idle" | "timeout" | "unreachable"> = {};
+        let outcomes: Record<string, OutcomeInput> = {};
         if (phase === "finalize") {
           const file = v["outcomes-file"];
           if (typeof file === "string") {
@@ -274,16 +275,23 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             } catch (error) { throw new UsageError(`bad --outcomes-file ${file}: ${error instanceof Error ? error.message : String(error)}`); }
           }
           for (const entry of (v.outcome as string[] | undefined) ?? []) {
-            const split = entry.lastIndexOf("=");
+            const split = entry.indexOf("=");
             if (split < 1) throw new UsageError(`bad --outcome ${entry}; use worktree=outcome`);
             const path = entry.slice(0, split);
             if (Object.hasOwn(outcomes, path)) throw new UsageError(`duplicate --outcome for ${path}`);
             outcomes[path] = entry.slice(split + 1) as typeof outcomes[string];
           }
           for (const [path, value] of Object.entries(outcomes)) {
-            const outcome = typeof value === "string" ? value.split(":", 1)[0] : undefined;
+            const separator = typeof value === "string" ? value.indexOf(":") : -1;
+            const outcome = typeof value === "string" ? (separator < 0 ? value : value.slice(0, separator)) : value?.outcome;
             if (!path || (outcome !== "safe" && outcome !== "idle" && outcome !== "timeout" && outcome !== "unreachable")) throw new UsageError(`bad outcome for ${path}`);
-            outcomes[path] = outcome;
+            const rawStatus = typeof value === "string" ? (separator < 0 ? undefined : value.slice(separator + 1)) : value?.status;
+            if (rawStatus !== undefined) {
+              if (typeof rawStatus !== "string") throw new UsageError(`bad outcome status for ${path}`);
+              const status = rawStatus.trim();
+              if (!status || /[\r\n]/.test(status)) throw new UsageError(`bad outcome status for ${path}`);
+              outcomes[path] = { outcome, status };
+            } else outcomes[path] = outcome;
           }
         }
         ctx = buildCtx(cwd, io.env, io.mux, io.ports);

@@ -49,6 +49,36 @@ test("session CLI parser accepts kickoff cursor and bound finalize outcome optio
   assert.deepEqual(wrapup.values.outcome, ["/repo/wt/a=timeout"]);
 });
 
+test("session CLI carries SAFE status through finalize into the summary document", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  t.after(() => p.store.close());
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const finalized = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), "--outcome", `${path}=safe:ci=green: 3/3 passed`, "--json"]);
+  assert.equal(finalized.code, 0, finalized.stderr);
+  assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "ci=green: 3/3 passed" });
+  const summary = await maestroWithPorts(p, ["session", "wrapup", "--phase", "summary", "--session", String(id), "--json"]);
+  assert.equal(summary.code, 0, summary.stderr);
+  assert.match(readFileSync(summary.json.docPath, "utf8"), /safe: ci=green: 3\/3 passed/);
+  const outcomesFile = join(p.root, "outcomes.json");
+  writeFileSync(outcomesFile, JSON.stringify({ [path]: { outcome: "safe", status: "second review" } }));
+  const fromFile = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), "--outcomes-file", outcomesFile, "--json"]);
+  assert.equal(fromFile.code, 0, fromFile.stderr);
+  assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "second review" });
+});
+
+test("session CLI rejects newline and CR in outcome status", async (t) => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  for (const status of ["first\nsecond", "first\rsecond"]) {
+    const result = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", "1", "--prepare", "1", "--outcome", `/wt/a=safe:${status}`, "--json"]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /bad outcome status/);
+  }
+});
+
 test("serve CLI prints start and stop JSON", async (t) => {
   const p = makeProject();
   commitInit(p.root);

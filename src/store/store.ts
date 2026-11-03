@@ -96,6 +96,7 @@ export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized"
 export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
 export type SessionPreparedWorktree = { path: string; branch: string; issue?: string; status: string; pane?: unknown };
 export type SessionStepState = "started" | "done" | "failed";
+export type SessionOutcome = { outcome: "safe" | "idle" | "timeout" | "unreachable"; status?: string };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
@@ -210,6 +211,8 @@ export interface Store {
     setState(id: number, state: SessionState, finishedAt?: number): void;
     storePrepare(id: number, worktrees: SessionPreparedWorktree[]): number;
     getPrepare(id: number, seq: number): SessionPreparedWorktree[];
+    setOutcome(id: number, path: string, outcome: SessionOutcome, at: number): void;
+    outcomes(id: number): Record<string, SessionOutcome>;
     stepState(id: number, step: string, key: string): SessionStepState | undefined;
     stepStarted(id: number, step: string, key: string, at: number): void;
     stepDone(id: number, step: string, key: string, at: number): void;

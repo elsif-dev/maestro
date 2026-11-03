@@ -130,6 +130,38 @@ test("session MCP tools expose phase, prepare sequence, outcomes, cursor, and ki
   } finally { await c.close(); }
 });
 
+test("session MCP accepts a safe outcome with a status", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const result = await c.call("session_wrapup", { phase: "finalize", session_id: id, prepare_seq: seq, outcomes: { [path]: { outcome: "safe", status: "review complete" } } });
+    assert.equal(result.structuredContent.done, true);
+    assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "review complete" });
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("session MCP rejects newline and CR in outcome status", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const c = new Client(p);
+  try {
+    await c.init();
+    for (const status of ["first\nsecond", "first\rsecond"]) {
+      const result = await c.call("session_wrapup", { phase: "finalize", session_id: id, prepare_seq: seq, outcomes: { [path]: { outcome: "safe", status } } });
+      assert.match(JSON.stringify(result), /outcome status must be one nonempty line/);
+      assert.deepEqual(p.store.session.outcomes(id), {});
+    }
+  } finally { await c.close(); p.store.close(); }
+});
+
 test("session MCP kickoff returns the same done/next or busy result shape as the CLI", async () => {
   const p = makeProject();
   commitInit(p.root);

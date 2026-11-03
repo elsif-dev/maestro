@@ -9,11 +9,13 @@ import type { SessionDeps } from "./deps.ts";
 import { listWorktrees } from "./enumerate.ts";
 import { buildSummary, writeSummary } from "./summary.ts";
 import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
+import type { SessionOutcome } from "../store/store.ts";
 
 const LEASE_MS = 120_000;
 const WORK_BUDGET_MS = 90_000;
 const owner = () => `wrapup-${process.pid}-${Math.random().toString(36).slice(2)}`;
 type Outcome = "safe" | "idle" | "timeout" | "unreachable";
+export type OutcomeInput = Outcome | SessionOutcome;
 type Result = { ok: true } | { skipped: true; reason: string } | { failed: true; reason: string };
 type Worktree = Awaited<ReturnType<typeof listWorktrees>>[number];
 
@@ -44,6 +46,13 @@ function checkoutRuns(ctx: Ctx, path: string) {
 }
 function stopReason(outcome: Outcome): string {
   return outcome === "timeout" || outcome === "unreachable" ? `wrapup ${outcome}` : `wrapup: controller reported ${outcome}`;
+}
+function normalizeOutcome(value: OutcomeInput): SessionOutcome {
+  const outcome = typeof value === "string" ? value : value?.outcome;
+  const status = typeof value === "string" ? undefined : value?.status;
+  if (outcome !== "safe" && outcome !== "idle" && outcome !== "timeout" && outcome !== "unreachable") throw new UsageError("invalid wrapup outcome");
+  if (status !== undefined && (typeof status !== "string" || !status.trim() || /[\r\n]/.test(status))) throw new UsageError("outcome status must be one nonempty line");
+  return { outcome, ...(status === undefined ? {} : { status: status.trim() }) };
 }
 function recordStep(ctx: Ctx, sessionId: number, step: string, key: string, state: "done" | "failed", reason?: string): void {
   const at = ctx.now();
@@ -154,7 +163,7 @@ async function finalizeWorktree(deps: SessionDeps, ctx: Ctx, sessionId: number, 
   } catch (error) { return { failed: true, reason: error instanceof Error ? error.message : String(error) }; }
 }
 
-export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; prepareSeq: number; outcomes: Record<string, Outcome>; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; results: Record<string, Result> }> {
+export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; prepareSeq: number; outcomes: Record<string, OutcomeInput>; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; results: Record<string, Result> }> {
   const held = lease(ctx); if ("busy" in held) return held;
   try {
     const marker = ctx.store.session.get(o.sessionId);
@@ -163,6 +172,7 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
     const livePaths = worktrees.filter(w => w.status === "live").map(w => w.path).sort();
     const outcomePaths = Object.keys(o.outcomes).sort();
     if (livePaths.length !== outcomePaths.length || livePaths.some((path, index) => path !== outcomePaths[index])) throw new UsageError("outcome keys must exactly match the prepared live worktree set");
+    const outcomes = Object.fromEntries(Object.entries(o.outcomes).map(([path, value]) => [path, normalizeOutcome(value)]));
     if (marker.state !== "finalizing") ctx.store.session.setState(o.sessionId, "finalizing");
     const cursor = Math.max(0, Number(o.cursor ?? 0));
     const callBudget = budget(deps); const results: Record<string, Result> = {};
@@ -170,7 +180,9 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
       if (index > cursor && callBudget.expired()) return { done: false, next: String(index), results };
       const worktree = worktrees[index]!;
       if (worktree.status !== "live") { results[worktree.path] = { skipped: true, reason: "worktree was not live in prepared snapshot" }; continue; }
-      results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, o.outcomes[worktree.path]!);
+      const outcome = outcomes[worktree.path]!;
+      ctx.store.session.setOutcome(o.sessionId, worktree.path, outcome, ctx.now());
+      results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, outcome.outcome);
     }
     if (!callBudget.expired()) {
       await step(ctx, o.sessionId, "queue-stop", String(o.sessionId), () => deps.queueDriver.stop());
@@ -190,8 +202,10 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
     const cursor = o.cursor ? JSON.parse(o.cursor) as { activity?: Activity; activityCursor?: ActivityCursor; digestIndex?: number } : {};
     const activity = cursor.activity ?? await sessionActivity(deps, new Date(marker.startedAt).toISOString(), { budget: callBudget, ...(cursor.activityCursor ? { cursor: cursor.activityCursor } : {}) });
     if (!activity.done) return { done: false, next: JSON.stringify({ activityCursor: activity.next ?? activity }) };
-    const worktrees = await snapshot(deps, ctx);
-    const summary = buildSummary(ctx, { marker, worktrees, outcomes: {}, activity });
+    const current = await snapshot(deps, ctx);
+    const prepared = ctx.store.session.getPrepare(o.sessionId, marker.prepareSeq);
+    const worktrees = [...current, ...prepared.filter(row => !current.some(worktree => worktree.path === row.path))];
+    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity });
     const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
     const basePath = join(dir, `${summary.date}.md`);
     const path = await step(ctx, o.sessionId, "summary", basePath, () => writeSummary(ctx, summary), () => existingSummaryPath(dir, summary.date) !== undefined);

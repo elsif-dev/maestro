@@ -584,6 +584,13 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         return db.prepare("SELECT * FROM session_prepared_worktrees WHERE session_id = ? AND prepare_seq = ? ORDER BY path")
           .all(id, seq).map(preparedFromRow);
       },
+      setOutcome(id, path, outcome, at) {
+        setSessionStep(id, "outcome", path, "done", at, JSON.stringify(outcome));
+      },
+      outcomes(id) {
+        return Object.fromEntries((db.prepare("SELECT key, reason FROM session_steps WHERE session_id = ? AND step = 'outcome' AND state = 'done'")
+          .all(id) as Array<{ key: string; reason: string }>).map(row => [row.key, JSON.parse(row.reason)]));
+      },
       stepState(id, step, key) {
         return (db.prepare("SELECT state FROM session_steps WHERE session_id = ? AND step = ? AND key = ?")
           .get(id, step, key) as { state: SessionStepState } | undefined)?.state;

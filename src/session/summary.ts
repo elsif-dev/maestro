@@ -4,6 +4,7 @@ import { costRows, type CostRow } from "../costs/table.ts";
 import type { Ctx } from "../dispatch/launch.ts";
 import type { SessionDeps } from "./deps.ts";
 import { hasSessionComment, type Activity } from "./activity.ts";
+import type { SessionOutcome } from "../store/store.ts";
 
 type Worktree = { path: string; branch?: string; issue?: string; status?: string; openWork?: string; blockers?: string[] };
 type Item = { ref?: string; number?: number; branch?: string; title?: string; worktree?: string };
@@ -19,7 +20,13 @@ export function mapToWorktrees<A extends SummaryActivity>(activity: A, worktrees
   } as A;
 }
 
-export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, unknown>; activity: SummaryActivity }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
+function outcomeLabel(value: SessionOutcome | undefined, fallback: string): string {
+  if (!value) return fallback;
+  if (value.outcome === "idle") return "idle: no status";
+  return value.outcome === "safe" && value.status ? `safe: ${value.status}` : value.outcome;
+}
+
+export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, SessionOutcome>; activity: SummaryActivity }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
   const since = new Date(o.marker.startedAt).toISOString();
   const costs = costRows(ctx.cfg, ctx.store, { since, by: "tier" });
   const activity = mapToWorktrees(o.activity, o.worktrees);
@@ -27,7 +34,7 @@ export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; workt
   const lines = [`# Session summary`, "", `Started: ${since}`, "", "## Costs", "", ...costs.map(row => `- ${row.group} / ${row.model}: ${row.runs} runs, ${row.cost === null ? "unknown cost" : `$${row.cost.toFixed(6)}`}`)];
   lines.push("", "## Worktrees", "");
   for (const worktree of o.worktrees) {
-    lines.push(`- ${worktree.path} (${worktree.branch ?? "unknown branch"}): ${String(o.outcomes[worktree.path] ?? worktree.status ?? "unknown")}`);
+    lines.push(`- ${worktree.path} (${worktree.branch ?? "unknown branch"}): ${outcomeLabel(o.outcomes[worktree.path], worktree.status ?? "unknown")}`);
     if (worktree.openWork) lines.push(`  - Open work: ${worktree.openWork}`);
     for (const blocker of worktree.blockers ?? []) lines.push(`  - Blocker: ${blocker}`);
   }

@@ -32,6 +32,7 @@ function fixture(options: FixtureOptions = {}) {
   }));
   const runPath = new Map(worktrees.flatMap((worktree) => worktree.activeRunIds.map((id: string) => [id, worktree.path] as const)));
   const stepStates = new Map<string, string>();
+  const savedOutcomes = new Map<string, { outcome: string; status?: string }>();
   const completedSteps = new Set<string>();
   const committedPaths = new Set<string>();
   const seenRunLookups = new Set<string>();
@@ -79,6 +80,8 @@ function fixture(options: FixtureOptions = {}) {
     latest: () => ({ id: 7, state: sessionState, startedAt: 0, prepareSeq: 2 }),
     get: () => ({ id: 7, state: sessionState, startedAt: 0, prepareSeq: 2 }),
     getPrepare: () => worktrees.map(worktree => ({ ...worktree, status: "live" })),
+    setOutcome: (_id: number, path: string, value: { outcome: string; status?: string }) => { savedOutcomes.set(path, value); },
+    outcomes: () => Object.fromEntries(savedOutcomes),
     storePrepare: () => 2,
     setState: (_id: number, state: string) => { sessionState = state; },
     stepState: (_id: number, step: string, key: string) => stepStates.get(`${step}:${key}`),
@@ -400,6 +403,37 @@ test("buildSummary passes cfg before the temporary sqlite store to costRows", ()
   try {
     const summary = buildSummary(project.ctx(), { marker: { startedAt: 100 }, worktrees: [], outcomes: {}, activity: {} });
     assert.ok(Array.isArray(summary.costs));
+  } finally { project.store.close(); }
+});
+
+test("safe reply status survives finalize and appears in the session summary", async () => {
+  const { ctx, deps, worktrees } = fixture({ names: ["a"] });
+  const path = worktrees[0]!.path;
+  const finalized = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [path]: { outcome: "safe", status: "review complete" } } });
+  assert.equal(finalized.done, true);
+  const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(result.done, true);
+  assert.match(readFileSync(result.docPath!, "utf8"), /safe: review complete/);
+});
+
+test("outcome ledger persists status in the sqlite store", () => {
+  const project = makeProject();
+  try {
+    const id = project.store.session.start({ mainSha: "abc", startedAt: 1 });
+    project.store.session.setOutcome(id, "/repo/wt/a", { outcome: "safe", status: "review complete" }, 2);
+    project.store.session.setOutcome(id, "/repo/wt/b", { outcome: "idle" }, 2);
+    assert.deepEqual(project.store.session.outcomes(id), {
+      "/repo/wt/a": { outcome: "safe", status: "review complete" },
+      "/repo/wt/b": { outcome: "idle" },
+    });
+    const summary = buildSummary(project.ctx(), { marker: { startedAt: 1 }, worktrees: [
+      { path: "/repo/wt/a" }, { path: "/repo/wt/b" }, { path: "/repo/wt/c" }, { path: "/repo/wt/d" },
+    ], outcomes: { ...project.store.session.outcomes(id), "/repo/wt/c": { outcome: "timeout", status: "ignored timeout detail" }, "/repo/wt/d": { outcome: "unreachable", status: "ignored unreachable detail" } }, activity: {} });
+    assert.match(summary.body, /a \(unknown branch\): safe: review complete/);
+    assert.match(summary.body, /b \(unknown branch\): idle: no status/);
+    assert.match(summary.body, /c \(unknown branch\): timeout/);
+    assert.match(summary.body, /d \(unknown branch\): unreachable/);
+    assert.doesNotMatch(summary.body, /ignored timeout detail|ignored unreachable detail/);
   } finally { project.store.close(); }
 });
 
