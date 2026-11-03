@@ -77,6 +77,12 @@ test("skill checks the owner worktree with worktree_status, not a raw git status
   assert.doesNotMatch(skill, /status --porcelain/);
 });
 
+test("skill fetches with the host-side pr_fetch, not a sandboxed git fetch that needs the credential helper (#139)", () => {
+  assert.match(skill, /`pr_fetch \{cwd: <wt>\}`/);
+  assert.doesNotMatch(skill, /git -C <wt> fetch/);
+  assert.match(prompt, /pr_fetch/);
+});
+
 test("queue review brief names stage docs only for a feature or task with a docs folder; bug branches review against the linked issue (#144)", () => {
   const step = skill.slice(skill.indexOf("5. Update to `reviewing`"), skill.indexOf("6. `pr_watch"));
   assert.match(step, /git -C <wt> diff --name-only origin\/main\.\.\.HEAD -- \.maestro\/docs\/features/);

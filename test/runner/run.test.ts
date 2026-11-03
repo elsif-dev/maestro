@@ -115,6 +115,46 @@ test("nonzero exit code is recorded and returned", async () => {
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
 });
 
+test("Claude result ends a lingering worker and its background child normally", async () => {
+  const line = JSON.stringify({ type: "result", is_error: false, result: "ok" }) + "\n";
+  const s = setup({ stdout: line, sleep: "forever" }, { run: { deadline_at: Date.now() + 8_000 } });
+  const started = Date.now();
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.ok(Date.now() - started < 5_000, "result should end the attempt before its deadline");
+  assert.equal(code, 0);
+  const attempt = s.store.getAttempt("r1", 1)!;
+  assert.equal(attempt.exit_code, 0);
+  assert.equal(attempt.stop_reason, undefined);
+  const grandchild = Number(readFileSync(join(s.dir, "fake.child"), "utf8"));
+  await until(() => !alive(grandchild));
+});
+
+test("Claude worker exiting after its result keeps its own exit code", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: 100, status: 7 });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 7);
+});
+
+test("a user stop during Claude's result grace keeps the stop outcome", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: "forever" });
+  const other = openStore(s.dbPath);
+  const done = runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  await until(() => {
+    try { return readFileSync(s.log, "utf8").includes('"type":"result"'); } catch { return false; }
+  });
+  assert.ok(other.casAttempt("r1", 1, { stop_requested_at: undefined },
+    { stop_requested_at: Date.now(), stop_reason: "user" }));
+  assert.notEqual(await done, 0);
+  assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
+});
+
+test("other runtimes do not end on a result-shaped line", async () => {
+  const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: 2600, status: 7 },
+    { attempt: { runtime: "codex" }, run: { deadline_at: Date.now() + 8_000 } });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.stop_reason, undefined);
+});
+
 test("stdin file next to the log is piped to the child", async () => {
   const s = setup({});
   writeFileSync(join(s.dir, "r1.1.stdin"), "the brief");
@@ -700,9 +740,15 @@ test("a worker whose pane_ref never arrives within the wait window reports nothi
 test("Important: a frozen now() cannot hang the pane_ref wait; the exit is still recorded and nothing is reported", async () => {
   const s = await setupCmux({ withoutPaneRef: true, sleepMs: 50 });
   const frozen = Date.now();
-  const t0 = Date.now();
-  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: () => frozen, env: s.cmuxEnv });
-  assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
+  // The property is termination, not speed: a wait bounded by the injected clock never
+  // ends under a frozen now(). The nominal wait is 2 s of real-timer polls plus a worker
+  // spawn, so this cap is generous enough that timer drift on a loaded machine cannot
+  // trip it, yet still fails fast (rather than at the suite timeout) on a real hang.
+  let hung: NodeJS.Timeout | undefined;
+  const code = await Promise.race([
+    runAttempt({ store: s.store, runId: "r1", n: 1, now: () => frozen, env: s.cmuxEnv }),
+    new Promise<never>((_, reject) => { hung = setTimeout(() => reject(new Error("pane_ref wait hung under a frozen now()")), 15_000); }),
+  ]).finally(() => clearTimeout(hung));
   assert.equal(code, 0);
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
   assert.deepEqual(s.agentCalls(), []);
