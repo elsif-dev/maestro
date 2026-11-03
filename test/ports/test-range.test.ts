@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { test } from "node:test";
 import { DEFAULT_PORT_RANGE } from "../../src/config/schema.ts";
 import { makeProject } from "../helpers/project.ts";
-import { tempDir } from "../helpers/tmp.ts";
-import { claimPortSlot, PORT_SLOTS, releasePortSlot, TEST_PORT_RANGE } from "../global-setup.ts";
+import { claimPortSlot, PORT_SLOTS, type PortSlot, releasePortSlot, TEST_PORT_RANGE } from "../global-setup.ts";
 
 // Live worktree servers (`maestro serve` from start_work, service ports) take ports from the
 // default range, and a test's temporary store cannot see them, so a test that shared that range
@@ -22,15 +20,15 @@ test("tests take ports from a range disjoint from the default range live servers
   } finally { p.store.close(); }
 });
 
-function runDir(parent: string, name: string, pid: number): string {
-  const dir = join(parent, name);
-  mkdirSync(dir);
-  writeFileSync(join(dir, "owner.pid"), String(pid));
-  return dir;
-}
-
-function deadPid(): number {
-  return Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+/** `count` ports that were free a moment ago, as stand-in lock ports so these tests never hold a real run's slot. */
+async function freePorts(count: number): Promise<number[]> {
+  const servers = await Promise.all(Array.from({ length: count }, () => new Promise<Server>((resolve) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  })));
+  const ports = servers.map((server) => (server.address() as AddressInfo).port);
+  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  return ports;
 }
 
 function bounds(range: string): [number, number] {
@@ -40,12 +38,12 @@ function bounds(range: string): [number, number] {
 // Each test run has its own temporary store, so two concurrent runs cannot see each other's
 // port rows; with one shared range they hash a fixture branch to the same block, both probe it
 // free, and the slower run fails to bind (#160). Each run therefore claims its own slot.
-test("concurrent test runs claim disjoint port slots inside the test range", () => {
-  const dir = tempDir("port-slots-");
+test("concurrent test runs claim disjoint port slots inside the test range", async () => {
+  const ports = await freePorts(PORT_SLOTS);
+  const lockPort = (n: number) => ports[n]!;
+  const [poolLo, poolHi] = bounds(TEST_PORT_RANGE);
+  const [a, b] = await Promise.all([claimPortSlot(lockPort), claimPortSlot(lockPort)]);
   try {
-    const [poolLo, poolHi] = bounds(TEST_PORT_RANGE);
-    const a = claimPortSlot(dir, runDir(dir, "maestro-test-run-a", process.pid));
-    const b = claimPortSlot(dir, runDir(dir, "maestro-test-run-b", process.pid));
     const [aLo, aHi] = bounds(a.range);
     const [bLo, bHi] = bounds(b.range);
     for (const [lo, hi] of [[aLo, aHi], [bLo, bHi]]) {
@@ -54,28 +52,29 @@ test("concurrent test runs claim disjoint port slots inside the test range", () 
     }
     assert.ok(aHi < bLo || bHi < aLo, `${a.range} overlaps ${b.range}`);
 
-    releasePortSlot(a);
-    const c = claimPortSlot(dir, runDir(dir, "maestro-test-run-c", process.pid));
-    assert.equal(c.range, a.range, "a released slot is free again");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    const first = a.range < b.range ? a : b;
+    releasePortSlot(first);
+    await new Promise((resolve) => first.lock.once("close", resolve));
+    const c = await claimPortSlot(lockPort);
+    assert.equal(c.range, first.range, "a released slot is free again");
+    releasePortSlot(c);
+  } finally { releasePortSlot(a); releasePortSlot(b); }
 });
 
-test("a port slot whose run has exited is reclaimed, and a full pool is an error", () => {
-  const dir = tempDir("port-slots-");
+test("a port slot held by an exited run is free, and a full pool is an error", async () => {
+  const ports = await freePorts(PORT_SLOTS);
+  const lockPort = (n: number) => ports[n]!;
+  // A child run claims slot 0 and exits without releasing it.
+  const script = `import { claimPortSlot } from './test/global-setup.ts'; await claimPortSlot((n) => ${JSON.stringify(ports)}[n]); process.exit(0);`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { cwd: process.cwd(), env: process.env });
+  const live: PortSlot[] = [];
   try {
-    const live = Array.from({ length: PORT_SLOTS }, (_, i) => claimPortSlot(dir, runDir(dir, `maestro-test-run-${i}`, process.pid)));
+    for (let n = 0; n < PORT_SLOTS; n++) live.push(await claimPortSlot(lockPort));
+    assert.equal(bounds(live[0]!.range)[0], bounds(TEST_PORT_RANGE)[0], "the exited run's slot 0 is free");
     assert.equal(new Set(live.map((s) => s.range)).size, PORT_SLOTS);
-    assert.throws(() => claimPortSlot(dir, runDir(dir, "maestro-test-run-full", process.pid)), /port slots/);
-
-    writeFileSync(join(dir, "maestro-test-run-3", "owner.pid"), String(deadPid()));
-    const reclaimed = claimPortSlot(dir, runDir(dir, "maestro-test-run-next", process.pid));
-    assert.equal(reclaimed.range, live[3]!.range);
-
-    rmSync(join(dir, "maestro-test-run-5"), { recursive: true });
-    assert.equal(claimPortSlot(dir, runDir(dir, "maestro-test-run-after", process.pid)).range, live[5]!.range, "a slot whose run dir is gone is reclaimed");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    await assert.rejects(claimPortSlot(lockPort), /port slots/);
+  } finally { for (const slot of live) releasePortSlot(slot); }
 });
-
 test("this run's fixtures use one claimed slot of the test range", () => {
   const [lo, hi] = bounds(process.env.MAESTRO_PORTS_RANGE ?? "");
   const [poolLo, poolHi] = bounds(TEST_PORT_RANGE);

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -22,43 +23,35 @@ export const TEST_PORT_RANGE = "10000-19999";
  */
 export const PORT_SLOTS = 10;
 
-export type PortSlot = { range: string; link: string; runDir: string };
+/** Slot n is held by listening on 127.0.0.1:(PORT_SLOT_LOCK_BASE + n), just below TEST_PORT_RANGE. */
+export const PORT_SLOT_LOCK_BASE = 9990;
+
+export type PortSlot = { range: string; lock: Server };
 
 /**
- * Claims a free port slot for `runDir` by creating the symlink `maestro-test-ports-<n>` in `dir`
- * that points at it; symlink creation is atomic, so two runs never hold the same slot. A slot
- * whose run dir is gone or whose owner (`owner.pid`) has exited is reclaimed, but only after
- * every unclaimed slot is taken.
+ * Claims the first free port slot by listening on its lock port. The kernel lets one socket listen
+ * on a port and frees it when the process exits however it exits, so two live runs never hold the
+ * same slot and a crashed run leaves nothing to reclaim. Release with `releasePortSlot`.
  */
-export function claimPortSlot(dir: string, runDir: string): PortSlot {
+export async function claimPortSlot(lockPort: (n: number) => number = (n) => PORT_SLOT_LOCK_BASE + n): Promise<PortSlot> {
   const [lo, hi] = TEST_PORT_RANGE.split("-").map(Number) as [number, number];
   const size = (hi - lo + 1) / PORT_SLOTS;
-  const slot = (n: number): PortSlot => ({ range: `${lo + n * size}-${lo + (n + 1) * size - 1}`, link: join(dir, `maestro-test-ports-${n}`), runDir });
-  const tryLink = (n: number): boolean => {
-    try {
-      symlinkSync(runDir, slot(n).link);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-      throw error;
-    }
-  };
-  for (let n = 0; n < PORT_SLOTS; n++) if (tryLink(n)) return slot(n);
   for (let n = 0; n < PORT_SLOTS; n++) {
-    let owner: string;
-    try { owner = readlinkSync(slot(n).link); } catch { owner = ""; }
-    if (owner && ownerAlive(owner)) continue;
-    try { if (!owner || readlinkSync(slot(n).link) === owner) unlinkSync(slot(n).link); } catch { /* Another run reclaimed it first. */ }
-    if (tryLink(n)) return slot(n);
+    const lock = createServer();
+    const held = await new Promise<boolean>((resolve, reject) => {
+      lock.once("error", (error: NodeJS.ErrnoException) => error.code === "EADDRINUSE" ? resolve(false) : reject(error));
+      lock.listen({ port: lockPort(n), host: "127.0.0.1", exclusive: true }, () => resolve(true));
+    });
+    if (!held) continue;
+    lock.unref();
+    return { range: `${lo + n * size}-${lo + (n + 1) * size - 1}`, lock };
   }
-  throw new Error(`all ${PORT_SLOTS} test port slots in ${TEST_PORT_RANGE} are held by live test runs (${dir}/maestro-test-ports-*)`);
+  throw new Error(`all ${PORT_SLOTS} test port slots in ${TEST_PORT_RANGE} are held by live test runs (lock ports ${lockPort(0)}-${lockPort(PORT_SLOTS - 1)})`);
 }
 
-/** Frees `slot` if this run still holds it. */
+/** Frees `slot` for another run. */
 export function releasePortSlot(slot: PortSlot): void {
-  try {
-    if (readlinkSync(slot.link) === slot.runDir) unlinkSync(slot.link);
-  } catch { /* Already gone. */ }
+  slot.lock.close();
 }
 
 /**
@@ -110,13 +103,13 @@ function ownerAlive(runDir: string): boolean {
   }
 }
 
-export function globalSetup(): void {
+export async function globalSetup(): Promise<void> {
   // Sweep stale test run directories before creating a new one
   reapStaleRunServeChildren(systemTmpdir);
   sweepStaleRunDirs(systemTmpdir, Date.now(), process.getuid?.() ?? 0);
   runDir = mkdtempSync(join(systemTmpdir, "maestro-test-run-"));
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
-  portSlot = claimPortSlot(systemTmpdir, runDir);
+  portSlot = await claimPortSlot();
   process.env.TMPDIR = runDir;
   process.env.MAESTRO_PORTS_RANGE = portSlot.range;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
