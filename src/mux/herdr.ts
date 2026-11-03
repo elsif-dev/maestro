@@ -189,9 +189,11 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         const [tabsResult, allPanes] = await Promise.all([call(session, ["tab", "list"]), panes(session)]);
         const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>).filter(t => t.label === label).map(t => t.tab_id));
         const pane = allPanes.find(p => tabs.has(p.tab_id) && p.cwd === cwd && typeof p.agent === "string" && p.agent.trim() !== "");
-        return pane ? { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef : undefined;
+        return pane
+          ? { state: "live", ref: { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef }
+          : { state: "absent" };
       } catch (error) {
-        if (error instanceof HerdrCallError) return undefined;
+        if (error instanceof HerdrCallError) return { state: error.kind === "gone" ? "absent" : "unknown" };
         throw error;
       }
     },
