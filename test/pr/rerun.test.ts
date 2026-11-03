@@ -64,7 +64,8 @@ test("stuck pending Actions run is cancelled, waited on, rerun, and recorded", a
   const result = await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
   assert.deepEqual(result, { check: "test", workflow_run: 456, reruns: 1, cancelled: "cancel" });
   assert.deepEqual(gh.state().cancelled, [456]);
-  assert.deepEqual(gh.state().reruns, [456]);
+  assert.deepEqual(gh.state().fullReruns, [456], "a cancelled run needs a full rerun: rerun-failed-jobs may skip cancelled jobs");
+  assert.deepEqual(gh.state().reruns ?? [], []);
   assert.equal(readPr(ctx.store, p.root)?.reruns.test, 1);
 });
 
@@ -88,7 +89,8 @@ test("cancel failure falls back to force-cancel", async () => {
   assert.equal(result.cancelled, "force-cancel");
   assert.deepEqual(gh.state().cancelled ?? [], []);
   assert.deepEqual(gh.state().forceCancelled, [456]);
-  assert.deepEqual(gh.state().reruns, [456]);
+  assert.deepEqual(gh.state().fullReruns, [456], "a cancelled run needs a full rerun: rerun-failed-jobs may skip cancelled jobs");
+  assert.deepEqual(gh.state().reruns ?? [], []);
 });
 
 test("a cancel answered 409 (run already completed) skips force-cancel and reruns", async () => {
@@ -99,7 +101,8 @@ test("a cancel answered 409 (run already completed) skips force-cancel and rerun
   const result = await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
   assert.equal(result.cancelled, "cancel");
   assert.deepEqual(gh.state().forceCancelled ?? [], []);
-  assert.deepEqual(gh.state().reruns, [456]);
+  assert.deepEqual(gh.state().fullReruns, [456], "a cancelled run needs a full rerun: rerun-failed-jobs may skip cancelled jobs");
+  assert.deepEqual(gh.state().reruns ?? [], []);
   assert.equal(readPr(ctx.store, p.root)?.reruns.test, 1);
 });
 
@@ -107,6 +110,7 @@ test("both cancellation attempts failing refuses without rerun or recording", as
   const { p, gh, ctx } = stuckFixture({ cancelFailure: { status: 502 }, failOnce: { path: "repos/o/r/actions/runs/456/force-cancel", stderr: "gh: Gateway Timeout (HTTP 504)", exit: 1 } });
   await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && /GitHub refused/.test(e.message) && /HTTP 502/.test(e.message) && /HTTP 504/.test(e.message));
   assert.deepEqual(gh.state().reruns ?? [], []);
+  assert.deepEqual(gh.state().fullReruns ?? [], []);
   assert.deepEqual(readPr(ctx.store, p.root)?.reruns, {});
 });
 
@@ -115,6 +119,7 @@ test("still-running cancellation times out without recording", async () => {
   let now = ctx.now(); ctx.now = () => now;
   await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }, { waitMs: 10, pollMs: 5, sleep: async (ms) => { now += ms; } }), (e: unknown) => e instanceof UsageError && /still cancelling.*retry pr_rerun later/.test(e.message));
   assert.deepEqual(gh.state().reruns ?? [], []);
+  assert.deepEqual(gh.state().fullReruns ?? [], []);
   assert.equal(readPr(ctx.store, p.root)?.reruns.test, undefined);
 });
 

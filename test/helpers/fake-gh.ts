@@ -34,6 +34,7 @@ export type FakeGhState = {
   statuses?: Record<string, { context: string; state: string; target_url: string | null }[]>;
   jobLogs?: Record<string, string>;
   reruns?: number[];
+  fullReruns?: number[];
   runs?: Record<string, { status: string; conclusion: string | null }>;
   cancelled?: number[];
   forceCancelled?: number[];
@@ -166,6 +167,8 @@ function route(s) {
   }
   const rerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(path || '');
   if (rerun && method === 'POST') { s.reruns = s.reruns || []; s.reruns.push(Number(rerun[1])); return { silent: true }; }
+  const fullRerun = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/rerun$/.exec(path || '');
+  if (fullRerun && method === 'POST') { s.fullReruns = s.fullReruns || []; s.fullReruns.push(Number(fullRerun[1])); return { silent: true }; }
   const cancel = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/(cancel|force-cancel)$/.exec(path || '');
   if (cancel && method === 'POST') {
     const force = cancel[2] === 'force-cancel';

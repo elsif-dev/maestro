@@ -140,6 +140,10 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
     async rerunFailed(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun-failed-jobs`]);
     },
+    /** Reruns every job in the run. Used after cancelling: rerun-failed-jobs may skip jobs whose conclusion is `cancelled`. */
+    async rerunAll(workflowRun: number): Promise<void> {
+      await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/rerun`]);
+    },
     async cancelRun(workflowRun: number): Promise<void> {
       await call(["--method", "POST", `${base}/actions/runs/${workflowRun}/cancel`]);
     },

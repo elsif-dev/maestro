@@ -8,6 +8,11 @@ import { readPr, worktreeOf, writePr } from "./state.ts";
  * `rerun-failed-jobs` reruns every currently failed job in the workflow run, so every
  * failed check sharing that run gets its rerun count and `rerun_at` bumped too, and the
  * call is refused if any of them is already at the cap.
+ *
+ * A check pending longer than `pr.stuck_s` (a lost runner) is recovered instead: cancel,
+ * force-cancel as a fallback, wait for the run to complete, then rerun the whole run.
+ * When GitHub refuses or the run is still cancelling, it throws without recording, so a
+ * retry is safe.
  */
 export async function prRerun(
   ctx: Ctx,
@@ -64,11 +69,16 @@ export async function prRerun(
       await sleep(Math.min(pollMs, waitMs - (ctx.now() - started)));
     }
   }
-  try {
+  if (stuck) {
+    // A cancelled run's jobs conclude `cancelled`, not `failure`, and rerun-failed-jobs is not
+    // guaranteed to restart them, so a recovered stuck run gets a full rerun.
+    try {
+      await client.rerunAll(check.workflow_run);
+    } catch (error) {
+      throw new UsageError(`GitHub refused to rerun workflow run ${check.workflow_run}: ${(error as Error).message}. Retry pr_rerun later`);
+    }
+  } else {
     await client.rerunFailed(check.workflow_run);
-  } catch (error) {
-    if (stuck) throw new UsageError(`GitHub refused to rerun workflow run ${check.workflow_run}: ${(error as Error).message}. Retry pr_rerun later`);
-    throw error;
   }
   const now = ctx.now();
   const reruns = { ...pr.reruns };
