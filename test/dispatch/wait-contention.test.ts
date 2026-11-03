@@ -72,3 +72,20 @@ test("a busy pane_ref save after the worker started is retried, not recorded as 
   assert.equal(a.exit_code, undefined);
   assert.deepEqual(a.pane_ref, { inert: true });
 });
+
+test("wait retries building its result when advancing the task cursor hits SQLITE_BUSY", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const { id: tree, keys } = createTree(p.store, { title: "Goal", tasks: [{ key: "work", title: "Work" }] }, ctx.now(), p.runsDir);
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true, task: keys.work }) as { run_id: string };
+  p.store.tasks.appendEvent({ tree_id: tree, task_id: keys.work, actor: run_id, kind: "claimed", at: ctx.now() });
+  const real = p.store.tasks.setCursor.bind(p.store.tasks);
+  let busied = 0;
+  p.store.tasks.setCursor = (consumer, seq) => {
+    if (busied++ === 0) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+    return real(consumer, seq);
+  };
+  const result = await wait(ctx, [run_id], 0.2);
+  assert.deepEqual(result.tasks.map((e) => e.kind), ["claimed"]);
+  assert.ok(p.store.tasks.cursor(`controller:${tree}`) > 0, "the cursor advanced on the retry");
+});

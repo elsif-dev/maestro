@@ -67,12 +67,29 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number, opts: { tas
   } finally {
     await w.settled();
   }
+  // Expiring questions and advancing the task cursor write; a busy one changed nothing, so retry it.
+  const questions = await busyRetried(() => framed(openQuestions(ctx.store, ids, ctx.now())));
+  const tasks = opts.tasks === false ? [] : await busyRetried(() => taskEvents(ctx.store, trees, "controller", true));
   return {
     reports: ids.flatMap((_, i) => (done.has(i) ? [done.get(i)!] : [])),
     pending: ids.filter((_, i) => !done.has(i)),
-    questions: framed(openQuestions(ctx.store, ids, ctx.now())),
-    tasks: opts.tasks === false ? [] : taskEvents(ctx.store, trees, "controller", true),
+    questions,
+    tasks,
   };
+}
+
+const BUSY_TRIES = 5;
+
+/** Runs an atomic store step, retrying it a few poll ticks apart while it loses the lock race (#137). */
+async function busyRetried<T>(fn: () => T): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return fn();
+    } catch (e) {
+      if (!isBusy(e) || tries >= BUSY_TRIES) throw e;
+      await sleep(POLL_MS);
+    }
+  }
 }
 
 /** One wait call's state: when each pane was last asked about, and stops in flight. */
