@@ -162,20 +162,20 @@ test('CLI usage documents both app selectors and their optional path and slug', 
 
 test('open CLI resolves a standalone task ref through the tracker and an omitted ref against the current branch', async (t) => {
   const p = makeProject(CONFIG + '\nissue_tracker: {kind: github, repo: o/r}\n');
-  const folder = join(p.root, '.maestro/docs/features/tasks/T66-demo-task');
+  const folder = join(p.root, '.maestro/docs/features/tasks/T66-cli-demo-task');
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'plan.md'), '# Plan\n**Status:** Approved\n');
   commitInit(p.root);
-  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
+  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'CLI demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
   p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
   const cwd = join(p.root, 'linked');
-  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-cli-demo-task', cwd]);
   t.after(async () => { await maestroWithPorts(p, ['serve', '--stop'], cwd); p.store.close(); });
   const opened: string[] = [];
   const openDeps = { opener: async (url: string) => { opened.push(url); return true; }, hasDisplay: true };
   const task = await maestroWithPorts(p, ['open', '--ref', 'T66', '--kind', 'plan'], cwd, openDeps);
   assert.equal(task.code, 0, task.stderr);
-  assert.match(task.stdout, /\/docs\/features\/tasks\/T66-demo-task\/plan\.md/);
+  assert.match(task.stdout, /\/docs\/features\/tasks\/T66-cli-demo-task\/plan\.md/);
   const omitted = await maestroWithPorts(p, ['open', '--kind', 'plan'], cwd, openDeps);
   assert.equal(omitted.code, 0, omitted.stderr);
   assert.equal(omitted.json.url, task.json.url);
