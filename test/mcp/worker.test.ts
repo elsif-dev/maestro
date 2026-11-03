@@ -345,7 +345,7 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   }
 });
 
-const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_push", "worktree_status"];
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"];
 
 test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
   const p = makeProject();
@@ -569,6 +569,46 @@ test("pr_push pushes only the claimed branch to a local origin", async () => {
   } finally { await c.close(); }
 });
 
+test("pr_fetch fetches origin on the host into the claimed worktree, so a sandboxed credential helper is never needed (#139)", async () => {
+  const p = makeProject();
+  const remote = join(p.root, "fetch-origin.git");
+  initRepo(remote, { bare: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  const defaultBranch = execFileSync("git", ["-C", p.root, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const wt = join(p.root, ".maestro", "worktrees", "fetch-owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "fetch-owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", remote]);
+  execFileSync("git", ["-C", p.root, "push", "-q", remote, `HEAD:refs/heads/${defaultBranch}`]);
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "upstream"]);
+  execFileSync("git", ["-C", p.root, "push", "-q", remote, `HEAD:refs/heads/${defaultBranch}`]);
+  const upstream = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-fetch", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 52, branch: "fetch-owner", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-fetch", heartbeat_at: Date.now() } as never);
+  const c = workerClient(p, mintScopedToken(p, "queue-fetch", ["queue"]));
+  await c.init();
+  try {
+    const fetched = await c.call("pr_fetch", { cwd: wtReal });
+    assert.equal(fetched.result?.isError, undefined, JSON.stringify(fetched));
+    assert.equal(fetched.result.structuredContent.fetched, true);
+    assert.equal(execFileSync("git", ["-C", wtReal, "rev-parse", `refs/remotes/origin/${defaultBranch}`], { encoding: "utf8" }).trim(), upstream);
+
+    execFileSync("git", ["-C", wtReal, "remote", "set-url", "origin", join(p.root, "missing-origin.git")]);
+    const failed = await c.call("pr_fetch", { cwd: wtReal });
+    assert.equal(failed.result?.isError, true, JSON.stringify(failed));
+    assert.match(failed.result.content[0].text, /pr_fetch: git fetch failed:.*(fatal|does not appear)/i);
+
+    const outside = await c.call("pr_fetch", { cwd: p.root });
+    assert.equal(outside.result?.isError, true, JSON.stringify(outside));
+    assert.match(outside.result.content[0].text, /owner worktree/);
+  } finally { await c.close(); }
+});
+
 test("worktree_status ignores empty Claude sandbox stubs and reports real changes in the claimed worktree (#100)", async () => {
   const p = makeProject();
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
@@ -782,7 +822,7 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
   git("add", "-A");
   git("commit", "-q", "-m", "init");
   const wt = join(tempDir("maestro-wt-"), "wt");
-  git("worktree", "add", "-q", wt, "-b", "side");
+  git("worktree", "add", "-q", wt, "-b", "worker-side");
 
   p.store.insertRun(run("r1"));
   const token = mintToken(p.store, "r1", Date.now());
