@@ -11,7 +11,7 @@ function fixture() {
   const calls: string[] = [];
   const ctx: any = { cfg: { mainCheckout: "/repo", baseBranch: "main" }, env: {}, now: () => 100, store: {
     sessionLock: { acquire: () => { calls.push("acquire"); return true; }, release: () => calls.push("release") },
-    session: { latest: () => undefined, start: (m: any) => { calls.push(`start:${m.mainSha}`); return 1; } }, muxState: { get: () => ({}) },
+    session: { latest: () => undefined, start: (m: any) => { calls.push(`start:${m.mainSha}`); return 1; } }, muxState: { get: (mux: string, _path: string) => mux === "worktree" ? JSON.stringify({}) : undefined },
   } };
   const deps: any = { mux: { findController: async () => ({ state: "absent" }) }, queueDriver: { status: () => ({ entries: [] }), resume: async () => calls.push("resume"), stop: async () => {} },
     git: (...args: string[]) => { calls.push(`git:${args.at(-1)}`); return "sha"; }, clock: { now: () => 100, sleep: async () => {} } };
