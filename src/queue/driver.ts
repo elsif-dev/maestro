@@ -186,6 +186,11 @@ export async function queueDriverHealth(ctx: Ctx, injected?: Partial<DriverDeps>
     ? await (injected?.processAlive ?? defaults(ctx).processAlive)(driver_pid, lock.driver_start)
     : "unknown";
   const detail = { heartbeat_age_ms, ...(driver_pid ? { driver_pid } : {}) };
+  // Match ensureQueueDriver: a hosted driver whose pane is gone is dead even if a process survives.
+  if (lock.pane_ref !== undefined) {
+    try { if (!await ctx.mux.alive(lock.pane_ref)) return { state: "dead", ...detail, reason: "pane gone", next_step: STALLED_NEXT_STEP }; }
+    catch { /* pane liveness is advisory here */ }
+  }
   if (alive === false || alive === "unknown" && heartbeat_age_ms > DRIVER_STALE_HEARTBEAT_MS) {
     return { state: "dead", ...detail, reason: alive === false ? "process gone" : "stale heartbeat", next_step: STALLED_NEXT_STEP };
   }

@@ -558,3 +558,17 @@ test("spawn failure retains the prior driver's pane and process identity for reu
   assert.equal(queue.store.mergeQueue.lock()?.driver_pid, 41);
   assert.equal(queue.store.mergeQueue.lock()?.driver_start, "start-41");
 });
+
+test("driver health reports a gone queue pane as dead even when the process is alive", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const base = context(project, queue);
+  const ctx = { ...base, mux: { ...base.mux, alive: async () => false } } as Ctx;
+  queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "testing", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-old", generation: 2, state: "running", run_id: "run-old", heartbeat_at: queue.clock.now(),
+    driver_pid: 41, driver_start: "41", pane_ref: { pane: "p1" } } as any);
+  const health = await queueDriverHealth(ctx, deps({ processAlive: async () => true }));
+  assert.equal(health.state, "dead");
+  assert.equal(health.reason, "pane gone");
+});

@@ -63,7 +63,7 @@ test("queue status without --json prints driver health before entries", async t 
   await maestro(p, ["queue", "enqueue", "--report-to", "controller"], { env });
   const status = await maestro(p, ["queue", "status"], { env });
   assert.equal(status.code, 0, status.stderr);
-  assert.match(status.stdout, /^driver: dead \(no driver\); .*maestro queue resume\n#2 queued\n$/);
+  assert.match(status.stdout, /^driver: dead \(no driver\); .*maestro queue resume\)\n#2 queued\n$/);
 });
 
 test("queue status exposes a retained idle lock without calling it a live driver", async t => {

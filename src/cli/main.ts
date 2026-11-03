@@ -597,7 +597,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         if (sub === "status") {
           const out = await queueStatus(ctx);
           if (v.json === true) json(io, out);
-          else io.stdout.write(`driver: ${out.driver.state}${out.driver.reason ? ` (${out.driver.reason})` : ""}${out.driver.next_step ? "; fix the cause, then run maestro queue resume" : ""}\n${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          else io.stdout.write(`driver: ${out.driver.state}${out.driver.reason ? ` (${out.driver.reason})` : ""}${out.driver.next_step ? `; ${out.driver.next_step}` : ""}\n${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
           return OK;
         }
         if (sub === "resume") {
