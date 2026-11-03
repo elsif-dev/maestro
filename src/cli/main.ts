@@ -665,7 +665,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             } });
           }
           if (v.json === true) json(io, result);
-          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}\n`);
+          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}${"diagnostic" in result && result.diagnostic ? ` (${result.diagnostic})` : ""}\n`);
           return OK;
         }
         if (sub === "wait") {
