@@ -2,8 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { costRows, type CostRow } from "../costs/table.ts";
 import type { Ctx } from "../dispatch/launch.ts";
-import type { SessionDeps } from "./deps.ts";
-import { hasSessionComment, type Activity } from "./activity.ts";
+import type { Activity } from "./activity.ts";
 import type { SessionOutcome } from "../store/store.ts";
 
 type Worktree = { path: string; branch?: string; issue?: string; status?: string; openWork?: string; blockers?: string[] };
@@ -57,14 +56,5 @@ export function writeSummary(ctx: Ctx, summary: { date: string; body: string }):
     const path = join(dir, `${summary.date}${suffix === 1 ? "" : `-${suffix}`}.md`);
     try { writeFileSync(path, summary.body, { flag: "wx" }); return path; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  }
-}
-
-export async function postDigests(deps: SessionDeps, activity: { touchedIssues?: string[] }, sessionId: string | number): Promise<void> {
-  if (!deps.tracker || !deps.prClient) return;
-  for (const ref of [...new Set(activity.touchedIssues ?? [])]) {
-    const issue = await deps.tracker.get(ref);
-    if (issue.state !== "open" || await hasSessionComment(deps, ref, sessionId)) continue;
-    await deps.tracker.comment(ref, `Session ${sessionId} wrapup digest.\n\n<!-- maestro-session:${sessionId} -->`);
   }
 }

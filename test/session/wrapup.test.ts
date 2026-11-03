@@ -4,7 +4,8 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, statSync, writeFile
 import { join } from "node:path";
 import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/wrapup.ts";
 import { sessionActivity, hasSessionComment } from "../../src/session/activity.ts";
-import { mapToWorktrees, buildSummary, writeSummary, postDigests } from "../../src/session/summary.ts";
+import { mapToWorktrees, buildSummary, writeSummary } from "../../src/session/summary.ts";
+import * as summaryModule from "../../src/session/summary.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { recordPath } from "../../src/serve/lifecycle.ts";
@@ -438,13 +439,20 @@ test("outcome ledger persists status in the sqlite store", () => {
 });
 
 test("summary writes a collision-safe doc and posts digests only for open, unmarked issues", async () => {
-  const { ctx, deps } = fixture({ names: ["a", "b"] }); const comments: string[] = [];
-  deps.tracker = { get: async (ref: string) => ({ ref, state: "open" }), comment: async (ref: string) => { comments.push(ref); } };
-  deps.prClient = { hasComment: async (_ref: string, marker: string) => marker === "already" };
+  assert.equal("postDigests" in summaryModule, false);
+  const { ctx, deps } = fixture({ names: ["a", "b"] }); const comments: Array<{ ref: string; body: string }> = [];
+  deps.tracker = {
+    search: async ({ kind }: { kind?: string }) => kind ? [] : [{ ref: "#1" }, { ref: "#2" }],
+    get: async (ref: string) => ({ ref, state: "open" }),
+    comment: async (ref: string, body: string) => { comments.push({ ref, body }); },
+  };
+  deps.prClient = { listMergedSince: async () => ({ done: true, pulls: [] }), hasComment: async () => false };
   const path = writeSummary(ctx, { date: "2026-11-03-1234", body: "truncated: issues" });
-  await postDigests(deps, { touchedIssues: ["#1", "#2"] }, 7);
+  const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(result.done, true);
   assert.match(path, /2026-11-03-1234(?:-2)?\.md$/);
-  assert.deepEqual(comments, ["#1", "#2"]);
+  assert.deepEqual(comments.map(comment => comment.ref), ["#1", "#2"]);
+  assert.ok(comments.every(comment => comment.body.includes("<!-- maestro-session:7 -->")));
 });
 
 test("summary activity omits tracker and PR sections with a note when integrations are unavailable", async () => {
@@ -482,11 +490,21 @@ test("activity uses injected tracker and PR fakes, caps 50 issue rows, and resum
   assert.equal(pages[1].cursor, "pull-page-2"); assert.equal(resumed.truncated.issues, true);
 });
 
-test("digest posting skips a touched issue that has closed", async () => {
-  const { deps } = fixture(); const comments: string[] = [];
-  deps.tracker = { get: async () => ({ state: "closed" }), comment: async (ref: string) => { comments.push(ref); } };
-  deps.prClient = { hasComment: async () => false };
-  await postDigests(deps, { touchedIssues: ["#12"] }, 7);
+test("summary skips a touched issue that has closed or already has the session marker", async () => {
+  const { ctx, deps } = fixture(); const comments: string[] = [];
+  const checked: string[] = [];
+  deps.tracker = {
+    search: async ({ kind }: { kind?: string }) => kind ? [] : [{ ref: "#12" }, { ref: "#13" }],
+    get: async (ref: string) => { checked.push(ref); return { ref, state: ref === "#12" ? "closed" : "open" }; },
+    comment: async (ref: string) => { comments.push(ref); },
+  };
+  deps.prClient = {
+    listMergedSince: async () => ({ done: true, pulls: [] }),
+    hasComment: async (ref: string, marker: string) => ref === "#13" && marker === "<!-- maestro-session:7 -->",
+  };
+  const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(result.done, true);
+  assert.deepEqual(checked, ["#12", "#13"]);
   assert.deepEqual(comments, []);
 });
 
