@@ -15,7 +15,7 @@ function sandboxSettings(spec: CommandSpec): string {
   // `docs` must denyWrite the checkout. That denyWrite wins over an allowWrite
   // inside it (verified live, Claude Code 2.1.303), so docs-level Bash cannot
   // write docs_paths; docs are written with the Edit/Write tools instead.
-  const runsDir = spec.briefFile ? dirname(spec.briefFile) : undefined;
+  const runsDir = spec.testLogPath ? dirname(spec.testLogPath) : spec.briefFile ? dirname(spec.briefFile) : undefined;
   const denyWrite = (paths: string[]) => runsDir ? [...paths, runsDir] : paths;
   // A relative path in --settings has no settings file to anchor to, so anchor it here.
   const writable = spec.grants.writable.map((p) => resolve(spec.checkout, p));
@@ -142,6 +142,11 @@ export const claude: RuntimeAdapter = {
     // directory its own (over-100 KB) brief file lives in.
     if (spec.briefFile) {
       const runsDir = dirname(spec.briefFile);
+      const toolPath = `//${runsDir.replace(/^\//, "")}/**`;
+      argv.push("--disallowedTools", `Edit(${toolPath})`, `Write(${toolPath})`);
+      argv.push("--add-dir", runsDir);
+    } else if (spec.testLogPath) {
+      const runsDir = dirname(spec.testLogPath);
       const toolPath = `//${runsDir.replace(/^\//, "")}/**`;
       argv.push("--disallowedTools", `Edit(${toolPath})`, `Write(${toolPath})`);
       argv.push("--add-dir", runsDir);

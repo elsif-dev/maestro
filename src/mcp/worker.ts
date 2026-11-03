@@ -406,6 +406,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       role: z.string(), brief: z.string(), cwd: z.string(),
       label: z.string().optional(), tags: z.record(z.string(), z.string()).optional(),
       setup: z.boolean().optional().describe("Run workflow.setup_command on the host in cwd before the worker starts; no-op when unset"),
+      test: z.boolean().optional().describe("Run workflow.test_command on the host in cwd before the worker starts and give the worker its output; if unset, no test runs and a warning is returned"),
     }),
   }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
@@ -421,6 +422,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     };
     if (a.label !== undefined) opts.label = a.label;
     if (a.setup !== undefined) opts.setup = a.setup;
+    if (a.test !== undefined) opts.test = a.test;
     return dispatch(ctx, opts);
   }));
 

@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { main as cli } from '../../src/cli/main.ts';
 import { execFileSync } from 'node:child_process';
+import { mintToken } from '../../src/inbox/tokens.ts';
+import type { Run } from '../../src/store/store.ts';
 
 const qa = `# QA\n**Status:** Approved\n\n## Scenarios\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n| S1 | Login | AC1 | manual | y | |\n| S2 | Internal | AC2 | manual | n | |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| shared | http://localhost:\${WEB_PORT}/ | Open the form | account:tester | fixture A |\n\n### Setup command\nnpm run setup\n\n## Risk areas\nNone.\n`;
 
@@ -95,6 +97,34 @@ test('branch sign-off doc is required and preserves its own readiness section', 
     const path = join(p.root, `.maestro/signoff/${branch}.md`);
     writeFileSync(path, readFileSync(path, 'utf8').replace('| S1 | http://localhost:4000 | Open | none | none |', ''));
     await assert.rejects(featureSignoff(p.root, p.ctx().env, undefined, [], 'qa', undefined, 'Verified'), /S1 has no sign-off readiness row/);
+  } finally { p.store.close(); }
+});
+
+test('CLI refuses sign-off writes from a test-only run but permits ordinary runs and humans', async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, '.maestro/signoff/master.md');
+  mkdirSync(join(p.root, '.maestro/signoff'), { recursive: true });
+  writeFileSync(path, '# Sign-off: master\n**Feature:** master\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Review | manual | y | Pass | | |\n');
+  const before = readFileSync(path, 'utf8');
+  const base: Run = {
+    id: 'test-run', role: 'qa', requested_tier: 'free-cloud', label: 'qa', tags: { test: 'true' },
+    brief_path: 'brief', checkout: p.root, cwd: p.root, timeout_s: 60,
+    deadline_at: Date.now() + 60000, created_at: Date.now(), status: 'running',
+  };
+  p.store.insertRun(base);
+  p.store.insertRun({ ...base, id: 'ordinary-run', tags: {} });
+  let output = '';
+  const stream = new Writable({ write(chunk, _encoding, done) { output += chunk.toString(); done(); } });
+  try {
+    const testToken = mintToken(p.store, 'test-run', Date.now());
+    assert.notEqual(await cli(['feature', 'signoff', '--set', 'S1=Fail'], { cwd: p.root, env: { ...p.ctx().env, MAESTRO_RUN_TOKEN: testToken }, stdout: stream, stderr: stream }), 0);
+    assert.match(output, /a test-only run cannot record sign-off verdicts/);
+    assert.equal(readFileSync(path, 'utf8'), before);
+    const ordinaryToken = mintToken(p.store, 'ordinary-run', Date.now());
+    assert.equal(await cli(['feature', 'signoff', '--set', 'S1=Fail'], { cwd: p.root, env: { ...p.ctx().env, MAESTRO_RUN_TOKEN: ordinaryToken }, stdout: stream, stderr: stream }), 0);
+    assert.match(readFileSync(path, 'utf8'), /\| S1 \| Review \| manual \| y \| Fail \|/);
+    assert.equal(await cli(['feature', 'signoff', '--set', 'S1=Pass'], { cwd: p.root, env: p.ctx().env, stdout: stream, stderr: stream }), 0);
   } finally { p.store.close(); }
 });
 

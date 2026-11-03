@@ -17,7 +17,7 @@ import { runtimeFor, workerEnv } from "../runtimes/index.ts";
 import type { CommandSpec, Parsed, QueueGitPaths } from "../runtimes/runtime.ts";
 import type { Attempt, Run, Store } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { withPrepare } from "./prepare.ts";
+import { testLogPath, withPrepare } from "./prepare.ts";
 import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
@@ -67,6 +67,7 @@ export type DispatchOpts = {
   label?: string;
   tags?: Record<string, string>;
   setup?: boolean;
+  test?: boolean;
   timeoutMin?: number;
   cwd: string;
   controllerCwd?: string;
@@ -83,6 +84,7 @@ export type DispatchOpts = {
 const QUEUE_WORKTREES_TAG = "queue_worktrees";
 const QUEUE_GIT_PATHS_TAG = "queue_git_paths";
 const SETUP_TAG = "setup";
+const TEST_TAG = "test";
 
 /** `p`, realpath-resolved and required to sit under realpath-resolved `root`; throws on a missing path or a symlink escape. */
 function validateQueueWorktree(root: string, p: string): string {
@@ -285,12 +287,15 @@ export function buildAttempt(
   // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
   // detect that mismatch up front and report it as a configuration error, not dispatch.
   const isQueueRole = role.name === MERGE_QUEUE_ROLE;
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  // A test-only run reports host-side test output; it never records sign-off verdicts (#159).
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && run.tags[TEST_TAG] !== "true" ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const binFile = binFileFor(ctx.self);
   const inboxNudge = [ctx.self[0]!, binFile, "_inbox-pending", "--run", run.id];
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  const testCommand = run.tags[TEST_TAG] === "true" ? ctx.cfg.workflow.test_command : undefined;
+  if (testCommand) brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} before you started. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Read that file (it can be long: read the end first and search for failures) and report pass/fail totals, the exit code and every failure's details from it. Do not run the test command yourself. This run only reports test results: edit nothing, and do not record sign-off verdicts (no \`feature_signoff\`, no \`maestro feature signoff\`) or start servers.`;
   const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;
   const spec: CommandSpec = {
     prompt: role.prompt,
@@ -308,6 +313,7 @@ export function buildAttempt(
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
     ...(queueSnapshot ? { queueWorktrees: queueSnapshot.worktrees,
       queueGitPaths: queueSnapshot.gitPaths, runsDir: dir } : {}),
+    ...(testCommand ? { testLogPath: testLogPath(log_path) } : {}),
   };
   if (resumeSession !== undefined) spec.resumeSession = resumeSession;
   if (Buffer.byteLength(brief, "utf8") > BRIEF_FILE_BYTES) {
@@ -332,7 +338,7 @@ export function buildAttempt(
     argv: withPrepare(cmd.argv, [
       ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [ctx.cfg.workflow.setup_command] : []),
       ...(role.prepare ?? []),
-    ], log_path),
+    ], log_path, testCommand),
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
@@ -449,8 +455,11 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
   if (o.setup && role.access === "read") throw new UsageError(o.role + ": setup only applies to docs or write access");
-  const warning = o.setup && !cfg.workflow.setup_command
-    ? "setup requested but workflow.setup_command is not set; dependencies were not refreshed" : undefined;
+  if (o.test && role.access === "read") throw new UsageError(o.role + ": test only applies to docs or write access");
+  const warning = [
+    o.setup && !cfg.workflow.setup_command ? "setup requested but workflow.setup_command is not set; dependencies were not refreshed" : undefined,
+    o.test && !cfg.workflow.test_command ? "test requested but workflow.test_command is not set; the worker was given no test output" : undefined,
+  ].filter(Boolean).join("; ") || undefined;
   if (o.queueWorktrees !== undefined && role.name !== MERGE_QUEUE_ROLE) {
     throw new UsageError(`${o.role}: queueWorktrees is only accepted for the ${MERGE_QUEUE_ROLE} role`);
   }
@@ -496,8 +505,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     requested_tier: o.tier ?? place.requested,
     tier_reason: place.why,
     label: o.label ?? "",
-    tags: { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG)),
+    tags: { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
       ...(o.setup ? { [SETUP_TAG]: "true" } : {}),
+      ...(o.test ? { [TEST_TAG]: "true" } : {}),
       ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees),
       [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) },
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
