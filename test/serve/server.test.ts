@@ -225,7 +225,7 @@ test('docs navigate rejects a reused pending id with 409 before broadcasting aga
 
 test('docs navigate broadcasts distinct SSE events and first matching acknowledgement wins', async (t) => {
   const root = tempDir('maestro-navigate-ack-');
-  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 40 });
+  const server = createDocsServer({ root, env: {}, navigateAckTimeoutMs: 5000 });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

@@ -52,7 +52,9 @@ export const grok: RuntimeAdapter = {
     if (spec.resumeSession) argv.push("-r", spec.resumeSession);
     const disallowed = spec.access === "read"
       ? ["write", "search_replace", "run_terminal_command", "hashline_edit", "Delete", "StrReplace", "EditNotebook", "write_file", "spawn_subagent", "image_gen", "image_edit", "workflow"]
-      : spec.access === "docs" ? ["run_terminal_command", "spawn_subagent", "image_gen", "image_edit", "workflow"] : [];
+      // The shell stays allowed for docs, as on every other runtime: docs roles (qa) must run tests (#143).
+      // The hook cannot confine shell writes; weakerConfinement says so.
+      : spec.access === "docs" ? ["spawn_subagent", "image_gen", "image_edit", "workflow"] : [];
     if (disallowed.length) argv.push("--disallowed-tools", disallowed.join(","));
     if (spec.inbox) {
       const names = ["ask", "inbox", "send", ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((n) => `issue_${n}`) : []),
@@ -109,7 +111,7 @@ export const grok: RuntimeAdapter = {
   canProvide(_access: Access, grants: Grants): boolean { return grants.writable.length === 0; },
   weakerConfinement(access: Access): string | null {
     const limits = "workspace temp directories remain writable, and network: false is not enforced for child processes";
-    return access === "docs" ? `grok docs confinement is tool-level through a PreToolUse hook, not kernel-level; ${limits}` :
+    return access === "docs" ? `grok docs confinement is tool-level through a PreToolUse hook, not kernel-level, and docs can still write through the shell; ${limits}` :
       access === "write" ? `grok ${limits}` : null;
   },
   grantWarning(grants: Grants): string | null {
