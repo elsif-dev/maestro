@@ -1,6 +1,226 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { stop } from "../dispatch/stop.ts";
+import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { MuxUnavailable } from "../mux/mux.ts";
+import { stopServe } from "../serve/lifecycle.ts";
+import { sessionActivity, type Activity, type ActivityCursor } from "./activity.ts";
 import type { SessionDeps } from "./deps.ts";
-import type { Ctx } from "../dispatch/launch.ts";
+import { listWorktrees } from "./enumerate.ts";
+import { buildSummary, writeSummary } from "./summary.ts";
+import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
 
-export async function wrapupPrepare(_deps: SessionDeps, _ctx: Ctx): Promise<any> { throw new Error("not implemented"); }
-export async function wrapupFinalize(_deps: SessionDeps, _ctx: Ctx, _o: any): Promise<any> { throw new Error("not implemented"); }
-export async function wrapupSummary(_deps: SessionDeps, _ctx: Ctx, _o: any): Promise<any> { throw new Error("not implemented"); }
+const LEASE_MS = 120_000;
+const WORK_BUDGET_MS = 90_000;
+const owner = () => `wrapup-${process.pid}-${Math.random().toString(36).slice(2)}`;
+type Outcome = "safe" | "idle" | "timeout" | "unreachable";
+type Result = { ok: true } | { skipped: true; reason: string } | { failed: true; reason: string };
+type Worktree = Awaited<ReturnType<typeof listWorktrees>>[number];
+
+function lease(ctx: Ctx): { token: string } | { busy: true } {
+  const token = owner();
+  return ctx.store.sessionLock.acquire(token, ctx.now(), LEASE_MS) ? { token } : { busy: true };
+}
+function release(ctx: Ctx, held: { token: string } | { busy: true }): void {
+  if ("token" in held) ctx.store.sessionLock.release(held.token);
+}
+function budget(deps: SessionDeps) {
+  const until = deps.clock.now() + WORK_BUDGET_MS;
+  return { expired: () => deps.clock.now() >= until };
+}
+function snapshot(deps: SessionDeps, ctx: Ctx): Promise<Worktree[]> {
+  return listWorktrees(deps, ctx.cfg, ctx.env, ctx.store);
+}
+function paneRef(ctx: Ctx, worktree: Worktree): unknown {
+  const raw = ctx.store.muxState.get("worktree", worktree.path);
+  if (!raw) return undefined;
+  try { return (JSON.parse(raw) as { ref?: unknown }).ref ?? undefined; } catch { return undefined; }
+}
+function activeRuns(ctx: Ctx, path: string): string[] {
+  return ctx.store.listRuns({ active: true }).filter(run => run.cwd === path || run.checkout === path).map(run => run.id);
+}
+function checkoutRuns(ctx: Ctx, path: string) {
+  return ctx.store.listRuns({}).filter(run => run.cwd === path || run.checkout === path);
+}
+function stopReason(outcome: Outcome): string {
+  return outcome === "timeout" || outcome === "unreachable" ? `wrapup ${outcome}` : `wrapup: controller reported ${outcome}`;
+}
+function recordStep(ctx: Ctx, sessionId: number, step: string, key: string, state: "done" | "failed", reason?: string): void {
+  const at = ctx.now();
+  if (state === "done") ctx.store.session.stepDone(sessionId, step, key, at);
+  else ctx.store.session.stepFailed(sessionId, step, key, at, reason ?? "failed");
+}
+async function step<T>(ctx: Ctx, sessionId: number, name: string, key: string, action: () => Promise<T> | T, reconcile?: () => Promise<boolean> | boolean): Promise<T | undefined> {
+  const state = ctx.store.session.stepState(sessionId, name, key);
+  if (state === "done") return undefined;
+  if (state === "started" && reconcile && await reconcile()) {
+    recordStep(ctx, sessionId, name, key, "done"); return undefined;
+  }
+  ctx.store.session.stepStarted(sessionId, name, key, ctx.now());
+  try {
+    const result = await action(); recordStep(ctx, sessionId, name, key, "done"); return result;
+  } catch (error) {
+    recordStep(ctx, sessionId, name, key, "failed", error instanceof Error ? error.message : String(error)); throw error;
+  }
+}
+
+export async function wrapupPrepare(deps: SessionDeps, ctx: Ctx): Promise<{ busy: true } | { sessionId: number; prepareSeq: number; worktrees: Array<{ path: string; branch: string; issue?: string; status: string; pane: unknown; activeRunIds: string[] }> }> {
+  const held = lease(ctx); if ("busy" in held) return held;
+  try {
+    const marker = ctx.store.session.latest();
+    if (!marker) throw new UsageError("no session marker to wrap up");
+    const rows = (await snapshot(deps, ctx)).filter(worktree => worktree.eligible);
+    const prepared = rows.map(worktree => ({ ...worktree, pane: paneRef(ctx, worktree), activeRunIds: activeRuns(ctx, worktree.path) }));
+    const prepareSeq = ctx.store.session.storePrepare(marker.id, prepared.map(({ path, branch, issue, status, pane }) => ({ path, branch, issue, status, pane })));
+    return { sessionId: marker.id, prepareSeq, worktrees: prepared.map(({ path, branch, issue, status, pane, activeRunIds }) => ({ path, branch, ...(issue ? { issue } : {}), status, pane, activeRunIds })) };
+  } finally { release(ctx, held); }
+}
+
+async function controllerState(deps: SessionDeps, path: string): Promise<{ state: "live"; ref: unknown } | { state: "absent" | "unknown" }> {
+  try { return await deps.mux.findController?.({ cwd: path, label: "controller" }) ?? { state: "unknown" }; }
+  catch (error) { if (error instanceof MuxUnavailable) return { state: "unknown" }; throw error; }
+}
+
+async function finalizeWorktree(deps: SessionDeps, ctx: Ctx, sessionId: number, worktree: Worktree, outcome: Outcome): Promise<Result> {
+  const path = worktree.path;
+  const ids = activeRuns(ctx, path);
+  const reason = stopReason(outcome);
+  try {
+    if (ctx.store.session.stepState(sessionId, "runs", path) !== "done") {
+      try { await step(ctx, sessionId, "runs", path, async () => {
+        const stopped = await stop(ctx, ids, reason);
+        const unknown = new Set(stopped.unknown);
+        const unsettled = ids.filter(id => unknown.has(id) || (() => { const run = ctx.store.getRun(id); return !run || !(run.concluded_at !== undefined || run.status === "stopped" || run.status === "done" || run.status === "error" || run.status === "timeout"); })());
+        if (unsettled.length) throw new Error(`runs could not be verified stopped: ${unsettled.join(", ")}`);
+      }, () => {
+        const previousRuns = checkoutRuns(ctx, path);
+        return previousRuns.length > 0 && previousRuns.every(run => run.concluded_at !== undefined || run.status === "stopped" || run.status === "done" || run.status === "error" || run.status === "timeout");
+      }); } catch (error) { return { skipped: true, reason: error instanceof Error ? error.message : String(error) }; }
+    }
+    const state = await controllerState(deps, path);
+    if (state.state === "unknown") {
+      ctx.store.session.stepFailed(sessionId, "pane-check", path, ctx.now(), "controller state unknown after run stop");
+      return { skipped: true, reason: "controller state unknown after run stop" };
+    }
+    if (state.state === "live") {
+      const pane = state.ref ?? paneRef(ctx, worktree);
+      if (pane === undefined) {
+        const reason = "live controller has no pane identity";
+        ctx.store.session.stepFailed(sessionId, "pane-check", path, ctx.now(), reason);
+        return { skipped: true, reason };
+      }
+      try {
+        await step(ctx, sessionId, "pane-close", path, async () => {
+          const result = await deps.mux.close(pane);
+          if (result !== "closed" && result !== "gone") throw new Error("controller pane close was not confirmed");
+        }, async () => (await controllerState(deps, path)).state === "absent");
+      } catch (error) {
+        return { skipped: true, reason: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    const after = await controllerState(deps, path);
+    if (after.state !== "absent") {
+      ctx.store.session.stepFailed(sessionId, "pane-check", path, ctx.now(), `controller pane is ${after.state}`);
+      return { skipped: true, reason: `controller pane is ${after.state}` };
+    }
+
+    const branch = worktree.branch;
+    if (branch === "HEAD" || branch === "(detached HEAD)") throw new UsageError(`refusing WIP commit on detached HEAD in ${path}`);
+    const mainBranch = deps.git(ctx.cfg.mainCheckout, ctx.env, "rev-parse", "--abbrev-ref", "HEAD").trim();
+    if (branch === mainBranch) throw new UsageError(`refusing WIP commit on base branch ${branch}`);
+    await step(ctx, sessionId, "status", path, () => deps.git(path, ctx.env, "status", "--porcelain", "--untracked-files=all"));
+    const commitKey = path;
+    await step(ctx, sessionId, "commit", commitKey, () => {
+      const head = deps.git(path, ctx.env, "rev-parse", "--abbrev-ref", "HEAD").trim();
+      if (head === "HEAD" || head === "(detached HEAD)") throw new UsageError(`refusing WIP commit on detached HEAD in ${path}`);
+      if (head !== branch) throw new UsageError(`refusing WIP commit because ${path} is on ${head}, expected ${branch}`);
+      if (head === mainBranch) throw new UsageError(`refusing WIP commit on base branch ${head}`);
+      const status = deps.git(path, ctx.env, "status", "--porcelain", "--untracked-files=all");
+      if (status.trim()) {
+        const date = new Date(deps.clock.now()).toISOString().slice(0, 10);
+        deps.git(path, ctx.env, "add", "-A");
+        deps.git(path, ctx.env, "-c", "user.name=Maestro", "-c", "user.email=maestro@localhost", "commit", "-m", `wip: wrapup ${sessionId} ${date}`, "-m", `wip: wrapup ${sessionId}`);
+      }
+    }, () => deps.git(path, ctx.env, "log", "-1", "--format=%B").includes(`wip: wrapup ${sessionId}`));
+    await step(ctx, sessionId, "serve", path, () => stopServe(ctx, { cwd: path }));
+    await step(ctx, sessionId, "workspace", path, async () => {
+      const ref = paneRef(ctx, worktree);
+      if (ref !== undefined && deps.mux.closeWorktree) await deps.mux.closeWorktree(ref);
+    });
+    const merged = isMerged(ctx.cfg.mainCheckout, ctx.env, branch);
+    const clean = deps.git(path, ctx.env, "status", "--porcelain", "--untracked-files=all").trim() === "";
+    if (merged && clean) await step(ctx, sessionId, "remove", path, () => removeNamedWorktree(ctx, { branch }));
+    return { ok: true };
+  } catch (error) { return { failed: true, reason: error instanceof Error ? error.message : String(error) }; }
+}
+
+export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; prepareSeq: number; outcomes: Record<string, Outcome>; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; results: Record<string, Result> }> {
+  const held = lease(ctx); if ("busy" in held) return held;
+  try {
+    const marker = ctx.store.session.get(o.sessionId);
+    if (!marker || marker.prepareSeq !== o.prepareSeq) throw new UsageError("stale prepare sequence for session");
+    const worktrees = ctx.store.session.getPrepare(o.sessionId, o.prepareSeq);
+    const livePaths = worktrees.filter(w => w.status === "live").map(w => w.path).sort();
+    const outcomePaths = Object.keys(o.outcomes).sort();
+    if (livePaths.length !== outcomePaths.length || livePaths.some((path, index) => path !== outcomePaths[index])) throw new UsageError("outcome keys must exactly match the prepared live worktree set");
+    if (marker.state !== "finalizing") ctx.store.session.setState(o.sessionId, "finalizing");
+    const cursor = Math.max(0, Number(o.cursor ?? 0));
+    const callBudget = budget(deps); const results: Record<string, Result> = {};
+    for (let index = cursor; index < worktrees.length; index++) {
+      if (index > cursor && callBudget.expired()) return { done: false, next: String(index), results };
+      const worktree = worktrees[index]!;
+      if (worktree.status !== "live") { results[worktree.path] = { skipped: true, reason: "worktree was not live in prepared snapshot" }; continue; }
+      results[worktree.path] = await finalizeWorktree(deps, ctx, o.sessionId, worktree as Worktree, o.outcomes[worktree.path]!);
+    }
+    if (!callBudget.expired()) {
+      await step(ctx, o.sessionId, "queue-stop", String(o.sessionId), () => deps.queueDriver.stop());
+    } else return { done: false, next: String(worktrees.length), results };
+    const anyIncomplete = worktrees.some(worktree => ["runs", "pane-close", "pane-check", "status", "commit", "serve", "workspace", "remove"].some(name => ctx.store.session.stepState(o.sessionId, name, worktree.path) === "failed" || ctx.store.session.stepState(o.sessionId, name, worktree.path) === "started")) || ctx.store.session.stepState(o.sessionId, "queue-stop", String(o.sessionId)) !== "done";
+    ctx.store.session.setState(o.sessionId, anyIncomplete ? "partial" : "finalized", anyIncomplete ? undefined : ctx.now());
+    return { done: true, results };
+  } finally { release(ctx, held); }
+}
+
+export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; docPath?: string; note?: string }> {
+  const held = lease(ctx); if ("busy" in held) return held;
+  try {
+    const marker = ctx.store.session.get(o.sessionId);
+    if (!marker) throw new UsageError(`session ${o.sessionId} not found`);
+    const callBudget = budget(deps);
+    const cursor = o.cursor ? JSON.parse(o.cursor) as { activity?: Activity; activityCursor?: ActivityCursor; digestIndex?: number } : {};
+    const activity = cursor.activity ?? await sessionActivity(deps, new Date(marker.startedAt).toISOString(), { budget: callBudget, ...(cursor.activityCursor ? { cursor: cursor.activityCursor } : {}) });
+    if (!activity.done) return { done: false, next: JSON.stringify({ activityCursor: activity.next ?? activity }) };
+    const worktrees = await snapshot(deps, ctx);
+    const summary = buildSummary(ctx, { marker, worktrees, outcomes: {}, activity });
+    const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+    const basePath = join(dir, `${summary.date}.md`);
+    const path = await step(ctx, o.sessionId, "summary", basePath, () => writeSummary(ctx, summary), () => existingSummaryPath(dir, summary.date) !== undefined);
+    const refs = [...new Set(activity.touchedIssues ?? [])];
+    const digestIndex = cursor.digestIndex ?? 0;
+    for (let index = digestIndex; index < refs.length; index++) {
+      if (index > digestIndex && callBudget.expired()) return { done: false, next: JSON.stringify({ activity, digestIndex: index }) };
+      const ref = refs[index]!;
+      await step(ctx, o.sessionId, "comment", ref, async () => {
+        if (!deps.tracker || !deps.prClient) return;
+        const issue = await deps.tracker.get(ref);
+        if (issue.state !== "open" || await hasMarker(deps, ref, o.sessionId)) return;
+        await deps.tracker.comment(ref, `Session ${o.sessionId} wrapup digest.\n\n<!-- maestro-session:${o.sessionId} -->`);
+      }, () => hasMarker(deps, ref, o.sessionId));
+    }
+    const foundPath = typeof path === "string" ? path : existingSummaryPath(dir, summary.date);
+    return { done: true, docPath: foundPath ?? basePath, ...(activity.note ? { note: activity.note } : {}) };
+  } finally { release(ctx, held); }
+}
+
+function existingSummaryPath(dir: string, date: string): string | undefined {
+  for (let suffix = 1; suffix <= 100; suffix++) {
+    const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
+    if (existsSync(path)) return path;
+  }
+  return undefined;
+}
+
+async function hasMarker(deps: SessionDeps, ref: string, sessionId: number): Promise<boolean> {
+  const client = deps.prClient;
+  return client ? client.hasComment(ref, `<!-- maestro-session:${sessionId} -->`) : false;
+}

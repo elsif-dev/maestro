@@ -221,7 +221,7 @@ function mergeTargets(main: string, env: Record<string, string>): string[] {
   return targets;
 }
 
-function isMerged(main: string, env: Record<string, string>, branch: string): boolean {
+export function isMerged(main: string, env: Record<string, string>, branch: string): boolean {
   return mergeTargets(main, env).some((target) =>
     isAncestor(main, env, branch, target) || isMergedByMergeTree(main, env, target, branch));
 }
