@@ -1,18 +1,65 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const systemTmpdir = tmpdir();
 let runDir: string | undefined;
+let portSlot: PortSlot | undefined;
 
 /**
  * Ports for test fixtures, kept apart from the default 20000-29999 range that live worktree
  * servers on the same machine use (#142), and below the Linux ephemeral range (32768+) that
- * outgoing connections and `listen(0)` draw from. The same size as the default range, so
- * port blocks hash the same way.
+ * outgoing connections and `listen(0)` draw from. Each run takes one of PORT_SLOTS slices of it.
  */
 export const TEST_PORT_RANGE = "10000-19999";
+
+/**
+ * TEST_PORT_RANGE is split into this many slots, and each test run claims one for its fixtures.
+ * Every run has its own temporary store, so concurrent runs (the merge queue's QA beside a
+ * worktree's) cannot see each other's port rows; sharing one range, they hash a fixture branch to
+ * the same block, both probe it free, and the slower run fails to bind (#160).
+ */
+export const PORT_SLOTS = 10;
+
+export type PortSlot = { range: string; link: string; runDir: string };
+
+/**
+ * Claims a free port slot for `runDir` by creating the symlink `maestro-test-ports-<n>` in `dir`
+ * that points at it; symlink creation is atomic, so two runs never hold the same slot. A slot
+ * whose run dir is gone or whose owner (`owner.pid`) has exited is reclaimed, but only after
+ * every unclaimed slot is taken.
+ */
+export function claimPortSlot(dir: string, runDir: string): PortSlot {
+  const [lo, hi] = TEST_PORT_RANGE.split("-").map(Number) as [number, number];
+  const size = (hi - lo + 1) / PORT_SLOTS;
+  const slot = (n: number): PortSlot => ({ range: `${lo + n * size}-${lo + (n + 1) * size - 1}`, link: join(dir, `maestro-test-ports-${n}`), runDir });
+  const tryLink = (n: number): boolean => {
+    try {
+      symlinkSync(runDir, slot(n).link);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw error;
+    }
+  };
+  for (let n = 0; n < PORT_SLOTS; n++) if (tryLink(n)) return slot(n);
+  for (let n = 0; n < PORT_SLOTS; n++) {
+    let owner: string;
+    try { owner = readlinkSync(slot(n).link); } catch { owner = ""; }
+    if (owner && ownerAlive(owner)) continue;
+    try { if (!owner || readlinkSync(slot(n).link) === owner) unlinkSync(slot(n).link); } catch { /* Another run reclaimed it first. */ }
+    if (tryLink(n)) return slot(n);
+  }
+  throw new Error(`all ${PORT_SLOTS} test port slots in ${TEST_PORT_RANGE} are held by live test runs (${dir}/maestro-test-ports-*)`);
+}
+
+/** Frees `slot` if this run still holds it. */
+export function releasePortSlot(slot: PortSlot): void {
+  try {
+    if (readlinkSync(slot.link) === slot.runDir) unlinkSync(slot.link);
+  } catch { /* Already gone. */ }
+}
 
 /**
  * Sweep stale maestro-test-run-* directories in the system temp directory
@@ -69,13 +116,15 @@ export function globalSetup(): void {
   sweepStaleRunDirs(systemTmpdir, Date.now(), process.getuid?.() ?? 0);
   runDir = mkdtempSync(join(systemTmpdir, "maestro-test-run-"));
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
+  portSlot = claimPortSlot(systemTmpdir, runDir);
   process.env.TMPDIR = runDir;
-  process.env.MAESTRO_PORTS_RANGE = TEST_PORT_RANGE;
+  process.env.MAESTRO_PORTS_RANGE = portSlot.range;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {
         try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
       }
+      if (portSlot) releasePortSlot(portSlot);
       if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
     });
   }
@@ -180,6 +229,7 @@ async function stopRunServeChildren(dir: string): Promise<void> {
 export async function globalTeardown(): Promise<void> {
   if (!runDir) return;
   await stopRunServeChildren(runDir);
+  if (portSlot) releasePortSlot(portSlot);
   try {
     rmSync(runDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch (error) {
