@@ -6,6 +6,7 @@ import { ensureQueueDriver } from "../queue/driver.ts";
 import { queueStatus, queueStop } from "../queue/ops.ts";
 import { trackerFor } from "../tracker/select.ts";
 import { TrackerError, type IssueTracker } from "../tracker/tracker.ts";
+import { startWork } from "../worktree/manage.ts";
 import { git, WorktreeError } from "../worktree/worktree.ts";
 
 export type SessionDeps = {
@@ -17,6 +18,7 @@ export type SessionDeps = {
     resume(): ReturnType<typeof ensureQueueDriver>;
     stop(): ReturnType<typeof queueStop>;
   };
+  startWork: typeof startWork;
   git: typeof git;
   clock: { now(): number; sleep(ms: number): Promise<void> };
 };
@@ -40,6 +42,7 @@ export function buildDeps(ctx: Ctx): SessionDeps {
   return {
     mux: ctx.mux, tracker, prClient: client,
     queueDriver: { status: () => queueStatus(ctx), resume: () => ensureQueueDriver(ctx), stop: () => queueStop(ctx) },
+    startWork,
     git, clock: { now: ctx.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) },
   };
 }

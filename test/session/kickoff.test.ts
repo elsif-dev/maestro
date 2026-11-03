@@ -6,15 +6,30 @@ import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/
 import { makeProject, commitInit } from "../helpers/project.ts";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { namedWorktreePath } from "../../src/worktree/worktree.ts";
+
+const worktree = (branch: string) => namedWorktreePath("/repo", branch);
+const porcelain = (branch: string) => `worktree ${worktree(branch)}\nbranch refs/heads/${branch}\n\n`;
 
 function fixture() {
   const calls: string[] = [];
+  const states: Record<string, "live" | "absent" | "unknown"> = {
+    [worktree("feat/absent")]: "absent", [worktree("feat/live")]: "live",
+    [worktree("feat/unknown")]: "unknown", [worktree("feat/ineligible")]: "absent",
+  };
+  const records: Record<string, { issue?: string }> = {
+    [worktree("feat/absent")]: { issue: "#131" }, [worktree("feat/live")]: {}, [worktree("feat/unknown")]: {},
+  };
+  let elapsed = 0;
   const ctx: any = { cfg: { mainCheckout: "/repo", baseBranch: "main" }, env: {}, now: () => 100, store: {
     sessionLock: { acquire: () => { calls.push("acquire"); return true; }, release: () => calls.push("release") },
-    session: { latest: () => undefined, start: (m: any) => { calls.push(`start:${m.mainSha}`); return 1; } }, muxState: { get: (mux: string, _path: string) => mux === "worktree" ? JSON.stringify({}) : undefined },
+    session: { latest: () => undefined, start: (m: any) => { calls.push(`start:${m.mainSha}`); return 1; } }, muxState: { get: (mux: string, path: string) => mux === "worktree" && records[path] ? JSON.stringify(records[path]) : undefined },
   } };
-  const deps: any = { mux: { findController: async () => ({ state: "absent" }) }, queueDriver: { status: () => ({ entries: [] }), resume: async () => calls.push("resume"), stop: async () => {} },
-    git: (...args: string[]) => { calls.push(`git:${args.at(-1)}`); return "sha"; }, clock: { now: () => 100, sleep: async () => {} } };
+  const deps: any = { mux: { findController: async ({ cwd }: { cwd: string }) => ({ state: states[cwd] ?? "absent" }) }, queueDriver: { status: () => ({ entries: [] }), resume: async () => calls.push("resume"), stop: async () => {} },
+    git: (...args: string[]) => { calls.push(`git:${args.at(-1)}`); return args.includes("--porcelain") ? [`worktree /repo\nbranch refs/heads/main\n\n`, ...["feat/absent", "feat/live", "feat/unknown", "feat/ineligible"].map(branch => porcelain(branch))].join("") : "sha"; },
+    clock: { now: () => elapsed, sleep: async () => {} },
+    startWork: async (_ctx: unknown, o: { branch: string }) => { calls.push(`open:${o.branch}`); if (deps.expireAfterOpen) elapsed += 90_000; },
+  };
   return { ctx, deps, calls };
 }
 
@@ -46,6 +61,7 @@ test("competing kickoff calls on an empty store let only one create a session an
   ctx.store.sessionLock.acquire = () => { if (locked) return false; locked = true; return true; };
   ctx.store.sessionLock.release = () => { locked = false; };
   ctx.store.session.start = () => { starts++; return 1; };
+  ctx.store.muxState.get = (mux: string, path: string) => mux === "worktree" && path === worktree("feat/absent") ? JSON.stringify({ issue: "#131" }) : undefined;
   deps.mux.findController = async () => ({ state: "absent" });
   deps.startWork = async () => { opens++; };
   const [a, b] = await Promise.all([kickoff(deps, ctx), kickoff(deps, ctx)]);
@@ -55,6 +71,7 @@ test("competing kickoff calls on an empty store let only one create a session an
 
 test("kickoff resumes a cursor across more worktrees than one clock budget", async () => {
   const { ctx, deps } = fixture();
+  deps.expireAfterOpen = true;
   const first = await kickoff(deps, ctx);
   assert.equal(first.done, false); assert.ok(first.next);
   const second = await kickoff(deps, ctx, { cursor: first.next });

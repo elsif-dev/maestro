@@ -7,7 +7,7 @@ import { namedWorktreePath } from "../../src/worktree/worktree.ts";
 const entry = (path: string, branch: string, detached = false) => `worktree ${path}\n${detached ? "detached\n" : `branch refs/heads/${branch}\n`}\n`;
 const named = (branch: string) => namedWorktreePath("/repo", branch);
 const setup = (states: Record<string, any>, records: Record<string, any> = {}) => ({
-  deps: { mux: { findController: async ({ cwd }: { cwd: string }) => {
+  deps: { startWork: async () => { throw new Error("unexpected startWork"); }, mux: { findController: async ({ cwd }: { cwd: string }) => {
     const state = states[cwd]; if (state instanceof Error) throw state; return state;
   } } },
   cfg: { mainCheckout: "/repo" }, env: {}, store: { muxState: { get: (mux: string, path: string) => mux === "worktree" && records[path] !== undefined ? JSON.stringify(records[path]) : undefined } },
