@@ -109,6 +109,8 @@ test("tools/list returns the controller tools", async () => {
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
+    const dispatch = r.result.tools.find((t: { name: string }) => t.name === "dispatch");
+    assert.ok(dispatch.inputSchema.properties.test, "dispatch must expose host-side test execution");
     const report = await c.call("configure_check", {});
     assert.equal(report.structuredContent.file, "AGENTS.md");
   } finally {

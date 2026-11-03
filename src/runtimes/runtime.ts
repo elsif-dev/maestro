@@ -31,6 +31,8 @@ export type CommandSpec = {
   queueGitPaths?: QueueGitPaths[];
   /** Queue role only: the runs directory to deny-write, since its cwd is a read-only runtime dir under it. */
   runsDir?: string;
+  /** Attempt test log whose parent directory must be readable but not writable. */
+  testLogPath?: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
   inbox?: { node: string; main: string };
   task?: { tree: string; id?: string };
