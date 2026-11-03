@@ -34,6 +34,9 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
+import { buildDeps } from "../session/deps.ts";
+import { kickoff } from "../session/kickoff.ts";
+import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { Opener } from "../serve/opener.ts";
 
 export { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
@@ -251,6 +254,36 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       pr: z.number(), state: queueState, tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
     }),
   }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
+
+  server.registerTool("session_kickoff", {
+    description: "Resume eligible worktree controllers for this session; repeat with next when done is false.",
+    inputSchema: z.object({ cursor: z.string().optional() }),
+  }, (a) => guarded(() => { const ctx = getCtx(); return kickoff(buildDeps(ctx), ctx, { cursor: a.cursor }); }));
+
+  server.registerTool("session_wrapup", {
+    description: "Prepare, finalize, or summarize a session; repeat with next when done is false.",
+    inputSchema: z.object({
+      phase: z.enum(["prepare", "finalize", "summary"]),
+      session_id: z.number().int().positive().optional(),
+      prepare_seq: z.number().int().positive().optional(),
+      outcomes: z.record(z.string(), z.enum(["safe", "idle", "timeout", "unreachable"])).optional(),
+      cursor: z.string().optional(),
+    }),
+  }, (a) => guarded(() => {
+    const ctx = getCtx();
+    const deps = buildDeps(ctx);
+    if (a.phase === "prepare") {
+      if (a.session_id !== undefined || a.prepare_seq !== undefined || a.outcomes !== undefined || a.cursor !== undefined) throw new UsageError("prepare accepts only phase");
+      return wrapupPrepare(deps, ctx);
+    }
+    if (a.session_id === undefined) throw new UsageError(`${a.phase} needs session_id`);
+    if (a.phase === "summary") {
+      if (a.prepare_seq !== undefined || a.outcomes !== undefined) throw new UsageError("summary accepts only session_id and cursor");
+      return wrapupSummary(deps, ctx, { sessionId: a.session_id, cursor: a.cursor });
+    }
+    if (a.prepare_seq === undefined) throw new UsageError("finalize needs prepare_seq");
+    return wrapupFinalize(deps, ctx, { sessionId: a.session_id, prepareSeq: a.prepare_seq, outcomes: a.outcomes ?? {}, cursor: a.cursor });
+  }));
 
   server.registerTool("open_page", {
     description: "Open a doc, URL or running app through the live proxy annotator in the browser, reusing a connected tab; returns {url, opened, via?, reason?}.",

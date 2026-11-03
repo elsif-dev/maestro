@@ -37,6 +37,8 @@ export const USAGE = `usage: maestro <command> [options]
   queue enqueue --report-to S | status [--json] | dequeue [--pr N]
   queue resume [--foreground] [--json]
   queue wait --pr N [--for S] [--json]
+  session kickoff [--cursor C] [--json]
+  session wrapup --phase prepare [--json] | --phase finalize --session ID --prepare SEQ [--outcome W=safe|idle|timeout|unreachable[:status]]... [--outcomes-file F] [--cursor C] [--json] | --phase summary --session ID [--cursor C] [--json]
   merge_queue_wait {pr} is the owner tool for durable outcomes.
   bug-report context [--run ID]...
   bug-report search TEXT
@@ -124,6 +126,7 @@ const SPECS: Record<string, Spec> = {
     state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
     foreground: { type: "boolean" }, for: { type: "string" },
   },
+  session: { phase: { type: "string" }, session: { type: "string" }, prepare: { type: "string" }, outcome: { type: "string", multiple: true }, "outcomes-file": { type: "string" }, cursor: { type: "string" }, json: { type: "boolean" } },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
     summary: { type: "string" }, happened: { type: "string" }, repro: { type: "string" },
