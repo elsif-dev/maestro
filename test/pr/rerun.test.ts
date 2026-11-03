@@ -131,6 +131,29 @@ test("pending Actions check younger than stuck_s is refused", async () => {
   assert.deepEqual(gh.state().cancelled ?? [], []);
 });
 
+/** A stuck check sharing run 456 with a passing sibling; a full rerun restarts both. */
+function stuckWithPassingSibling() {
+  const f = stuckFixture();
+  f.gh.set({ checks: { "head-sha": [[
+    { name: "test", status: "in_progress", conclusion: null, started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" },
+    { name: "lint", status: "completed", conclusion: "success", started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/790", html_url: "url" },
+  ]] } });
+  return f;
+}
+
+test("a stuck full rerun counts passing siblings in the same run against the cap", async () => {
+  const { p, gh, ctx } = stuckWithPassingSibling();
+  writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, reruns: { lint: 1 } });
+  await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && e.message === "rerun cap reached for lint");
+  assert.deepEqual(gh.state().cancelled ?? [], []);
+});
+
+test("a stuck full rerun records every check in the run, passing ones included", async () => {
+  const { p, ctx } = stuckWithPassingSibling();
+  await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
+  assert.deepEqual(readPr(ctx.store, p.root)?.reruns, { test: 1, lint: 1 });
+});
+
 test("stuck sibling cap is checked before cancellation", async () => {
   const { p, gh, ctx } = stuckFixture();
   writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, reruns: { test: 1 } });

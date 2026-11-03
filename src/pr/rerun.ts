@@ -38,7 +38,8 @@ export async function prRerun(
     const age = check.started_at ? Math.max(0, Math.floor((ctx.now() - Date.parse(check.started_at)) / 60_000)) : 0;
     throw new UsageError(`${o.check} is still running (started ${age}m ago); pr_rerun only cancels runs stuck longer than ${cfg.pr.stuck_s}s`);
   }
-  const siblings = checks.filter((c) => (stuck ? c.state !== "pass" : c.state === "fail") && c.workflow_run === check.workflow_run);
+  // A stuck run gets a full rerun, which restarts every job in it, passing ones included.
+  const siblings = checks.filter((c) => (stuck || c.state === "fail") && c.workflow_run === check.workflow_run);
   for (const c of siblings) {
     if ((pr.reruns[c.name] ?? 0) >= cfg.pr.rerun_cap) throw new UsageError(`rerun cap reached for ${c.name}`);
   }
