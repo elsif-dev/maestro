@@ -11,6 +11,7 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
+import { isBusy } from "../store/sqlite.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
@@ -47,13 +48,20 @@ export async function wait(ctx: Ctx, ids: string[], forSec?: number, opts: { tas
   const trees = [...new Set(ids.map(id => ctx.store.getRun(id)?.task_tree).filter((id): id is string => id !== undefined))];
   try {
     for (;;) {
-      for (let i = 0; i < ids.length; i++) {
-        if (done.has(i)) continue;
-        const r = await w.step(ids[i]!);
-        if (r) done.set(i, r);
+      let wake = false;
+      try {
+        for (let i = 0; i < ids.length; i++) {
+          if (done.has(i)) continue;
+          const r = await w.step(ids[i]!);
+          if (r) done.set(i, r);
+        }
+        wake = openQuestions(ctx.store, ids, ctx.now()).length > 0 ||
+          (opts.tasks !== false && taskEvents(ctx.store, trees, "controller", false).some(WAKING));
+      } catch (e) {
+        // A tick that lost the lock race changed nothing (each write is atomic); poll again (#137).
+        if (!isBusy(e)) throw e;
       }
-      if (done.size === ids.length || ctx.now() >= until || openQuestions(ctx.store, ids, ctx.now()).length ||
-          (opts.tasks !== false && taskEvents(ctx.store, trees, "controller", false).some(WAKING))) break;
+      if (done.size === ids.length || ctx.now() >= until || wake) break;
       await sleep(POLL_MS);
     }
   } finally {
@@ -167,10 +175,13 @@ function waiter(ctx: Ctx) {
   };
 
   const conclude = async (run: Run, judged: number): Promise<Report | undefined> => {
+    // Ended attempts' logs are final: parse them before taking the write lock, not while holding it (#137).
+    const parsed = new Map(store.attempts(run.id).map((a) => [a.n, parse(a)]));
+    const parseOnce = (a: Attempt): Parsed => parsed.get(a.n) ?? parse(a);
     const ok = store.tx(() => {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
-      const report = buildReport(run, atts, parse, cfg.mainCheckout, ctx.now());
+      const report = buildReport(run, atts, parseOnce, cfg.mainCheckout, ctx.now());
       return concludeRun(store, run.id, { status: report.status, report }, ctx.now());
     });
     if (!ok) return undefined;
@@ -270,7 +281,7 @@ function waiter(ctx: Ctx) {
       if (a.pid === undefined) {
         return (await unstarted(run, a)) ? ended(run, store.getAttempt(id, a.n)!) : undefined;
       }
-      store.casRun(id, { status: "pending" }, { status: "running" });
+      if (run.status === "pending") store.casRun(id, { status: "pending" }, { status: "running" });
       if (ctx.now() >= run.deadline_at) stop(a, "timeout");
       else if (!(await alive(a)) && store.getAttempt(id, a.n)?.exit_code === undefined) stop(a, PANE_CLOSED);
       return undefined;

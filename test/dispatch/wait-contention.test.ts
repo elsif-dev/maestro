@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { dispatch } from "../../src/dispatch/launch.ts";
+import { wait } from "../../src/dispatch/wait.ts";
+import { createTree } from "../../src/tasks/tree.ts";
+import { inertMux, makeProject } from "../helpers/project.ts";
+
+// #137: many controllers polling `wait` at once starved each other of the write
+// lock, because every read-only poll tick took BEGIN IMMEDIATE several times.
+
+test("a read-only wait poll does not need the write lock", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const { keys } = createTree(p.store, { title: "Goal", tasks: [{ key: "work", title: "Work" }] }, ctx.now(), p.runsDir);
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true, task: keys.work }) as { run_id: string };
+  p.store.casRun(run_id, { status: "pending" }, { status: "running" });
+  const other = new DatabaseSync(join(p.root, ".maestro", "maestro.db"));
+  other.exec("BEGIN IMMEDIATE");
+  try {
+    const start = Date.now();
+    const result = await wait(ctx, [run_id], 0.3);
+    assert.deepEqual(result.pending, [run_id]);
+    assert.ok(Date.now() - start < 2000, `wait blocked on the write lock for ${Date.now() - start} ms`);
+  } finally {
+    other.exec("ROLLBACK");
+    other.close();
+  }
+});
+
+test("wait retries a poll tick that hits SQLITE_BUSY instead of failing", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }) as { run_id: string };
+  const real = p.store.getRun.bind(p.store);
+  let calls = 0;
+  p.store.getRun = (id) => {
+    if (++calls === 2) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+    return real(id);
+  };
+  const result = await wait(ctx, [run_id], 0.3);
+  assert.deepEqual(result.pending, [run_id]);
+  assert.ok(calls > 2, "wait kept polling after the busy tick");
+});
+
+test("wait still surfaces errors that are not SQLITE_BUSY", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }) as { run_id: string };
+  const real = p.store.getRun.bind(p.store);
+  let calls = 0;
+  p.store.getRun = (id) => {
+    if (++calls === 2) throw new Error("disk I/O error");
+    return real(id);
+  };
+  await assert.rejects(wait(ctx, [run_id], 0.3), /disk I\/O error/);
+});
