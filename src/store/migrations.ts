@@ -347,6 +347,46 @@ export const migrations: Migration[] = [
       ALTER TABLE ux_annotations ADD COLUMN done_by TEXT CHECK (done_by IN ('agent','user'));
     `,
   },
+  {
+    id: "2026-11-02-session-markers",
+    sql: `
+      CREATE TABLE session_lock (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        lock_owner TEXT,
+        lock_expires_at INTEGER
+      );
+      INSERT INTO session_lock (id) VALUES (1);
+      CREATE TABLE session_markers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        main_sha TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        state TEXT NOT NULL DEFAULT 'kicked_off'
+          CHECK (state IN ('kicked_off','finalizing','partial','finalized')),
+        prepare_seq INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE session_prepared_worktrees (
+        session_id INTEGER NOT NULL REFERENCES session_markers(id),
+        prepare_seq INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        issue TEXT,
+        status TEXT NOT NULL,
+        pane_json TEXT,
+        PRIMARY KEY (session_id, prepare_seq, path)
+      );
+      CREATE TABLE session_steps (
+        session_id INTEGER NOT NULL REFERENCES session_markers(id),
+        step TEXT NOT NULL,
+        key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('started','done','failed')),
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        reason TEXT,
+        PRIMARY KEY (session_id, step, key)
+      );
+    `,
+  },
 ];
 
 /**

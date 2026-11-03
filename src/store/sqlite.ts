@@ -4,7 +4,7 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -98,6 +98,27 @@ function queueLockFromRow(row: Row): QueueLock {
     delete lock.generation;
   }
   return lock;
+}
+
+function sessionFromRow(row: Row): SessionMarker {
+  return {
+    id: row.id as number,
+    mainSha: row.main_sha as string,
+    startedAt: row.started_at as number,
+    ...(row.finished_at === null ? {} : { finishedAt: row.finished_at as number }),
+    state: row.state as SessionMarker["state"],
+    prepareSeq: row.prepare_seq as number,
+  };
+}
+
+function preparedFromRow(row: Row): SessionPreparedWorktree {
+  return {
+    path: row.path as string,
+    branch: row.branch as string,
+    ...(row.issue === null ? {} : { issue: row.issue as string }),
+    status: row.status as string,
+    ...(row.pane_json === null ? {} : { pane: JSON.parse(row.pane_json as string) as unknown }),
+  };
 }
 
 function annotationFromRow(row: Row): UxAnnotationRow {
@@ -256,6 +277,17 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       depth--;
     }
   };
+
+  function setSessionStep(id: number, step: string, key: string, state: SessionStepState, at: number, reason?: string): void {
+    db.prepare(`INSERT INTO session_steps (session_id, step, key, state, started_at, finished_at, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (session_id, step, key) DO UPDATE SET
+        state = excluded.state,
+        started_at = CASE WHEN excluded.state = 'started' THEN excluded.started_at ELSE session_steps.started_at END,
+        finished_at = excluded.finished_at,
+        reason = excluded.reason`)
+      .run(id, step, key, state, at, state === "started" ? null : at, reason ?? null);
+  }
 
   function insert(table: string, allowed: string[], cells: Map<string, Cell>): void {
     const cols = [...cells.keys()];
@@ -504,6 +536,61 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           .run(...cols.map(col => cells.get(col)!));
       },
       clearLock() { db.prepare("DELETE FROM merge_queue_lock WHERE id = 1").run(); },
+    },
+    sessionLock: {
+      acquire(owner, now, leaseMs) {
+        return tx(() => Number(db.prepare(`UPDATE session_lock
+          SET lock_owner = ?, lock_expires_at = ?
+          WHERE id = 1 AND (lock_owner IS NULL OR lock_expires_at <= ?)`)
+          .run(owner, now + leaseMs, now).changes) === 1);
+      },
+      release(owner) {
+        db.prepare("UPDATE session_lock SET lock_owner = NULL, lock_expires_at = NULL WHERE id = 1 AND lock_owner = ?").run(owner);
+      },
+    },
+    session: {
+      start({ mainSha, startedAt }) {
+        const result = db.prepare("INSERT INTO session_markers (main_sha, started_at) VALUES (?, ?)").run(mainSha, startedAt);
+        return Number(result.lastInsertRowid);
+      },
+      get(id) {
+        const row = db.prepare("SELECT * FROM session_markers WHERE id = ?").get(id);
+        return row ? sessionFromRow(row) : undefined;
+      },
+      latest() {
+        const row = db.prepare("SELECT * FROM session_markers ORDER BY id DESC LIMIT 1").get();
+        return row ? sessionFromRow(row) : undefined;
+      },
+      setState(id, state, finishedAt) {
+        db.prepare("UPDATE session_markers SET state = ?, finished_at = COALESCE(?, finished_at) WHERE id = ?")
+          .run(state, finishedAt ?? null, id);
+      },
+      storePrepare(id, worktrees) {
+        return tx(() => {
+          const changed = db.prepare("UPDATE session_markers SET prepare_seq = prepare_seq + 1 WHERE id = ?").run(id);
+          if (Number(changed.changes) === 0) throw new Error(`session ${id} not found`);
+          const seq = (db.prepare("SELECT prepare_seq FROM session_markers WHERE id = ?").get(id) as { prepare_seq: number }).prepare_seq;
+          db.prepare("DELETE FROM session_prepared_worktrees WHERE session_id = ?").run(id);
+          const insert = db.prepare(`INSERT INTO session_prepared_worktrees
+            (session_id, prepare_seq, path, branch, issue, status, pane_json) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+          for (const worktree of worktrees) {
+            insert.run(id, seq, worktree.path, worktree.branch, worktree.issue ?? null,
+              worktree.status, worktree.pane === undefined ? null : JSON.stringify(worktree.pane));
+          }
+          return seq;
+        });
+      },
+      getPrepare(id, seq) {
+        return db.prepare("SELECT * FROM session_prepared_worktrees WHERE session_id = ? AND prepare_seq = ? ORDER BY path")
+          .all(id, seq).map(preparedFromRow);
+      },
+      stepState(id, step, key) {
+        return (db.prepare("SELECT state FROM session_steps WHERE session_id = ? AND step = ? AND key = ?")
+          .get(id, step, key) as { state: SessionStepState } | undefined)?.state;
+      },
+      stepStarted(id, step, key, at) { setSessionStep(id, step, key, "started", at); },
+      stepDone(id, step, key, at) { setSessionStep(id, step, key, "done", at); },
+      stepFailed(id, step, key, at, reason) { setSessionStep(id, step, key, "failed", at, reason); },
     },
     uxAnnotations: {
       insert(r) {
