@@ -108,3 +108,20 @@ test("a pane_ref save still busy at the startup deadline closes the pane and fai
   assert.deepEqual(closed, [{ inert: true }], "the untracked pane was closed");
   assert.match(a.stop_reason ?? "", /^host failed: database is locked/);
 });
+
+test("a non-busy pane_ref save error after the worker started closes the pane and fails the host", async () => {
+  const p = makeProject();
+  const mux = inertMux();
+  const closed: unknown[] = [];
+  mux.close = async (ref) => { closed.push(ref); return "gone"; };
+  const ctx = p.ctx({ mux });
+  const real = p.store.casAttempt.bind(p.store);
+  p.store.casAttempt = (runId, n, where, set) => {
+    if ("pane_ref" in set) throw new Error("disk I/O error");
+    return real(runId, n, where, set);
+  };
+  await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }).catch(() => {});
+  const a = p.store.attempts(p.store.listRuns({}).at(-1)!.id).at(-1)!;
+  assert.deepEqual(closed, [{ inert: true }], "the untracked pane was closed");
+  assert.match(a.stop_reason ?? "", /^host failed: disk I\/O error/);
+});

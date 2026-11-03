@@ -423,8 +423,7 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
       break;
     } catch (e) {
-      if (!isBusy(e)) throw e;
-      if (ctx.now() >= deadline) {
+      if (!isBusy(e) || ctx.now() >= deadline) {
         // A worker nobody can track must not keep running: close its pane and fail the host.
         try { await mux.close(ref); } catch { /* best effort: the pane may already be gone */ }
         try { recordHostFailure(ctx, run, a, e); } catch { /* still locked: wait ends it as never started; an attempt already ended is left as it is */ }
