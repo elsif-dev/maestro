@@ -7,6 +7,7 @@ import { mintToken } from "../inbox/tokens.ts";
 import { frame } from "../inbox/framing.ts";
 import { bindTask, validateTask } from "../tasks/tree.ts";
 import type { Multiplexer, MuxName } from "../mux/mux.ts";
+import { isBusy } from "../store/sqlite.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
 import type { Probe } from "../routing/probe.ts";
@@ -373,13 +374,15 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
     return store.casAttempt(run.id, a.n, { launched_at: undefined }, { launched_at: ctx.now() });
   });
   if (!claimed) return;
+  let ref: unknown;
+  let mux: Multiplexer;
   try {
     // The runner spawns the worker itself with `a.env` from the store; host() only needs
     // to start the runner, so the worker's token stays out of its argv, logs and reports.
     const { MAESTRO_RUN_TOKEN: _token, ...hostEnv } = a.env;
-    const mux = resolveMux(ctx, a.mux);
+    mux = resolveMux(ctx, a.mux);
     const workspace = workspaceFor(ctx, run, a);
-    const ref = await mux.host({
+    ref = await mux.host({
       runId: run.id,
       n: a.n,
       argv: [...ctx.self, "_run", `${run.id}/${a.n}`],
@@ -388,10 +391,6 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
       label: `${run.role}@${a.tier}: ${run.label}`,
       ...(workspace != null ? { workspace } : {}),
     });
-    if (ref !== undefined && ref !== null) {
-      store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
-      await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
-    }
   } catch (e) {
     const at = ctx.now();
     store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
@@ -402,7 +401,22 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
     });
     throw e;
   }
+  if (ref === undefined || ref === null) return;
+  // The worker is running now: losing a lock race on its pane_ref is not a host failure (#137).
+  for (let tries = 1; ; tries++) {
+    try {
+      store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+      break;
+    } catch (e) {
+      // Still busy after several busy_timeouts: go on without the ref; wait treats an unknown pane as alive.
+      if (!isBusy(e)) throw e;
+      if (tries >= PANE_REF_TRIES) break;
+    }
+  }
+  await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
 }
+
+const PANE_REF_TRIES = 3;
 
 /** An ended attempt's parse, tolerant of a log that was never written. */
 function parseAttempt(a: Attempt): Parsed {

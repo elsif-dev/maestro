@@ -56,3 +56,19 @@ test("wait still surfaces errors that are not SQLITE_BUSY", async () => {
   };
   await assert.rejects(wait(ctx, [run_id], 0.3), /disk I\/O error/);
 });
+
+test("a busy pane_ref save after the worker started is retried, not recorded as a host failure", async () => {
+  const p = makeProject();
+  const ctx = p.ctx({ mux: inertMux() });
+  const real = p.store.casAttempt.bind(p.store);
+  let busied = 0;
+  p.store.casAttempt = (runId, n, where, set) => {
+    if ("pane_ref" in set && busied++ === 0) throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+    return real(runId, n, where, set);
+  };
+  const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }) as { run_id: string };
+  const a = p.store.attempts(run_id).at(-1)!;
+  assert.equal(a.stop_reason, undefined);
+  assert.equal(a.exit_code, undefined);
+  assert.deepEqual(a.pane_ref, { inert: true });
+});
