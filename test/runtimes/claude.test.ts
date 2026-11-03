@@ -409,3 +409,10 @@ test("Task 6: without inbox, argv and prompt are unchanged", () => {
 test("runtimeFor throws on unknown", () => {
   assert.throws(() => runtimeFor("nope"), /Unknown runtime: nope/);
 });
+
+test("endsSession is true only for a result event", () => {
+  assert.equal(claude.endsSession?.({ type: "result", is_error: false, result: "ok" }), true);
+  for (const ev of [{ type: "assistant" }, { type: "system", subtype: "task_notification" }, null, "result", []]) {
+    assert.equal(claude.endsSession?.(ev), false);
+  }
+});

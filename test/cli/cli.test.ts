@@ -801,7 +801,7 @@ test("exit 1: a run that ended in error", async () => {
 
 test("exit 3: wait --for elapses with a run pending", async () => {
   const p = makeProject();
-  p.bin("claude", { stdout: fixture("claude", "success"), sleep: "forever" });
+  p.bin("claude", { stdout: fixture("claude", "working"), sleep: "forever" });
   const d = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--detach"]);
   const id = d.json.run_id as string;
   await until(() => p.store.getAttempt(id, 1)?.pid);
