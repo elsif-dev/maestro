@@ -73,14 +73,6 @@ test("tool guard denies write aliases without a safe file_path", async () => {
   }
 });
 
-test("tool guard denies shell and indirect writers", async () => {
-  const cwd = tempDir("maestro-guard-");
-  const docs = join(cwd, "docs"); mkdirSync(docs);
-  for (const tool of ["run_terminal_command", "spawn_subagent", "image_gen", "image_edit", "workflow"]) {
-    assert.equal((await decide(payload(cwd, tool, "docs/page.md"), [docs])).permissionDecision, "deny", tool);
-  }
-});
-
 test("tool guard allows reads and Maestro MCP calls", async () => {
   const cwd = tempDir("maestro-guard-");
   const docs = join(cwd, "docs"); mkdirSync(docs);
@@ -96,4 +88,14 @@ test("tool guard fails closed for malformed payloads and invalid roots", async (
   }
   assert.equal((await decide(payload(cwd, "write", "docs/page.md"), ["relative/docs"])).permissionDecision, "deny");
   assert.equal((await decide(payload(cwd, "write", "docs/page.md"), [])).permissionDecision, "deny");
+});
+
+test("tool guard allows shell commands for docs roles and still denies other indirect writers (#143)", async () => {
+  const cwd = tempDir("maestro-guard-");
+  const docs = join(cwd, "docs"); mkdirSync(docs);
+  const shell = { cwd, tool_name: "run_terminal_command", tool_input: { command: "npm test" } };
+  assert.equal((await decide(shell, [docs])).permissionDecision, "allow");
+  for (const tool of ["spawn_subagent", "image_gen", "image_edit", "workflow"]) {
+    assert.equal((await decide(payload(cwd, tool, "docs/page.md"), [docs])).permissionDecision, "deny", tool);
+  }
 });

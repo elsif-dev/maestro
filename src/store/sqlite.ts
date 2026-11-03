@@ -35,7 +35,7 @@ const ATTEMPT_COLS = [
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
 const DELIVERY_COLS = ["message_id", "recipient", "state", "delivered_at", "answered_by", "reminded_at"];
 const QUEUE_COLS = ["id", "pr", "branch", "worktree", "report_to", "enqueued_at", "state", "tested_tree", "reason", "merge_sha", "updated_at"];
-const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "state", "driver_id", "driver_pid", "driver_start", "run_id", "pane_ref", "launch_at", "run_allowlist", "empty_seen_at"];
+const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "state", "driver_id", "driver_pid", "driver_start", "run_id", "pane_ref", "launch_at", "run_allowlist", "empty_seen_at", "stalled_reason", "stalled_at"];
 const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 

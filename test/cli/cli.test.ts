@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { initRepo } from "../helpers/git.ts";
+import { GROK_PROBE_TIMEOUT_MS } from "../../src/budget/sources/grok.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseMux, USAGE } from "../../src/cli/args.ts";
@@ -162,20 +163,20 @@ test('CLI usage documents both app selectors and their optional path and slug', 
 
 test('open CLI resolves a standalone task ref through the tracker and an omitted ref against the current branch', async (t) => {
   const p = makeProject(CONFIG + '\nissue_tracker: {kind: github, repo: o/r}\n');
-  const folder = join(p.root, '.maestro/docs/features/tasks/T66-demo-task');
+  const folder = join(p.root, '.maestro/docs/features/tasks/T66-cli-demo-task');
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'plan.md'), '# Plan\n**Status:** Approved\n');
   commitInit(p.root);
-  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
+  const gh = fakeGh(join(p.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'CLI demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
   p.ctx().env.PATH = `${dirname(gh.bin)}:${p.ctx().env.PATH}`;
   const cwd = join(p.root, 'linked');
-  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
+  execFileSync('git', ['-C', p.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-cli-demo-task', cwd]);
   t.after(async () => { await maestroWithPorts(p, ['serve', '--stop'], cwd); p.store.close(); });
   const opened: string[] = [];
   const openDeps = { opener: async (url: string) => { opened.push(url); return true; }, hasDisplay: true };
   const task = await maestroWithPorts(p, ['open', '--ref', 'T66', '--kind', 'plan'], cwd, openDeps);
   assert.equal(task.code, 0, task.stderr);
-  assert.match(task.stdout, /\/docs\/features\/tasks\/T66-demo-task\/plan\.md/);
+  assert.match(task.stdout, /\/docs\/features\/tasks\/T66-cli-demo-task\/plan\.md/);
   const omitted = await maestroWithPorts(p, ['open', '--kind', 'plan'], cwd, openDeps);
   assert.equal(omitted.code, 0, omitted.stderr);
   assert.equal(omitted.json.url, task.json.url);
@@ -319,7 +320,8 @@ test("_agent-event emits the native event and a subagent notice; ten concurrent 
 
 test("_agent-event sends the subagent notice while the native event is delayed", async () => {
   const p = makeProject();
-  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 5000 });
+  const release = join(p.root, "agent-event-release");
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventGate: release });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
   writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
@@ -330,10 +332,15 @@ test("_agent-event sends the subagent notice while the native event is delayed",
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
+    const emits = () => readFileSync(join(p.root, "cmuxbin", "state.json.calls"), "utf8").split("\n")
+      .filter((line) => line && (JSON.parse(line) as { argv: string[] }).argv.includes("emit")).length;
     const pending = maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
-    await until(() => fake.state().notifications.length === 1, 4000);
-    assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
-  } finally { await mux.close(ref); }
+    // The native event blocks until released, so the notice must land without waiting for it.
+    await until(() => fake.state().notifications.length === 1);
+    assert.equal(emits(), 0, "the native event was recorded before its release");
+    writeFileSync(release, "");
+    assert.deepEqual([(await pending).code, fake.state().notifications[0]?.body, emits()], [0, "Explore", 1]);
+  } finally { writeFileSync(release, ""); await mux.close(ref); }
 });
 
 test("_agent-event with the none mux has no output or notification", async () => {
@@ -617,6 +624,13 @@ test("dispatch prints the report and exits 0", async () => {
   assert.equal(p.calls("claude").length, 1);
 });
 
+test("dispatch --test persists the trusted test tag", async () => {
+  const p = makeProject();
+  const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "check", "--detach", "--test", "--tag", "test=false"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(p.store.getRun(out.json.run_id)?.tags.test, "true");
+});
+
 test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");
@@ -801,7 +815,7 @@ test("exit 1: a run that ended in error", async () => {
 
 test("exit 3: wait --for elapses with a run pending", async () => {
   const p = makeProject();
-  p.bin("claude", { stdout: fixture("claude", "success"), sleep: "forever" });
+  p.bin("claude", { stdout: fixture("claude", "working"), sleep: "forever" });
   const d = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "x", "--detach"]);
   const id = d.json.run_id as string;
   await until(() => p.store.getAttempt(id, 1)?.pid);
@@ -1181,32 +1195,40 @@ test("S6: one-shot dispatch exits with a pending fake Grok probe", async () => {
   chmodSync(binary, 0o755);
   const env = { ...p.ctx().env, PATH: `${dir}:${p.ctx().env.PATH}`, GROK_CALL_LOG: log };
   try {
-    const result = await new Promise<{ code: number | null; timedOut: boolean; started: boolean; elapsed: number }>((resolve) => {
+    // A leaked (ref'd) probe keeps dispatch alive until GROK_PROBE_TIMEOUT_MS; a released one lets it exit at once.
+    // The exit deadline starts when the probe starts, so slow CLI startup under suite load cannot trip it (#126).
+    const exitGraceMs = GROK_PROBE_TIMEOUT_MS * 2 / 3;
+    const startCeilingMs = 120_000;
+    const result = await new Promise<{ code: number | null; killed: "none" | "before-probe" | "after-probe"; started: boolean }>((resolve) => {
       const child = spawn(process.execPath, [MAIN, "dispatch", "explorer", "--brief-text", "pending", "--detach"], {
         cwd: p.root, env, stdio: ["ignore", "ignore", "pipe"],
       });
-      let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 5000);
+      let killed: "none" | "before-probe" | "after-probe" = "none";
+      let exitDeadline: number | undefined;
+      const startDeadline = Date.now() + startCeilingMs;
+      const watch = setInterval(() => {
+        if (exitDeadline === undefined && existsSync(log)) exitDeadline = Date.now() + exitGraceMs;
+        const deadline = exitDeadline ?? startDeadline;
+        if (Date.now() < deadline) return;
+        killed = exitDeadline === undefined ? "before-probe" : "after-probe";
+        child.kill("SIGKILL");
+      }, 10);
       child.once("close", (code) => {
-        const closeTime = Date.now();
-        clearTimeout(timer);
-        const deadline = Date.now() + 3000;
+        clearInterval(watch);
+        // The probe child is spawned before dispatch exits but may write its marker a little later under load.
+        const markerDeadline = Date.now() + 10_000;
         const checkMarker = (): void => {
           const started = existsSync(log);
-          if (started || Date.now() >= deadline) {
-            const elapsed = started ? Math.max(0, closeTime - statSync(log).mtimeMs) : 0;
-            resolve({ code, timedOut, started, elapsed });
-          } else {
-            setTimeout(checkMarker, 10);
-          }
+          if (started || Date.now() >= markerDeadline) resolve({ code, killed, started });
+          else setTimeout(checkMarker, 10);
         };
         checkMarker();
       });
     });
+    assert.notEqual(result.killed, "before-probe", `dispatch neither started the probe nor exited within ${startCeilingMs}ms`);
+    assert.notEqual(result.killed, "after-probe", `pending probe kept one-shot dispatch alive ${exitGraceMs}ms after it started`);
     assert.equal(result.started, true, "dispatch did not start the fake subscription probe");
-    assert.equal(result.timedOut, false, "pending probe kept one-shot dispatch alive");
     assert.equal(result.code, 0);
-    assert.ok(result.elapsed <= 1200, `dispatch remained alive ${result.elapsed}ms after starting the probe`);
     assert.equal(readFileSync(log, "utf8"), "agent --no-leader stdio");
   } finally { p.store.close(); }
 });

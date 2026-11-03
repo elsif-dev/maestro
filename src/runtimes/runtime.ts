@@ -31,6 +31,8 @@ export type CommandSpec = {
   queueGitPaths?: QueueGitPaths[];
   /** Queue role only: the runs directory to deny-write, since its cwd is a read-only runtime dir under it. */
   runsDir?: string;
+  /** Attempt test log whose parent directory must be readable but not writable. */
+  testLogPath?: string;
   /** Set when the worker inbox MCP server should be injected; the runner invokes `<main> mcp --worker` with `<node>`. */
   inbox?: { node: string; main: string };
   task?: { tree: string; id?: string };
@@ -67,6 +69,8 @@ export interface RuntimeAdapter {
   /** Tolerant of a truncated last line. */
   parse(jsonl: string): Parsed;
   view(event: unknown): string[];
+  /** True when this stream event is the worker's final result; the runner ends the session shortly after. */
+  endsSession?(event: unknown): boolean;
   canProvide(access: Access, grants: Grants): boolean;
   promptCountsTowardContext: boolean;
   /** Warning text for config check / report, or null when confinement is full. */

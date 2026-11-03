@@ -406,6 +406,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       role: z.string(), brief: z.string(), cwd: z.string(),
       label: z.string().optional(), tags: z.record(z.string(), z.string()).optional(),
       setup: z.boolean().optional().describe("Run workflow.setup_command on the host in cwd before the worker starts; no-op when unset"),
+      test: z.boolean().optional().describe("Run workflow.test_command on the host in cwd before the worker starts and give the worker its output; if unset, no test runs and a warning is returned"),
     }),
   }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
@@ -421,6 +422,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     };
     if (a.label !== undefined) opts.label = a.label;
     if (a.setup !== undefined) opts.setup = a.setup;
+    if (a.test !== undefined) opts.test = a.test;
     return dispatch(ctx, opts);
   }));
 
@@ -448,6 +450,23 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree, tags: { [QUEUE_CHILD_TAG]: runId } };
     if (a.until !== undefined) opts.until = a.until;
     return startWatch(ctx, opts);
+  }));
+
+  server.registerTool("pr_fetch", {
+    description: `${FRAMING_PREAMBLE} Fetch origin into the claimed entry's worktree on the host, where git's credential helper works; the worker's sandbox may block it (#139).`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
+    const ctx = hostCtx(d);
+    const { run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    try {
+      execFileSync("git", ["-C", entry.worktree, "fetch", "origin"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`pr_fetch: git fetch failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    return { fetched: true };
   }));
 
   server.registerTool("pr_push", {
