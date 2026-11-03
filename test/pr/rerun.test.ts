@@ -91,6 +91,18 @@ test("cancel failure falls back to force-cancel", async () => {
   assert.deepEqual(gh.state().reruns, [456]);
 });
 
+test("a cancel answered 409 (run already completed) skips force-cancel and reruns", async () => {
+  const { p, gh, ctx } = stuckFixture({
+    failOnce: { path: "repos/o/r/actions/runs/456/cancel", stderr: "gh: Cannot cancel a workflow run that is completed. (HTTP 409)", exit: 1 },
+    runs: { "456": { status: "completed", conclusion: "cancelled" } },
+  });
+  const result = await prRerun(ctx, { cwd: p.root, check: "test" }, { sleep: async () => {}, waitMs: 0 });
+  assert.equal(result.cancelled, "cancel");
+  assert.deepEqual(gh.state().forceCancelled ?? [], []);
+  assert.deepEqual(gh.state().reruns, [456]);
+  assert.equal(readPr(ctx.store, p.root)?.reruns.test, 1);
+});
+
 test("both cancellation attempts failing refuses without rerun or recording", async () => {
   const { p, gh, ctx } = stuckFixture({ cancelFailure: { status: 502 }, failOnce: { path: "repos/o/r/actions/runs/456/force-cancel", stderr: "gh: Gateway Timeout (HTTP 504)", exit: 1 } });
   await assert.rejects(prRerun(ctx, { cwd: p.root, check: "test" }), (e: unknown) => e instanceof UsageError && /GitHub refused/.test(e.message) && /HTTP 502/.test(e.message) && /HTTP 504/.test(e.message));
