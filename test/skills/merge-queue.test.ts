@@ -82,3 +82,18 @@ test("skill fetches with the host-side pr_fetch, not a sandboxed git fetch that 
   assert.doesNotMatch(skill, /git -C <wt> fetch/);
   assert.match(prompt, /pr_fetch/);
 });
+
+test("queue review brief names stage docs only for a feature or task with a docs folder; bug branches review against the linked issue (#144)", () => {
+  const step = skill.slice(skill.indexOf("5. Update to `reviewing`"), skill.indexOf("6. `pr_watch"));
+  assert.match(step, /git -C <wt> diff --name-only origin\/main\.\.\.HEAD -- \.maestro\/docs\/features/);
+  assert.match(step, /feature or task[^\n]*docs folder/i);
+  assert.match(step, /otherwise[^\n]*(?:bug|no stage docs)[^\n]*linked issue/i);
+  assert.match(step, /do not ask for (?:plan|stage docs)/i);
+});
+
+test("reviewer role reads plan and QA plan only when the brief names a docs folder (#144)", () => {
+  const reviewer = read("../../agents/reviewer.md");
+  assert.match(reviewer, /When the brief names a `<folder>`[^\n]*plan\.md/);
+  assert.match(reviewer, /no (?:docs )?folder[^\n]*(?:bug|linked issue)/i);
+  assert.match(reviewer, /never ask for stage docs/i);
+});

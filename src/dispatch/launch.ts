@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MERGE_QUEUE_ROLE, type Config, type Role, type Tier } from "../config/schema.ts";
 import { mintToken } from "../inbox/tokens.ts";
@@ -248,6 +248,18 @@ function checkoutOf(cwd: string, env: Record<string, string>): string {
 const BIN_FILE = fileURLToPath(new URL(`../cli/bin${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url));
 
 /**
+ * The bin beside `ctx.self`'s entry, so worker hooks run from the same checkout
+ * as the runner (a driver remapped off a worktree must not hand its workers
+ * hooks inside that worktree, #133); the loaded module's bin otherwise.
+ */
+function binFileFor(self: string[]): string {
+  const entry = self[1];
+  if (entry === undefined) return BIN_FILE;
+  const sibling = join(dirname(entry), `bin${extname(entry) === ".ts" ? ".ts" : ".js"}`);
+  return existsSync(sibling) ? sibling : BIN_FILE;
+}
+
+/**
  * Attempt `n` of `run` at `place`, not yet hosted (no `launched_at`). Builds the
  * runtime command now: the runner runs exactly this argv and env, and pipes
  * `<log minus .jsonl>.stdin` when the command has stdin.
@@ -279,7 +291,8 @@ export function buildAttempt(
   const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && run.tags[TEST_TAG] !== "true" ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
-  const inboxNudge = [ctx.self[0]!, BIN_FILE, "_inbox-pending", "--run", run.id];
+  const binFile = binFileFor(ctx.self);
+  const inboxNudge = [ctx.self[0]!, binFile, "_inbox-pending", "--run", run.id];
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
   const testCommand = run.tags[TEST_TAG] === "true" ? ctx.cfg.workflow.test_command : undefined;
   if (testCommand) brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} before you started. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Read that file (it can be long: read the end first and search for failures) and report pass/fail totals, the exit code and every failure's details from it. Do not run the test command yourself. This run only reports test results: edit nothing, and do not record sign-off verdicts (no \`feature_signoff\`, no \`maestro feature signoff\`) or start servers.`;
@@ -296,7 +309,7 @@ export function buildAttempt(
     agentEvent,
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
-    toolGuard: [ctx.self[0]!, BIN_FILE, "_tool-guard"],
+    toolGuard: [ctx.self[0]!, binFile, "_tool-guard"],
     ...(run.task_tree ? { task: { tree: run.task_tree, ...(task ? { id: task.id } : {}) } } : {}),
     ...(queueSnapshot ? { queueWorktrees: queueSnapshot.worktrees,
       queueGitPaths: queueSnapshot.gitPaths, runsDir: dir } : {}),
