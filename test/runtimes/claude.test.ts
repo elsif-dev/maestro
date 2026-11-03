@@ -107,6 +107,28 @@ test("resume adds --resume", () => {
   assert.deepEqual(c.argv.slice(-2), ["--resume", "sid-1"]);
 });
 
+test("the first result is the verdict while token usage includes later turns", () => {
+  const log = [
+    { type: "result", session_id: "first", is_error: false, result: "2075 tests, 0 failures", usage: { input_tokens: 3, output_tokens: 4, cache_read_input_tokens: 5, cache_creation_input_tokens: 6 } },
+    { type: "result", session_id: "second", is_error: false, result: "No action required", usage: { input_tokens: 7, output_tokens: 8, cache_read_input_tokens: 9, cache_creation_input_tokens: 10 } },
+  ].map(JSON.stringify).join("\n");
+  assert.deepEqual(claude.parse(log), {
+    result: "2075 tests, 0 failures", isError: false, sessionId: "first",
+    tokens: { input: 10, output: 12, cache_read: 14, cache_write: 16 },
+  });
+});
+
+test("a later error result cannot change the first successful verdict", () => {
+  const log = [
+    { type: "result", is_error: false, result: "ok" },
+    { type: "result", is_error: true, result: "Prompt is too long" },
+  ].map(JSON.stringify).join("\n");
+  const parsed = claude.parse(log);
+  assert.equal(parsed.result, "ok");
+  assert.equal(parsed.isError, false);
+  assert.equal(parsed.errorKind, undefined);
+});
+
 test("read: limited tools, no writes", () => {
   const { argv } = claude.command({ ...base, access: "read" });
   assert.deepEqual(argv.slice(argv.indexOf("--tools"), argv.indexOf("--tools") + 2), ["--tools", "Read,Grep,Glob,Bash"]);
@@ -242,6 +264,7 @@ test("S41: Claude queue role allowlists identity, queue operations, and child to
     assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
   assert.ok(allowed.includes("mcp__maestro__pr_push"));
+  assert.ok(allowed.includes("mcp__maestro__pr_fetch"));
   assert.ok(allowed.includes("mcp__maestro__worktree_status"));
   assert.ok(argv.includes("--disallowedTools"));
   assert.ok(argv.includes("Bash(gh:*)"));
@@ -395,4 +418,11 @@ test("Task 6: without inbox, argv and prompt are unchanged", () => {
 
 test("runtimeFor throws on unknown", () => {
   assert.throws(() => runtimeFor("nope"), /Unknown runtime: nope/);
+});
+
+test("endsSession is true only for a result event", () => {
+  assert.equal(claude.endsSession?.({ type: "result", is_error: false, result: "ok" }), true);
+  for (const ev of [{ type: "assistant" }, { type: "system", subtype: "task_notification" }, null, "result", []]) {
+    assert.equal(claude.endsSession?.(ev), false);
+  }
 });

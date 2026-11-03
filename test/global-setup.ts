@@ -7,6 +7,14 @@ const systemTmpdir = tmpdir();
 let runDir: string | undefined;
 
 /**
+ * Ports for test fixtures, kept apart from the default 20000-29999 range that live worktree
+ * servers on the same machine use (#142), and below the Linux ephemeral range (32768+) that
+ * outgoing connections and `listen(0)` draw from. The same size as the default range, so
+ * port blocks hash the same way.
+ */
+export const TEST_PORT_RANGE = "10000-19999";
+
+/**
  * Sweep stale maestro-test-run-* directories in the system temp directory
  * that are owned by the current uid, whose mtime is over 1 hour old, and whose
  * owning test process (recorded in `owner.pid`) is no longer alive.
@@ -62,6 +70,7 @@ export function globalSetup(): void {
   runDir = mkdtempSync(join(systemTmpdir, "maestro-test-run-"));
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
   process.env.TMPDIR = runDir;
+  process.env.MAESTRO_PORTS_RANGE = TEST_PORT_RANGE;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {

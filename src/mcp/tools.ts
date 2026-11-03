@@ -204,7 +204,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }));
 
   server.registerTool("pr_rerun", {
-    description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap.",
+    description: "Rerun failed GitHub Actions jobs for a named PR check, within the configured per-check cap; stuck pending runs are cancelled, awaited, and rerun.",
     inputSchema: z.object({ check: z.string(), cwd: z.string().optional() }),
   }, (a) => guarded(() => prRerun(getCtx(), { cwd: a.cwd ?? cwd, check: a.check })));
 

@@ -452,6 +452,23 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     return startWatch(ctx, opts);
   }));
 
+  server.registerTool("pr_fetch", {
+    description: `${FRAMING_PREAMBLE} Fetch origin into the claimed entry's worktree on the host, where git's credential helper works; the worker's sandbox may block it (#139).`,
+    inputSchema: z.object({ cwd: z.string() }),
+  }, (a) => queueGuarded(async () => {
+    const ctx = hostCtx(d);
+    const { run } = lockedQueueRun(d, ctx);
+    const entry = claimedEntry(ctx, run);
+    entryCwd(entry, a.cwd);
+    try {
+      execFileSync("git", ["-C", entry.worktree, "fetch", "origin"], { encoding: "utf8", env: ctx.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      const stderr = typeof error === "object" && error !== null && "stderr" in error ? String(error.stderr).trim() : "";
+      throw new QueueDenied(`pr_fetch: git fetch failed${stderr ? `: ${stderr}` : ""}`);
+    }
+    return { fetched: true };
+  }));
+
   server.registerTool("pr_push", {
     description: `${FRAMING_PREAMBLE} Push the claimed entry branch to origin without force.`,
     inputSchema: z.object({ cwd: z.string() }),

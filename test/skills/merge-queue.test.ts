@@ -76,3 +76,9 @@ test("skill checks the owner worktree with worktree_status, not a raw git status
   assert.match(skill, /`worktree_status \{cwd: <wt>\}`/);
   assert.doesNotMatch(skill, /status --porcelain/);
 });
+
+test("skill fetches with the host-side pr_fetch, not a sandboxed git fetch that needs the credential helper (#139)", () => {
+  assert.match(skill, /`pr_fetch \{cwd: <wt>\}`/);
+  assert.doesNotMatch(skill, /git -C <wt> fetch/);
+  assert.match(prompt, /pr_fetch/);
+});
