@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { initRepo } from "../helpers/git.ts";
+import { GROK_PROBE_TIMEOUT_MS } from "../../src/budget/sources/grok.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { parseCommand, parseMux, USAGE } from "../../src/cli/args.ts";
@@ -1202,32 +1203,40 @@ test("S6: one-shot dispatch exits with a pending fake Grok probe", async () => {
   chmodSync(binary, 0o755);
   const env = { ...p.ctx().env, PATH: `${dir}:${p.ctx().env.PATH}`, GROK_CALL_LOG: log };
   try {
-    const result = await new Promise<{ code: number | null; timedOut: boolean; started: boolean; elapsed: number }>((resolve) => {
+    // A leaked (ref'd) probe keeps dispatch alive until GROK_PROBE_TIMEOUT_MS; a released one lets it exit at once.
+    // The exit deadline starts when the probe starts, so slow CLI startup under suite load cannot trip it (#126).
+    const exitGraceMs = GROK_PROBE_TIMEOUT_MS * 2 / 3;
+    const startCeilingMs = 120_000;
+    const result = await new Promise<{ code: number | null; killed: "none" | "before-probe" | "after-probe"; started: boolean }>((resolve) => {
       const child = spawn(process.execPath, [MAIN, "dispatch", "explorer", "--brief-text", "pending", "--detach"], {
         cwd: p.root, env, stdio: ["ignore", "ignore", "pipe"],
       });
-      let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 5000);
+      let killed: "none" | "before-probe" | "after-probe" = "none";
+      let exitDeadline: number | undefined;
+      const startDeadline = Date.now() + startCeilingMs;
+      const watch = setInterval(() => {
+        if (exitDeadline === undefined && existsSync(log)) exitDeadline = Date.now() + exitGraceMs;
+        const deadline = exitDeadline ?? startDeadline;
+        if (Date.now() < deadline) return;
+        killed = exitDeadline === undefined ? "before-probe" : "after-probe";
+        child.kill("SIGKILL");
+      }, 10);
       child.once("close", (code) => {
-        const closeTime = Date.now();
-        clearTimeout(timer);
-        const deadline = Date.now() + 3000;
+        clearInterval(watch);
+        // The probe child is spawned before dispatch exits but may write its marker a little later under load.
+        const markerDeadline = Date.now() + 10_000;
         const checkMarker = (): void => {
           const started = existsSync(log);
-          if (started || Date.now() >= deadline) {
-            const elapsed = started ? Math.max(0, closeTime - statSync(log).mtimeMs) : 0;
-            resolve({ code, timedOut, started, elapsed });
-          } else {
-            setTimeout(checkMarker, 10);
-          }
+          if (started || Date.now() >= markerDeadline) resolve({ code, killed, started });
+          else setTimeout(checkMarker, 10);
         };
         checkMarker();
       });
     });
+    assert.notEqual(result.killed, "before-probe", `dispatch neither started the probe nor exited within ${startCeilingMs}ms`);
+    assert.notEqual(result.killed, "after-probe", `pending probe kept one-shot dispatch alive ${exitGraceMs}ms after it started`);
     assert.equal(result.started, true, "dispatch did not start the fake subscription probe");
-    assert.equal(result.timedOut, false, "pending probe kept one-shot dispatch alive");
     assert.equal(result.code, 0);
-    assert.ok(result.elapsed <= 1200, `dispatch remained alive ${result.elapsed}ms after starting the probe`);
     assert.equal(readFileSync(log, "utf8"), "agent --no-leader stdio");
   } finally { p.store.close(); }
 });

@@ -28,8 +28,9 @@ function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): s
     case "docs": {
       const edit: Record<string, string> = { "*": "deny" };
       for (const p of spec.docsPaths) edit[p] = "allow";
-      // v2 names the shell tool `shell`; v1 called it `bash`. Deny both.
-      config.permission = { edit, bash: "deny", shell: "deny" };
+      // The shell stays allowed, as on every other runtime: docs roles (qa) must run tests (#136).
+      // OpenCode has no sandbox to confine shell writes; weakerConfinement says so.
+      config.permission = { edit };
       break;
     }
     case "write":
@@ -182,7 +183,7 @@ export const opencode: RuntimeAdapter & {
   weakerConfinement(access: Access): string | null {
     return access === "write"
       ? "opencode has no OS sandbox: tool rules only"
-      : `opencode has no OS sandbox: access "${access}" is enforced by tool rules only${access === "read" ? ", and read can still write through the shell" : ""}`;
+      : `opencode has no OS sandbox: access "${access}" is enforced by tool rules only, and ${access} can still write through the shell`;
   },
 
   exportTokens(sessionId: string): Command {
