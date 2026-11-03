@@ -4,12 +4,12 @@ import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { firstBlock } from "../../src/ports/assign.ts";
-import { TEST_PORT_RANGE } from "../global-setup.ts";
+import { PORT_SLOTS, TEST_PORT_RANGE } from "../global-setup.ts";
 
 const TEST_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-/** Blocks in the tests' `ports` config (MAESTRO_PORTS_RANGE from global setup, block 10). */
+/** Blocks in the tests' `ports` config: one run's slot of TEST_PORT_RANGE (MAESTRO_PORTS_RANGE from global setup, block 10). */
 const [lo, hi] = TEST_PORT_RANGE.split("-").map(Number) as [number, number];
-const DEFAULT_BLOCKS = (hi - lo + 1) / 10;
+const DEFAULT_BLOCKS = (hi - lo + 1) / PORT_SLOTS / 10;
 
 /** A `git worktree add` call written as an argument list, in either quote style: `'worktree', 'add', ...` or `"worktree", "add", ...`. */
 const WORKTREE_ADD = /["']worktree["'],\s*["']add["'],([^)\n]*)/g;
