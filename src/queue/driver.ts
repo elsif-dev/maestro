@@ -28,6 +28,12 @@ export type DriverDeps = {
   staleCheck: () => string | undefined;
 };
 
+export async function driverProcessAlive(pid: number, start: string): Promise<Alive> {
+  if (process.platform !== "linux") return "unknown";
+  const actual = procStart(pid);
+  return actual === null ? false : actual === start;
+}
+
 function defaults(ctx: Ctx): DriverDeps {
   return {
     async spawnDriver(o) {
@@ -40,11 +46,7 @@ function defaults(ctx: Ctx): DriverDeps {
         return { pid: child.pid!, start: procStart(child.pid!) ?? "" };
       } finally { closeSync(fd); }
     },
-    async processAlive(pid, start) {
-      if (process.platform !== "linux") return "unknown";
-      const actual = procStart(pid);
-      return actual === null ? false : actual === start;
-    },
+    processAlive: driverProcessAlive,
     dispatch: async (c, o) => launch(c, o) as Promise<{ run_id: string }>,
     wait: (c, ids, seconds) => waitRun(c, ids, seconds, { tasks: false }),
     out: line => { process.stdout.write(line + "\n"); },

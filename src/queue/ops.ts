@@ -1,12 +1,13 @@
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
+import { stop } from "../dispatch/stop.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
 import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
-import { ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { driverProcessAlive, ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -171,4 +172,30 @@ export async function queueDriverConclude(
       pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
     return { action: "cleared" };
   });
+}
+
+export async function queueStop(ctx: Ctx, deps?: Pick<DriverDeps, "processAlive">, o?: { reason?: string }): Promise<{ outcome: "stopped" | "already_gone" | "unknown" }> {
+  const lock = ctx.store.mergeQueue.lock();
+  if (!lock || lock.state === "legacy") return { outcome: "already_gone" };
+
+  let alive: boolean | "unknown" = "unknown";
+  if (lock.driver_pid && lock.driver_start) {
+    try { alive = await (deps?.processAlive ?? driverProcessAlive)(lock.driver_pid, lock.driver_start); }
+    catch { /* the process identity could not be confirmed */ }
+  }
+
+  // Disarm the driver before waiting for its run to stop; its next generation must not continue.
+  ctx.store.mergeQueue.setLock({ state: "legacy", generation: (lock.generation ?? 0) + 1,
+    heartbeat_at: ctx.now(), driver_pid: lock.driver_pid, driver_start: lock.driver_start,
+    pane_ref: lock.pane_ref });
+
+  if (alive !== true) return { outcome: "unknown" };
+  let settled = true;
+  if (lock.run_id) {
+    try { await stop(ctx, [lock.run_id], o?.reason); } catch { settled = false; }
+  }
+  if (lock.pane_ref !== undefined) {
+    try { await ctx.mux.close(lock.pane_ref); } catch { settled = false; }
+  }
+  return { outcome: settled ? "stopped" : "unknown" };
 }

@@ -105,7 +105,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
     assert.match(setup.description, /stage:\*/);
@@ -116,6 +116,82 @@ test("tools/list returns the controller tools", async () => {
   } finally {
     await c.close();
   }
+});
+
+test("session MCP tools expose phase, prepare sequence, outcomes, cursor, and kickoff", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request("tools/list", {});
+    const kickoff = listed.result.tools.find((tool: any) => tool.name === "session_kickoff");
+    const wrapup = listed.result.tools.find((tool: any) => tool.name === "session_wrapup");
+    assert.ok(kickoff); assert.ok(wrapup);
+    for (const field of ["phase", "session_id", "prepare_seq", "outcomes", "cursor"])
+      assert.ok(wrapup.inputSchema.properties[field], `missing ${field}`);
+    assert.ok(kickoff.inputSchema.properties.cursor);
+  } finally { await c.close(); }
+});
+
+test("session MCP accepts a safe outcome with a status", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const result = await c.call("session_wrapup", { phase: "finalize", session_id: id, prepare_seq: seq, outcomes: { [path]: { outcome: "safe", status: "review complete" } } });
+    assert.equal(result.structuredContent.done, true);
+    assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "review complete" });
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("session MCP rejects newline and CR in outcome status", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const c = new Client(p);
+  try {
+    await c.init();
+    for (const status of ["first\nsecond", "first\rsecond"]) {
+      const result = await c.call("session_wrapup", { phase: "finalize", session_id: id, prepare_seq: seq, outcomes: { [path]: { outcome: "safe", status } } });
+      assert.match(JSON.stringify(result), /outcome status must be one nonempty line/);
+      assert.deepEqual(p.store.session.outcomes(id), {});
+    }
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("session MCP rejects HTML comment tokens in SAFE status", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const c = new Client(p);
+  try {
+    await c.init();
+    for (const status of ["ready <!--", "ready -->", `ready <!-- maestro-session:${id} -->`]) {
+      const result = await c.call("session_wrapup", { phase: "finalize", session_id: id, prepare_seq: seq, outcomes: { [path]: { outcome: "safe", status } } });
+      assert.match(JSON.stringify(result), /outcome status.*HTML comment/i);
+      assert.deepEqual(p.store.session.outcomes(id), {});
+    }
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("session MCP kickoff returns the same done/next or busy result shape as the CLI", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const result = await c.call("session_kickoff", {});
+    const value = result.structuredContent;
+    assert.ok(value?.busy === true || typeof value?.done === "boolean");
+    if (value?.done === false) assert.ok(value.next);
+  } finally { await c.close(); }
 });
 
 test("tools list includes the five merge_queue tools", async () => {

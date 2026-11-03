@@ -215,6 +215,9 @@ test("ux-annotations-done migration follows ux-annotations and earlier ids are u
 
   // Verify the migration is present in the list
   const ids = migrations.map((m) => m.id);
+  const doneIndex = ids.indexOf("2026-10-28-ux-annotations-done");
+  assert.notEqual(doneIndex, -1);
+  assert.equal(ids[doneIndex - 1], "2026-10-26-inbox-controller-scope");
   const index = ids.indexOf("2026-10-21-ux-annotations");
   assert.notEqual(index, -1);
   assert.ok(ids.indexOf("2026-10-28-ux-annotations-done") > index);

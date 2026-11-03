@@ -179,3 +179,47 @@ test("commitSha resolves a branch", async t => {
   const { client } = fixture(t, { refs: { main: "deadbeef" } });
   assert.equal(await client.commitSha("main"), "deadbeef");
 });
+
+test("listMergedSince searches numbers, resumes between fetches, and fetches full PRs", async t => {
+  const pulls = [1, 2, 3].map(number => ({ number, head: `feat/${number}`, base: "main", title: `PR ${number}`, body: "", state: "closed" as const, merged: true, sha: `sha-${number}` }));
+  const { client, fake } = fixture(t, { pulls: [...pulls, { ...pulls[0]!, number: 4, merged: false }] });
+  let checks = 0;
+  const first = await client.listMergedSince("2026-11-01", { budget: { expired: () => ++checks >= 3 } });
+  assert.equal(first.done, false);
+  assert.deepEqual(first.pulls.map(pull => pull.number), [1]);
+  assert.deepEqual(first.next?.numbers, [1, 2, 3]);
+  const second = await client.listMergedSince("2026-11-01", { budget: { expired: () => false }, cursor: first.next });
+  assert.equal(second.done, true);
+  assert.deepEqual(second.pulls.map(pull => [pull.number, pull.branch]), [[1, "feat/1"], [2, "feat/2"], [3, "feat/3"]]);
+  const calls = fake.calls();
+  assert.equal(calls.filter(call => call.argv.includes("search/issues")).length, 1);
+  assert.equal(calls.filter(call => call.argv.includes("repos/o/r/pulls/1")).length, 1);
+  assert.ok(calls.some(call => call.argv.includes("q=repo:o/r is:pr is:merged merged:>=2026-11-01")));
+});
+
+test("listMergedSince stops after two search pages and flags the 100-PR cap", async t => {
+  const pulls = Array.from({ length: 101 }, (_, index) => ({ number: index + 1, head: `feat/${index + 1}`, base: "main", title: `PR ${index + 1}`, body: "", state: "closed" as const, merged: true, sha: `sha-${index + 1}` }));
+  const { client, fake } = fixture(t, { pulls });
+  let checks = 0;
+  const first = await client.listMergedSince("2026-11-01", { budget: { expired: () => ++checks >= 52 } });
+  assert.equal(first.done, false);
+  assert.equal(first.pulls.length, 50);
+  assert.equal(first.next?.page, 2);
+  const result = await client.listMergedSince("2026-11-01", { budget: { expired: () => false }, cursor: first.next });
+  assert.equal(result.done, true);
+  assert.equal(result.truncated, true);
+  assert.equal(result.pulls.length, 100);
+  assert.equal(result.pulls[99]?.number, 100);
+  const searches = fake.calls().filter(call => call.argv.includes("search/issues"));
+  assert.equal(searches.length, 2);
+  assert.ok(searches[0]!.argv.includes("page=1"));
+  assert.ok(searches[1]!.argv.includes("page=2"));
+});
+
+test("hasComment accepts issue refs and finds only the requested marker", async t => {
+  const marker = "<!-- maestro-session:7 -->";
+  const { client, fake } = fixture(t, { issues: [{ id: 1042, number: 42, title: "Issue", body: "", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/42", comments: ["other", `digest ${marker}`] }] });
+  for (const ref of ["#42", "42", "https://github.com/o/r/issues/42"]) assert.equal(await client.hasComment(ref, marker), true);
+  assert.equal(await client.hasComment("#42", "<!-- maestro-session:8 -->"), false);
+  assert.equal(fake.calls().filter(call => call.argv.includes("repos/o/r/issues/42/comments?per_page=100")).length, 4);
+});

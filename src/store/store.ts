@@ -92,6 +92,11 @@ export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
 export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number };
+export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized";
+export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
+export type SessionPreparedWorktree = { path: string; branch: string; issue?: string; status: string; pane?: unknown };
+export type SessionStepState = "started" | "done" | "failed";
+export type SessionOutcome = { outcome: "safe" | "idle" | "timeout" | "unreachable"; status?: string };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
@@ -194,6 +199,24 @@ export interface Store {
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;
     clearLock(): void;
+  };
+  sessionLock: {
+    acquire(owner: string, now: number, leaseMs: number): boolean;
+    release(owner: string): void;
+  };
+  session: {
+    start(marker: { mainSha: string; startedAt: number }): number;
+    get(id: number): SessionMarker | undefined;
+    latest(): SessionMarker | undefined;
+    setState(id: number, state: SessionState, finishedAt?: number): void;
+    storePrepare(id: number, worktrees: SessionPreparedWorktree[]): number;
+    getPrepare(id: number, seq: number): SessionPreparedWorktree[];
+    setOutcome(id: number, path: string, outcome: SessionOutcome, at: number): void;
+    outcomes(id: number): Record<string, SessionOutcome>;
+    stepState(id: number, step: string, key: string): SessionStepState | undefined;
+    stepStarted(id: number, step: string, key: string, at: number): void;
+    stepDone(id: number, step: string, key: string, at: number): void;
+    stepFailed(id: number, step: string, key: string, at: number, reason: string): void;
   };
   uxAnnotations: {
     insert(r: UxAnnotationInput): UxAnnotationRow;

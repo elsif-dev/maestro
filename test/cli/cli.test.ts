@@ -14,7 +14,7 @@ import { initRepo } from "../helpers/git.ts";
 import { GROK_PROBE_TIMEOUT_MS } from "../../src/budget/sources/grok.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
-import { parseMux, USAGE } from "../../src/cli/args.ts";
+import { parseCommand, parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
 import { openPage } from '../../src/serve/open.ts';
@@ -27,6 +27,76 @@ const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "c
 const envs = new WeakMap<Project, Record<string, string>>();
 
 const freePorts: PortProbe = { isFree: async () => true };
+
+test("session CLI documents kickoff and all prepare, finalize, summary, and cursor options", () => {
+  assert.match(USAGE, /session kickoff \[--cursor C\]/);
+  assert.match(USAGE, /wrapup --phase prepare/);
+  assert.match(USAGE, /--session ID --prepare SEQ/);
+  assert.match(USAGE, /--outcome/);
+  assert.match(USAGE, /--outcomes-file/);
+  assert.match(USAGE, /--cursor C/);
+});
+
+test("session CLI parser accepts kickoff cursor and bound finalize outcome options", () => {
+  const kickoff = parseCommand("session", ["kickoff", "--cursor", "3"]);
+  assert.deepEqual(kickoff.positionals, ["kickoff"]);
+  assert.equal(kickoff.values.cursor, "3");
+  const wrapup = parseCommand("session", ["wrapup", "--phase", "finalize", "--session", "8", "--prepare", "2", "--outcome", "/repo/wt/a=timeout", "--cursor", "c"]);
+  assert.deepEqual(wrapup.positionals, ["wrapup"]);
+  assert.equal(wrapup.values.phase, "finalize");
+  assert.equal(wrapup.values.session, "8");
+  assert.equal(wrapup.values.prepare, "2");
+  assert.deepEqual(wrapup.values.outcome, ["/repo/wt/a=timeout"]);
+});
+
+test("session CLI carries SAFE status through finalize into the summary document", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  t.after(() => p.store.close());
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const finalized = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), "--outcome", `${path}=safe:ci=green: 3/3 passed`, "--json"]);
+  assert.equal(finalized.code, 0, finalized.stderr);
+  assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "ci=green: 3/3 passed" });
+  const summary = await maestroWithPorts(p, ["session", "wrapup", "--phase", "summary", "--session", String(id), "--json"]);
+  assert.equal(summary.code, 0, summary.stderr);
+  assert.match(readFileSync(summary.json.docPath, "utf8"), /safe: ci=green: 3\/3 passed/);
+  const outcomesFile = join(p.root, "outcomes.json");
+  writeFileSync(outcomesFile, JSON.stringify({ [path]: { outcome: "safe", status: "second review" } }));
+  const fromFile = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), "--outcomes-file", outcomesFile, "--json"]);
+  assert.equal(fromFile.code, 0, fromFile.stderr);
+  assert.deepEqual(p.store.session.outcomes(id)[path], { outcome: "safe", status: "second review" });
+});
+
+test("session CLI rejects newline and CR in outcome status", async (t) => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  for (const status of ["first\nsecond", "first\rsecond"]) {
+    const result = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", "1", "--prepare", "1", "--outcome", `/wt/a=safe:${status}`, "--json"]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /bad outcome status/);
+  }
+});
+
+test("session CLI and outcomes file reject HTML comment tokens in SAFE status", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  t.after(() => p.store.close());
+  const path = join(p.root, ".maestro", "worktrees", "feat-a");
+  const id = p.store.session.start({ mainSha: "abc", startedAt: Date.now() });
+  const seq = p.store.session.storePrepare(id, [{ path, branch: "feat/a", status: "live" }]);
+  const file = join(p.root, "outcomes.json");
+  for (const status of ["ready <!--", "ready -->", `ready <!-- maestro-session:${id} -->`]) {
+    writeFileSync(file, JSON.stringify({ [path]: { outcome: "safe", status } }));
+    for (const args of [["--outcome", `${path}=safe:${status}`], ["--outcomes-file", file]]) {
+      const result = await maestroWithPorts(p, ["session", "wrapup", "--phase", "finalize", "--session", String(id), "--prepare", String(seq), ...args, "--json"]);
+      assert.equal(result.code, 2, result.stderr);
+      assert.match(result.stderr, /outcome status.*HTML comment/i);
+      assert.deepEqual(p.store.session.outcomes(id), {});
+    }
+  }
+});
 
 test("serve CLI prints start and stop JSON", async (t) => {
   const p = makeProject();

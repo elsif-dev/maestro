@@ -216,9 +216,39 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("merge queue stall migration appends persistent lock fields", () => {
+test("last migration id is 2026-11-02-session-markers", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(last?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-merge-queue-stall");
+});
+
+test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
+  const p = tmpDb();
+  const store = openStore(p);
+  const sessions = store as any;
+  try {
+    const markerId = sessions.session.start({ mainSha: "abc123", startedAt: 123 });
+    assert.equal(sessions.session.get(markerId).state, "kicked_off");
+    const seq = sessions.session.storePrepare(markerId, [{ path: "/repo/wt/a", branch: "feat/a", issue: "#1", status: "live", pane: { pane: "p1" } }]);
+    assert.equal(seq, 1);
+    assert.equal(sessions.session.getPrepare(markerId, seq)[0].pane.pane, "p1");
+    assert.equal(sessions.sessionLock.acquire("first", 100, 1000), true);
+    assert.equal(sessions.sessionLock.acquire("second", 101, 1000), false);
+    sessions.sessionLock.release("first");
+    assert.equal(sessions.sessionLock.acquire("second", 101, 1000), true);
+    sessions.session.stepStarted(markerId, "commit", "/repo/wt/a", 124);
+    assert.equal(sessions.session.stepState(markerId, "commit", "/repo/wt/a"), "started");
+    sessions.session.stepDone(markerId, "commit", "/repo/wt/a", 125);
+    assert.equal(sessions.session.stepState(markerId, "commit", "/repo/wt/a"), "done");
+    sessions.session.stepFailed(markerId, "comment", "#1", 126, "offline");
+    assert.equal(sessions.session.stepState(markerId, "comment", "#1"), "failed");
+    assert.equal(sessions.session.latest().id, markerId);
+  } finally { store.close(); }
+});
+
+test("merge queue stall migration appends persistent lock fields", () => {
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 1]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

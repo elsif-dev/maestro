@@ -16,6 +16,8 @@ export type MuxName =
   | "cmux"
   | "herdr";
 
+export type ControllerState = { state: "live"; ref: unknown } | { state: "absent" } | { state: "unknown" };
+
 export type HostOpts = {
   runId: string;
   n: number;
@@ -50,7 +52,7 @@ export interface Multiplexer {
   notify?(ref: unknown, n: Notice): Promise<void>;
   openWorktree?(o: { path: string; label: string; mainCheckout: string }): Promise<unknown>;
   openWorkspace?(o: { cwd: string; label: string }): Promise<unknown>;
-  findController?(o: { cwd: string; label: string }): Promise<unknown | undefined>;
+  findController?(o: { cwd: string; label: string }): Promise<ControllerState>;
   findTab?(o: { cwd: string; label: string; workspace?: unknown }): Promise<unknown | undefined>;
   findWorkspaceForCwd?(cwd: string): Promise<{ session: string | null; workspace: string } | undefined>;
   openTab?(o: { cwd: string; label: string; command: string; env: Record<string, string>; workspace?: unknown }): Promise<unknown>;

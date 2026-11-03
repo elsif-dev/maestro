@@ -20,6 +20,9 @@ export type Pull = {
   body: string;
 };
 
+export type Budget = { expired(): boolean };
+export type PrCursor = { page: number; numbers?: number[]; index?: number; pulls?: Pull[] };
+
 type GhPull = {
   number: number;
   html_url: string;
@@ -62,6 +65,11 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
     return ghJson({ bin, env: o.env }, args, input);
   }
 
+  async function get(n: number): Promise<Pull> {
+    const json = (await call([`${base}/pulls/${n}`])) as GhPull;
+    return toPull(json);
+  }
+
   return {
     async defaultBranch(): Promise<string> {
       const json = await call([base]);
@@ -85,9 +93,33 @@ export function prClient(o: { repo: string; env: Record<string, string>; bin?: s
       const json = (await call(["--method", "PATCH", `${base}/pulls/${n}`, "--input", "-"], patch)) as GhPull;
       return toPull(json);
     },
-    async get(n: number): Promise<Pull> {
-      const json = (await call([`${base}/pulls/${n}`])) as GhPull;
-      return toPull(json);
+    get,
+    async listMergedSince(since: string, options: { budget: Budget; cursor?: PrCursor }): Promise<{ done: boolean; next?: PrCursor; pulls: Pull[]; truncated: boolean }> {
+      let { page = 1, numbers, index = 0, pulls = [] } = options.cursor ?? {};
+      while (page <= 2) {
+        if (options.budget.expired()) return { done: false, next: { page, numbers, index, pulls }, pulls, truncated: false };
+        if (!numbers) {
+          const result = await call(["--method", "GET", "search/issues", "-f", `q=repo:${o.repo} is:pr is:merged merged:>=${since}`, "-F", "per_page=50", "-F", `page=${page}`]) as { items: { number: number }[]; total_count?: number };
+          numbers = result.items.slice(0, 50).map(item => item.number);
+          if (numbers.length === 0) return { done: true, pulls, truncated: false };
+        }
+        while (index < numbers.length) {
+          if (options.budget.expired()) return { done: false, next: { page, numbers, index, pulls }, pulls, truncated: false };
+          pulls.push(await get(numbers[index]!));
+          index++;
+        }
+        if (numbers.length < 50) return { done: true, pulls, truncated: false };
+        page++;
+        numbers = undefined;
+        index = 0;
+      }
+      return { done: true, pulls, truncated: true };
+    },
+    async hasComment(ref: string, marker: string): Promise<boolean> {
+      const match = /^(?:#)?([1-9]\d*)$/.exec(ref) ?? new RegExp(`^https://github\\.com/${o.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/issues/([1-9]\\d*)$`, "i").exec(ref);
+      if (!match) throw new Error(`invalid issue ref: ${ref}`);
+      const comments = await call(["--paginate", "--slurp", `${base}/issues/${match[1]}/comments?per_page=100`]) as { body: string }[][];
+      return comments.flat().some(comment => comment.body.includes(marker));
     },
     async reviewDecision(n: number): Promise<string | null> {
       const json = await call([

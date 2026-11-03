@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
@@ -24,6 +24,10 @@ function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
     store.insertAttempt({ run_id: id, n, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "herdr", log_path: join(dir, `${id}.${n}.jsonl`) });
   };
   return { dir, fake, store, env, mux, call, addRun };
+}
+async function legacyFind(mux: { findController?: (o: { cwd: string; label: string }) => Promise<any> }, cwd: string) {
+  const result = await mux.findController!({ cwd, label: "merge-queue" });
+  return result && typeof result === "object" && "state" in result ? result.state === "live" ? result.ref : undefined : result;
 }
 const SLEEP = [process.execPath, "-e", "setTimeout(()=>{},30000)"];
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/herdr/${name}-list.json`, import.meta.url), "utf8"));
@@ -134,17 +138,17 @@ test("findController requires a labelled tab, agent, and matching cwd", async ()
   const ref = await x.mux.openWorkspace!({ cwd: x.dir, label: "queue" }) as { workspace: string };
   const shell = x.call("--session", "s1", "tab", "create", "--workspace", ref.workspace, "--label", "merge-queue", "--cwd", x.dir, "--no-focus");
   assert.equal(shell.status, 0);
-  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  assert.equal(await legacyFind(x.mux, x.dir), undefined);
   const other = x.call("--session", "s1", "tab", "create", "--workspace", ref.workspace, "--label", "merge-queue", "--cwd", join(x.dir, "other"), "--no-focus");
   const otherPane = JSON.parse(other.stdout).result.root_pane.pane_id as string;
   assert.equal(x.call("--session", "s1", "pane", "report-agent", otherPane, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
-  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  assert.equal(await legacyFind(x.mux, x.dir), undefined);
   const wrongLabel = x.fake.state().panes.find(p => p.workspace === ref.workspace)!;
   assert.equal(x.call("--session", "s1", "pane", "report-agent", wrongLabel.id, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
-  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  assert.equal(await legacyFind(x.mux, x.dir), undefined);
   const foundPane = JSON.parse(shell.stdout).result.root_pane.pane_id as string;
   assert.equal(x.call("--session", "s1", "pane", "report-agent", foundPane, "--source", "maestro", "--agent", "claude", "--state", "working").status, 0);
-  assert.deepEqual(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), {
+  assert.deepEqual(await legacyFind(x.mux, x.dir), {
     session: "s1", workspace: ref.workspace, tab: `${ref.workspace}:t2`, pane: foundPane,
     terminal: x.fake.state().panes.find(p => p.id === foundPane)?.terminal,
   });
@@ -173,9 +177,23 @@ test("findTab matches label and cwd in the workspace without requiring an agent"
 test("findController distinguishes a herdr call error from an unavailable server", async () => {
   const x = setup();
   x.fake.malformedOnce();
-  assert.equal(await x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), undefined);
+  assert.equal(await legacyFind(x.mux, x.dir), undefined);
   x.fake.freeze();
   await assert.rejects(x.mux.findController!({ cwd: x.dir, label: "merge-queue" }), MuxUnavailable);
+});
+
+test("findController maps a gone herdr pane or tab error to absent", async () => {
+  const x = setup();
+  const bin = join(x.dir, "gone-herdr");
+  writeFileSync(bin, "#!/bin/sh\nprintf '%s' '{\"error\":{\"code\":\"pane_not_found\",\"message\":\"gone\"}}' >&2\nexit 1\n");
+  chmodSync(bin, 0o755);
+  const mux = herdrMux({ env: x.env, store: x.store, runsDir: x.dir, bin });
+  assert.deepEqual(await mux.findController!({ cwd: x.dir, label: "controller" }), { state: "absent" });
+});
+
+test("findController maps a non-gone herdr call error to unknown", async () => {
+  const x = setup(); x.fake.malformedOnce();
+  assert.deepEqual(await x.mux.findController!({ cwd: x.dir, label: "controller" }), { state: "unknown" });
 });
 
 test("openTab creates an unfocused tab in the worktree workspace and runs its root pane", async () => {
