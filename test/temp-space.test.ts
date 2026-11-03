@@ -25,7 +25,7 @@ test("signal cleanup leaves runner listeners installed", () => {
     process.on('SIGTERM', () => { called++; });
     const originalKill = process.kill;
     process.kill = ((pid, signal) => pid === process.pid && signal === 'SIGTERM' ? true : originalKill(pid, signal));
-    globalSetup();
+    await globalSetup();
     process.emit('SIGTERM');
     if (called !== 1 || process.listenerCount('SIGTERM') !== 1) process.exitCode = 1;
     await globalTeardown();
