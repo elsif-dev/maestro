@@ -18,6 +18,8 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 Maestro reads `.maestro/config.yml` and the prompt files it names from the checkout you run it in, so a branch's config changes take effect for dispatches from that branch's worktree before they merge. A worktree without its own `.maestro/config.yml` uses the main checkout's. The git-ignored `.maestro/config.local.yml`, the run store and run logs always come from the main checkout.
 
+Worktree ports come from `ports: {range: [lo, hi], block: n}`, which defaults to `[20000, 29999]` in blocks of 10. When config.yml sets no `ports.range`, the `MAESTRO_PORTS_RANGE` environment variable (`lo-hi`, for example `10000-19999`) replaces that default. This repo's test setup uses it to keep test servers off the ports that live worktree servers use.
+
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
 `maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.
@@ -148,7 +150,7 @@ The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fi
 
 `kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A bug or chore PR touching `pr.user_facing_paths` needs a committed branch sign-off doc, Verified readiness and user sign-off before merge.
 
-Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
+Configure PR behavior under `pr` in `.maestro/config.yml`. `stuck_s` is the number of seconds a pending GitHub Actions check must run before `pr_rerun` cancels and reruns it; it defaults to 1800. `user_facing_paths` defaults to an empty list:
 
 ```yaml
 pr:
@@ -405,6 +407,8 @@ In `opencode.json`:
   }
 }
 ```
+
+OpenCode has no OS sandbox, so Maestro confines workers with permission rules in `OPENCODE_CONFIG_CONTENT`. `read` denies the edit tools. `docs` denies edits outside the configured `docs_paths`. `write` sets no rules. The shell stays available at every access level, so `read` and `docs` roles (for example `qa`) can run tests. Shell commands are not confined, so they can still write anywhere in the checkout. `config check` warns about this.
 
 ## Grok Build
 

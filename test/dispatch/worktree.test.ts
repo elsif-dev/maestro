@@ -319,7 +319,7 @@ test("failed, stopped and timed-out runs are finished", async () => {
   assert.equal(failed.r.status, "error");
   assert.equal(failed.r.worktree?.removed, true);
 
-  worker(p, "", { stdout: fixture("claude", "success"), sleep: "forever" });
+  worker(p, "", { stdout: fixture("claude", "working"), sleep: "forever" });
   const ctx = p.ctx();
   const stopped = await start(p);
   await until(() => p.store.getAttempt(stopped, 1)?.pid);
