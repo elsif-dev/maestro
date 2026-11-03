@@ -1,4 +1,63 @@
-export function mapToWorktrees(..._args: any[]): any { throw new Error("not implemented"); }
-export function buildSummary(..._args: any[]): any { throw new Error("not implemented"); }
-export function writeSummary(..._args: any[]): any { throw new Error("not implemented"); }
-export async function postDigests(..._args: any[]): Promise<any> { throw new Error("not implemented"); }
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { costRows, type CostRow } from "../costs/table.ts";
+import type { Ctx } from "../dispatch/launch.ts";
+import type { SessionDeps } from "./deps.ts";
+import { hasSessionComment, type Activity } from "./activity.ts";
+
+type Worktree = { path: string; branch?: string; issue?: string; status?: string; openWork?: string; blockers?: string[] };
+type Item = { ref?: string; number?: number; branch?: string; title?: string; worktree?: string };
+type SummaryActivity = Partial<Activity> & { issues?: Item[]; bugs?: Item[]; pulls?: Item[] };
+
+export function mapToWorktrees<A extends SummaryActivity>(activity: A, worktrees: Worktree[]): A {
+  const mapIssue = (items?: Item[]) => items?.map(item => ({ ...item, worktree: worktrees.find(w => w.issue === (item.ref ?? (item.number === undefined ? undefined : `#${item.number}`)))?.path }));
+  return {
+    ...activity,
+    issues: mapIssue(activity.issues),
+    bugs: mapIssue(activity.bugs),
+    pulls: activity.pulls?.map(pull => ({ ...pull, worktree: worktrees.find(w => w.branch === pull.branch)?.path })),
+  } as A;
+}
+
+export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, unknown>; activity: SummaryActivity }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
+  const since = new Date(o.marker.startedAt).toISOString();
+  const costs = costRows(ctx.cfg, ctx.store, { since, by: "tier" });
+  const activity = mapToWorktrees(o.activity, o.worktrees);
+  const date = new Date(ctx.now()).toISOString().slice(0, 16).replace("T", "-").replace(":", "");
+  const lines = [`# Session summary`, "", `Started: ${since}`, "", "## Costs", "", ...costs.map(row => `- ${row.group} / ${row.model}: ${row.runs} runs, ${row.cost === null ? "unknown cost" : `$${row.cost.toFixed(6)}`}`)];
+  lines.push("", "## Worktrees", "");
+  for (const worktree of o.worktrees) {
+    lines.push(`- ${worktree.path} (${worktree.branch ?? "unknown branch"}): ${String(o.outcomes[worktree.path] ?? worktree.status ?? "unknown")}`);
+    if (worktree.openWork) lines.push(`  - Open work: ${worktree.openWork}`);
+    for (const blocker of worktree.blockers ?? []) lines.push(`  - Blocker: ${blocker}`);
+  }
+  for (const [heading, items] of [["Closed issues", activity.issues], ["Filed bugs", activity.bugs], ["Merged PRs", activity.pulls]] as const) {
+    if (!items) continue;
+    lines.push("", `## ${heading}`, "");
+    for (const item of items) lines.push(`- ${item.ref ?? (item.number === undefined ? "" : `#${item.number}`)} ${item.title ?? ""}${item.worktree ? ` (${item.worktree})` : ""}`.trimEnd());
+  }
+  for (const [section, capped] of Object.entries(activity.truncated ?? {})) if (capped) lines.push(`truncated: ${section}`);
+  if (activity.note) lines.push(activity.note);
+  if (!activity.issues && !activity.bugs && !activity.note?.includes("tracker not configured")) lines.push("tracker not configured");
+  if (!activity.pulls && !activity.note?.includes("PR client not configured")) lines.push("PR client not configured");
+  return { date, body: lines.join("\n") + "\n", costs, activity };
+}
+
+export function writeSummary(ctx: Ctx, summary: { date: string; body: string }): string {
+  const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  mkdirSync(dir, { recursive: true });
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, `${summary.date}${suffix === 1 ? "" : `-${suffix}`}.md`);
+    try { writeFileSync(path, summary.body, { flag: "wx" }); return path; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  }
+}
+
+export async function postDigests(deps: SessionDeps, activity: { touchedIssues?: string[] }, sessionId: string | number): Promise<void> {
+  if (!deps.tracker || !deps.prClient) return;
+  for (const ref of [...new Set(activity.touchedIssues ?? [])]) {
+    const issue = await deps.tracker.get(ref);
+    if (issue.state !== "open" || await hasSessionComment(deps, ref, sessionId)) continue;
+    await deps.tracker.comment(ref, `Session ${sessionId} wrapup digest.\n\n<!-- maestro-session:${sessionId} -->`);
+  }
+}

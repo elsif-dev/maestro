@@ -377,6 +377,19 @@ test("summary activity omits tracker and PR sections with a note when integratio
   assert.equal(result.issues, undefined); assert.equal(result.pulls, undefined);
 });
 
+test("resumed activity and summary show each missing-integration note once", async () => {
+  const { deps } = fixture();
+  const budget = { expired: () => false };
+  const first = await sessionActivity(deps, "2026-11-03T00:00:00Z", { budget });
+  const resumed = await sessionActivity(deps, "2026-11-03T00:00:00Z", { budget, cursor: first });
+  const project = makeProject();
+  try {
+    const summary = buildSummary(project.ctx(), { marker: { startedAt: 100 }, worktrees: [], outcomes: {}, activity: resumed });
+    assert.equal(summary.body.match(/tracker not configured/g)?.length, 1);
+    assert.equal(summary.body.match(/PR client not configured/g)?.length, 1);
+  } finally { project.store.close(); }
+});
+
 test("activity uses injected tracker and PR fakes, caps 50 issue rows, and resumes merged PR pages", async () => {
   const { deps } = fixture(); const searches: any[] = []; const pages: any[] = [];
   deps.tracker = { search: async (query: any) => { searches.push(query); return Array.from({ length: 50 }, (_, i) => ({ ref: `#${i}` })); } };

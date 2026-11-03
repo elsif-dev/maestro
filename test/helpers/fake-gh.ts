@@ -208,7 +208,12 @@ function route(s) {
       source.blockedBy = (source.blockedBy || []).filter(n => n !== blocker.number); return { silent: true };
     }
   }
-  const comment = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(path || '');
+  const comment = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments(?:\?per_page=100)?$/.exec(path || '');
+  if (comment && method === 'GET') {
+    const issue = s.issues.find(i => i.number === Number(comment[1])); if (!issue) return notFound();
+    const comments = (issue.comments || []).map((body, index) => ({ id: index + 1, body }));
+    return ok(args.includes('--slurp') ? [comments] : comments);
+  }
   if (comment && method === 'POST') {
     const issue = s.issues.find(i => i.number === Number(comment[1])); if (!issue) return notFound();
     const posted = body(); issue.comments ||= []; issue.comments.push(posted.body);
@@ -247,8 +252,10 @@ function route(s) {
     const label = /\blabel:"([^"]+)"/i.exec(q)?.[1] || /\blabel:(\S+)/i.exec(q)?.[1];
     const type = /\btype:"([^"]+)"/i.exec(q)?.[1];
     if (isPr) {
-      const items = (s.pulls || []).filter(p => (!state || p.state === state) && (!label || (p.labels || []).some(l => same(l, label)))).slice(0, Number(field('per_page') || 10)).map(p => ({ number: p.number }));
-      return ok({ items });
+      const matches = (s.pulls || []).filter(p => (!state || p.state === state) && (!/\bis:merged\b/i.test(q) || p.merged) && (!label || (p.labels || []).some(l => same(l, label))));
+      const perPage = Number(field('per_page') || 10), page = Number(field('page') || 1);
+      const items = matches.slice((page - 1) * perPage, page * perPage).map(p => ({ number: p.number }));
+      return ok({ items, total_count: matches.length });
     }
     const words = q.replace(/\b(?:repo|org|user|state|label|type):(?:"[^"]+"|\S+)/gi, '').replace(/\bis:\w+\b/gi, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     const items = s.issues.filter(i => (!state || i.state === state) && (!label || i.labels.some(l => same(l,label))) && (!type || (i.type && same(i.type,type))) && words.every(w => (i.title + ' ' + i.body).toLowerCase().includes(w))).slice(0, Number(field('per_page') || 10)).map(json);
