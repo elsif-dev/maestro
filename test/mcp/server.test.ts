@@ -116,6 +116,31 @@ test("tools/list returns the controller tools", async () => {
   }
 });
 
+test("session MCP tools expose phase, prepare sequence, outcomes, cursor, and kickoff", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const listed = await c.request("tools/list", {});
+    const kickoff = listed.result.tools.find((tool: any) => tool.name === "session_kickoff");
+    const wrapup = listed.result.tools.find((tool: any) => tool.name === "session_wrapup");
+    assert.ok(kickoff); assert.ok(wrapup);
+    for (const field of ["phase", "session_id", "prepare_seq", "outcomes", "cursor"])
+      assert.ok(wrapup.inputSchema.properties[field], `missing ${field}`);
+    assert.ok(kickoff.inputSchema.properties.cursor);
+  } finally { await c.close(); }
+});
+
+test("session MCP kickoff returns the same done/next or busy result shape as the CLI", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const result = await c.call("session_kickoff", {});
+    const value = result.structuredContent;
+    assert.ok(value?.busy === true || typeof value?.done === "boolean");
+    if (value?.done === false) assert.ok(value.next);
+  } finally { await c.close(); }
+});
+
 test("tools list includes the five merge_queue tools", async () => {
   const c = new Client(makeProject());
   try {

@@ -13,7 +13,7 @@ import { fakeGh } from "../helpers/fake-gh.ts";
 import { initRepo } from "../helpers/git.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
-import { parseMux, USAGE } from "../../src/cli/args.ts";
+import { parseCommand, parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
 import { openPage } from '../../src/serve/open.ts';
@@ -26,6 +26,27 @@ const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "c
 const envs = new WeakMap<Project, Record<string, string>>();
 
 const freePorts: PortProbe = { isFree: async () => true };
+
+test("session CLI documents kickoff and all prepare, finalize, summary, and cursor options", () => {
+  assert.match(USAGE, /session kickoff \[--cursor C\]/);
+  assert.match(USAGE, /wrapup --phase prepare/);
+  assert.match(USAGE, /--session ID --prepare SEQ/);
+  assert.match(USAGE, /--outcome/);
+  assert.match(USAGE, /--outcomes-file/);
+  assert.match(USAGE, /--cursor C/);
+});
+
+test("session CLI parser accepts kickoff cursor and bound finalize outcome options", () => {
+  const kickoff = parseCommand("session", ["kickoff", "--cursor", "3"]);
+  assert.deepEqual(kickoff.positionals, ["kickoff"]);
+  assert.equal(kickoff.values.cursor, "3");
+  const wrapup = parseCommand("session", ["wrapup", "--phase", "finalize", "--session", "8", "--prepare", "2", "--outcome", "/repo/wt/a=timeout", "--cursor", "c"]);
+  assert.deepEqual(wrapup.positionals, ["wrapup"]);
+  assert.equal(wrapup.values.phase, "finalize");
+  assert.equal(wrapup.values.session, "8");
+  assert.equal(wrapup.values.prepare, "2");
+  assert.deepEqual(wrapup.values.outcome, ["/repo/wt/a=timeout"]);
+});
 
 test("serve CLI prints start and stop JSON", async (t) => {
   const p = makeProject();

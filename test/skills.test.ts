@@ -120,6 +120,24 @@ test("pull-request skill enqueues after green checks", () => {
   assert.match(body, /merge_queue_enqueue/);
 });
 
+test("S13: kickoff and wrapup skills implement the three-phase cursor and SAFE protocol", () => {
+  for (const name of ["kickoff", "wrapup"]) {
+    const path = `${name}/SKILL.md`;
+    assert.ok(existsSync(new URL(path, root)), `${path} exists`);
+    assert.match(read(path), new RegExp(`^---\\nname: ${name}\\ndescription: Use when `));
+  }
+  const kickoff = read("kickoff/SKILL.md");
+  assert.match(kickoff, /maestro session kickoff/);
+  assert.match(kickoff, /next/); assert.match(kickoff, /busy/);
+  const wrapup = read("wrapup/SKILL.md");
+  for (const phase of ["prepare", "finalize", "summary"]) assert.match(wrapup, new RegExp(phase));
+  for (const token of ["ListAgents", "SendMessage", "notify_when_idle", "SAFE:", "idle", "timeout", "unreachable", "outcome map", "prepare seq", "next", "busy"])
+    assert.ok(wrapup.includes(token), `wrapup skill is missing ${token}`);
+  const tools = readFileSync(new URL("../src/mcp/tools.ts", import.meta.url), "utf8");
+  assert.match(tools, /registerTool\("session_kickoff"/);
+  assert.match(tools, /registerTool\("session_wrapup"/);
+});
+
 test("pr-merge skill prefers the queue when it is needed", () => {
   const body = read("pr-merge/SKILL.md");
   assert.match(body, /merge_queue_enqueue/);

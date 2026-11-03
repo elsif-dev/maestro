@@ -7,6 +7,7 @@ import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
 import { ensureQueueDriver } from "./driver.ts";
+import type { DriverDeps } from "./driver.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -160,4 +161,8 @@ export async function queueDriverConclude(
       pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
     return { action: "cleared" };
   });
+}
+
+export async function queueStop(_ctx: Ctx, _deps?: Pick<DriverDeps, "processAlive">, _o?: { reason?: string }): Promise<{ outcome: "stopped" | "already_gone" | "unknown" }> {
+  throw new Error("not implemented");
 }

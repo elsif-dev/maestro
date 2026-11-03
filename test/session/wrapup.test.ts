@@ -1,0 +1,407 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/wrapup.ts";
+import { sessionActivity, hasSessionComment } from "../../src/session/activity.ts";
+import { mapToWorktrees, buildSummary, writeSummary, postDigests } from "../../src/session/summary.ts";
+import { makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
+import { recordPath } from "../../src/serve/lifecycle.ts";
+import { MuxUnavailable } from "../../src/mux/mux.ts";
+
+type FixtureOptions = {
+  names?: string[];
+  dirtyPaths?: string[];
+  unverifiedRunPaths?: string[];
+  paneRecheckUnknownPath?: string;
+  mergedPaths?: string[];
+  expireAfterFirstLookup?: boolean;
+};
+
+function fixture(options: FixtureOptions = {}) {
+  const events: string[] = [];
+  const mainCheckout = tempDir("maestro-session-wrapup-");
+  const names = options.names ?? ["a", "b"];
+  const worktrees = names.map((name, index) => ({
+    path: join(mainCheckout, "wt", name), branch: `feat/${name}`, issue: `#${index + 1}`,
+    status: "absent", pane: { pane: `pane-${name}`, path: join(mainCheckout, "wt", name), branch: `feat/${name}` }, activeRunIds: [`run-${name}`],
+  }));
+  const runPath = new Map(worktrees.flatMap((worktree) => worktree.activeRunIds.map((id: string) => [id, worktree.path] as const)));
+  const stepStates = new Map<string, string>();
+  const completedSteps = new Set<string>();
+  const committedPaths = new Set<string>();
+  let held = false;
+  let sessionState = "kicked_off";
+  let now = 0;
+  let expire = options.expireAfterFirstLookup === true;
+  let queueStopCalls = 0;
+  const paneChecks = new Map<string, number>();
+  const eventLog = join(mainCheckout, "events.log");
+  const fakeBin = join(mainCheckout, "fake-bin");
+  mkdirSync(fakeBin);
+  const gitBin = join(fakeBin, "git");
+  const fakeGitSource = [
+    `#!${process.execPath}`,
+    `const fs = require("node:fs");`,
+    `const argv = process.argv.slice(2);`,
+    `const checkout = argv[0] === "-C" ? argv[1] : process.cwd();`,
+    `const args = argv[0] === "-C" ? argv.slice(2) : argv;`,
+    `const worktrees = JSON.parse(process.env.SESSION_WORKTREES || "[]");`,
+    `const row = worktrees.find((item) => item.path === checkout);`,
+    `const out = (value) => process.stdout.write(value + "\\n");`,
+    `if (args[0] === "worktree" && args[1] === "list") { out(["worktree " + process.env.SESSION_MAIN + "\\nbranch refs/heads/main", ...worktrees.map((item) => "worktree " + item.path + "\\nbranch refs/heads/" + item.branch)].join("\\n\\n")); }`,
+    `else if (args[0] === "rev-parse" && args.includes("--abbrev-ref")) { if (args.includes("HEAD")) out(row ? row.branch : "main"); else process.exit(1); }`,
+    `else if (args[0] === "rev-parse" && args.some((arg) => arg.endsWith("@{upstream}"))) process.exit(1);`,
+    `else if (args[0] === "rev-parse" && args.some((arg) => arg.endsWith("^{tree}"))) out("main-tree");`,
+    `else if (args[0] === "merge-base" && args[1] === "--is-ancestor") { const item = worktrees.find((entry) => entry.branch === args[2]); if (item) fs.appendFileSync(process.env.SESSION_EVENT_LOG, "removal-check:" + item.path + "\\n"); process.exit(item && JSON.parse(process.env.SESSION_MERGED_PATHS || "[]").includes(item.path) ? 0 : 1); }`,
+    `else if (args[0] === "worktree" && args[1] === "remove") fs.appendFileSync(process.env.SESSION_EVENT_LOG, "worktree-remove:" + args[2] + "\\n");`,
+    `else if (args[0] === "merge-tree") out("branch-tree");`,
+    `else if (args[0] === "status") { if (row && JSON.parse(process.env.SESSION_DIRTY_PATHS || "[]").includes(row.path)) out(" M changed.txt"); }`,
+    `else process.exit(0);`,
+  ].join("\n");
+  writeFileSync(gitBin, fakeGitSource);
+  chmodSync(gitBin, 0o755);
+  const env = {
+    PATH: [fakeBin, process.env.PATH ?? ""].filter(Boolean).join(":"),
+    SESSION_EVENT_LOG: eventLog, SESSION_MAIN: mainCheckout,
+    SESSION_WORKTREES: JSON.stringify(worktrees),
+    SESSION_MERGED_PATHS: JSON.stringify(options.mergedPaths ?? []),
+    SESSION_DIRTY_PATHS: JSON.stringify(options.dirtyPaths ?? []),
+  };
+  const record = (event: string) => { events.push(event); appendFileSync(eventLog, `${event}\n`); };
+  const session = {
+    latest: () => ({ id: 7, state: sessionState, startedAt: 0 }),
+    get: () => ({ id: 7, state: sessionState, startedAt: 0 }),
+    getPrepare: () => worktrees,
+    storePrepare: () => 2,
+    setState: (_id: number, state: string) => { sessionState = state; },
+    stepState: (_id: number, step: string, key: string) => stepStates.get(`${step}:${key}`),
+    stepStarted: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "started"); },
+    stepDone: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "done"); completedSteps.add(`${step}:${key}`); },
+    stepFailed: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "failed"); },
+    get state() { return sessionState; },
+  };
+  const store: any = {
+    sessionLock: { acquire: () => { if (held) return false; held = true; return true; }, release: () => { held = false; }, get held() { return held; } },
+    session,
+    muxState: { get: () => undefined, delete: () => {} },
+    ports: { release: () => {} },
+    getRun: (id: string) => {
+      const path = runPath.get(id);
+      if (path) record(`stop-runs:${path}`);
+      if (!path || options.unverifiedRunPaths?.some((name) => path.endsWith(`/wt/${name}`))) return undefined;
+      return { id, status: "stopped", concluded_at: 1 };
+    },
+    attempts: () => [],
+  };
+  const ctx: any = {
+    cfg: { mainCheckout, baseBranch: "main", worktree_links: [], services: {}, serve_tab: false }, env, now: () => now, store,
+  };
+  const deps: any = {
+    mux: {
+      findController: async ({ cwd }: { cwd: string }) => {
+        record(`verify-pane-gone:${cwd}`);
+        const checks = (paneChecks.get(cwd) ?? 0) + 1; paneChecks.set(cwd, checks);
+        const selected = options.paneRecheckUnknownPath && cwd.endsWith(`/wt/${options.paneRecheckUnknownPath}`);
+        if (selected && checks > 1) throw new MuxUnavailable("offline during pane re-check");
+        if (options.expireAfterFirstLookup && expire) { expire = false; now += 100_000; }
+        if (selected && checks === 1) return { state: "live", ref: `pane-${options.paneRecheckUnknownPath}` };
+        return { state: "absent" };
+      },
+      close: async (_ref: unknown) => { record("close-pane"); return "closed"; },
+      closeWorktree: async (ref: any) => {
+        const refText = JSON.stringify(ref);
+        const worktree = worktrees.find((row) => row.pane.pane === ref?.pane || refText.includes(row.path) || refText.includes(row.branch)) ?? worktrees[0]!;
+        if (!existsSync(recordPath(mainCheckout, worktree.branch))) record(`serve-stop:${worktree.path}`);
+        record(`workspace-close:${worktree.path}`);
+        return "closed";
+      },
+    },
+    queueDriver: {
+      status: () => ({ entries: [] }), resume: async () => {},
+      stop: async () => { queueStopCalls++; record("queue-stop"); return { outcome: "stopped" }; },
+    },
+    git: (cwd: string, _env: Record<string, string>, ...args: string[]) => {
+      const worktree = worktrees.find((row) => row.path === cwd);
+      if (worktree && args[0] === "status") {
+        record(`git-status:${cwd}`);
+        const dirty = options.dirtyPaths?.includes(cwd) || JSON.parse(_env.SESSION_DIRTY_PATHS ?? "[]").includes(cwd);
+        return dirty && !committedPaths.has(cwd) ? " M changed.txt\n" : "";
+      }
+      if (worktree && args[0] === "commit") { record(`wip-commit:${cwd}`); committedPaths.add(cwd); return ""; }
+      if (args[0] === "log" && args.includes("--format=%B")) return "wrapup changes\n\nwip: wrapup 7";
+      return "";
+    },
+    clock: { now: () => now, sleep: async () => {} },
+  };
+  const createServeRecord = (worktree: typeof worktrees[number]) => {
+    const path = recordPath(mainCheckout, worktree.branch);
+    mkdirSync(join(mainCheckout, ".maestro", "runs", "serve"), { recursive: true });
+    writeFileSync(path, "sentinel");
+  };
+  return { ctx, deps, events, eventLog, worktrees, completedSteps, stepStates, createServeRecord, get queueStopCalls() { return queueStopCalls; }, setNow(value: number) { now = value; } };
+}
+
+test("prepare snapshots multiple worktrees, bumps prepare sequence, and writes nothing else", async () => {
+  const { ctx, deps } = fixture();
+  const result = await wrapupPrepare(deps, ctx);
+  assert.equal(result.sessionId, 7); assert.equal(result.prepareSeq, 2);
+  assert.equal(result.worktrees.length, 2);
+  assert.deepEqual(result.worktrees[0].pane, { pane: "pane-a" });
+  assert.equal(result.worktrees[0].status, "absent");
+  assert.equal(result.worktrees[0].issue, "#1");
+  assert.deepEqual(result.worktrees[0].activeRunIds, ["run-a"]);
+  assert.equal(ctx.store.sessionLock.held, false);
+});
+
+test("finalize rejects stale prepare sequence and outcome maps with missing or extra keys", async () => {
+  const { ctx, deps, worktrees } = fixture();
+  await assert.rejects(wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 1, outcomes: {} }), /prepare|sequence|stale/i);
+  await assert.rejects(wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [worktrees[0]!.path]: "safe" } }), /outcome|worktree|missing/i);
+  await assert.rejects(wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [worktrees[0]!.path]: "safe", [worktrees[1]!.path]: "idle", extra: "idle" } }), /outcome|worktree|extra/i);
+});
+
+test("all four outcomes run the full stop, verify, status, commit, serve, close, removal-check chain", async () => {
+  const { ctx, deps, eventLog, worktrees, createServeRecord } = fixture({ names: ["a", "b", "c", "d"] });
+  ctx.env.SESSION_DIRTY_PATHS = JSON.stringify(worktrees.map((worktree) => worktree.path));
+  for (const worktree of worktrees) createServeRecord(worktree);
+  const outcomes = Object.fromEntries(worktrees.map((worktree, index) => [worktree.path, ["safe", "idle", "timeout", "unreachable"][index]]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.done, true);
+  const events = readFileSync(eventLog, "utf8").trim().split("\n");
+  for (const worktree of worktrees) {
+    const path = worktree.path;
+    const chain = [`stop-runs:${path}`, `verify-pane-gone:${path}`, `git-status:${path}`, `wip-commit:${path}`, `serve-stop:${path}`, `workspace-close:${path}`, `removal-check:${path}`];
+    const indexes = chain.map((event) => events.indexOf(event));
+    assert.ok(indexes.every((index) => index >= 0), `${path}: missing ${chain.filter((_event, i) => indexes[i] < 0).join(", ")}`);
+    assert.ok(indexes.every((index, i) => i === 0 || indexes[i - 1]! < index), `${path}: ${chain.join(" < ")} was out of order`);
+  }
+});
+
+test("unverified pane re-check, including MuxUnavailable, skips every cleanup step", async () => {
+  const { ctx, deps, events, worktrees } = fixture({ paneRecheckUnknownPath: "a" });
+  const path = worktrees[0]!.path;
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "timeout"]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.results[path].skipped, true);
+  assert.equal(events.some((event) => event.endsWith(path) && /git-status|wip-commit|serve-stop|workspace-close|removal-check/.test(event)), false);
+});
+
+test("unverified run stop gates every outcome before git or service cleanup", async () => {
+  const blocked = fixture({ names: ["a", "b", "c", "d"], unverifiedRunPaths: ["a"] });
+  const failedPath = blocked.worktrees[0]!.path;
+  const outcomes = Object.fromEntries(blocked.worktrees.map((worktree, index) => [worktree.path, ["safe", "idle", "timeout", "unreachable"][index]]));
+  const result = await wrapupFinalize(blocked.deps, blocked.ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.results[failedPath].skipped, true);
+  for (const worktree of blocked.worktrees.slice(1)) assert.ok(result.results[worktree.path]);
+  assert.equal(blocked.events.some((event) => event.endsWith(failedPath) && /git-status|wip-commit|serve-stop|workspace-close|removal-check/.test(event)), false);
+});
+
+test("finalize refuses main, configured base, and detached HEAD for WIP commits", async () => {
+  for (const branch of ["main", "trunk", "(detached HEAD)"]) {
+    const { ctx, deps, worktrees } = fixture({ names: ["a"] });
+    const path = worktrees[0]!.path;
+    if (branch === "trunk") ctx.cfg.baseBranch = "trunk";
+    ctx.store.session.getPrepare = () => [{ ...worktrees[0], branch }];
+    const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [path]: "safe" } });
+    assert.match(result.results[path].reason, /branch|detached/i);
+  }
+});
+
+test("finalize acquires/releases lease per call and returns busy while another call holds it", async () => {
+  const { ctx, deps, worktrees } = fixture(); ctx.store.sessionLock.acquire = () => false;
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  assert.deepEqual(await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes }), { busy: true });
+  assert.deepEqual(await wrapupSummary(deps, ctx, { sessionId: 7 }), { busy: true });
+});
+
+test("retry reconciles an existing WIP commit, marked issue comment, and summary doc without repeating them", async () => {
+  const { ctx, deps, worktrees, stepStates, completedSteps } = fixture({ names: ["a"] });
+  const path = worktrees[0]!.path;
+  const fixedNow = Date.UTC(2026, 10, 3, 0, 0);
+  const instant = new Date(fixedNow);
+  const stamp = `${instant.getUTCFullYear()}-${String(instant.getUTCMonth() + 1).padStart(2, "0")}-${String(instant.getUTCDate()).padStart(2, "0")}-${String(instant.getUTCHours()).padStart(2, "0")}${String(instant.getUTCMinutes()).padStart(2, "0")}`;
+  const summaryPaths = [join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions", `${stamp}.md`)];
+  const summaryDoc = "already written by the prior attempt";
+  mkdirSync(join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions"), { recursive: true });
+  for (const summaryPath of summaryPaths) {
+    writeFileSync(summaryPath, summaryDoc);
+    stepStates.set(`summary:${summaryPath}`, "started");
+  }
+  const docMtimes = summaryPaths.map((summaryPath) => statSync(summaryPath, { bigint: true }).mtimeNs);
+  ctx.now = () => fixedNow;
+  deps.clock.now = ctx.now;
+  stepStates.set(`commit:${path}`, "started");
+  stepStates.set("comment:#1", "started");
+  let commitCalls = 0; let commentPosts = 0;
+  const baseGit = deps.git;
+  deps.git = (cwd: string, env: Record<string, string>, ...args: string[]) => {
+    if (args[0] === "commit") commitCalls++;
+    return baseGit(cwd, env, ...args);
+  };
+  deps.tracker = { get: async () => ({ ref: "#1", state: "open" }), comment: async () => { commentPosts++; } };
+  deps.prClient = { hasComment: async (_ref: string, marker: string) => marker === "<!-- maestro-session:7 -->" };
+  const finalized = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes: { [path]: "safe" } });
+  const summary = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(finalized.done, true); assert.equal(summary.done, true);
+  assert.equal(commitCalls, 0); assert.equal(commentPosts, 0);
+  const docWrites = summaryPaths.filter((summaryPath, index) =>
+    readFileSync(summaryPath, "utf8") !== summaryDoc || statSync(summaryPath, { bigint: true }).mtimeNs !== docMtimes[index],
+  ).length;
+  assert.equal(docWrites, 0);
+  assert.ok(completedSteps.has(`commit:${path}`));
+  assert.ok(completedSteps.has("comment:#1"));
+  assert.ok(completedSteps.has(`summary:${summaryPaths[0]}`));
+});
+
+test("per-worktree failure is isolated and the remaining checkout completes", async () => {
+  const { ctx, deps, worktrees, events } = fixture();
+  const failedPath = worktrees[0]!.path;
+  deps.git = (cwd: string, _env: Record<string, string>, ...args: string[]) => {
+    if (cwd === failedPath && args[0] === "status") { events.push(`git-status:${cwd}`); throw new Error("fake git failure"); }
+    if (args[0] === "status") events.push(`git-status:${cwd}`);
+    if (args[0] === "commit") events.push(`wip-commit:${cwd}`);
+    return "";
+  };
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.results[failedPath].failed, true);
+  assert.ok(result.results[worktrees[1]!.path].ok);
+  assert.equal(ctx.store.session.state, "partial");
+  assert.ok(events.includes(`git-status:${worktrees[1]!.path}`));
+});
+
+test("a clean finalize completes the queue step and ends the session finalized", async () => {
+  const setup = fixture(); const { ctx, deps, worktrees } = setup;
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(result.done, true);
+  assert.equal(ctx.store.session.state, "finalized");
+  assert.equal(setup.queueStopCalls, 1);
+});
+
+test("removal requires merged and clean check results from git", async () => {
+  const { ctx, deps, worktrees, eventLog } = fixture({ names: ["merged-clean", "merged-dirty", "unmerged-clean"] });
+  const [mergedClean, mergedDirty, unmergedClean] = worktrees;
+  ctx.env.SESSION_MERGED_PATHS = JSON.stringify([mergedClean!.path, mergedDirty!.path]);
+  ctx.env.SESSION_DIRTY_PATHS = JSON.stringify([mergedDirty!.path]);
+  // The fake git executable answers the merge-base query used by imported isMerged.
+  deps.git = (cwd: string, _env: Record<string, string>, ...args: string[]) => {
+    if (args[0] === "status") return cwd === mergedDirty!.path ? " M changed.txt\n" : "";
+    if (args[0] === "commit") return "";
+    return "";
+  };
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "idle"]));
+  const result = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.ok(result.results[mergedClean!.path]);
+  assert.ok(result.results[mergedDirty!.path]);
+  assert.ok(result.results[unmergedClean!.path]);
+  const events = readFileSync(eventLog, "utf8").trim().split("\n");
+  assert.ok(events.includes(`worktree-remove:${mergedClean!.path}`));
+  assert.equal(events.includes(`worktree-remove:${mergedDirty!.path}`), false);
+  assert.equal(events.includes(`worktree-remove:${unmergedClean!.path}`), false);
+});
+
+test("finalize resumes the cursor after its budget without repeating completed worktrees", async () => {
+  const { ctx, deps, events, worktrees } = fixture({ names: ["a", "b", "c"], expireAfterFirstLookup: true });
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  const first = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(first.done, false); assert.ok(first.next);
+  const aStopsBefore = events.filter((event) => event === `stop-runs:${worktrees[0]!.path}`).length;
+  const second = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes, cursor: first.next });
+  assert.equal(second.done, true);
+  assert.equal(events.filter((event) => event === `stop-runs:${worktrees[0]!.path}`).length, aStopsBefore);
+  assert.equal(events.filter((event) => event === `stop-runs:${worktrees[1]!.path}`).length, 1);
+});
+
+test("finalize calls queueStop once per session, including on a retry", async () => {
+  const setup = fixture(); const { ctx, deps, worktrees } = setup;
+  const outcomes = Object.fromEntries(worktrees.map((worktree) => [worktree.path, "safe"]));
+  await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  const retried = await wrapupFinalize(deps, ctx, { sessionId: 7, prepareSeq: 2, outcomes });
+  assert.equal(retried.done, true);
+  assert.equal(setup.queueStopCalls, 1);
+});
+
+test("summary uses a cursor across merged-PR budget boundaries without repeating completed pages", async () => {
+  const { ctx, deps } = fixture({ names: ["a", "b"] }); const calls: Array<string | undefined> = [];
+  let docsBefore = 0;
+  deps.prClient = { listMergedSince: async (_since: string, options: { cursor?: string }) => {
+    calls.push(options.cursor);
+    return options.cursor ? { done: true, pulls: [] } : { done: false, next: "pull-page-2", pulls: [] };
+  }, hasComment: async () => false };
+  const first = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(first.done, false); assert.ok(first.next);
+  docsBefore = calls.length;
+  const second = await wrapupSummary(deps, ctx, { sessionId: 7, cursor: first.next });
+  assert.equal(second.done, true);
+  assert.deepEqual(calls, [undefined, "pull-page-2"]);
+  assert.equal(calls.length, docsBefore + 1);
+});
+
+test("summary phase owns its lease and returns busy while another call holds it", async () => {
+  const { ctx, deps } = fixture(); ctx.store.sessionLock.acquire = () => false;
+  assert.deepEqual(await wrapupSummary(deps, ctx, { sessionId: 7 }), { busy: true });
+});
+
+test("activity and summary map PR heads and issue refs to their worktrees", () => {
+  const worktrees = [{ path: "/repo/wt/a", branch: "feat/a", issue: "#11" }, { path: "/repo/wt/b", branch: "feat/b", issue: "#12" }];
+  const mapped = mapToWorktrees({ pulls: [{ number: 8, branch: "feat/b" }], issues: [{ number: 11, ref: "#11" }] }, worktrees);
+  assert.equal(mapped.pulls[0].worktree, "/repo/wt/b");
+  assert.equal(mapped.issues[0].worktree, "/repo/wt/a");
+});
+
+test("buildSummary passes cfg before the temporary sqlite store to costRows", () => {
+  const project = makeProject();
+  try {
+    const summary = buildSummary(project.ctx(), { marker: { startedAt: 100 }, worktrees: [], outcomes: {}, activity: {} });
+    assert.ok(Array.isArray(summary.costs));
+  } finally { project.store.close(); }
+});
+
+test("summary writes a collision-safe doc and posts digests only for open, unmarked issues", async () => {
+  const { ctx, deps } = fixture({ names: ["a", "b"] }); const comments: string[] = [];
+  deps.tracker = { get: async (ref: string) => ({ ref, state: "open" }), comment: async (ref: string) => { comments.push(ref); } };
+  deps.prClient = { hasComment: async (_ref: string, marker: string) => marker === "already" };
+  const path = writeSummary(ctx, { date: "2026-11-03-1234", body: "truncated: issues" });
+  await postDigests(deps, { touchedIssues: ["#1", "#2"] }, 7);
+  assert.match(path, /2026-11-03-1234(?:-2)?\.md$/);
+  assert.deepEqual(comments, ["#1", "#2"]);
+});
+
+test("summary activity omits tracker and PR sections with a note when integrations are unavailable", async () => {
+  const { deps } = fixture();
+  const result = await sessionActivity(deps, "2026-11-03T00:00:00Z", { budget: { expired: () => false } });
+  assert.match(result.note, /tracker not configured/i);
+  assert.equal(result.issues, undefined); assert.equal(result.pulls, undefined);
+});
+
+test("activity uses injected tracker and PR fakes, caps 50 issue rows, and resumes merged PR pages", async () => {
+  const { deps } = fixture(); const searches: any[] = []; const pages: any[] = [];
+  deps.tracker = { search: async (query: any) => { searches.push(query); return Array.from({ length: 50 }, (_, i) => ({ ref: `#${i}` })); } };
+  deps.prClient = { listMergedSince: async (since: string, options: any) => { pages.push({ since, ...options }); return { done: false, next: "pull-page-2", pulls: [] }; }, hasComment: async () => false };
+  const budget = { expired: () => false };
+  const first = await sessionActivity(deps, "2026-11-03T00:00:00Z", { budget });
+  assert.ok(searches.every((query) => query.limit === 50));
+  assert.equal(pages[0].since, "2026-11-03T00:00:00Z"); assert.equal(first.done, false);
+  const resumed = await sessionActivity(deps, "2026-11-03T00:00:00Z", { budget, cursor: first.next });
+  assert.equal(pages[1].cursor, "pull-page-2"); assert.equal(resumed.truncated.issues, true);
+});
+
+test("digest posting skips a touched issue that has closed", async () => {
+  const { deps } = fixture(); const comments: string[] = [];
+  deps.tracker = { get: async () => ({ state: "closed" }), comment: async (ref: string) => { comments.push(ref); } };
+  deps.prClient = { hasComment: async () => false };
+  await postDigests(deps, { touchedIssues: ["#12"] }, 7);
+  assert.deepEqual(comments, []);
+});
+
+test("session comment lookup uses the hidden marker and defaults false without a PR client", async () => {
+  const { deps } = fixture(); let lookedUp = "";
+  deps.prClient = { hasComment: async (_ref: string, marker: string) => { lookedUp = marker; return true; } };
+  assert.equal(await hasSessionComment(deps, "#11", 7), true);
+  assert.equal(lookedUp, "<!-- maestro-session:7 -->");
+  deps.prClient = undefined;
+  assert.equal(await hasSessionComment(deps, "#11", 7), false);
+});
