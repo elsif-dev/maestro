@@ -228,7 +228,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("merge_queue_resume", {
     description: "Resume or recover the singleton merge queue driver.",
     inputSchema: z.object({}),
-  }, () => guarded(() => ensureQueueDriver(getCtx())));
+  }, () => guarded(() => ensureQueueDriver(getCtx(), undefined, { restartStalled: true })));
 
   server.registerTool("merge_queue_wait", {
     description: "Wait for the latest durable merge queue result for a PR.",

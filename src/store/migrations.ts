@@ -347,6 +347,13 @@ export const migrations: Migration[] = [
       ALTER TABLE ux_annotations ADD COLUMN done_by TEXT CHECK (done_by IN ('agent','user'));
     `,
   },
+  {
+    id: "2026-11-02-merge-queue-stall",
+    sql: `
+      ALTER TABLE merge_queue_lock ADD COLUMN stalled_reason TEXT;
+      ALTER TABLE merge_queue_lock ADD COLUMN stalled_at INTEGER;
+    `,
+  },
 ];
 
 /**
