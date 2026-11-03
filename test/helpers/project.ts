@@ -123,6 +123,8 @@ export function makeProject(config = CONFIG): Project {
     HOME: root,
     LANG: "C.UTF-8",
     CLAUDE_CODE_ENTRYPOINT: "cli",
+    // Set by test/global-setup.ts; CLI and MCP subprocesses load their config from this env.
+    ...(process.env.MAESTRO_PORTS_RANGE ? { MAESTRO_PORTS_RANGE: process.env.MAESTRO_PORTS_RANGE } : {}),
   };
   return {
     root,

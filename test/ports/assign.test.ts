@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, symlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
+import { DEFAULT_PORT_RANGE } from "../../src/config/schema.ts";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { assignPorts, firstBlock, portsFor } from "../../src/ports/assign.ts";
 import { ENV_FILE } from "../../src/ports/envfile.ts";
@@ -10,6 +11,9 @@ import { namedWorktreePath } from "../../src/worktree/manage.ts";
 import { git } from "../../src/worktree/worktree.ts";
 import { commitInit, CONFIG, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+
+/** Start of the fixtures' port range: MAESTRO_PORTS_RANGE from test/global-setup.ts (#142). */
+const LO = Number(process.env.MAESTRO_PORTS_RANGE?.split("-")[0] ?? DEFAULT_PORT_RANGE[0]);
 
 const services = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices: {web: 3000, api: 4000}\n");
 const free: PortProbe = { isFree: async () => true };
@@ -35,7 +39,7 @@ test("linked worktree gets hashed block and writes all vars", async () => {
   const { p, add, ctx } = project();
   const path = add("feat/x");
   const result = await assignPorts(ctx(), { path, branch: "feat/x" });
-  const base = 20000 + 10 * firstBlock("feat/x", 1000);
+  const base = LO + 10 * firstBlock("feat/x", 1000);
   assert.deepEqual(result, { branch: "feat/x", path, ports: { web: base, api: base + 1 }, env_file: join(path, ENV_FILE) });
   assert.equal(readFileSync(result.env_file, "utf8").includes(`WEB_PORT=${base}\nAPI_PORT=${base + 1}\n`), true);
 });
@@ -63,8 +67,8 @@ test("slash and dash branches are independent", async () => {
   const dash = add("feat-x", join(p.root, "dash"));
   const a = await assignPorts(ctx(), { path: slash, branch: "feat/x" });
   const b = await assignPorts(ctx(), { path: dash, branch: "feat-x" });
-  assert.equal(a.ports.web, 20000 + 10 * firstBlock("feat/x", 1000));
-  assert.equal(b.ports.web, 20000 + 10 * firstBlock("feat-x", 1000));
+  assert.equal(a.ports.web, LO + 10 * firstBlock("feat/x", 1000));
+  assert.equal(b.ports.web, LO + 10 * firstBlock("feat-x", 1000));
   assert.equal(p.store.ports.list("feat/x").length, 2);
   assert.equal(p.store.ports.list("feat-x").length, 2);
 });
@@ -72,19 +76,19 @@ test("slash and dash branches are independent", async () => {
 test("block held by another branch is skipped", async () => {
   const { p, add, ctx } = project();
   const path = add("feat/x");
-  const base = 20000 + 10 * firstBlock("feat/x", 1000);
+  const base = LO + 10 * firstBlock("feat/x", 1000);
   p.store.ports.insert([{ branch: "other", service: "web", port: base }], Date.now());
   const out = await assignPorts(ctx(), { path, branch: "feat/x" });
-  assert.equal(out.ports.web, 20000 + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
+  assert.equal(out.ports.web, LO + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
 });
 
 test("busy port is skipped", async () => {
   const { p, add } = project();
   const path = add("feat/x");
-  const base = 20000 + 10 * firstBlock("feat/x", 1000);
+  const base = LO + 10 * firstBlock("feat/x", 1000);
   const probe: PortProbe = { isFree: async (port) => port !== base };
   const out = await assignPorts(p.ctx({ ports: probe }), { path, branch: "feat/x" });
-  assert.equal(out.ports.web, 20000 + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
+  assert.equal(out.ports.web, LO + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
 });
 
 test("wraps past the last block", async () => {
@@ -135,14 +139,14 @@ test("a larger block does not reuse a port held by another branch", async () => 
 test("race retries after a conflicting insert", async () => {
   const { p, add } = project();
   const path = add("feat/x");
-  const base = 20000 + 10 * firstBlock("feat/x", 1000);
+  const base = LO + 10 * firstBlock("feat/x", 1000);
   let called = false;
   const probe: PortProbe = { isFree: async () => {
     if (!called) { called = true; p.store.ports.insert([{ branch: "other", service: "web", port: base }], Date.now()); }
     return true;
   } };
   const out = await assignPorts(p.ctx({ ports: probe }), { path, branch: "feat/x" });
-  assert.equal(out.ports.web, 20000 + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
+  assert.equal(out.ports.web, LO + 10 * ((firstBlock("feat/x", 1000) + 1) % 1000));
   assert.equal(p.store.ports.list("other")[0]?.port, base);
 });
 
@@ -196,7 +200,7 @@ test("portsFor finds a named worktree through a symlinked project parent", async
   const aliased = p.ctx({ ports: free, cfg: { ...ctx().cfg, mainCheckout: aliasRoot } });
   const out = await portsFor(aliased, { cwd: aliasRoot, branch: "feat/x" });
   assert.equal(out.path, namedWorktreePath(aliasRoot, "feat/x"));
-  assert.equal(out.ports.web, 20000 + 10 * firstBlock("feat/x", 1000));
+  assert.equal(out.ports.web, LO + 10 * firstBlock("feat/x", 1000));
   assert.equal(existsSync(join(path, ENV_FILE)), true);
 });
 
