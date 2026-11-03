@@ -19,8 +19,8 @@ test("skill integrates with git merge origin/main, not rebase", () => {
 });
 
 test("skill tests before pushing", () => {
-  assert.ok(skill.indexOf("test_command") >= 0);
-  assert.ok(skill.indexOf("test_command") < skill.indexOf("If green: push"));
+  assert.ok(skill.indexOf("test: true") >= 0);
+  assert.ok(skill.indexOf("host-side test output") < skill.indexOf("If green: push"));
 });
 
 test("queue refreshes dependencies when integration changes a manifest or lockfile", () => {
@@ -28,7 +28,7 @@ test("queue refreshes dependencies when integration changes a manifest or lockfi
   for (const name of ["mix.lock", "package-lock.json", "Gemfile.lock", "Cargo.lock", "poetry.lock", "uv.lock", "go.sum", "mix.exs", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"]) {
     assert.ok(skill.includes(name), name);
   }
-  assert.match(skill, /dispatch `qa`[^\n]*setup: true/);
+  assert.match(skill, /dispatch `qa`[^\n]*test: true[^\n]*setup: true/);
   assert.match(skill, /qa dispatch returns a `warning` and QA is red[^\n]*changed lockfiles and the warning[^\n]*workflow\.setup_command[^\n]*re-enqueue/i);
 });
 
@@ -75,4 +75,25 @@ test("S33 skill and prompt describe one bounded headless drain with durable resu
 test("skill checks the owner worktree with worktree_status, not a raw git status that sees the worker's sandbox stubs (#100)", () => {
   assert.match(skill, /`worktree_status \{cwd: <wt>\}`/);
   assert.doesNotMatch(skill, /status --porcelain/);
+});
+
+test("skill fetches with the host-side pr_fetch, not a sandboxed git fetch that needs the credential helper (#139)", () => {
+  assert.match(skill, /`pr_fetch \{cwd: <wt>\}`/);
+  assert.doesNotMatch(skill, /git -C <wt> fetch/);
+  assert.match(prompt, /pr_fetch/);
+});
+
+test("queue review brief names stage docs only for a feature or task with a docs folder; bug branches review against the linked issue (#144)", () => {
+  const step = skill.slice(skill.indexOf("5. Update to `reviewing`"), skill.indexOf("6. `pr_watch"));
+  assert.match(step, /git -C <wt> diff --name-only origin\/main\.\.\.HEAD -- \.maestro\/docs\/features/);
+  assert.match(step, /feature or task[^\n]*docs folder/i);
+  assert.match(step, /otherwise[^\n]*(?:bug|no stage docs)[^\n]*linked issue/i);
+  assert.match(step, /do not ask for (?:plan|stage docs)/i);
+});
+
+test("reviewer role reads plan and QA plan only when the brief names a docs folder (#144)", () => {
+  const reviewer = read("../../agents/reviewer.md");
+  assert.match(reviewer, /When the brief names a `<folder>`[^\n]*plan\.md/);
+  assert.match(reviewer, /no (?:docs )?folder[^\n]*(?:bug|linked issue)/i);
+  assert.match(reviewer, /never ask for stage docs/i);
 });

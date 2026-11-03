@@ -18,6 +18,8 @@ Each project needs `.maestro/config.yml`. This repo's own config is the referenc
 
 Maestro reads `.maestro/config.yml` and the prompt files it names from the checkout you run it in, so a branch's config changes take effect for dispatches from that branch's worktree before they merge. A worktree without its own `.maestro/config.yml` uses the main checkout's. The git-ignored `.maestro/config.local.yml`, the run store and run logs always come from the main checkout.
 
+Worktree ports come from `ports: {range: [lo, hi], block: n}`, which defaults to `[20000, 29999]` in blocks of 10. When config.yml sets no `ports.range`, the `MAESTRO_PORTS_RANGE` environment variable (`lo-hi`, for example `10000-19999`) replaces that default. This repo's test setup uses it to keep test servers off the ports that live worktree servers use.
+
 The `maestro:configure` skill can set the multiplexer, `issue_tracker`, `services` and `workflow` (see [Issue tracking](#issue-tracking) and [Feature workflow](#feature-workflow)).
 
 `maestro:configure` also maintains a Maestro instructions block in the main checkout's `AGENTS.md` (or `CLAUDE.md`), stamped with the Maestro version and the rule ids it contains. A plugin SessionStart hook runs `maestro configure check --hook` on every session start in the main checkout; it is silent when the block is current, and otherwise prints one line suggesting `/maestro:configure` to update it or resolve conflicts with text outside the block.
@@ -117,6 +119,7 @@ roles:
 Before each attempt, including reruns and resumes, Maestro runs these commands in order in the run's cwd, outside the runtime's sandbox and without the worker's run token. The worker then starts against the compiled build. Output goes to `<run>.<n>.prepare.log` beside the attempt's log. If a command fails, the worker does not start, the attempt exits with that command's code, and the report's `result` names the failing command. The prepare commands count against the run's timeout, and `stop` ends them. Prepare commands run with your permissions, so list only commands you trust.
 
 Set `workflow.setup_command` to an idempotent dependency setup command, such as `mix deps.get` or `npm ci`. `maestro dispatch --setup` (or MCP `dispatch {setup: true}`) runs it on the host in the run's cwd before role `prepare`, including on reruns and resumes. When unset, dispatch returns a `warning` that dependencies were not refreshed. Setup is available only to `docs` or `write` roles. The merge queue requests setup for QA when merging main changes a dependency lockfile or manifest.
+Use `maestro dispatch --test` (or MCP `dispatch {test: true}`) to run `workflow.test_command` on the host in the run's cwd before the worker starts, then give the worker the attempt's full output log to report. This is intended for long test suites and is available only to `docs` or `write` roles.
 
 ## Pull requests
 
@@ -148,7 +151,7 @@ The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fi
 
 `kind` is `backend`, `user-facing` or `mixed`. With feature docs, the PR is user-facing if `architecture.md` says `User-visible: yes` or the QA plan has a user-facing scenario. It is mixed when such work also changes paths outside the feature folder and configured `docs_paths`. Otherwise it is backend. Without feature docs, matching a path in `pr.user_facing_paths` makes the PR user-facing; otherwise it is backend. A user-facing or mixed PR also needs the `signoff` gate. A bug or chore PR touching `pr.user_facing_paths` needs a committed branch sign-off doc, Verified readiness and user sign-off before merge.
 
-Add path globs under the optional `pr.user_facing_paths` key in `.maestro/config.yml`. It defaults to an empty list:
+Configure PR behavior under `pr` in `.maestro/config.yml`. `stuck_s` is the number of seconds a pending GitHub Actions check must run before `pr_rerun` cancels and reruns it; it defaults to 1800. `user_facing_paths` defaults to an empty list:
 
 ```yaml
 pr:

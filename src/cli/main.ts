@@ -610,7 +610,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
             } });
           }
           if (v.json === true) json(io, result);
-          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}\n`);
+          else io.stdout.write(`[RESUME] ${result.status}${"command" in result ? `: ${result.command}` : ""}${"diagnostic" in result && result.diagnostic ? ` (${result.diagnostic})` : ""}\n`);
           return OK;
         }
         if (sub === "wait") {
@@ -724,6 +724,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           controllerCwd: io.cwd,
           detach: v.detach === true,
           setup: v.setup === true,
+          test: v.test === true,
           ...(worktree !== undefined ? { worktree } : {}),
           ...(typeof v.tier === "string" ? { tier: v.tier } : {}),
           ...(typeof v.label === "string" ? { label: v.label } : {}),

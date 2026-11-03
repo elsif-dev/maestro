@@ -161,6 +161,15 @@ test("buildAttempt mints signoff scope only for a granting role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
 });
 
+test("a test-only run gets no signoff scope even from a granting role, and its brief forbids sign-off (#159)", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "signoff-test-run", role: "explorer", requested_tier: "free-cloud", label: "", tags: { test: "true" }, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, signoff: true } }, "b");
+  assert.equal(resolveToken(p.store, a.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
+});
+
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -1601,4 +1610,22 @@ test("a review that must come back to the reviewed runtime says so in tier_reaso
   assert.equal(review.status, "done");
   assert.equal(review.tier, "luna");
   assert.match(review.tier_reason!, /other runtime than codex.*; fell back to luna gpt-6-luna on the reviewed runtime codex: no other runtime was usable$/);
+});
+
+test("#133: worker hook commands use the bin beside ctx.self's entry, not the loaded module's", () => {
+  const p = makeProject();
+  const entryDir = join(p.root, "stable", "src", "cli");
+  mkdirSync(entryDir, { recursive: true });
+  writeFileSync(join(entryDir, "main.ts"), "");
+  writeFileSync(join(entryDir, "bin.ts"), "");
+  const ctx = { ...p.ctx(), self: [process.execPath, join(entryDir, "main.ts")] };
+  const run = { id: "test-run-133", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "sonnet")!;
+  const attempt = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "b");
+  const settings = JSON.parse(attempt.argv[attempt.argv.indexOf("--settings") + 1]!);
+  const commands = [settings.hooks.PostToolUse, settings.hooks.Stop, settings.hooks.PreToolUse ?? []].flat()
+    .flatMap((h: { hooks: Array<{ command: string }> }) => h.hooks.map(x => x.command));
+  const bins = commands.filter((c: string) => /bin\.(ts|js)/.test(c));
+  assert.ok(bins.length >= 2, `expected bin hook commands, got ${JSON.stringify(commands)}`);
+  for (const c of bins) assert.ok(c.includes(join(entryDir, "bin.ts")), c);
 });
