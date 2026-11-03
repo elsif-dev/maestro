@@ -406,6 +406,8 @@ In `opencode.json`:
 }
 ```
 
+OpenCode has no OS sandbox, so Maestro confines workers with permission rules in `OPENCODE_CONFIG_CONTENT`. `read` denies the edit tools. `docs` denies edits outside the configured `docs_paths`. `write` sets no rules. The shell stays available at every access level, so `read` and `docs` roles (for example `qa`) can run tests. Shell commands are not confined, so they can still write anywhere in the checkout. `config check` warns about this.
+
 ## Grok Build
 
 Install the `grok` CLI and make it available on `PATH`. Maestro detects it with `grok --version` and checks runtime availability by probing `grok` on `PATH`. Authenticate with `grok login`, or provide `XAI_API_KEY` to the worker environment.
