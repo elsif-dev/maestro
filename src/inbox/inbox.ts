@@ -38,16 +38,15 @@ const OPEN_QUESTION_STATES: DeliveryState[] = ["sent", "delivered"];
 
 /** Overdue question deliveries become 'expired'; a run with no other open question goes back to 'running'. */
 export function expireOverdue(store: Store, now: number): void {
+  const due = (): ReturnType<Store["deliveries"]> => store.deliveries({ kind: "question", states: OPEN_QUESTION_STATES }).filter((d) =>
+    (d.message.deadline_at !== undefined && d.message.deadline_at < now) ||
+    store.getRun(d.message.run_scope)?.concluded_at !== undefined);
+  // Every wait poll calls this; take the write lock only when there is something to expire (#137).
+  if (due().length === 0) return;
   store.tx(() => {
-    const open = store.deliveries({ kind: "question", states: OPEN_QUESTION_STATES });
     const scopes = new Set<string>();
-    for (const d of open) {
-      const run = store.getRun(d.message.run_scope);
-      const overdue = d.message.deadline_at !== undefined && d.message.deadline_at < now;
-      const concluded = run?.concluded_at !== undefined;
-      if ((overdue || concluded) && store.casDelivery(d.message_id, d.recipient, [d.state], { state: "expired" })) {
-        scopes.add(d.message.run_scope);
-      }
+    for (const d of due()) {
+      if (store.casDelivery(d.message_id, d.recipient, [d.state], { state: "expired" })) scopes.add(d.message.run_scope);
     }
     for (const runScope of scopes) {
       const stillOpen = store.deliveries({ run_scope: runScope, kind: "question", states: OPEN_QUESTION_STATES }).length > 0;
@@ -241,14 +240,13 @@ export type OpenQuestion = { id: string; run_id: string; role: string; body: str
 
 export function openQuestions(store: Store, runIds: string[], now: number): OpenQuestion[] {
   expireOverdue(store, now);
-  return store.tx(() => {
-    const result: OpenQuestion[] = [];
-    for (const runId of runIds) {
-      const run = store.getRun(runId);
-      if (!run) continue;
-      const open = store.deliveries({ run_scope: runId, kind: "question", states: OPEN_QUESTION_STATES });
-      for (const d of open) result.push({ id: d.message.id, run_id: runId, role: run.role, body: d.message.body, deadline_at: d.message.deadline_at });
-    }
-    return result;
-  });
+  // Read-only, so no BEGIN IMMEDIATE: wait polls this every tick (#137).
+  const result: OpenQuestion[] = [];
+  for (const runId of runIds) {
+    const run = store.getRun(runId);
+    if (!run) continue;
+    const open = store.deliveries({ run_scope: runId, kind: "question", states: OPEN_QUESTION_STATES });
+    for (const d of open) result.push({ id: d.message.id, run_id: runId, role: run.role, body: d.message.body, deadline_at: d.message.deadline_at });
+  }
+  return result;
 }

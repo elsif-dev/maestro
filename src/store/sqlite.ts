@@ -219,7 +219,8 @@ const OPEN_DEADLINE_MS = 5000;
 const BUSY_TIMEOUT_MS = 5000;
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
 
-function isBusy(e: unknown): boolean {
+/** True for SQLITE_BUSY / SQLITE_LOCKED (\"database is locked\"). */
+export function isBusy(e: unknown): boolean {
   const err = e as { code?: string; errcode?: number; message?: string };
   const rc = typeof err?.errcode === "number" ? err.errcode & 0xff : undefined;
   return rc === 5 || rc === 6 || err?.code === "SQLITE_BUSY" ||
