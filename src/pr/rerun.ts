@@ -10,7 +10,8 @@ import { readPr, worktreeOf, writePr } from "./state.ts";
  * call is refused if any of them is already at the cap.
  *
  * A check pending longer than `pr.stuck_s` (a lost runner) is recovered instead: cancel,
- * force-cancel as a fallback, wait for the run to complete, then rerun the whole run.
+ * force-cancel as a fallback, wait for the run to complete, then rerun the whole run. A check
+ * already concluded `cancelled` (a retry after the wait timed out) also gets a full rerun.
  * When GitHub refuses or the run is still cancelling, it throws without recording, so a
  * retry is safe.
  */
@@ -38,8 +39,11 @@ export async function prRerun(
     const age = check.started_at ? Math.max(0, Math.floor((ctx.now() - Date.parse(check.started_at)) / 60_000)) : 0;
     throw new UsageError(`${o.check} is still running (started ${age}m ago); pr_rerun only cancels runs stuck longer than ${cfg.pr.stuck_s}s`);
   }
-  // A stuck run gets a full rerun, which restarts every job in it, passing ones included.
-  const siblings = checks.filter((c) => (stuck || c.state === "fail") && c.workflow_run === check.workflow_run);
+  // A cancelled run's jobs conclude `cancelled`, not `failure`, and rerun-failed-jobs is not
+  // guaranteed to restart them, so a stuck run, or one a previous call already cancelled, gets a
+  // full rerun. That restarts every job in the run, passing ones included, so all count.
+  const fullRerun = stuck || check.conclusion === "cancelled";
+  const siblings = checks.filter((c) => (fullRerun || c.state === "fail") && c.workflow_run === check.workflow_run);
   for (const c of siblings) {
     if ((pr.reruns[c.name] ?? 0) >= cfg.pr.rerun_cap) throw new UsageError(`rerun cap reached for ${c.name}`);
   }
@@ -70,9 +74,7 @@ export async function prRerun(
       await sleep(Math.min(pollMs, waitMs - (ctx.now() - started)));
     }
   }
-  if (stuck) {
-    // A cancelled run's jobs conclude `cancelled`, not `failure`, and rerun-failed-jobs is not
-    // guaranteed to restart them, so a recovered stuck run gets a full rerun.
+  if (fullRerun) {
     try {
       await client.rerunAll(check.workflow_run);
     } catch (error) {

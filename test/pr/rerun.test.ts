@@ -154,6 +154,21 @@ test("a stuck full rerun records every check in the run, passing ones included",
   assert.deepEqual(readPr(ctx.store, p.root)?.reruns, { test: 1, lint: 1 });
 });
 
+test("a retry that finds the stuck run already cancelled reruns the whole run", async () => {
+  // A prior pr_rerun cancelled the run but timed out waiting; the check now reads as a cancelled failure.
+  const { p, gh, ctx } = stuckFixture();
+  gh.set({ checks: { "head-sha": [[
+    { name: "test", status: "completed", conclusion: "cancelled", started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/789", html_url: "url" },
+    { name: "lint", status: "completed", conclusion: "success", started_at: "2026-10-01T00:00:00Z", details_url: "https://github.com/o/r/actions/runs/456/job/790", html_url: "url" },
+  ]] } });
+  const result = await prRerun(ctx, { cwd: p.root, check: "test" });
+  assert.equal(result.cancelled, undefined, "nothing left to cancel");
+  assert.deepEqual(gh.state().cancelled ?? [], []);
+  assert.deepEqual(gh.state().fullReruns, [456], "rerun-failed-jobs may skip cancelled jobs");
+  assert.deepEqual(gh.state().reruns ?? [], []);
+  assert.deepEqual(readPr(ctx.store, p.root)?.reruns, { test: 1, lint: 1 });
+});
+
 test("stuck sibling cap is checked before cancellation", async () => {
   const { p, gh, ctx } = stuckFixture();
   writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, reruns: { test: 1 } });
