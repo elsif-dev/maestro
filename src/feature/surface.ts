@@ -14,6 +14,8 @@ import { deriveStage } from "./stage.ts";
 import { assertAccounts, branchSignoffPath, featureCredentialsKey, readCredentials, readReadiness, readinessProblems, readReadinessState, readSignoff, readinessFor, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, signoffKey, type Readiness } from "./signoff.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
+import { InboxError, resolveToken } from "../inbox/tokens.ts";
+import { openStore } from "../store/sqlite.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -109,7 +111,26 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
     title: heading.title, headerLine: heading.headerLine, branch: false };
 }
 
+/**
+ * Whether `token` belongs to a `test: true` run, which only reports host-side test output
+ * and must never record sign-off verdicts (#159). An unreadable store (a worker sandbox that
+ * cannot open it) or an unknown token is not a test run, so ordinary QA keeps its CLI fallback.
+ */
+function isTestOnlyRun(cwd: string, token: string): boolean {
+  let store: ReturnType<typeof openStore>;
+  try { store = openStore(join(findMainCheckout(cwd), ".maestro", "maestro.db")); } catch { return false; }
+  try {
+    return store.getRun(resolveToken(store, token).runId)?.tags.test === "true";
+  } catch (error) {
+    if (error instanceof InboxError) return false;
+    throw error;
+  } finally { store.close(); }
+}
+
 export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string, readiness?: Readiness) {
+  if (env.MAESTRO_RUN_TOKEN && isTestOnlyRun(cwd, env.MAESTRO_RUN_TOKEN)) {
+    throw new UsageError("a test-only run cannot record sign-off verdicts");
+  }
   const context = await signoffContext(cwd, env, ref);
   const { info, path, plan } = context;
   let rows = context.rows;

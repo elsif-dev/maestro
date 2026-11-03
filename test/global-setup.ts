@@ -1,10 +1,58 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const systemTmpdir = tmpdir();
 let runDir: string | undefined;
+let portSlot: PortSlot | undefined;
+
+/**
+ * Ports for test fixtures, kept apart from the default 20000-29999 range that live worktree
+ * servers on the same machine use (#142), and below the Linux ephemeral range (32768+) that
+ * outgoing connections and `listen(0)` draw from. Each run takes one of PORT_SLOTS slices of it.
+ */
+export const TEST_PORT_RANGE = "10000-19999";
+
+/**
+ * TEST_PORT_RANGE is split into this many slots, and each test run claims one for its fixtures.
+ * Every run has its own temporary store, so concurrent runs (the merge queue's QA beside a
+ * worktree's) cannot see each other's port rows; sharing one range, they hash a fixture branch to
+ * the same block, both probe it free, and the slower run fails to bind (#160).
+ */
+export const PORT_SLOTS = 10;
+
+/** Slot n is held by listening on 127.0.0.1:(PORT_SLOT_LOCK_BASE + n), just below TEST_PORT_RANGE. */
+export const PORT_SLOT_LOCK_BASE = 9990;
+
+export type PortSlot = { range: string; lock: Server };
+
+/**
+ * Claims the first free port slot by listening on its lock port. The kernel lets one socket listen
+ * on a port and frees it when the process exits however it exits, so two live runs never hold the
+ * same slot and a crashed run leaves nothing to reclaim. Release with `releasePortSlot`.
+ */
+export async function claimPortSlot(lockPort: (n: number) => number = (n) => PORT_SLOT_LOCK_BASE + n): Promise<PortSlot> {
+  const [lo, hi] = TEST_PORT_RANGE.split("-").map(Number) as [number, number];
+  const size = (hi - lo + 1) / PORT_SLOTS;
+  for (let n = 0; n < PORT_SLOTS; n++) {
+    const lock = createServer();
+    const held = await new Promise<boolean>((resolve, reject) => {
+      lock.once("error", (error: NodeJS.ErrnoException) => error.code === "EADDRINUSE" ? resolve(false) : reject(error));
+      lock.listen({ port: lockPort(n), host: "127.0.0.1", exclusive: true }, () => resolve(true));
+    });
+    if (!held) continue;
+    lock.unref();
+    return { range: `${lo + n * size}-${lo + (n + 1) * size - 1}`, lock };
+  }
+  throw new Error(`all ${PORT_SLOTS} test port slots in ${TEST_PORT_RANGE} are held by live test runs (lock ports ${lockPort(0)}-${lockPort(PORT_SLOTS - 1)})`);
+}
+
+/** Frees `slot` for another run. */
+export function releasePortSlot(slot: PortSlot): void {
+  slot.lock.close();
+}
 
 /**
  * Sweep stale maestro-test-run-* directories in the system temp directory
@@ -55,18 +103,21 @@ function ownerAlive(runDir: string): boolean {
   }
 }
 
-export function globalSetup(): void {
+export async function globalSetup(): Promise<void> {
   // Sweep stale test run directories before creating a new one
   reapStaleRunServeChildren(systemTmpdir);
   sweepStaleRunDirs(systemTmpdir, Date.now(), process.getuid?.() ?? 0);
   runDir = mkdtempSync(join(systemTmpdir, "maestro-test-run-"));
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
+  portSlot = await claimPortSlot();
   process.env.TMPDIR = runDir;
+  process.env.MAESTRO_PORTS_RANGE = portSlot.range;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {
         try { process.kill(pid, "SIGKILL"); } catch { /* Already exited. */ }
       }
+      if (portSlot) releasePortSlot(portSlot);
       if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
     });
   }
@@ -171,6 +222,7 @@ async function stopRunServeChildren(dir: string): Promise<void> {
 export async function globalTeardown(): Promise<void> {
   if (!runDir) return;
   await stopRunServeChildren(runDir);
+  if (portSlot) releasePortSlot(portSlot);
   try {
     rmSync(runDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch (error) {

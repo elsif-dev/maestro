@@ -216,9 +216,14 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-10-28-ux-annotations-done", () => {
+test("merge queue stall migration appends persistent lock fields", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-10-28-ux-annotations-done");
+  assert.equal(last?.id, "2026-11-02-merge-queue-stall");
+  const db = new DatabaseSync(tmpDb());
+  migrate(db, migrations);
+  assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));
+  assert.ok(hasColumn(db, "merge_queue_lock", "stalled_at"));
+  db.close();
 });
 
 test("inbox controller scope migration rehomes legacy deliveries to the run checkout", () => {

@@ -698,7 +698,8 @@ test('serve reclaims a fresh startup lock whose owner process has exited', async
   await new Promise((resolve) => dead.once('exit', resolve));
   mkdirSync(join(f.record, '..'), { recursive: true });
   writeFileSync(f.record + '.lock', String(dead.pid));
-  const started = await serve(f.ctx, { cwd: f.root, waitMs: 4000 });
+  // The default startup wait gives the cold CLI child room under load and is shorter than the stale-lock age, so a start proves the dead owner's lock was reclaimed.
+  const started = await serve(f.ctx, { cwd: f.root });
   assert.equal(started.started, true);
   assert.equal(existsSync(f.record + '.lock'), false);
 });
