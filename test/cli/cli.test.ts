@@ -320,7 +320,8 @@ test("_agent-event emits the native event and a subagent notice; ten concurrent 
 
 test("_agent-event sends the subagent notice while the native event is delayed", async () => {
   const p = makeProject();
-  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventDelayMs: 5000 });
+  const release = join(p.root, "agent-event-release");
+  const fake = fakeCmux(join(p.root, "cmuxbin"), { agentEventGate: release });
   const runtimeDir = join(p.root, "cmux-runtime");
   mkdirSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`), { recursive: true });
   writeFileSync(join(runtimeDir, `cmux-tui-${process.getuid!()}`, "maestro.sock"), "");
@@ -331,10 +332,15 @@ test("_agent-event sends the subagent notice while the native event is delayed",
   const ref = await mux.host({ runId: "r", n: 1, argv: ["sleep", "3600"], cwd: p.root, env, label: "explorer@free-cloud: " });
   p.store.casAttempt("r", 1, { pane_ref: undefined }, { pane_ref: ref });
   try {
+    const emits = () => readFileSync(join(p.root, "cmuxbin", "state.json.calls"), "utf8").split("\n")
+      .filter((line) => line && (JSON.parse(line) as { argv: string[] }).argv.includes("emit")).length;
     const pending = maestro(p, ["_agent-event", "r/1", "SubagentStart", "--detail", "Explore"], { env });
-    await until(() => fake.state().notifications.length === 1, 4000);
-    assert.deepEqual([ (await pending).code, fake.state().notifications[0]?.body ], [0, "Explore"]);
-  } finally { await mux.close(ref); }
+    // The native event blocks until released, so the notice must land without waiting for it.
+    await until(() => fake.state().notifications.length === 1);
+    assert.equal(emits(), 0, "the native event was recorded before its release");
+    writeFileSync(release, "");
+    assert.deepEqual([(await pending).code, fake.state().notifications[0]?.body, emits()], [0, "Explore", 1]);
+  } finally { writeFileSync(release, ""); await mux.close(ref); }
 });
 
 test("_agent-event with the none mux has no output or notification", async () => {
