@@ -740,9 +740,15 @@ test("a worker whose pane_ref never arrives within the wait window reports nothi
 test("Important: a frozen now() cannot hang the pane_ref wait; the exit is still recorded and nothing is reported", async () => {
   const s = await setupCmux({ withoutPaneRef: true, sleepMs: 50 });
   const frozen = Date.now();
-  const t0 = Date.now();
-  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: () => frozen, env: s.cmuxEnv });
-  assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
+  // The property is termination, not speed: a wait bounded by the injected clock never
+  // ends under a frozen now(). The nominal wait is 2 s of real-timer polls plus a worker
+  // spawn, so this cap is generous enough that timer drift on a loaded machine cannot
+  // trip it, yet still fails fast (rather than at the suite timeout) on a real hang.
+  let hung: NodeJS.Timeout | undefined;
+  const code = await Promise.race([
+    runAttempt({ store: s.store, runId: "r1", n: 1, now: () => frozen, env: s.cmuxEnv }),
+    new Promise<never>((_, reject) => { hung = setTimeout(() => reject(new Error("pane_ref wait hung under a frozen now()")), 15_000); }),
+  ]).finally(() => clearTimeout(hung));
   assert.equal(code, 0);
   assert.equal(s.store.getAttempt("r1", 1)!.exit_code, 0);
   assert.deepEqual(s.agentCalls(), []);
