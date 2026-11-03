@@ -468,10 +468,36 @@ test("models: weight pool without models expands to candidates at or above the f
 });
 
 
+/** Runs `body` with MAESTRO_PORTS_RANGE set to `value` (or unset), restoring it afterwards. */
+function withPortsRange<T>(value: string | undefined, body: () => T): T {
+  const saved = process.env.MAESTRO_PORTS_RANGE;
+  if (value === undefined) delete process.env.MAESTRO_PORTS_RANGE;
+  else process.env.MAESTRO_PORTS_RANGE = value;
+  try { return body(); } finally {
+    if (saved === undefined) delete process.env.MAESTRO_PORTS_RANGE;
+    else process.env.MAESTRO_PORTS_RANGE = saved;
+  }
+}
+
 test("services and ports default", () => {
-  const cfg = loadConfig(repoWith(BASE));
+  const cfg = withPortsRange(undefined, () => loadConfig(repoWith(BASE)));
   assert.deepEqual(cfg.services, {});
   assert.deepEqual(cfg.ports, { range: [20000, 29999], block: 10 });
+});
+
+test("MAESTRO_PORTS_RANGE replaces the default port range but not a configured one", () => {
+  const cfg = withPortsRange("10000-19999", () => loadConfig(repoWith(BASE)));
+  assert.deepEqual(cfg.ports, { range: [10000, 19999], block: 10 });
+  const blocked = withPortsRange("10000-19999", () => loadConfig(repoWith(BASE + "ports: {block: 20}\n")));
+  assert.deepEqual(blocked.ports, { range: [10000, 19999], block: 20 });
+  const configured = withPortsRange("10000-19999", () => loadConfig(repoWith(BASE + "ports: {range: [30000, 30099]}\n")));
+  assert.deepEqual(configured.ports, { range: [30000, 30099], block: 10 });
+});
+
+test("MAESTRO_PORTS_RANGE must be a valid lo-hi range", () => {
+  for (const [value, pattern] of [["10000", /MAESTRO_PORTS_RANGE/], ["a-b", /MAESTRO_PORTS_RANGE/], ["500-599", /MAESTRO_PORTS_RANGE.*1024/], ["10000-10004", /MAESTRO_PORTS_RANGE.*multiple/]] as const) {
+    assert.throws(() => withPortsRange(value, () => loadConfig(repoWith(BASE))), (e) => e instanceof ConfigError && pattern.test(e.message), value);
+  }
 });
 
 test("services and ports parse; envVar maps names", () => {

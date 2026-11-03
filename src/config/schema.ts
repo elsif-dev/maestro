@@ -238,6 +238,9 @@ const PrConfigSchema = z.strictObject({
 }).default({ max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [] });
 const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
 
+/** The `ports.range` used when config.yml sets none and MAESTRO_PORTS_RANGE is unset. */
+export const DEFAULT_PORT_RANGE: [number, number] = [20000, 29999];
+
 export const ConfigSchema = z
   .strictObject({
     version: z.literal(1, { error: (i) => `unsupported version ${String(i.input)}; this maestro reads 1` }),
@@ -249,9 +252,9 @@ export const ConfigSchema = z
     pr: PrConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
     ports: z.strictObject({
-      range: z.tuple([z.number().int(), z.number().int()]).default([20000, 29999]),
+      range: z.tuple([z.number().int(), z.number().int()]).default(DEFAULT_PORT_RANGE),
       block: z.number().int().positive().default(10),
-    }).default({ range: [20000, 29999], block: 10 }),
+    }).default({ range: DEFAULT_PORT_RANGE, block: 10 }),
     docs_paths: z.array(z.string()).default(["docs/**", "**/*.md"]),
     worktree_links: z.array(RelPath).default([]),
     env_passthrough: z.array(z.string()).default([]),
