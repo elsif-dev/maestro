@@ -47,6 +47,17 @@ export function withPrepare(argv: string[], prepare: string[], logPath: string, 
   return ["/bin/sh", "-c", SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), ...prepare, ...argv];
 }
 
+/**
+ * An attempt's host test log when it ran `testCommand` to completion (its first line is the
+ * command and its last the exit line), else null. A fallback attempt on the same tree reuses it.
+ */
+export function completedTestLog(logPath: string, testCommand: string): string | null {
+  let text: string;
+  try { text = readFileSync(testLogPath(logPath), "utf8"); } catch { return null; }
+  if (!text.startsWith(`$ ${testCommand}\n`)) return null;
+  return /(^|\n)maestro test exit \d+\n?$/.test(text) ? text : null;
+}
+
 /** The failure line from an attempt's prepare log, with where to read the rest; null when prepare did not fail. */
 export function prepareFailure(logPath: string): string | null {
   let text: string;

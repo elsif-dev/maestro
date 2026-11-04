@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import { dispatch as launch, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
+import { dispatch as launch, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
 import { wait as waitRun, type WaitResult } from "../dispatch/wait.ts";
 import { procStart } from "../runner/procs.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
@@ -248,15 +248,25 @@ function stallDriver(ctx: Ctx, driverId: string, generation: number, reason: str
   });
 }
 
+// Queued worktrees, plus bounced ones that still validate: a bounced entry keeps its place when
+// re-enqueued, so a re-enqueue during a run must already be claimable and writable (#173).
 function allowlist(ctx: Ctx): string[] {
-  const queued = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued");
+  const open = ctx.store.mergeQueue.list({});
+  const queued = open.filter(e => e.state === "queued");
   if (!queued.length) return [];
   const root = realpathSync(join(ctx.cfg.mainCheckout, ".maestro", "worktrees"));
-  return [...new Set(queued.map(e => {
+  const paths = new Set(queued.map(e => {
     const path = realpathSync(e.worktree);
     if (!path.startsWith(root + sep)) throw new Error(`${path}: not an owned queue worktree`);
     return path;
-  }))];
+  }));
+  for (const e of open.filter(e => e.state === "bounced")) {
+    try {
+      const path = realpathSync(e.worktree);
+      if (!paths.has(path) && path.startsWith(root + sep) && resolveQueueGitPaths(ctx.cfg.mainCheckout, [path]).worktrees.length) paths.add(path);
+    } catch { /* a missing or invalid bounced worktree stays off the list until it is fixed and re-enqueued */ }
+  }
+  return [...paths];
 }
 
 export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; recovery?: { count: number; reason: string } }, injected?: Partial<DriverDeps>): Promise<void> {
@@ -410,7 +420,6 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     const timedOutEntry = ctx.store.mergeQueue.list({}).find(entry => entry.state !== "queued");
     const emptySeenAt = ctx.store.mergeQueue.lock()?.empty_seen_at;
     const racedEntry = emptySeenAt === undefined ? undefined : ctx.store.mergeQueue.list({}).find(entry => entry.state === "queued" && entry.enqueued_at >= emptySeenAt);
-    const before = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued").length;
     const staleMessage = deps.staleCheck();
     const result = await queueDriverConclude(ctx, { driverId: o.driverId, generation, runId: run_id, stopAfterRun: staleMessage !== undefined });
     if (staleMessage) {
@@ -424,8 +433,16 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     if (result.action === "cleared") { writeLine("[QUEUE EMPTY]  driver exiting"); return; }
     if (timedOut && timedOutEntry) deadlineNotice = { runId: run_id, pr: timedOutEntry.pr };
     if (racedEntry) continuationNotice = { pr: racedEntry.pr };
-    const after = ctx.store.mergeQueue.list({}).filter(e => e.state === "queued").length;
-    failures = after >= before ? failures + 1 : 0;
+    // Progress: an entry this generation saw open reached a new outcome, or the queue head lies
+    // outside this run's allowlist, so the next generation can claim what this one could not.
+    const started = new Map(initialEntries.map(entry => [entry.id, entry.state]));
+    const widened = () => {
+      const head = ctx.store.mergeQueue.list({}).find(entry => entry.state === "queued");
+      try { return head !== undefined && !paths.includes(realpathSync(head.worktree)); } catch { return true; /* the next generation reports the allowlist error */ }
+    };
+    const progressed = ctx.store.mergeQueue.list({ all: true })
+      .some(entry => started.has(entry.id) && entry.state !== started.get(entry.id) && !["queued", "integrating"].includes(entry.state)) || widened();
+    failures = progressed ? 0 : failures + 1;
     if (failures >= 2) { writeLine("[QUEUE PENDING] repeated drain without progress"); stallDriver(ctx, o.driverId, generation + 1, "repeated drain without progress"); return; }
     continuationOf = run_id;
     continuation = true;
