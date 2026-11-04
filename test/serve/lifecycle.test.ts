@@ -703,3 +703,34 @@ test('serve reclaims a fresh startup lock whose owner process has exited', async
   assert.equal(started.started, true);
   assert.equal(existsSync(f.record + '.lock'), false);
 });
+
+/** A `_serve` stand-in whose health check answers only after `delayMs`, or never when `delayMs` is undefined. */
+function slowHealthEntry(dir: string, delayMs: number | undefined): string {
+  const entry = join(dir, 'slow-health', 'src', 'cli', 'main.ts');
+  mkdirSync(join(entry, '..'), { recursive: true });
+  writeFileSync(entry, [
+    `import { createServer } from 'node:http';`,
+    `const [, root, port] = process.argv.slice(2);`,
+    `createServer((req, res) => {`,
+    delayMs === undefined ? `  req.resume();` : `  setTimeout(() => res.end(JSON.stringify({ ok: true, root, pid: process.pid })), ${delayMs});`,
+    `}).listen(Number(port), '127.0.0.1');`,
+  ].join('\n'));
+  return entry;
+}
+
+test('serve accepts its own child when the health check answers slower than a reuse probe allows', async (t) => {
+  const f = fixture('feat/serve-slow-health');
+  const ctx = { ...f.ctx, self: [process.execPath, slowHealthEntry(f.project.root, 1500)] };
+  t.after(async () => { await stopServe(ctx, { cwd: f.root }); f.project.store.close(); });
+  const started = await serve(ctx, { cwd: f.root, waitMs: 10_000 });
+  assert.equal(started.started, true);
+});
+
+test('a child that never answers its health check times out naming its running pid and the last failure', async (t) => {
+  const f = fixture('feat/serve-silent');
+  const ctx = { ...f.ctx, self: [process.execPath, slowHealthEntry(f.project.root, undefined)] };
+  t.after(async () => { await stopServe(ctx, { cwd: f.root }); f.project.store.close(); });
+  await assert.rejects(serve(ctx, { cwd: f.root, waitMs: 2000 }), (error: unknown) => error instanceof UsageError &&
+    error.message.startsWith(`server did not start; see ${f.record.replace(/\.json$/, '.log')}`) &&
+    /no healthy answer within 2000ms from pid \d+, still running; last check: TimeoutError/.test(error.message));
+});
