@@ -4,9 +4,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
-import { prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
+import { completedTestLog, prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
-import { makeProject } from "../helpers/project.ts";
+import { commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function runWrapped(argv: string[], cwd: string, input?: string): { status: number | null; stdout: string } {
@@ -192,4 +192,78 @@ test("a wrapped worker argv still reports its inbox injection", () => {
     const a = { run_id: "r", n: 1, tier: "t", runtime, model: "m", argv: withPrepare(argv, ["mix compile"], log), env: {}, mux: "none", log_path: log, exit_code: 0 };
     assert.equal(buildReport(run, [a], parse, dir, 0).inbox, "ok", runtime);
   }
+});
+
+/** A committed project whose store and run logs are ignored, so attempt tree snapshots are stable. */
+function treeProject() {
+  const p = makeProject();
+  writeFileSync(join(p.root, ".gitignore"), ".maestro/maestro.db*\n.maestro/runs/\n");
+  commitInit(p.root);
+  return p;
+}
+
+test("a fallback attempt reuses the earlier attempt's complete test log for the same tree and command (#165)", () => {
+  const p = treeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = ctx.cfg.roles["ts-writer"]!;
+  const run = { id: "reuse-run", role: role.name, requested_tier: tier.name, label: "", tags: { test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  p.store.insertRun(run);
+  const first = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(first);
+  // The first attempt's host test finished before the attempt hit its rate limit.
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 3\n# fail 0\nmaestro test exit 0\n");
+  const second = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  assert.ok(first.tree);
+  assert.equal(second.tree, first.tree);
+  // No host test this time: the worker reads a copy of attempt 1's log at its own path.
+  assert.equal(second.argv.some((x) => /test_command=\$4/.test(x)), false);
+  assert.equal(second.argv.includes("npm run test:quiet"), false);
+  assert.equal(readFileSync(testLogPath(second.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
+  const brief = second.argv.join("\n");
+  assert.match(brief, /reuse-run\.2\.test\.log/);
+  assert.match(brief, /attempt 1/);
+  p.store.insertAttempt(second);
+
+  // A different command reruns the suite.
+  ctx.cfg.workflow.test_command = "npm test";
+  const changedCommand = buildAttempt(ctx, run, 3, { tier, model: tier.models[0]! }, role, "brief");
+  assert.ok(changedCommand.argv.includes("npm test"));
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+
+  // A changed tree reruns the suite.
+  writeFileSync(join(p.root, "edited.txt"), "new\n");
+  const changedTree = buildAttempt(ctx, run, 3, { tier, model: tier.models[0]! }, role, "brief");
+  assert.notEqual(changedTree.tree, first.tree);
+  assert.ok(changedTree.argv.includes("npm run test:quiet"));
+});
+
+test("a fallback attempt reruns the host test when the earlier test log is incomplete (#165)", () => {
+  const p = treeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = ctx.cfg.roles["ts-writer"]!;
+  const run = { id: "partial-run", role: role.name, requested_tier: tier.name, label: "", tags: { test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  p.store.insertRun(run);
+  const first = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(first);
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 1\n");
+  const second = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  assert.ok(second.argv.includes("npm run test:quiet"));
+  assert.equal(existsSync(testLogPath(second.log_path)), false);
+});
+
+test("the reusable test log check wants the same command and a final exit line", () => {
+  const dir = tempDir("test-reuse-");
+  const log = join(dir, "r.1.jsonl");
+  assert.equal(completedTestLog(log, "npm test"), null);
+  writeFileSync(testLogPath(log), "$ npm test\nok\nmaestro test exit 1\n");
+  assert.equal(completedTestLog(log, "npm test"), "$ npm test\nok\nmaestro test exit 1\n");
+  assert.equal(completedTestLog(log, "npm test -- x"), null);
+  writeFileSync(testLogPath(log), "$ npm test\nok\n");
+  assert.equal(completedTestLog(log, "npm test"), null);
 });
