@@ -27,6 +27,8 @@ export function proxyRecordPath(main: string, branch: string): string {
 
 /** How long a detached server may take to answer its health check. A cold `maestro` process spends over a second importing its modules on an idle machine and several times that on a loaded one; a crash is still reported as soon as the child exits. */
 const STARTUP_WAIT_MS = 20_000;
+/** How long a recorded server may take to answer before it is treated as stalled and replaced. A server this process just spawned instead gets the rest of its startup wait per probe, since a live child can answer slowly under load (#172). */
+const REUSE_PROBE_MS = 500;
 /** A lock older than this is abandoned: a live holder keeps it at most until its startup deadline. */
 const STALE_LOCK_MS = STARTUP_WAIT_MS + 10_000;
 
@@ -66,26 +68,44 @@ function readRecord(path: string): ServeRecord | undefined {
   return undefined;
 }
 
-async function healthy(record: ServeRecord, root: string, build = readBuildStamp()): Promise<boolean> {
-  if (record.root !== root) return false;
-  if (build !== undefined && record.build !== build) return false;
+function failureReason(error: unknown): string {
+  const cause = (error as { cause?: { code?: string } } | undefined)?.cause;
+  if (cause?.code) return cause.code;
+  return (error as { name?: string } | undefined)?.name ?? 'unknown error';
+}
+
+async function checkHealth(record: ServeRecord, root: string, build: string | undefined, timeoutMs: number): Promise<string | undefined> {
+  if (record.root !== root) return 'root mismatch';
+  if (build !== undefined && record.build !== build) return 'build mismatch';
   try {
-    const response = await fetch(url(record.port) + '/__maestro', { signal: AbortSignal.timeout(500) });
-    if (!response.ok) return false;
+    const response = await fetch(url(record.port) + '/__maestro', { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) return 'HTTP ' + response.status;
     const body: unknown = await response.json();
-    return !!body && typeof body === 'object' && 'root' in body && body.root === root && 'pid' in body && body.pid === record.pid;
-  } catch { return false; }
+    if (!body || typeof body !== 'object' || !('root' in body) || body.root !== root || !('pid' in body) || body.pid !== record.pid) return 'identity mismatch';
+    return undefined;
+  } catch (error) { return failureReason(error); }
+}
+
+async function checkHealthProxy(record: ProxyRecord, root: string, target: string, slug: string, build: string | undefined, timeoutMs: number): Promise<string | undefined> {
+  if (record.root !== root) return 'root mismatch';
+  if (record.target !== target) return 'target mismatch';
+  if (record.slug !== slug) return 'slug mismatch';
+  if (build !== undefined && record.build !== build) return 'build mismatch';
+  try {
+    const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) return 'HTTP ' + response.status;
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('root' in body) || body.root !== root || !('target' in body) || body.target !== target || !('pid' in body) || body.pid !== record.pid) return 'identity mismatch';
+    return undefined;
+  } catch (error) { return failureReason(error); }
+}
+
+async function healthy(record: ServeRecord, root: string, build = readBuildStamp()): Promise<boolean> {
+  return await checkHealth(record, root, build, REUSE_PROBE_MS) === undefined;
 }
 
 async function healthyProxy(record: ProxyRecord, root: string, target: string, slug: string, build = readBuildStamp()): Promise<boolean> {
-  if (record.root !== root || record.target !== target || record.slug !== slug) return false;
-  if (build !== undefined && record.build !== build) return false;
-  try {
-    const response = await fetch(url(record.port) + '/__maestro/health', { signal: AbortSignal.timeout(500) });
-    if (!response.ok) return false;
-    const body: unknown = await response.json();
-    return !!body && typeof body === 'object' && 'root' in body && body.root === root && 'target' in body && body.target === target && 'pid' in body && body.pid === record.pid;
-  } catch { return false; }
+  return await checkHealthProxy(record, root, target, slug, build, REUSE_PROBE_MS) === undefined;
 }
 
 type ProxyRecord = ServeRecord & { target: string; slug: string };
@@ -132,7 +152,7 @@ function result(record: ServeRecord, started: boolean) {
   return { url: url(record.port), port: record.port, pid: record.pid, started };
 }
 
-function startupError(log: string): UsageError {
+function startupError(log: string, extra?: string): UsageError {
   let detail = '';
   try {
     const size = statSync(log).size;
@@ -142,7 +162,7 @@ function startupError(log: string): UsageError {
     finally { closeSync(fd); }
     detail = buffer.toString('utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(-5).join('\n').slice(-500);
   } catch { /* The log may not exist if spawning failed. */ }
-  return new UsageError('server did not start; see ' + log + (detail ? '\n' + detail : ''));
+  return new UsageError('server did not start; see ' + log + (extra ? '\n' + extra : '') + (detail ? '\n' + detail : ''));
 }
 
 async function startDetached<T extends ServeRecord>(o: {
@@ -150,15 +170,17 @@ async function startDetached<T extends ServeRecord>(o: {
   lock: string;
   log: string;
   deadline: number;
+  waitMs: number;
   readOld: () => T | undefined;
-  healthy: (record: T) => Promise<boolean>;
+  /** Undefined when `record` answers as healthy within `timeoutMs`, otherwise why it did not. */
+  checkHealth: (record: T, timeoutMs: number) => Promise<string | undefined>;
   spawnArgs: () => Promise<{ command: string; args: string[]; options: SpawnOptions; port: number }>;
   makeRecord: (port: number, pid: number) => T;
   stopStale?: (record: T, deadline: number) => Promise<void>;
 }): Promise<{ record: T; started: boolean }> {
   for (;;) {
     const old = o.readOld();
-    if (old && await o.healthy(old)) return { record: old, started: false };
+    if (old && await o.checkHealth(old, REUSE_PROBE_MS) === undefined) return { record: old, started: false };
     try { writeFileSync(o.lock, String(process.pid), { flag: 'wx' }); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -171,7 +193,7 @@ async function startDetached<T extends ServeRecord>(o: {
 
   try {
     const old = o.readOld();
-    if (old && await o.healthy(old)) return { record: old, started: false };
+    if (old && await o.checkHealth(old, REUSE_PROBE_MS) === undefined) return { record: old, started: false };
     if (old) await o.stopStale?.(old, o.deadline);
     else rmSync(o.path, { force: true });
 
@@ -185,18 +207,22 @@ async function startDetached<T extends ServeRecord>(o: {
     child.once('exit', () => { exited = true; });
     child.once('error', () => { exited = true; });
     const record = o.makeRecord(spec.port, child.pid!);
+    let lastReason: string | undefined;
     while (Date.now() < o.deadline) {
       if (exited) throw startupError(o.log);
-      if (await o.healthy(record)) {
+      const reason = await o.checkHealth(record, Math.max(1, o.deadline - Date.now()));
+      if (reason === undefined) {
         const temp = o.path + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp';
         writeFileSync(temp, JSON.stringify(record));
         renameSync(temp, o.path);
         return { record, started: true };
       }
+      lastReason = reason;
       await pause(50);
     }
+    if (exited) throw startupError(o.log);
     try { process.kill(record.pid, 'SIGTERM'); } catch { /* The child already exited. */ }
-    throw startupError(o.log);
+    throw startupError(o.log, `no healthy answer within ${o.waitMs}ms from pid ${record.pid}, still running; last check: ${lastReason}`);
   } finally { rmSync(o.lock, { force: true }); }
 }
 
@@ -213,9 +239,9 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number; build?:
   mkdirSync(join(main, '.maestro', 'runs', 'serve'), { recursive: true });
 
   const started = await startDetached<ServeRecord>({
-    path, lock, log, deadline,
+    path, lock, log, deadline, waitMs,
     readOld: () => readRecord(path),
-    healthy: (record) => healthy(record, root, build),
+    checkHealth: (record, timeoutMs) => checkHealth(record, root, build, timeoutMs),
     stopStale,
     spawnArgs: async () => {
       const port = root === main && ctx.cfg.services.maestro === undefined
@@ -247,9 +273,9 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
   const targetString = target.toString();
 
   const started = await startDetached<ProxyRecord>({
-    path, lock, log, deadline,
+    path, lock, log, deadline, waitMs,
     readOld: () => readRecord(path) as ProxyRecord | undefined,
-    healthy: (record) => healthyProxy(record, root, targetString, o.slug, build),
+    checkHealth: (record, timeoutMs) => checkHealthProxy(record, root, targetString, o.slug, build, timeoutMs),
     stopStale,
     spawnArgs: async () => {
       const port = assigned.ports['maestro-proxy']!;
