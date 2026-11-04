@@ -14,6 +14,19 @@ const recipientForRun = (run: NonNullable<ReturnType<Store["getRun"]>>): string 
 
 export const BODY_MAX_BYTES = 16384;
 
+const FILLER_BODIES = new Set([
+  "test", "testing", "ping", "noop", "no op", "wait", "waiting", "sleep", "pause", "continue", "tbd", "todo",
+]);
+
+/** True when `body` is empty or filler a worker might send to stall, not a question for the controller (#166). */
+export function fillerQuestion(body: string): boolean {
+  const normalised = body.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (normalised.length === 0) return true;
+  if (FILLER_BODIES.has(normalised)) return true;
+  const words = normalised.split(" ");
+  return words.length <= 3 && (words.includes("placeholder") || words[0] === "wait" || words[0] === "waiting");
+}
+
 const DEFAULT_DEADLINE_S = 1800;
 const MAX_WAIT_MS = 50_000;
 const POLL_MS = 200;

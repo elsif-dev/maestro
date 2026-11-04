@@ -271,6 +271,109 @@ test("Minor: ask {id} on an expired question returns expired at the tool boundar
   }
 });
 
+const ASK_BODY_ERROR =
+  "ask: body must be a real question for the controller; ask is not a way to wait or sleep. To wait for a long command, run it in the foreground with a long timeout instead of in the background.";
+const ASK_DEADLINE_ERROR =
+  "ask: deadline_s must be at least 300 s so the controller has time to answer; ask is not a timer.";
+
+test("ask rejects filler and empty bodies at the tool boundary and opens no question", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const bodies = [
+      "placeholder", "status check placeholder", "waiting-for-test", "wait for tests",
+      "test", "testing", "ping", "noop", "no op", "sleep", "   ", "",
+    ];
+    for (const body of bodies) {
+      const result = await c.call("ask", { body, deadline_s: 300 });
+      assert.equal(result.result?.isError, true, `${JSON.stringify(body)}: ${JSON.stringify(result)}`);
+      assert.equal(result.result.content[0].text, ASK_BODY_ERROR, body);
+    }
+    // Evidence from reviewer runs: filler body plus a short deadline. Body is checked first.
+    const parked = await c.call("ask", { body: "waiting-for-test", deadline_s: 250 });
+    assert.equal(parked.result?.isError, true, JSON.stringify(parked));
+    assert.equal(parked.result.content[0].text, ASK_BODY_ERROR);
+    const placeholder = await c.call("ask", { body: "placeholder", deadline_s: 1 });
+    assert.equal(placeholder.result.content[0].text, ASK_BODY_ERROR);
+    assert.equal(p.store.getRun("r1")?.status, "running");
+    assert.equal(openQuestions(p.store, ["r1"], Date.now()).length, 0);
+  } finally { await c.close(); }
+});
+
+test("ask rejects deadline_s under 300s for a real question and opens no question", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    for (const deadline_s of [1, 5, 299]) {
+      const result = await c.call("ask", { body: "which approach?", deadline_s });
+      assert.equal(result.result?.isError, true, `${deadline_s}: ${JSON.stringify(result)}`);
+      assert.equal(result.result.content[0].text, ASK_DEADLINE_ERROR, String(deadline_s));
+    }
+    assert.equal(p.store.getRun("r1")?.status, "running");
+    assert.equal(openQuestions(p.store, ["r1"], Date.now()).length, 0);
+  } finally { await c.close(); }
+});
+
+test("ask accepts a real question when deadline_s is at least 300 and still resumes by id", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const started = Date.now();
+    const asked = await c.call("ask", { body: "which approach?", deadline_s: 300 });
+    assert.equal(asked.result.isError, undefined, JSON.stringify(asked));
+    assert.equal(asked.result.structuredContent.status, "pending");
+    const q = openQuestions(p.store, ["r1"], Date.now())[0];
+    assert.ok(q, "a real question is stored");
+    const deadlineAt = p.store.getMessage(q.id)?.deadline_at ?? 0;
+    assert.ok(deadlineAt >= started + 250_000, `deadline ${deadlineAt} is not about 300s after ${started}`);
+    answer(p.store, { kind: "controller", checkout: "c" }, q.id, "approach B", Date.now(), p.runsDir);
+    const resumed = await c.call("ask", { id: q.id, deadline_s: 1 });
+    assert.equal(resumed.result.isError, undefined, JSON.stringify(resumed));
+    assert.equal(resumed.result.structuredContent.status, "answered");
+  } finally { await c.close(); }
+});
+
+test("ask checks the token before it rejects a filler body", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintScopedToken(p, "r1", ["inbox"]);
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const denied = await c.call("ask", { body: "placeholder", deadline_s: 1 });
+    assert.equal(denied.result.isError, true, JSON.stringify(denied));
+    assert.equal(denied.result.content[0].text, "inbox: invalid or revoked token");
+  } finally { await c.close(); }
+});
+
+test("ask tool description states the 300s minimum and that ask is not for waiting", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const list = await c.req("tools/list", {});
+    const ask = (list.result.tools as { name: string; description: string; inputSchema: unknown }[]).find((t) => t.name === "ask");
+    assert.ok(ask, "ask tool missing");
+    assert.match(ask.description, /at least 300/);
+    assert.match(ask.description, /real question/i);
+    assert.match(ask.description, /not for waiting on background work/);
+    const schema = JSON.stringify(ask.inputSchema);
+    assert.match(schema, /minimum 300/);
+    assert.match(schema, /not for waiting on background work/);
+  } finally { await c.close(); }
+});
+
 test("send creates a note to the controller", async () => {
   const p = makeProject();
   p.store.insertRun(run("r1"));
