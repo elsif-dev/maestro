@@ -224,7 +224,7 @@ test("a fallback attempt reuses the earlier attempt's complete test log for the 
   assert.equal(readFileSync(testLogPath(second.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
   const brief = second.argv.join("\n");
   assert.match(brief, /reuse-run\.2\.test\.log/);
-  assert.match(brief, /attempt 1/);
+  assert.match(brief, /earlier attempt of this run/);
   p.store.insertAttempt(second);
 
   // A different command reruns the suite.

@@ -300,8 +300,8 @@ export function buildAttempt(
   // A fallback attempt on the same tree reuses an earlier attempt's finished host test
   // instead of running the whole suite again (#165).
   const reused = testCommand && snapshot !== null ? reusableTestLog(ctx, run, n, snapshot, testCommand) : undefined;
-  if (reused) writeFileSync(testLogPath(log_path), reused.text);
-  if (testCommand) brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused ? `for attempt ${reused.n} of this run, on the same tree you start on` : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Read that file (it can be long: read the end first and search for failures) and report pass/fail totals, the exit code and every failure's details from it. Do not run the test command yourself. This run only reports test results: edit nothing, and do not record sign-off verdicts (no \`feature_signoff\`, no \`maestro feature signoff\`) or start servers.`;
+  if (reused !== undefined) writeFileSync(testLogPath(log_path), reused);
+  if (testCommand) brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused !== undefined ? "for an earlier attempt of this run, on the same tree and HEAD you start on" : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Read that file (it can be long: read the end first and search for failures) and report pass/fail totals, the exit code and every failure's details from it. Do not run the test command yourself. This run only reports test results: edit nothing, and do not record sign-off verdicts (no \`feature_signoff\`, no \`maestro feature signoff\`) or start servers.`;
   const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;
   const spec: CommandSpec = {
     prompt: role.prompt,
@@ -344,7 +344,7 @@ export function buildAttempt(
     argv: withPrepare(cmd.argv, [
       ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [ctx.cfg.workflow.setup_command] : []),
       ...(role.prepare ?? []),
-    ], log_path, reused ? undefined : testCommand),
+    ], log_path, reused !== undefined ? undefined : testCommand),
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
@@ -358,11 +358,11 @@ export function buildAttempt(
 }
 
 /** The newest earlier attempt of `run` whose host test of `testCommand` finished on this same tree and head. */
-function reusableTestLog(ctx: Ctx, run: Run, n: number, snapshot: { tree: string; head: string }, testCommand: string): { n: number; text: string } | undefined {
+function reusableTestLog(ctx: Ctx, run: Run, n: number, snapshot: { tree: string; head: string }, testCommand: string): string | undefined {
   for (const prior of ctx.store.attempts(run.id).filter((x) => x.n < n).reverse()) {
     if (prior.tree !== snapshot.tree || prior.head !== snapshot.head) continue;
     const text = completedTestLog(prior.log_path, testCommand);
-    if (text !== null) return { n: prior.n, text };
+    if (text !== null) return text;
   }
   return undefined;
 }
