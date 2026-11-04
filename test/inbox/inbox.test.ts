@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run, Store } from "../../src/store/store.ts";
 import {
-  BODY_MAX_BYTES, InboxError, answer, askQuestion, askStatus, expireOverdue, openQuestions, readInbox, send, waitAnswer,
+  BODY_MAX_BYTES, InboxError, answer, askQuestion, askStatus, expireOverdue, fillerQuestion, openQuestions, readInbox, send, waitAnswer,
 } from "../../src/inbox/inbox.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -23,6 +23,24 @@ function setup(): { store: Store; runsDir: string } {
   const store = openStore(tmpDb());
   return { store, runsDir: tempDir("maestro-inbox-runs-") };
 }
+
+test("fillerQuestion rejects empty, placeholder, wait, and exact filler bodies", () => {
+  const filler = [
+    "", "   ",
+    "placeholder", "Placeholder!", "status check placeholder", "a placeholder note",
+    "waiting-for-test", "wait for tests", "WAIT FOR TESTS!", "waiting for test",
+    "test", "testing", "ping", "noop", "no-op", "no op", "NO_OP",
+    "wait", "waiting", "sleep", "pause", "continue", "tbd", "todo", "  wait  ",
+  ];
+  for (const body of filler) assert.equal(fillerQuestion(body), true, body);
+  const real = [
+    "which approach?", "Is the login flow ready?", "test the login flow",
+    "waiting for the full suite to finish", "please continue with the migration",
+    "Can we wait?", "waitress", "myplaceholder",
+    "Which placeholder should the form use?", "Is this a placeholder implementation?",
+  ];
+  for (const body of real) assert.equal(fillerQuestion(body), false, body);
+});
 
 test("askQuestion sets the run to input_required and caps deadline_s at the run's deadline_at", () => {
   const { store, runsDir } = setup();
