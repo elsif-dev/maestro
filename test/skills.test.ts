@@ -172,6 +172,14 @@ test("dev and ux-designer briefs mention live annotations", () => {
   }
 });
 
+test("dev role reads stage docs only when the brief names a docs folder; bug fixes work from the brief and linked issue (#164)", () => {
+  const dev = readFileSync(new URL("../../agents/dev.md", root), "utf8");
+  assert.match(dev, /When the brief names a `<folder>`[^\n]*plan\.md/);
+  assert.doesNotMatch(dev, /^Read the complete `### Task N/m);
+  assert.match(dev, /no (?:docs )?folder[^\n]*(?:bug|linked issue)/i);
+  assert.match(dev, /never ask for stage docs/i);
+});
+
 test("f8-finish and p6-merge exit through the pull-request finish flow", () => {
   for (const path of ["feature-start/stages/f8-finish.md", "prd/stages/p6-merge.md"]) {
     const body = read(path);
