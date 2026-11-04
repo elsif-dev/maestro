@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
+import { claimNext, enqueueEntry, transition } from "../../src/queue/queue.ts";
 import { DRIVER_STALE_HEARTBEAT_MS, driverSelf, ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
 import { herdrMux } from "../../src/mux/herdr.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
@@ -347,9 +348,13 @@ test("S18: deadline conclusion requeues active work and starts one continuation"
   const ctx = context(project, queue);
   mkdirSync(`${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, { recursive: true });
   queue.store.mergeQueue.setLock({ driver_id: "driver-a", generation: 5, state: "running", heartbeat_at: queue.clock.now() } as any);
-  queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "testing", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.insert({ pr: 44, branch: "feature", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/feature`, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
   const output: string[] = [];
-  const fake = deps({ out: line => output.push(line), wait: async () => ({ reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] }) });
+  // The worker claims #44 and reaches testing, then the run hits its deadline.
+  const fake = deps({ out: line => output.push(line), wait: async () => {
+    if (claimNext(queue.store, queue.clock.now(), queue.store.mergeQueue.lock()?.run_allowlist ?? [])) transition(queue.store, queue.clock.now(), 44, "testing");
+    return { reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] };
+  } });
   await runQueueDriver(ctx, { driverId: "driver-a" }, fake);
   assert.equal(queue.store.mergeQueue.list({})[0]?.state, "queued");
   assert.equal(fake.dispatched.length, 2);
@@ -712,4 +717,101 @@ test("stale build relaunch hosts the new driver in a fresh queue pane", async t 
   assert.equal(hosted.length, 1);
   assert.notEqual(queue.store.mergeQueue.lock()?.driver_id, "driver-a");
   assert.deepEqual(queue.store.mergeQueue.lock()?.pane_ref, { pane: "new" });
+});
+
+function git(cwd: string, ...args: string[]) {
+  const r = spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.logAllRefUpdates=true", ...args], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+}
+
+function gitWorktree(mainCheckout: string, name: string): string {
+  // The project fixture is already a repository; the queue path checks need reflogs and a commit.
+  if (spawnSync("git", ["-C", mainCheckout, "rev-parse", "--git-dir"]).status !== 0) git(mainCheckout, "init", "-q", "-b", "main");
+  git(mainCheckout, "commit", "-q", "--allow-empty", "-m", name);
+  const path = join(mainCheckout, ".maestro", "worktrees", name);
+  git(mainCheckout, "worktree", "add", "-q", "-b", name, path);
+  return realpathSync(path);
+}
+
+test("#173: a bounced entry's worktree is on the run allowlist so its re-enqueue is claimable", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const ahead = gitWorktree(queue.cfg.mainCheckout, "fix-167");
+  const bounced = gitWorktree(queue.cfg.mainCheckout, "fix-165");
+  const now = queue.clock.now();
+  const b = queue.store.mergeQueue.insert({ pr: 169, branch: "fix-165", worktree: bounced, report_to: "owner", enqueued_at: now, state: "queued", updated_at: now });
+  queue.store.mergeQueue.cas(b.id, { state: "queued" }, { state: "bounced", reason: "QA red", updated_at: now });
+  queue.store.mergeQueue.insert({ pr: 171, branch: "fix-167", worktree: ahead, report_to: "owner", enqueued_at: now + 1, state: "queued", updated_at: now });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-173", generation: 1, state: "running", heartbeat_at: now });
+  const merge = (pr: number) => {
+    for (const s of ["testing", "reviewing", "merging"] as const) transition(queue.store, queue.clock.now(), pr, s);
+    transition(queue.store, queue.clock.now(), pr, "merged", { merge_sha: "sha" });
+  };
+  const claimed: Array<number | undefined> = [];
+  const fake = deps({ wait: async () => {
+    // The owner re-enqueues #169 while the first generation runs; it keeps its place at the head.
+    if (!claimed.length) enqueueEntry(queue.store, queue.clock.now(), { pr: 169, branch: "fix-165", worktree: bounced, report_to: "owner" });
+    const entry = claimNext(queue.store, queue.clock.now(), queue.store.mergeQueue.lock()?.run_allowlist ?? []);
+    claimed.push(entry?.pr);
+    if (entry) merge(entry.pr);
+    return { reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] };
+  } });
+  await runQueueDriver(ctx, { driverId: "driver-173" }, fake);
+  assert.deepEqual((fake.dispatched[0] as { queueWorktrees: string[] }).queueWorktrees.sort(), [ahead, bounced].sort());
+  assert.deepEqual(claimed, [169, 171]);
+  assert.equal(queue.store.mergeQueue.latest(169)?.state, "merged");
+  assert.equal(queue.store.mergeQueue.latest(171)?.state, "merged");
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
+});
+
+test("#173: a bounced entry whose worktree is gone or invalid stays off the allowlist without stalling", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const live = `${queue.cfg.mainCheckout}/.maestro/worktrees/live`;
+  mkdirSync(live, { recursive: true });
+  const now = queue.clock.now();
+  const gone = queue.store.mergeQueue.insert({ pr: 1, branch: "gone", worktree: `${queue.cfg.mainCheckout}/.maestro/worktrees/gone`, report_to: "owner", enqueued_at: now, state: "queued", updated_at: now });
+  queue.store.mergeQueue.cas(gone.id, { state: "queued" }, { state: "bounced", reason: "abandoned", updated_at: now });
+  queue.store.mergeQueue.insert({ pr: 2, branch: "live", worktree: live, report_to: "owner", enqueued_at: now + 1, state: "queued", updated_at: now });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-gone", generation: 1, state: "running", heartbeat_at: now });
+  const fake = deps({ wait: async () => {
+    queue.store.mergeQueue.cas(queue.store.mergeQueue.latest(2)!.id, { state: "queued" }, { state: "dequeued", updated_at: queue.clock.now() });
+    return { reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] };
+  } });
+  await runQueueDriver(ctx, { driverId: "driver-gone" }, fake);
+  assert.deepEqual((fake.dispatched[0] as { queueWorktrees: string[] }).queueWorktrees, [realpathSync(live)]);
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
+});
+
+test("#173: drains that bounce or merge entries count as progress, so later queued work is not stalled", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const now = queue.clock.now();
+  for (const [i, name] of ["a", "b", "c"].entries()) {
+    const wt = `${queue.cfg.mainCheckout}/.maestro/worktrees/${name}`;
+    mkdirSync(wt, { recursive: true });
+    queue.store.mergeQueue.insert({ pr: 10 + i, branch: name, worktree: wt, report_to: "owner", enqueued_at: now + i, state: "queued", updated_at: now });
+  }
+  // Each worker run handles one entry, then exits with work still queued: bounce, merge, merge.
+  const outcomes = ["bounced", "merged", "merged"];
+  const fake = deps({ wait: async () => {
+    const entry = claimNext(queue.store, queue.clock.now(), queue.store.mergeQueue.lock()?.run_allowlist ?? [])!;
+    if (outcomes.shift() === "bounced") transition(queue.store, queue.clock.now(), entry.pr, "bounced", { reason: "red" });
+    else {
+      for (const s of ["testing", "reviewing", "merging"] as const) transition(queue.store, queue.clock.now(), entry.pr, s);
+      transition(queue.store, queue.clock.now(), entry.pr, "merged", { merge_sha: "sha" });
+    }
+    return { reports: [{ run_id: "run_from_token", status: "done" } as Report], pending: [] };
+  } });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-progress", generation: 1, state: "running", heartbeat_at: now });
+  await runQueueDriver(ctx, { driverId: "driver-progress" }, fake);
+  assert.equal(fake.dispatched.length, 3);
+  assert.deepEqual([10, 11, 12].map(pr => queue.store.mergeQueue.latest(pr)?.state), ["bounced", "merged", "merged"]);
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
 });
