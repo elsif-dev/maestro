@@ -416,23 +416,49 @@ export async function hostAttempt(ctx: Ctx, run: Run, a: Attempt): Promise<void>
   }
   if (ref === undefined || ref === null) return;
   // The worker is running now: losing a lock race on its pane_ref is not a host failure (#137).
-  // Keep retrying until the startup deadline, so the ref is not silently dropped.
-  const deadline = ctx.now() + PANE_REF_DEADLINE_MS;
-  for (let delay = 50; ; delay = Math.min(delay * 2, 1000)) {
-    try {
-      store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
-      break;
-    } catch (e) {
-      if (!isBusy(e) || ctx.now() >= deadline) {
-        // A worker nobody can track must not keep running: close its pane and fail the host.
-        try { await mux.close(ref); } catch { /* best effort: the pane may already be gone */ }
-        try { recordHostFailure(ctx, run, a, e); } catch { /* still locked: wait ends it as never started; an attempt already ended is left as it is */ }
-        throw e;
-      }
-      await new Promise((r) => setTimeout(r, delay));
-    }
+  // Try once here; while it stays busy, keep retrying in the background until the startup
+  // deadline, so a wait batch hosting this attempt keeps polling its other runs (#167).
+  try {
+    store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+  } catch (e) {
+    if (!isBusy(e)) await untracked(ctx, run, a, mux, ref, e);
+    const saving = retryPaneRef(ctx, run, a, mux, ref).catch(() => { /* recorded on the attempt */ });
+    inFlight.add(saving);
+    void saving.finally(() => inFlight.delete(saving));
+    return;
   }
   await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
+}
+
+/** Background pane_ref saves still retrying a busy lock. */
+const inFlight = new Set<Promise<void>>();
+
+/** Resolves once every background pane_ref save has landed or given up (for tests and shutdown). */
+export async function paneRefSaves(): Promise<void> {
+  while (inFlight.size > 0) await Promise.all(inFlight);
+}
+
+async function retryPaneRef(ctx: Ctx, run: Run, a: Attempt, mux: Multiplexer, ref: unknown): Promise<void> {
+  const deadline = ctx.now() + PANE_REF_DEADLINE_MS;
+  for (let delay = 50; ; delay = Math.min(delay * 2, 1000)) {
+    await new Promise((r) => setTimeout(r, delay));
+    try {
+      ctx.store.casAttempt(run.id, a.n, { pane_ref: undefined }, { pane_ref: ref });
+      break;
+    } catch (e) {
+      if (!isBusy(e) || ctx.now() >= deadline) await untracked(ctx, run, a, mux, ref, e);
+    }
+  }
+  try {
+    await notifyStarted({ mux, ref, role: run.role, tier: a.tier, label: run.label });
+  } catch { /* the start notice is best effort here: nobody awaits it */ }
+}
+
+/** A worker nobody can track must not keep running: close its pane, fail the host and rethrow. */
+async function untracked(ctx: Ctx, run: Run, a: Attempt, mux: Multiplexer, ref: unknown, e: unknown): Promise<never> {
+  try { await mux.close(ref); } catch { /* best effort: the pane may already be gone */ }
+  try { recordHostFailure(ctx, run, a, e); } catch { /* still locked: wait ends it as never started; an attempt already ended is left as it is */ }
+  throw e;
 }
 
 /** How long hostAttempt keeps retrying a busy pane_ref save; matches wait's startup limit. */
