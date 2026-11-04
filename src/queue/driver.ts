@@ -433,10 +433,13 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     if (result.action === "cleared") { writeLine("[QUEUE EMPTY]  driver exiting"); return; }
     if (timedOut && timedOutEntry) deadlineNotice = { runId: run_id, pr: timedOutEntry.pr };
     if (racedEntry) continuationNotice = { pr: racedEntry.pr };
-    // Progress: an entry this generation saw open reached a new outcome, or queued work now lies
+    // Progress: an entry this generation saw open reached a new outcome, or the queue head lies
     // outside this run's allowlist, so the next generation can claim what this one could not.
     const started = new Map(initialEntries.map(entry => [entry.id, entry.state]));
-    const widened = () => { try { return allowlist(ctx).some(path => !paths.includes(path)); } catch { return true; /* the next generation reports the allowlist error */ } };
+    const widened = () => {
+      const head = ctx.store.mergeQueue.list({}).find(entry => entry.state === "queued");
+      try { return head !== undefined && !paths.includes(realpathSync(head.worktree)); } catch { return true; /* the next generation reports the allowlist error */ }
+    };
     const progressed = ctx.store.mergeQueue.list({ all: true })
       .some(entry => started.has(entry.id) && entry.state !== started.get(entry.id) && !["queued", "integrating"].includes(entry.state)) || widened();
     failures = progressed ? 0 : failures + 1;

@@ -815,3 +815,26 @@ test("#173: drains that bounce or merge entries count as progress, so later queu
   assert.deepEqual([10, 11, 12].map(pr => queue.store.mergeQueue.latest(pr)?.state), ["bounced", "merged", "merged"]);
   assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, undefined);
 });
+
+test("#173: unrelated enqueues behind a stuck head do not mask a drain without progress", async t => {
+  const project = makeProject();
+  const queue = createFakeQueue();
+  t.after(() => { project.store.close(); queue.close(); });
+  const ctx = context(project, queue);
+  const root = `${queue.cfg.mainCheckout}/.maestro/worktrees`;
+  mkdirSync(`${root}/stuck`, { recursive: true });
+  queue.store.mergeQueue.insert({ pr: 1, branch: "stuck", worktree: `${root}/stuck`, report_to: "owner", enqueued_at: queue.clock.now(), state: "queued", updated_at: queue.clock.now() });
+  queue.store.mergeQueue.setLock({ driver_id: "driver-stuck-head", generation: 1, state: "running", heartbeat_at: queue.clock.now() });
+  let pr = 100;
+  // Every run claims the head, times out on it, and a new unrelated PR arrives meanwhile.
+  const fake = deps({ wait: async () => {
+    claimNext(queue.store, queue.clock.now(), queue.store.mergeQueue.lock()?.run_allowlist ?? []);
+    mkdirSync(`${root}/new-${pr}`, { recursive: true });
+    enqueueEntry(queue.store, queue.clock.now() + pr, { pr, branch: `new-${pr}`, worktree: `${root}/new-${pr}`, report_to: "owner" });
+    pr++;
+    return { reports: [{ run_id: "run_from_token", status: "timeout" } as Report], pending: [] };
+  } });
+  await runQueueDriver(ctx, { driverId: "driver-stuck-head" }, fake);
+  assert.equal(fake.dispatched.length, 2);
+  assert.equal(queue.store.mergeQueue.lock()?.stalled_reason, "repeated drain without progress");
+});
