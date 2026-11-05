@@ -709,4 +709,7 @@ test("#177: findController treats a legacy root tab still labelled with its numb
   symlinkSync(linked, alias);
   assert.deepEqual(await x.mux.findController!({ cwd: alias, label: "controller" }), live);
   assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "merge-queue" }), { state: "absent" });
+  const split = JSON.parse(x.call("pane", "split", root.id, "--direction", "right", "--cwd", linked, "--no-focus").stdout).result.pane.pane_id as string;
+  assert.equal(x.call("pane", "report-agent", split, "--source", "herdr:claude", "--agent", "claude", "--state", "working").status, 0);
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "controller" }), { state: "unknown" });
 });

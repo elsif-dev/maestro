@@ -203,7 +203,12 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
             const prior = roots.get(t.workspace_id);
             if (!prior || t.number < prior.number) roots.set(t.workspace_id, t);
           }
-          for (const t of roots.values()) if (/^\d+$/.test(t.label)) tabs.add(t.tab_id);
+          const legacy = new Set([...roots.values()].filter(t => /^\d+$/.test(t.label)).map(t => t.tab_id));
+          const ambiguous = new Set([...legacy].filter(id => allPanes.filter(p => p.tab_id === id).length > 1));
+          for (const id of legacy) if (!ambiguous.has(id)) tabs.add(id);
+          const agentAt = (p: any) => sameCwd(p.cwd, cwd) && typeof p.agent === "string" && p.agent.trim() !== "";
+          // A split legacy root tab cannot tell its controller from another agent: neither live nor absent.
+          if (!allPanes.some(p => tabs.has(p.tab_id) && agentAt(p)) && allPanes.some(p => ambiguous.has(p.tab_id) && agentAt(p))) return { state: "unknown" };
         }
         const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd, cwd) && typeof p.agent === "string" && p.agent.trim() !== "");
         return pane
