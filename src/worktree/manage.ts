@@ -157,7 +157,7 @@ export async function startWork(
   const withServe = async <T extends { controller: "started" | { command: string } }>(value: T) => ({ ...value, serve: await serveResult() });
   if (created.workspace !== null && mux.startController) {
     try {
-      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", withCoordination(prompt, { reportTo: o.reportTo })], env });
+      await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", withCoordination(prompt, { reportTo: o.reportTo })], env, label: "controller" });
       return withServe({ ...result, controller: "started" as const });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

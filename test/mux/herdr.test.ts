@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
@@ -675,4 +675,41 @@ test("notify maps sound and preserves dash-leading text; event errors are swallo
   x.fake.freeze();
   await assert.doesNotReject(x.mux.agentEvent!(ref, { source: "claude", event: "SessionStart" }));
   await assert.doesNotReject(x.mux.notify!(ref, { title: "t", body: "b", level: "info" }));
+});
+
+test("#177: startController labels a new worktree's root tab controller by default so findController sees it live", async (t) => {
+  const x = setup();
+  const linked = join(x.dir, "linked");
+  mkdirSync(linked);
+  const ref = await x.mux.openWorktree!({ path: linked, mainCheckout: x.dir, label: "linked" }) as { workspace: string };
+  const pane = await x.mux.startController!(ref, { cwd: linked, argv: SLEEP, env: {} }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  await until(() => x.fake.state().panes.some(p => p.id === pane.pane && p.pid));
+  assert.equal(pane.tab, `${ref.workspace}:t1`);
+  assert.equal(x.fake.state().tabs.find(t => t.id === pane.tab)?.label, "controller");
+  assert.equal(x.call("pane", "report-agent", pane.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle").status, 0);
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "controller" }), { state: "live", ref: pane });
+});
+
+test("#177: findController treats a legacy root tab still labelled with its number as the controller", async () => {
+  const x = setup();
+  const linked = join(x.dir, "linked");
+  mkdirSync(linked);
+  const ref = await x.mux.openWorktree!({ path: linked, mainCheckout: x.dir, label: "linked" }) as { workspace: string };
+  const root = x.fake.state().panes.find(p => p.workspace === ref.workspace)!;
+  assert.equal(x.fake.state().tabs.find(t => t.id === root.tab)?.label, "1");
+  const workers = JSON.parse(x.call("tab", "create", "--workspace", ref.workspace, "--label", "workers", "--cwd", linked, "--no-focus").stdout).result.root_pane.pane_id as string;
+  const second = JSON.parse(x.call("tab", "create", "--workspace", ref.workspace, "--label", "2", "--cwd", linked, "--no-focus").stdout).result.root_pane.pane_id as string;
+  for (const id of [workers, second]) assert.equal(x.call("pane", "report-agent", id, "--source", "herdr:claude", "--agent", "claude", "--state", "working").status, 0);
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "controller" }), { state: "absent" });
+  assert.equal(x.call("pane", "report-agent", root.id, "--source", "herdr:claude", "--agent", "claude", "--state", "idle").status, 0);
+  const live = { state: "live", ref: { session: null, workspace: ref.workspace, tab: root.tab, pane: root.id, terminal: root.terminal } };
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "controller" }), live);
+  const alias = join(x.dir, "alias");
+  symlinkSync(linked, alias);
+  assert.deepEqual(await x.mux.findController!({ cwd: alias, label: "controller" }), live);
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "merge-queue" }), { state: "absent" });
+  const split = JSON.parse(x.call("pane", "split", root.id, "--direction", "right", "--cwd", linked, "--no-focus").stdout).result.pane.pane_id as string;
+  assert.equal(x.call("pane", "report-agent", split, "--source", "herdr:claude", "--agent", "claude", "--state", "working").status, 0);
+  assert.deepEqual(await x.mux.findController!({ cwd: linked, label: "controller" }), { state: "unknown" });
 });
