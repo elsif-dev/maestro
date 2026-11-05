@@ -40,6 +40,13 @@ function isWorkspaceRef(value: unknown): value is HerdrWorkspaceRef {
     (r.created === undefined || typeof r.created === "boolean");
 }
 
+function sameCwd(paneCwd: unknown, cwd: string): boolean {
+  if (typeof paneCwd !== "string") return false;
+  if (paneCwd === cwd) return true;
+  try { return realpathSync(paneCwd) === realpathSync(cwd); }
+  catch { return false; }
+}
+
 export function shQuote(s: string): string { return `'${s.replaceAll("'", "'\\''")}'`; }
 
 export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir: string; bin?: string; now?: () => number }): Multiplexer {
@@ -187,8 +194,18 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       const session = o.env.HERDR_SESSION || null;
       try {
         const [tabsResult, allPanes] = await Promise.all([call(session, ["tab", "list"]), panes(session)]);
-        const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>).filter(t => t.label === label).map(t => t.tab_id));
-        const pane = allPanes.find(p => tabs.has(p.tab_id) && p.cwd === cwd && typeof p.agent === "string" && p.agent.trim() !== "");
+        const listed = tabsResult.result.tabs as Array<{ tab_id: string; workspace_id: string; label: string; number: number }>;
+        const tabs = new Set(listed.filter(t => t.label === label).map(t => t.tab_id));
+        if (label === "controller") {
+          // Before #177 start_work left a new worktree's root tab with herdr's default numeric label.
+          const roots = new Map<string, { tab_id: string; label: string; number: number }>();
+          for (const t of listed) {
+            const prior = roots.get(t.workspace_id);
+            if (!prior || t.number < prior.number) roots.set(t.workspace_id, t);
+          }
+          for (const t of roots.values()) if (/^\d+$/.test(t.label)) tabs.add(t.tab_id);
+        }
+        const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd, cwd) && typeof p.agent === "string" && p.agent.trim() !== "");
         return pane
           ? { state: "live", ref: { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef }
           : { state: "absent" };
@@ -208,13 +225,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       const tabs = new Set((tabsResult.result.tabs as Array<{ tab_id: string; label: string }>)
         .filter(tab => tab.label === label)
         .map(tab => tab.tab_id));
-      const sameCwd = (paneCwd: unknown): boolean => {
-        if (typeof paneCwd !== "string") return false;
-        if (paneCwd === cwd) return true;
-        try { return realpathSync(paneCwd) === realpathSync(cwd); }
-        catch { return false; }
-      };
-      const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd));
+      const pane = allPanes.find(p => tabs.has(p.tab_id) && sameCwd(p.cwd, cwd));
       return pane ? { session, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, terminal: pane.terminal_id } satisfies HerdrRef : undefined;
     },
     async findWorkspaceForCwd(cwd) {
@@ -276,8 +287,8 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         root = (await call(value.session, ["tab", "create", "--workspace", value.workspace, "--label", opts.label ?? "controller", "--cwd", opts.cwd, "--no-focus"]))?.result?.root_pane;
       }
       if (!root || typeof root.pane_id !== "string" || typeof root.tab_id !== "string" || typeof root.terminal_id !== "string") throw new Error(`no root pane in herdr workspace ${value.workspace}`);
-      if (value.created === true && opts.label) {
-        try { await call(value.session, ["tab", "rename", root.tab_id, opts.label]); } catch { /* best effort */ }
+      if (value.created === true) {
+        try { await call(value.session, ["tab", "rename", root.tab_id, opts.label ?? "controller"]); } catch { /* best effort */ }
       }
       const paneRef: HerdrRef = { session: value.session, workspace: value.workspace, tab: root.tab_id, pane: root.pane_id, terminal: root.terminal_id };
       const script = join(o.runsDir, `start-${value.workspace}-${now()}-${randomUUID()}.launch.sh`);

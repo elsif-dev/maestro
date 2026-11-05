@@ -257,6 +257,7 @@ test("startWork runs one quoted prompt in the opened worktree's root pane", asyn
   assert.equal(out.controller, "started");
   const ws = (out.workspace as { workspace: string }).workspace;
   assert.equal(controllerPane?.tab, `${ws}:t1`);
+  assert.equal(fake.state().tabs.find(t => t.id === controllerPane?.tab)?.label, "controller");
   assert.deepEqual(fake.calls().find(c => c.argv[0] === "pane" && c.argv[1] === "run")?.argv.slice(0, 3), ["pane", "run", controllerPane?.pane]);
   await until(() => p.calls("claude").length > 0);
   assert.deepEqual(p.calls("claude")[0]?.argv, [withCoordination(prompt, { reportTo: "main-session" })]);
