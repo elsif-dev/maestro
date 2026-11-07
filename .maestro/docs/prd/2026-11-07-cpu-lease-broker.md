@@ -1,5 +1,5 @@
 # CPU lease broker
-**Status:** Draft
+**Status:** Approved
 
 ## Problem
 
