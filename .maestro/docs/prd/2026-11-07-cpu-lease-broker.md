@@ -11,16 +11,16 @@ The question this PRD answers: can a cooperative, machine-wide lease broker redu
 
 - **Developers running multiple Maestro sessions across projects** need machine-wide coordination so heavy commands take turns, and evidence that waiting for a lease is a net win rather than wasted latency.
 - **Controllers and worker agents** need heavy commands (host-side test/setup/prepare dispatches, merge-queue integration runs) recognized consistently and leased automatically, plus an explicit tool to lease a heavy command they run themselves, and visibility into their wait position.
-- **Merge-queue and QA operators** need integration runs and the QA runs they dispatch as children to proceed without deadlocking on nested leases, and need merge-unblocking work to move ahead of routine work.
+- **Merge-queue and QA operators** need merge-unblocking work to move ahead of routine work without the merge-queue session itself ever being leased.
 - **Maintainers** need an implementation with no new runtime dependencies, no daemon requirement, and migrations/env-read boundaries that match `AGENTS.md`, plus enough data to later decide whether the five-controller guidance should change.
 
 ## Outcomes
 
-1. Load-caused test failures (timeouts, startup-probe failures attributable to contention) trend toward zero for leased runs, measured by a failure-reason tag the broker can attribute to lease/load conditions, reported in wrapup and `status`.
-2. More heavy commands (suites, setup, prepare, merge-queue integration) complete per hour than an unbrokered baseline for comparable work, reported as "N suites today, M% faster than per-command historical baseline," shown only once a command has enough historical samples (minimum sample count fixed in design, not in this PRD).
-3. Lease wait time is visible everywhere a run's state is visible: `waiting_lease` appears in `status`/`wait` with queue position and elapsed wait, and `status` shows a machine-wide summary (current holders, queue, current load) without needing a separate command.
-4. Unleased heavy commands run via Bash are counted, not blocked: the bypass count appears in wrapup/`status` statistics, giving a measurable bypass rate the team can act on later.
-5. No regression in completion: a crashed or killed lease holder's lease is reclaimed and does not block other work; a QA run dispatched as a merge-queue child never deadlocks waiting on its own parent's lease.
+1. Load-attributable failures (a timeout or startup failure where the 1-minute load average was over the admission threshold at or near the failure time, per F8's tag) trend toward zero for leased runs, reported in wrapup and `status`.
+2. More heavy commands complete per hour than the opt-out baseline cohort (F8) for comparable work. "Heavy commands completed per hour" is the one throughput unit used everywhere this is reported (wrapup, `status`, and F9), shown only once a command identity has enough baseline samples (minimum count fixed in design, not in this PRD).
+3. Lease wait time is visible everywhere a run's state is visible: `waiting_lease` appears in `status`/`wait` with queue position and elapsed wait for both host-triggered leases (F1) and explicit-tool leases (F5/F7), and `status` shows a machine-wide summary (current holders, queue, current load) without needing a separate command (F6).
+4. Unleased heavy commands run via Bash are counted where a hook can see them: the Claude Code hook (F10) counts actual bypasses; Codex, OpenCode, and Grok report an explicit `unobserved` coverage gap, distinct from a zero count, until a before-hook exists for each.
+5. No regression in completion: a crashed or killed lease holder's lease is reclaimed via liveness checking (F1) and does not block other work. Lease nesting across a parent/child run is out of scope (dropped; see F1's superseding note), so there is no parent-held lease that a child waits on, and therefore no nesting deadlock to guard against.
 
 The five-controller guidance is kept as policy for this iteration (see Out of scope); outcome 2's throughput data is the gate for revisiting it later, not something this PRD resolves.
 
@@ -28,118 +28,139 @@ The five-controller guidance is kept as policy for this iteration (see Out of sc
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Machine-wide lease store and holder-liveness expiry | Lease core | Developers running multiple sessions; controllers and worker agents | — | |
+| F1 | End-to-end lease path for host-side heavy commands | Lease core | Developers running multiple sessions; controllers and worker agents | — | |
 | F2 | Load/memory probe with auto threshold and config override | Lease core | Developers running multiple sessions; maintainers | F1 | |
-| F3 | Per-command run timing history and median sizing | Lease core | Developers running multiple sessions; maintainers | F1 | |
-| F4 | Broker integration for host-side test/setup/prepare and merge-queue integration, merge-queue-first priority | Broker integration | Controllers and worker agents; merge-queue and QA operators | F1, F2, F3 | |
-| F5 | Child lease inheritance for `queue_child_of` QA runs | Broker integration | Merge-queue and QA operators | F1, F4 | |
-| F6 | Explicit acquire/release MCP tools for agents | Agent surface | Controllers and worker agents | F1, F2, F3 | |
-| F7 | `waiting_lease` run state in `status`/`wait`, machine-wide lease summary | Visibility | Developers running multiple sessions; controllers and worker agents | F1, F4, F6 | |
-| F8 | Bypass hook for unleased heavy shell commands, plus reviewer/f7-verify doc updates | Visibility | Controllers and worker agents; maintainers | F1, F6 | |
-| F9 | Wrapup/status throughput stats against per-command baseline | Visibility | Developers running multiple sessions; maintainers | F3, F7, F8 | |
+| F3 | Per-command CPU-ratio/RSS sizing history | Lease core | Developers running multiple sessions; maintainers | F1 | |
+| F4 | Merge-queue priority for dispatched heavy commands | Broker integration | Merge-queue and QA operators | F1 | |
+| F5 | Explicit acquire/release MCP tools for agents | Agent surface | Controllers and worker agents | F1, F2 | |
+| F6 | Machine-wide lease summary in `status` | Visibility | Developers running multiple sessions; controllers and worker agents | F1, F2 | |
+| F7 | `waiting_lease` visibility for explicit-tool requests in `status`/`wait` | Visibility | Controllers and worker agents | F1, F5 | |
+| F8 | Opt-out baseline cohort and load-failure tag | Reporting | Developers running multiple sessions; maintainers | F1, F3 | |
+| F9 | Wrapup/status throughput stats against baseline | Reporting | Developers running multiple sessions; maintainers | F3, F8, F10 | |
+| F10 | Claude Code bypass hook and doc updates | Coverage | Controllers and worker agents; maintainers | F1, F5 | |
+| F11 | Shared broker setup documentation | Operations | Maintainers | F1, F2 | |
 
-### F1. Machine-wide lease store and holder-liveness expiry
+### F1. End-to-end lease path for host-side heavy commands
 
-As a developer running sessions across several projects, I want one shared, machine-wide lease store that survives any single worktree or checkout, so that every Maestro session on the machine coordinates through the same leases and a crashed holder's lease is reclaimed automatically.
+As a developer running sessions across several projects, I want host-side test/setup/prepare commands to acquire a machine-wide lease before they run and wait safely under contention instead of failing, so that a single contended burst doesn't cause timeouts or crashed-holder deadlocks.
 
-- Given no shared lease store exists yet on the machine, When any Maestro process first needs to acquire or check a lease, Then a SQLite file under a shared machine-wide location (for example `~/.maestro/`) is created or opened via `node:sqlite`, with its own append-only migrations following the same id rules as `src/store/migrations.ts`.
-- Given a lease row recording a holder's PID and host-boot identity, When a liveness check runs and that PID is not alive under the recorded boot identity, Then the lease is treated as expired and its capacity is released for other grants, with no daemon process required to perform the check.
-- Given a lease held by a live process under the current boot identity, When a liveness check runs, Then the lease remains held and is not reclaimed.
-- Given two Maestro processes on the same machine access the lease store concurrently, When they each attempt to acquire or release a lease at the same time, Then SQLite's locking leaves the store consistent and neither grants oversubscribed capacity nor loses a release.
-- Given tests must never touch a real machine-wide file, When this store is tested, Then it is exercised through an injectable store path/dependency so tests use a temporary or fake location, not `~/.maestro/`.
+- Given no shared lease store exists yet, When any Maestro process needs to acquire or check a lease, Then it opens a separate, machine-wide, per-Unix-user SQLite database (for example under `~/.maestro/`, created with directory mode `0700` and file mode `0600`) via `node:sqlite`, stamped with a single integer format version; an older binary that doesn't understand a newer format version fails closed rather than using the file, and this database does not reuse any id from `src/store/migrations.ts`.
+- Given a lease row records its holder's `(pid, procStart)` token (`procStart` per the existing process-start detection in `src/runner/procs.ts`) plus boot id, When a liveness check runs during any admission or waiter poll, Then a PID reused since the recorded `procStart` is treated as dead even under the same boot id, a changed boot id also marks it dead, and a dead waiter found at the head of the queue is skipped rather than blocking the next grant.
+- Given a host-side test/setup/prepare command is about to run (the subshell prefix in `src/dispatch/prepare.ts`, before `exec` of the worker), When the dispatcher evaluates it, Then admission is decided in the dispatcher before `hostAttempt` claims `launched_at`, and the reservation re-read plus the granted lease row's insert happen inside one `IMMEDIATE` transaction, retried on busy, so two concurrent admissions never both observe spare capacity and both commit.
+- Given admission cannot be granted immediately, When the run would otherwise start, Then the run persists state `waiting_lease` instead of being hosted: no attempt is hosted, the 60-second never-started check does not apply, and `deadline_at` is not yet set.
+- Given a lease is granted, When the run transitions out of `waiting_lease`, Then `deadline_at` is set to the grant time plus `timeout_s` (not the original dispatch time), the wait itself is bounded by its own policy (cancel, plus an optional configured max wait) rather than by `timeout_s`, and total wait time is recorded separately from run duration.
+- Given the prefix's test/setup/prepare subshells may run more than one sequential command, When the lease is sized, Then one lease covers the whole prefix, sized to the widest of the sequential commands rather than their sum, and it is released as soon as that subshell prefix exits — before `exec` replaces the process with the worker — so the worker's own lifetime is never leased.
+- Given a completed host attempt's test log is reused instead of rerun (the `reusableTestLog` path in `src/dispatch/launch.ts`), When that reuse path is taken, Then no lease is acquired or released for it.
+- Given a holder's process dies without releasing (crash, kill, or deadline enforcement), When the next admission or waiter poll runs, Then its lease is reclaimed per the liveness check above, and the next live waiter, if any, is marked granted.
+
+**User decision:** this supersedes the discovery decision that a child run reuses its parent's lease (notes `e07f0c3`). A lease now covers only the heavy-command prefix and is released before the worker starts, so nothing ever holds a lease while waiting on another lease; there is no parent-held lease for a child to inherit. See F4 for how merge-queue priority is assigned to a dispatched run's own heavy command instead.
 
 ### F2. Load/memory probe with auto threshold and config override
 
-As a maintainer, I want an injectable machine load/memory probe with an automatic default threshold derived from core count and RAM, and a single machine-wide override, so that the broker's admission decisions are load-aware without hardcoding a threshold per machine.
+As a maintainer, I want an injectable load/memory probe with an automatic default admission threshold and one machine-wide override, so admission decisions reflect real headroom instead of a fixed guess.
 
-- Given a machine with a detectable core count and total RAM, When no override is configured, Then the broker computes a default admission threshold such that a new grant is allowed only when current load plus the request's estimated capacity is at or below about `0.9 × cores`, and free memory covers the request's estimated memory need.
-- Given a machine-wide configuration override is present, When the broker evaluates an admission decision, Then it uses the override's threshold instead of the computed default.
-- Given the probe is read through an injectable boundary (consistent with the existing `Probe` abstraction in `src/routing/probe.ts`), When tests exercise admission logic, Then they substitute a fake probe and never read real host load/memory.
+- Given F1's minimal admission check, When it is replaced by the full formula, Then admission grants a request only when (non-Maestro load, read as the 1-minute load average) plus (the sum of all currently unexpired reserved widths) plus (this request's width) is at or below `0.9 × cores`, and free memory covers the request's estimated memory need, both evaluated inside the same `IMMEDIATE` transaction as the grant.
+- Given the 1-minute load average lags actual instantaneous load, When admission is documented, Then that lag is stated explicitly, so a burst of several near-simultaneous admissions before the average rises is a known, accepted limitation rather than a bug.
+- Given a machine-wide configuration override is present, When admission is evaluated, Then the override's threshold is used instead of the computed default (derived from core count and RAM), read through `env` passed into the broker, since only `src/config/` and `src/runner/` read `process.env` directly.
+- Given the probe is exposed through an injectable boundary consistent with the existing `Probe` abstraction in `src/routing/probe.ts`, When tests exercise admission, Then they substitute a fake probe and never read real host load or memory.
 - Given the host platform cannot report load average or free memory, When the probe is queried, Then the broker falls back to a documented conservative behavior (design fixes the exact fallback) rather than granting unconditionally or crashing.
-- Given only `src/config/` and `src/runner/` may read `process.env`, When the override is read, Then it is sourced through `env` passed into the broker, not a direct `process.env` read elsewhere.
 
-### F3. Per-command run timing history and median sizing
+### F3. Per-command CPU-ratio/RSS sizing history
 
-As a maintainer, I want Maestro to retain per-command duration history and size new lease requests from the median of that command's recent runs, so that the broker asks for roughly the right capacity instead of a fixed guess.
+As a maintainer, I want per-command capacity samples, not just duration, retained per checkout, so a lease's width reflects what that command actually needs on this project rather than a duration that implies nothing about CPU or memory use.
 
-- Given a host-side test/setup/prepare command or a dispatched run completes, When its duration is known, Then a new history record is stored keyed by a stable command identity (not just run id), durable enough to survive across worktrees, via an appended migration.
-- Given a command identity has prior history, When a new lease request for that identity is sized, Then the request uses the median of recent completed runs for that identity (design fixes the window/recency rule).
-- Given a command identity has no prior history, When its first lease request is sized, Then a documented default size is used (design fixes the default) rather than failing to size the request.
-- Given this history is read-only input to sizing and reporting, When F9's throughput stats are computed, Then they read from the same history records rather than a separate store.
+- Given a host-side test/setup/prepare command completes, When its sample is recorded, Then it is stored in the per-checkout database (the one worktrees of a main checkout already share), keyed by checkout plus the normalized configured command identity (`workflow.test_command`, `workflow.setup_command`, or the role's `prepare` entry) — not in F1's machine-wide lease database.
+- Given that sample, When it is recorded, Then it includes wall time, CPU time over wall time (the CPU ratio), and peak RSS (or an equivalent measurement).
+- Given a command identity has prior samples, When a new lease request for that identity is sized, Then the request's width is the median CPU ratio plus the median peak RSS for that identity (design fixes the recency/window rule); median wall time is retained only for F9's reporting and is never used for sizing.
+- Given a command identity has fewer samples than a documented minimum, When its first lease requests are sized, Then a documented default width pair (CPU ratio, RSS) is used instead of failing to size the request.
+- Given a completed host attempt's test log is reused instead of rerun, When that reuse path is taken, Then no sample is appended for it (consistent with F1), so reused runs never shrink the median.
 
-### F4. Broker integration for host-side test/setup/prepare and merge-queue integration, merge-queue-first priority
+### F4. Merge-queue priority for dispatched heavy commands
 
-As a controller or merge-queue operator, I want host-side test/setup/prepare dispatches and merge-queue integration runs to acquire a lease automatically before running, with merge-queue work going first in the queue, so that heavy work is coordinated without any manual step and merge-unblocking work is not starved by routine work.
+As a merge-queue operator, I want the heavy command of a run the queue worker actually dispatched to take priority over routine waiters, so merge-unblocking work doesn't get stuck behind routine work.
 
-- Given a dispatch marked `test: true`, or a `setup:`/`prepare:` command (`src/dispatch/prepare.ts:13-47`), When it is about to run on the host, Then it acquires a lease sized per F3 and gated per F2 before `withPrepare` starts the command, and releases the lease when the command ends (success, failure, or timeout).
-- Given a merge-queue integration run, When it requests a lease, Then it is placed ahead of routine (non-merge-queue) requests already waiting in the queue, and ahead of any routine request that arrives after it while it still waits.
-- Given the broker cannot currently admit a request, When that request is a routine heavy command, Then the run enters a waiting state rather than starting under contention or failing outright.
-- Given a lease-gated command finishes (including by timeout or crash), When its process ends, Then its lease is released or expires per F1 so capacity becomes available to the next queued request.
-- Given this integration changes when and whether a host command starts, When it is tested, Then tests exercise it against a fake lease store/probe and never spawn a real heavy command to validate gating.
+- Given a run that the queue worker's own dispatch path launched, When its heavy command requests a lease, Then priority is set by the queue worker's dispatch path itself, in a dedicated field, not inferred from a caller-supplied tag such as `queue_child_of` (which any ordinary dispatch can also set).
+- Given a priority request and one or more routine requests already waiting, When admission capacity frees up, Then the priority request is granted ahead of routine requests already queued and ahead of routine requests that arrive after it while it still waits.
+- Given repeated merge-queue priority requests arrive while routine requests wait, When this is evaluated for P1, Then a routine waiter may be passed with no aging or fairness bound; starvation under sustained merge-queue traffic is an accepted, explicitly open risk for this release (see Risks and open questions).
+- Given the merge-queue session itself (the long-lived controller or worker process draining the queue), When it runs, Then it is never leased; only the heavy command of a run it dispatches is leased, per F1.
 
-### F5. Child lease inheritance for `queue_child_of` QA runs
+### F5. Explicit acquire/release MCP tools for agents
 
-As a merge-queue operator, I want a QA run dispatched as a child of a merge-queue integration run to inherit or resize its parent's lease instead of queuing for a second one, so that a merge-queue run can never deadlock waiting on its own child.
+As a controller or worker agent, I want a non-blocking acquire tool that returns either a grant or a queue position, plus poll/cancel/release, bound to my run's token, so I can lease a heavy command I run myself without stalling my MCP server.
 
-- Given a merge-queue integration run holds a lease and dispatches a QA run tagged `queue_child_of` (`src/mcp/worker.ts:419-455`), When that QA run needs to run a leased heavy command, Then it reuses the parent's lease via explicit run linkage (not just the tag) rather than requesting a new one and queuing behind itself.
-- Given the child's estimated need exceeds the parent's current lease size but current load/memory has room, When the child starts its leased command, Then the lease is resized upward to cover the child, atomically with respect to other admission decisions.
-- Given the child's estimated need exceeds what current load/memory can admit, When the child requests the resize, Then the child waits for capacity rather than the broker granting an oversubscribed lease, and this wait cannot block the parent's own lease release path.
-- Given the parent run concludes while the inherited lease is still referenced by a child, When the parent's lease would otherwise expire, Then the lease is not released out from under a still-running child; ownership transfers or the release is deferred until the child also concludes (design fixes the exact mechanism, but it must not deadlock or double-release).
-- Given this is the risk the concept calls out explicitly, When this sub-feature is tested, Then tests cover at minimum: child needs less capacity, child needs more capacity with room, child needs more capacity without room, and parent concluding before its child.
+- Given an agent is about to run a heavy command itself, When it calls the acquire tool with a command identity, Then it receives either an immediate grant or a queued state with queue position, and the call itself does not block the worker's MCP server while the request waits.
+- Given a queued acquire request, When the agent wants to learn whether it has been granted, Then it polls a matching tool call that reports grant or still-queued, surfaced the same way as F7's `waiting_lease` visibility.
+- Given a queued acquire request the agent no longer needs, When it calls the cancel tool, Then the request is removed from the queue without being granted.
+- Given a granted lease from this tool, When the agent calls the release tool, Then the lease is released immediately.
+- Given the lease id returned by acquire is bound to the calling run's token rather than the short-lived MCP tool-call process (which returns immediately and may outlive or be outlived by the run), When any release or poll call is made, Then only the run that acquired a given lease can release or poll it.
+- Given an agent holding a lease from this tool exits or crashes without releasing, When its liveness is next checked, Then F1's `(pid, procStart)`-plus-boot-id expiry reclaims the lease, using the holder's actual long-lived process as the liveness identity, not the MCP tool-call process.
 
-### F6. Explicit acquire/release MCP tools for agents
+### F6. Machine-wide lease summary in `status`
 
-As a controller or worker agent, I want explicit MCP tools to acquire and release a lease for a heavy command I am about to run myself, so that I can coordinate with the broker even when Maestro isn't the one invoking the command.
+As a developer, I want `status` to show current lease holders, the queue, and current load without a separate command, so I can see machine-wide contention at a glance.
 
-- Given an agent is about to run a heavy command itself (not a Maestro-dispatched test/setup/prepare), When it calls an acquire tool with a command identity, Then it receives a lease (immediately if admitted, or a waiting state with queue position if not) sized per F3 and gated per F2/F1.
-- Given an agent holds a lease from this tool, When it calls the matching release tool, Then the lease is released immediately and its capacity becomes available to the next queued request.
-- Given an agent holding a lease from this tool exits or crashes without releasing, When its liveness is next checked, Then F1's expiry reclaims the lease.
-- Given these tools are registered like other MCP tools in `src/mcp/tools.ts`/`src/mcp/worker.ts`, When a run without the capability needed to use them calls them, Then server-side authorization matches the pattern used for other gated tools in this codebase.
+- Given any call to `status` without a run filter, When the machine-wide summary is requested, Then it reports current lease holders, the current queue in priority order per F4, and current load/memory as read through F2's probe — needing only F1's store and F2's probe, not F5's explicit-tool lifecycle.
+- Given this summary is read directly from the shared lease database, When it is requested, Then dead holders already reclaimed per F1's liveness check are reported as released, not as still held.
 
-### F7. `waiting_lease` run state in `status`/`wait`, machine-wide lease summary
+### F7. `waiting_lease` visibility for explicit-tool requests in `status`/`wait`
 
-As a developer or agent, I want a distinct `waiting_lease` state surfaced in `status` and `wait`, plus a machine-wide summary of current holders, queue and load, so that waiting for a lease is visible and never mistaken for a stuck run.
+As a controller or agent, I want an explicit acquire-tool request's wait to show up in `status` and `wait` exactly like a host-triggered one, so waiting is never mistaken for a stuck run regardless of how the lease was requested.
 
-- Given a run is waiting on a lease per F4 or F6, When `status` reports that run, Then it shows state `waiting_lease` with its queue position and elapsed wait time, distinct from running, failed or timed-out states.
-- Given a run is in `waiting_lease`, When `wait` is polled for that run (`src/dispatch/wait.ts`), Then `wait` keeps it pending and never reports it as stuck or timed out due to the lease wait alone.
-- Given any call to `status` without a specific run filter, When the machine-wide summary is requested, Then it reports current lease holders, the current queue (with priority ordering per F4), and current load/memory as read through F2's probe.
-- Given a run transitions out of `waiting_lease` (granted, or the underlying run concludes/is cancelled while waiting), When `status`/`wait` next report it, Then it reflects the new state and its total waited time is available for F9's statistics.
+- Given a run's own heavy command is waiting on an F5 acquire request, When `status` reports that run, Then it shows state `waiting_lease` with queue position and elapsed wait time, the same representation F1 uses for host-triggered waits.
+- Given a run in `waiting_lease` via F5, When `wait` is polled for that run, Then `wait` keeps it pending and never reports it as stuck or timed out due to the lease wait alone, matching F1's wait-outside-deadline behavior.
+- Given an F5 request is cancelled, When `status`/`wait` next report that run, Then they reflect the cancelled state rather than continuing to show `waiting_lease`.
 
-### F8. Bypass hook for unleased heavy shell commands, plus reviewer/f7-verify doc updates
+### F8. Opt-out baseline cohort and load-failure tag
 
-As a maintainer, I want a hook or runtime equivalent that recognizes known heavy commands run directly in Bash, nudges the agent toward the lease tool or auto-wraps the command in a lease, and counts bypasses, so that coverage gaps are visible without hard-blocking agents.
+As a maintainer, I want a cohort of runs that record the same capacity/duration samples without acquiring a lease, and a precise load-failure tag, so "vs baseline" and "load-caused failure" are measured against real unbrokered data instead of the broker comparing itself to itself.
 
-- Given an agent runs a recognized heavy command (for example `npm test`) directly in Bash without holding a lease, When a PreToolUse-style hook or runtime equivalent observes it, Then it either wraps the command in a lease transparently or tells the agent to use F6's acquire tool first, per the design's chosen strategy for that command.
-- Given a bypass hook nudges or wraps instead of blocking, When the command still proceeds without first going through the broker, Then the event is counted in bypass statistics surfaced by F9, regardless of which runtime (Claude Code, Codex, OpenCode) is in use.
-- Given `.maestro/roles/reviewer.md:2` and `plugin/skills/feature-start/stages/f7-verify.md:11` currently instruct agents to run tests directly in Bash, When this sub-feature ships, Then that prose is updated to route through the lease tool or acknowledge the hook's auto-wrap, so the documented path and the bypass accounting agree.
-- Given no hook support exists for a given runtime, When that runtime is used, Then its heavy commands are not silently uncounted; the gap is explicit in the bypass statistics (for example, reported separately from "no bypass observed").
+- Given F3's sample recording, When a run is in the opt-out cohort, Then its wall time, CPU ratio, and peak RSS are recorded the same way as a leased run's, but it does not acquire a lease, until the documented minimum sample count for that command identity is reached.
+- Given F9 reports a "vs baseline" comparison, When that comparison is shown, Then it is computed only from the opt-out cohort's samples for that command identity, never from brokered-only samples, and the report states which cohort backs the number.
+- Given a run fails with a timeout or a startup failure, When the load-failure tag is evaluated, Then the failure is tagged load-attributable only if the 1-minute load average (per F2) was over the admission threshold at or near the failure time; failures outside that condition are not tagged load-attributable.
 
-### F9. Wrapup/status throughput stats against a per-command baseline
+### F9. Wrapup/status throughput stats against baseline
 
-As a developer, I want wrapup and `status` to report suite throughput, time spent waiting for leases, and timeout/load failures, compared against a per-command historical baseline once enough samples exist, so that I can see whether leasing is actually paying off.
+As a developer, I want wrapup and `status` to report heavy commands completed per hour, lease wait time, and load-attributable failures against the opt-out baseline, in one consistent unit, so I can see whether leasing is actually paying off.
 
-- Given F3's command-level history and F7's wait-time records, When wrapup runs at the end of a session, Then it reports counts of leased heavy commands run, total time spent waiting for leases, and timeout/load-attributable failures for that session.
-- Given a command identity has fewer completed samples than the minimum sample count (fixed in design), When wrapup or `status` would report a "vs baseline" comparison for it, Then that comparison is omitted (not shown as zero or misleadingly compared) and the report says why.
-- Given a command identity has at least the minimum sample count, When the comparison is shown, Then it reports median duration and failure count against the per-command historical baseline, consistent with outcome 2.
-- Given F8's bypass counts, When wrapup/`status` report throughput, Then the bypass count for the session is included alongside the leased-command stats, so an incomplete picture is visible rather than implied complete.
+- Given F3's per-command history and F1's recorded wait times, When wrapup runs at the end of a session, Then it reports heavy commands completed per hour, total time spent waiting for leases, and load-attributable failures per F8's tag for that session, using "heavy commands completed per hour" as the one throughput unit used everywhere this is reported, aligned with Outcome 2.
+- Given a command identity has fewer samples than F8's documented minimum in the opt-out cohort, When wrapup or `status` would report a "vs baseline" comparison for it, Then that comparison is omitted, with a stated reason, rather than shown as zero or misleadingly compared.
+- Given a command identity has reached the minimum, When the comparison is shown, Then it reports median duration and load-attributable failure count against the opt-out baseline for that identity.
+- Given F10's bypass counts, When wrapup/`status` report throughput, Then the bypass count, and the per-runtime `unobserved` gap, for the session is included alongside the leased-command stats.
+
+### F10. Claude Code bypass hook and doc updates
+
+As a maintainer, I want a Claude Code hook on workers and the controller plugin that recognizes this project's configured heavy commands and either denies with a pointer to F5 or grants/releases around the call, so unleased heavy Bash commands are caught where Claude Code can see them, and other runtimes report an honest gap instead of a false zero.
+
+- Given a Bash call on a worker or the controller plugin matches a configured heavy command (`workflow.test_command` or `npm run test:quiet`, not an unconfigured example like bare `npm test`), When the hook observes it without a held lease, Then it either denies the call with a message pointing to F5's acquire tool, or grants a lease and releases it around the call, per the project's configured strategy; it returns immediately when the broker cannot admit, since hook timeouts are seconds, not a lease wait.
+- Given Codex, OpenCode, and Grok runtimes, When a heavy command runs under them, Then bypass accounting reports an explicit `unobserved` coverage gap for that runtime, distinct from a zero bypass count, until a before-hook exists for it; closing that gap is a follow-up, not committed in this PRD.
+- Given this hook changes the documented path for running tests, When this sub-feature ships, Then `.maestro/roles/reviewer.md` and `plugin/skills/feature-start/stages/f7-verify.md` are updated in the same slice to point at the hook/F5 path instead of instructing direct Bash test runs.
+
+### F11. Shared broker setup documentation
+
+As a maintainer, I want `docs/setup.md` to document the shared lease database's location, permissions, and the config override, so operators can find and configure it without reading the source.
+
+- Given the shared lease database's location, permissions (`0700` dir, `0600` file), per-Unix-user scope, and format-version fail-closed behavior from F1, When `docs/setup.md` is updated, Then it documents all of these, plus how to set F2's machine-wide threshold override.
+- Given a new machine running Maestro for the first time, When an operator reads `docs/setup.md`, Then they can find where the lease database will be created and how to override its admission threshold without reading the source.
 
 ## Out of scope
 
+- **Lease nesting / child inheritance.** Dropped by user decision: a lease is released before the worker's `exec`, so nothing ever holds a lease while waiting on another (see F1); this supersedes the discovery notes' "child reuses parent's lease" decision.
 - Remote or cloud execution of leased commands: the broker only coordinates host-side work on the local machine (concept non-goal).
-- Reusing results across sessions running an identical suite on the same tree: valuable but separable; deferred.
+- Reusing results across sessions running an identical suite on the same tree: valuable but separable; deferred. (A reused test log never leases or samples, per F1/F3, but this is distinct from cross-session result sharing, which remains out of scope.)
 - Limiting how many agent or model sessions run: only heavy commands are brokered, never whole worker lifetimes.
-- Priority tiers beyond "merge-queue first": no additional fairness/priority scheme in this iteration (flagged as an open question below).
+- Priority tiers or fairness beyond "merge-queue first" with no aging in P1 (F4): starvation under sustained merge-queue traffic is an accepted, explicitly open risk, not solved here.
 - Hard enforcement such as cgroups or killing over-budget jobs: leasing stays cooperative.
 - Brokering or limiting non-Maestro processes: their load is observed through F2's probe only, never controlled.
 - Dropping or raising the five-controller guidance: kept as policy this iteration; revisiting it is a later, data-gated follow-up once F9's throughput stats exist.
 - A daemon process for the broker: F1's design is file-based (SQLite) with liveness checks, not a long-running service.
+- Runtime parity for Codex/OpenCode/Grok bypass hooks: F10 reports an explicit `unobserved` gap for these runtimes in P1; building equivalent before-hook coverage for them is a follow-up.
+- In-sandbox auto-wrap of arbitrary agent-run commands: F10 covers the host-visible Claude Code hook path only, not a general auto-wrap mechanism inside the runtime sandbox.
 
 ## Risks and open questions
 
-- **Nested-lease atomicity (F5).** Inheritance, resize, and deferred release across a parent/child pair must be atomic enough to avoid oversubscription and deadlock; this is the concept's top-named risk and needs careful design/HLD attention and tests before it ships.
-- **Sizing conservatism vs. idling (F2/F3).** Too-conservative default sizing or threshold leaves the machine idle and slows work; too-loose sizing reintroduces contention. The auto threshold and median-sizing defaults should be revisited once F9 reports real data.
-- **Bypass coverage per runtime (F8).** Hook support may differ across Claude Code, Codex, and OpenCode; a runtime with no hook support leaves a real, uncounted gap rather than a cosmetic one. Assumption: this PRD treats "reported as a gap" as sufficient for P1; closing the gap for every runtime is not committed here.
-- **Baseline integrity and minimum sample count (F3/F9).** The exact minimum sample count, baseline window, and how to normalize failures/durations for "comparable work" are left to design; a too-low minimum risks a misleading "faster than baseline" claim.
-- **Priority/fairness beyond merge-queue-first (F4).** No starvation policy is defined for routine work queued behind repeated merge-queue-first insertions; flagged as open per the discovery notes, not settled by this PRD.
-- **SQLite availability and permissions at a shared machine-wide path (F1).** `node:sqlite` is built into Node ≥24 and avoids a new runtime dependency, but file permissions, retention, and safe concurrent access at a shared path (e.g. `~/.maestro/`) need design/HLD confirmation before implementation.
-- **Five-controller guidance revisit.** This PRD keeps the guidance as policy; the decision to relax or drop it is explicitly deferred to a future, data-gated backlog item once F9 has run long enough to produce a real before/after comparison.
+- **Routine-work starvation under merge-queue priority (F4).** No aging or fairness bound is defined for P1; repeated merge-queue traffic may starve routine waiters indefinitely. Explicitly open, not resolved by this PRD.
+- **Minimum sample count (F3/F8).** The exact minimum sample count before a "vs baseline" comparison is shown is left to design; too low a minimum risks a misleading throughput claim.
+- **Load-failure predicate (F8).** The tag ties to the 1-minute load average's lag; a failure near the admission threshold's boundary at the moment of failure may be mis-tagged in either direction. The exact predicate (how close to "at or near the failure time" counts) is a design input.
+- **SQLite WAL across a shared, multi-project file (F1).** That bundled SQLite builds in supported Node ≥24 versions can safely share one WAL file across unrelated checkouts, projects, and Maestro versions opening the same machine-wide database is an assumption, not independently tested here. The single-integer format version with fail-closed behavior limits but does not eliminate this risk.
+- **Runtime bypass-hook parity (F10).** Codex and OpenCode report only an `unobserved` gap in P1; the actual bypass rate on those runtimes is unknown until a before-hook exists for each. Grok is a fourth runtime adapter with the same gap.
+- **Five-controller guidance.** Kept as policy; still gated on F9's real throughput data for any future revisit.
