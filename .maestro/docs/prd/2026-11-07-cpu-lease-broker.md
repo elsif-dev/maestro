@@ -28,17 +28,17 @@ The five-controller guidance is kept as policy for this iteration (see Out of sc
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | End-to-end lease path for host-side heavy commands | Lease core | Developers running multiple sessions; controllers and worker agents | — | |
-| F2 | Load/memory probe with auto threshold and config override | Lease core | Developers running multiple sessions; maintainers | F1 | |
-| F3 | Per-command CPU-ratio/RSS sizing history | Lease core | Developers running multiple sessions; maintainers | F1 | |
-| F4 | Merge-queue priority for dispatched heavy commands | Broker integration | Merge-queue and QA operators | F1 | |
-| F5 | Explicit acquire/release MCP tools for agents | Agent surface | Controllers and worker agents | F1, F2 | |
-| F6 | Machine-wide lease summary in `status` | Visibility | Developers running multiple sessions; controllers and worker agents | F1, F2 | |
-| F7 | `waiting_lease` visibility for explicit-tool requests in `status`/`wait` | Visibility | Controllers and worker agents | F1, F5 | |
-| F8 | Opt-out baseline cohort and load-failure tag | Reporting | Developers running multiple sessions; maintainers | F1, F3 | |
-| F9 | Wrapup/status throughput stats against baseline | Reporting | Developers running multiple sessions; maintainers | F3, F8, F10 | |
-| F10 | Claude Code bypass hook and doc updates | Coverage | Controllers and worker agents; maintainers | F1, F5 | |
-| F11 | Shared broker setup documentation | Operations | Maintainers | F1, F2 | |
+| F1 | End-to-end lease path for host-side heavy commands | Lease core | Developers running multiple sessions; controllers and worker agents | — | #186 |
+| F2 | Load/memory probe with auto threshold and config override | Lease core | Developers running multiple sessions; maintainers | F1 | #187 |
+| F3 | Per-command CPU-ratio/RSS sizing history | Lease core | Developers running multiple sessions; maintainers | F1 | #188 |
+| F4 | Merge-queue priority for dispatched heavy commands | Broker integration | Merge-queue and QA operators | F1 | #189 |
+| F5 | Explicit acquire/release MCP tools for agents | Agent surface | Controllers and worker agents | F1, F2 | #190 |
+| F6 | Machine-wide lease summary in `status` | Visibility | Developers running multiple sessions; controllers and worker agents | F1, F2 | #191 |
+| F7 | `waiting_lease` visibility for explicit-tool requests in `status`/`wait` | Visibility | Controllers and worker agents | F1, F5 | #192 |
+| F8 | Opt-out baseline cohort and load-failure tag | Reporting | Developers running multiple sessions; maintainers | F1, F3 | #193 |
+| F9 | Wrapup/status throughput stats against baseline | Reporting | Developers running multiple sessions; maintainers | F3, F8, F10 | #194 |
+| F10 | Claude Code bypass hook and doc updates | Coverage | Controllers and worker agents; maintainers | F1, F5 | #195 |
+| F11 | Shared broker setup documentation | Operations | Maintainers | F1, F2 | #196 |
 
 ### F1. End-to-end lease path for host-side heavy commands
 
