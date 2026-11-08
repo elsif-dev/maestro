@@ -1,5 +1,5 @@
 # Architecture: End-to-end lease path for host-side heavy commands
-**Status:** Approved
+**Status:** Draft
 **Feature:** F1 End-to-end lease path for host-side heavy commands (#186)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **User-visible:** yes — a queued detached dispatch adds `waiting_lease` and `lease_position`, and `status` JSON adds `lease_position`, `lease_wait_s`, `lease_waiter`, and `lease_error` while a run is queued.
@@ -161,7 +161,7 @@ On entry to `waiting_lease`, if `deadline_at` is already set (a fallback attempt
 
 On grant, the budget is `lease_deadline_remaining_ms` or else `timeout_s * 1000`. If that budget is `<= 0`, the run is concluded `timeout` and is not hosted. Otherwise `deadline_at = grant_now + budget`, the remaining column is cleared, and `lease_wait_started_at` is cleared. `lease_wait_ms` grows by `grant_now - lease_wait_started_at` only when the grant ends a queued wait (the waiter, or a fallback attempt that paused the deadline). An immediate grant in the same `dispatch` that inserted the run leaves `lease_wait_ms` at 0. `hostAttempt` runs only after that write, and it still compare-and-sets `launched_at`.
 
-`lease_max_wait_s` is an optional positive integer on `ConfigSchema` and `LocalConfigSchema`, next to `default_timeout_min`, with no default. `mergeConfig` copies it when the local overlay sets it. Absent means the waiter has no time bound. When it is set, the queue row stores `wait_until = enqueue_now + lease_max_wait_s * 1000` from the dispatcher's clock. The waiter compares `ctx.now()` to `wait_until` between polls. Hitting it deletes the row, records `stop_reason` `lease wait exceeded`, and concludes `error`. `outcomeOf` maps `lease wait exceeded`, `lease busy`, `lease lost`, and `lease wider than capacity` to `error` before the generic stop handling, so each is `error`. `resultOf` returns that stop reason verbatim, with no `killed: ` prefix. Verified: today every stop reason is rendered `killed: …`, and an unrecognized reason becomes outcome `stopped` (`src/dispatch/report.ts`), so these four strings are a special case. A config change after enqueue does not move `wait_until`.
+`lease_max_wait_s` is an optional positive integer on `ConfigSchema` and `LocalConfigSchema`, next to `default_timeout_min`, with no default. `mergeConfig` copies it when the local overlay sets it. Absent means the waiter has no time bound. When it is set, the queue row stores `wait_until = enqueue_now + lease_max_wait_s * 1000` from the dispatcher's clock. On first enqueue the dispatcher writes that same `wait_until` (null when `lease_max_wait_s` is absent) to both the lease row and `runs.lease_wait_until`, a nullable INTEGER of epoch milliseconds. `ensureWaiter` and readmission copy `runs.lease_wait_until` onto the new lease row, so a dead waiter's reclaimed row never loses or resets the bound. Grant, stop, max-wait, and conclusion clear `runs.lease_wait_until`. The waiter compares `ctx.now()` to `wait_until` between polls. Hitting it deletes the row, records `stop_reason` `lease wait exceeded`, and concludes `error`. `outcomeOf` maps `lease wait exceeded`, `lease busy`, `lease lost`, and `lease wider than capacity` to `error` before the generic stop handling, so each is `error`. `resultOf` returns that stop reason verbatim, with no `killed: ` prefix. Verified: today every stop reason is rendered `killed: …`, and an unrecognized reason becomes outcome `stopped` (`src/dispatch/report.ts`), so these four strings are a special case. A config change after enqueue does not move `wait_until`.
 
 `duration_s` becomes `max(0, round((end - created_at - lease_wait_ms) / 100) / 10)` using the existing tenth-of-a-second rounding. The report gains `lease_wait_s` immediately after `duration_s` in `REPORT_KEYS`, the same rounding of `lease_wait_ms`. Stop and max-wait add the open wait (`now - lease_wait_started_at`) into `lease_wait_ms` before that formula, so a run that never starts still records the wait outside `duration_s`.
 
@@ -260,12 +260,13 @@ Config:
 - `lease_max_wait_s?: number` on the committed schema and the local overlay. Positive integer. Omitted means no bound. Do not edit the committed `.maestro/config.yml`.
 - `leaseCapacity?: number` on the loaded `Config` object only, from `MAESTRO_LEASE_CAPACITY`. A positive integer, or absent when the variable is unset. `0` is a `ConfigError`. Not yaml.
 
-Run columns, migration id `2026-11-07-run-lease-wait`, appended after the last entry in `src/store/migrations.ts` and never by editing an older id. SQLite cannot drop `NOT NULL` with `ALTER`, and `deadline_at` is `INTEGER NOT NULL` in `2026-10-16-initial`, so this migration rebuilds `runs` the way `2026-10-16-attempts-nullable-launched-at` rebuilt `attempts`. Foreign keys are not enabled in this process. Copy the current columns explicitly (`id`, `role`, `requested_tier`, `label`, `tags`, `brief_path`, `checkout`, `cwd`, `timeout_s`, `deadline_at`, `created_at`, `status`, `parent_run_id`, `concluded_at`, `report`, `worktree`, `task_tree`, `tier_reason`, `controller`), leave existing `deadline_at` values in place, set `lease_wait_ms` to 0, and leave the two new nullable columns null. Recreate index `runs_active` on `concluded_at`. New columns:
+Run columns, migration id `2026-11-07-run-lease-wait`, appended after the last entry in `src/store/migrations.ts` and never by editing an older id. SQLite cannot drop `NOT NULL` with `ALTER`, and `deadline_at` is `INTEGER NOT NULL` in `2026-10-16-initial`, so this migration rebuilds `runs` the way `2026-10-16-attempts-nullable-launched-at` rebuilt `attempts`. Foreign keys are not enabled in this process. Copy the current columns explicitly (`id`, `role`, `requested_tier`, `label`, `tags`, `brief_path`, `checkout`, `cwd`, `timeout_s`, `deadline_at`, `created_at`, `status`, `parent_run_id`, `concluded_at`, `report`, `worktree`, `task_tree`, `tier_reason`, `controller`), leave existing `deadline_at` values in place, set `lease_wait_ms` to 0, and leave `lease_deadline_remaining_ms`, `lease_wait_started_at`, and `lease_wait_until` null. Recreate index `runs_active` on `concluded_at`. New columns:
 
 - `deadline_at INTEGER` (nullable)
 - `lease_wait_ms INTEGER NOT NULL DEFAULT 0`
 - `lease_deadline_remaining_ms INTEGER`
 - `lease_wait_started_at INTEGER`
+- `lease_wait_until INTEGER` (nullable, epoch ms)
 
 `Run.deadline_at` becomes optional. Readers that assumed it was always a number are `wait`'s never-started math and deadline check, the runner tick, and `ask`'s `Math.min` with the run deadline. Each of those is named in the deadline decision.
 
@@ -367,7 +368,7 @@ Production:
 - `src/lease/db.ts` — path open, version, permissions, mount check, busy retry, the admission transaction, adopt, release.
 - `src/lease/size.ts` — `DEFAULT_LEASE_WIDTH`, `DEFAULT_LEASE_RSS_BYTES`, `sizePrefix`.
 - `src/lease/wait.ts` — `leaseWait`, backoff, max-wait conclusion, hand-off poll.
-- `src/lease/gate.ts` — `leaseThenHost`, `ensureWaiter`, provisional holder compare-and-set.
+- `src/lease/gate.ts` — `leaseThenHost`, `ensureWaiter` (copies `runs.lease_wait_until` onto the replacement row), provisional holder compare-and-set.
 - `src/config/home.ts` — `leaseDbPath(env, homedir)` and the `MAESTRO_LEASE_CAPACITY` parse. Called from `load.ts` with the injected env.
 - `src/config/schema.ts`, `src/config/merge.ts`, `src/config/load.ts` — optional `lease_max_wait_s`; `leaseCapacity` on the loaded object only; `loadConfig` rejects `MAESTRO_LEASE_CAPACITY` of `0`.
 - `src/runner/procs.ts` — `bootId()`.
@@ -378,9 +379,9 @@ Production:
 - `src/dispatch/resume.ts` — refuse a queued parent; new run goes through the gate.
 - `src/dispatch/status.ts` — `lease_position`, `lease_wait_s`, `lease_waiter`, `lease_error`.
 - `src/dispatch/report.ts` — `FinalStatus`, `lease_wait_s`, `duration_s` formula, and verbatim results for `lease wait exceeded`, `lease busy`, `lease lost`, and `lease wider than capacity`.
-- `src/store/store.ts` — `RunStatus`, optional `deadline_at`, the new fields.
-- `src/store/migrations.ts` — append `2026-11-07-run-lease-wait` only.
-- `src/store/sqlite.ts` — read and write the new columns. Do not open the lease database here.
+- `src/store/store.ts` — `RunStatus`, optional `deadline_at`, `lease_wait_until`, the other new fields.
+- `src/store/migrations.ts` — append `2026-11-07-run-lease-wait` only, including nullable `lease_wait_until`.
+- `src/store/sqlite.ts` — read and write the new columns, including `lease_wait_until`. Do not open the lease database here.
 - `src/runner/run.ts` — adopt before `spawn`; release by proof on child exit; null deadline does not time out.
 - `src/inbox/inbox.ts` — reject `ask` while waiting for a lease.
 - `src/cli/args.ts`, `src/cli/main.ts` — `_lease-wait` and `_lease`.
