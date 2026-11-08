@@ -1,5 +1,5 @@
 # End-to-end lease path for host-side heavy commands
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 End-to-end lease path for host-side heavy commands (#186)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c66
 
