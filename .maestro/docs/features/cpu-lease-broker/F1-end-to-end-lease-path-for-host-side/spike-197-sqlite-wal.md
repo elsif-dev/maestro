@@ -13,11 +13,12 @@ N=~/.local/share/mise/installs/node
 node scripts/spikes/sqlite-wal-sharing.ts $N/24.16.0/bin/node $N/24.22.2/bin/node $N/26.8.2/bin/node $N/26.13.0/bin/node
 ```
 
-For each Node binary it starts 3 worker processes (12 in total). Each worker gets its own temporary cwd, standing in for unrelated checkouts and projects. All workers hit one `<tmp>/.maestro/leases.db`. Each worker runs 300 acquire/release cycles shaped like F1 admission:
+For each Node binary it starts 3 worker processes (12 in total). Each worker gets its own temporary cwd, standing in for unrelated checkouts and projects. All workers hit one `<tmp>/.maestro/leases.db`. Each worker makes 300 admission attempts shaped like F1 admission; a denied attempt sleeps 2 ms and skips the acquire/release, so grants per worker are reported separately (roughly 70–125 of the 300):
 
 - Open a new `DatabaseSync(path, { timeout: 0 })`, so SQLite's built-in busy handler is off and only the harness's retry handles contention.
 - Run `PRAGMA journal_mode = WAL` and `BEGIN IMMEDIATE`.
 - Check `PRAGMA user_version` (the format version) and fail closed on a mismatch.
+- Read the distinct writer Node versions of the live lease rows and the 50 most recent release-log rows, and record every build other than its own (`readRowsFromOtherBuilds`).
 - Re-read `sum(width)` of the reservations. If the new width still fits capacity 4, insert the lease row and bump a counter. Commit, then close.
 - Hold for 0–3 ms, then release (delete the row and log it) in a second IMMEDIATE transaction, again on its own connection.
 - On any `SQLITE_BUSY` (`errcode & 0xff === 5`) at open, pragma, `BEGIN` or `COMMIT`, close the connection and retry after a jittered 1–50 ms sleep.
@@ -49,7 +50,7 @@ The machine runs Linux 7.2 on 24 cores. The harness ran three times: on tmpfs (`
 | btrfs, 300 ops/worker | 1226 / 1226 / 1226 | 0 | 0 | ok | 10,846 (both phases) | 19 | — / 77 ms | not recorded |
 | tmpfs, 900 ops/worker | 3381 / 3381 / 3381 | 0 | 0 | ok | — | — | — | — |
 
-Every worker on every Node build both wrote and read other builds' rows (the `sum(width)` re-read covers all rows), and the totals agree exactly. No error other than `SQLITE_BUSY` came up. The `BEGIN IMMEDIATE` re-read plus insert never let two admissions both see spare capacity: the in-transaction post-insert check found `sum(width) > capacity` zero times.
+Cross-build reads were recorded directly in a separate tmpfs run of the same harness. In both phases, each of the 24 workers (12 per phase) reported reading rows written by all three other Node builds. Each worker also wrote its own rows, which every other worker counted: across all three runs, the grant counter, the sum of the workers' own grant counts and the release log agree exactly. No error other than `SQLITE_BUSY` came up. The `BEGIN IMMEDIATE` re-read plus insert never let two admissions both see spare capacity: the in-transaction post-insert check found `sum(width) > capacity` zero times.
 
 This load is far hotter than a real broker sees. It is 12 processes doing back-to-back write transactions with no think time, at about 3.4 busy retries per operation. Even so, the worst single admission took 19 attempts. The slowest admission recorded was 125 ms on tmpfs, and the worst per-worker p99 was 77 ms on btrfs.
 

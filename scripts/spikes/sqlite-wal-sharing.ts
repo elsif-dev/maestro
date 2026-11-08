@@ -69,6 +69,8 @@ function worker(path: string, id: string): void {
   const sqlite = new DatabaseSync(":memory:").prepare("select sqlite_version() v").get() as { v: string };
   let granted = 0;
   let violations = 0;
+  // Writer builds whose rows this worker actually read (live leases or release log).
+  const seenBuilds = new Set<string>();
   const lat: number[] = [];
   for (let i = 0; i < OPS; i++) {
     const width = 1 + (i % 2);
@@ -78,6 +80,9 @@ function worker(path: string, id: string): void {
       const v = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
       if (v !== FORMAT_VERSION) throw new Error(`format version ${v}, expected ${FORMAT_VERSION}`);
       const used = (db.prepare("SELECT coalesce(sum(width),0) used FROM leases").get() as { used: number }).used;
+      for (const r of db.prepare("SELECT DISTINCT node FROM leases UNION SELECT node FROM (SELECT node FROM log ORDER BY id DESC LIMIT 50)").all() as { node: string }[]) {
+        seenBuilds.add(r.node);
+      }
       if (used + width > CAPACITY) return undefined;
       const r = db.prepare("INSERT INTO leases(holder, width, node, sqlite) VALUES (?,?,?,?)")
         .run(id, width, process.version, sqlite.v);
@@ -101,7 +106,8 @@ function worker(path: string, id: string): void {
   lat.sort((a, b) => a - b);
   const pct = (p: number): number => Number((lat[Math.floor((lat.length - 1) * p)] ?? 0).toFixed(2));
   process.stdout.write(JSON.stringify({
-    id, node: process.version, sqlite: sqlite.v, granted, violations, ...stats,
+    id, node: process.version, sqlite: sqlite.v, attempts: OPS, granted, violations, ...stats,
+    readRowsFromOtherBuilds: [...seenBuilds].filter((n) => n !== process.version).sort(),
     admitP50ms: pct(0.5), admitP99ms: pct(0.99), admitMaxms: pct(1),
   }) + "\n");
 }
