@@ -1,5 +1,5 @@
 # Architecture: End-to-end lease path for host-side heavy commands
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 End-to-end lease path for host-side heavy commands (#186)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **User-visible:** yes — a queued detached dispatch adds `waiting_lease` and `lease_position`, and `status` JSON adds `lease_position`, `lease_wait_s`, `lease_waiter`, and `lease_error` while a run is queued.
