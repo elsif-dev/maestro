@@ -63,6 +63,22 @@ async function occupyAndQueue(f: Awaited<ReturnType<typeof fixture>>, id: string
   return { blockerId, blockerProof, proof, id: queued.id };
 }
 
+async function waitForChildAdoption(f: Awaited<ReturnType<typeof fixture>>, id: string) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const row = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1);
+    if (row?.state === "granted" && row.holderPid !== process.pid) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail("worker did not adopt the lease within five real seconds");
+}
+
+async function advanceAfterAdoption(f: Awaited<ReturnType<typeof fixture>>, id: string, clock: ReturnType<typeof fakeClock>, ms: number) {
+  const row = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1);
+  if (row?.state === "granted" && row.holderPid === process.pid) await waitForChildAdoption(f, id);
+  clock.advance(ms);
+}
+
 test("F1 S7 deadline begins at grant and wait is excluded from duration", async () => {
   const clock = fakeClock();
   const id = "lease-s7";
@@ -73,7 +89,7 @@ test("F1 S7 deadline begins at grant and wait is excluded from duration", async 
   const { leaseWait } = await import("../../src/lease/wait.ts");
 
   await leaseWait(f.ctx, id, { sleep: async (ms) => {
-    clock.advance(ms);
+    await advanceAfterAdoption(f, id, clock, ms);
     f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
     grantAt ??= clock.now();
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
@@ -110,7 +126,7 @@ test("F1 S11 transient busy poll keeps waiting", async () => {
   const { leaseWait } = await import("../../src/lease/wait.ts");
   try {
     await leaseWait(f.ctx, id, { sleep: async (ms) => {
-      clock.advance(ms);
+      await advanceAfterAdoption(f, id, clock, ms);
       if (!freedCapacity) {
         freedCapacity = true;
         f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
