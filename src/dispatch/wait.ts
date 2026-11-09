@@ -11,12 +11,13 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
+import { ensureWaiter, leaseThenHost } from "../lease/gate.ts";
 import { isBusy } from "../store/sqlite.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, hostAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -164,9 +165,14 @@ function waiter(ctx: Ctx) {
 
   const host = async (run: Run, a: Attempt): Promise<void> => {
     try {
-      await hostAttempt(ctx, run, a);
+      await leaseThenHost(ctx, run, a);
     } catch {
       // recorded on the attempt as its exit; the next step concludes it
+      const current = store.getRun(run.id);
+      if (current?.concluded_at !== undefined && current.report) {
+        await finishNotice(run, current.report as Report);
+        await finished(run.id);
+      }
     }
   };
 
@@ -292,6 +298,12 @@ function waiter(ctx: Ctx) {
       const all = store.attempts(id);
       const a = all[all.length - 1];
       if (!a) throw new Error(`run ${id} has no attempts`);
+      if (run.status === "waiting_lease" && a.launched_at === undefined) {
+        if (a.stop_requested_at === undefined) {
+          try { await ensureWaiter(ctx, id); } catch { /* a later poll retries transient lease-store failures */ }
+        }
+        return undefined;
+      }
       if (a.launched_at === undefined) {
         await host(run, a); // a rerun recorded by a controller that died before hosting it
         return undefined;

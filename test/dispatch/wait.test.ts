@@ -8,7 +8,7 @@ import type { Ctx } from "../../src/dispatch/launch.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { admit, readPrefixRow, type LeaseDeps } from "../../src/lease/db.ts";
 import { procStart } from "../../src/runner/procs.ts";
-import { fakeClock, makeProject, type Project } from "../helpers/project.ts";
+import { makeProject, type Project } from "../helpers/project.ts";
 
 function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): LeaseDeps {
   return {
@@ -43,14 +43,23 @@ function queuedRun(p: Project, id: string, waitStartedAt: number, waitUntil: num
 
 test("F1 S20 waiting lease pending and waiter recovery", async () => {
   const p = makeProject();
-  const clock = fakeClock();
-  const ctx: Ctx = p.ctx({ now: clock.now });
+  const base = p.ctx();
+  const replacementPid = DEAD_PID + 2;
+  const d = deps(base.env, { procStart: pid => pid === replacementPid ? "replacement-start" : procStart(pid) });
+  const ctx = { ...base, cfg: { ...base.cfg, leaseCapacity: 1 }, leaseDeps: d } as Ctx;
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
-  const d = deps(ctx.env);
 
-  const t0 = clock.now();
+  const t0 = ctx.now();
   const waitUntil = t0 + 60_000;
   queuedRun(p, "queued-run", t0 - 5_000, waitUntil);
+  const occupierAdmit = admit(dbPath, d, {
+    runId: "occupier-run", attemptN: 1, checkout: p.root,
+    commands: [{ kind: "setup", command: "sleep 120" }],
+    width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: "F1-boot-id" },
+    proof: "occupier-proof", waitUntil: null,
+  }, 1);
+  assert.equal(occupierAdmit.ok, "granted");
   const admitted = admit(dbPath, d, {
     runId: "queued-run", attemptN: 1, checkout: p.root,
     commands: [{ kind: "setup", command: "sleep 120" }],
@@ -70,7 +79,7 @@ test("F1 S20 waiting lease pending and waiter recovery", async () => {
   assert.equal(spawned, 0);
 
   // `wait` recovers the dead waiter by ensuring a replacement, without hosting.
-  const waitCtx: Ctx = { ...ctx, spawnWaiter: async () => { spawned++; return { pid: DEAD_PID + 2 }; } };
+  const waitCtx: Ctx = { ...ctx, spawnWaiter: async () => { spawned++; return { pid: replacementPid }; } };
   const result = await wait(waitCtx, ["queued-run"], 0.05);
   assert.deepEqual(result, { reports: [], pending: ["queued-run"], questions: [], tasks: [] });
   assert.equal(spawned, 1, "wait must call ensureWaiter exactly once for a dead waiter");

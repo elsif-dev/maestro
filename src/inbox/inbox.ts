@@ -77,6 +77,7 @@ export function askQuestion(
     const run = store.getRun(runId);
     if (!run) throw new InboxError(`inbox: unknown run ${runId}`);
     if (run.concluded_at !== undefined) throw new InboxError(`inbox: run ${runId} has concluded`);
+    if (run.status === "waiting_lease" || run.deadline_at == null) throw new InboxError(`inbox: run ${runId} is not accepting questions before its lease starts`);
     const deadline_at = Math.min(now + (deadlineS ?? DEFAULT_DEADLINE_S) * 1000, run.deadline_at ?? Number.POSITIVE_INFINITY);
     const id = newMessageId();
     const { body: storedBody, body_path } = storeBody(id, body, runsDir);

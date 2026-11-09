@@ -98,6 +98,17 @@ const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
+function leaseBusyDiagnostic(io: IO): void {
+  const dbPath = leaseDbPath(io.env, homedir);
+  io.stderr.write(`maestro: lease database ${dbPath} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.\n`);
+}
+
+function leaseWaitDiagnostic(io: IO, value: unknown): void {
+  if (!value || typeof value !== "object" || !("result" in value) || value.result !== "lease wait exceeded" ||
+      !("run_id" in value) || typeof value.run_id !== "string" || !("lease_wait_s" in value) || typeof value.lease_wait_s !== "number") return;
+  io.stderr.write(`Run ${value.run_id} failed: lease wait exceeded after ${value.lease_wait_s.toFixed(1)}s. Increase lease_max_wait_s or stop dispatching while host capacity is occupied.\n`);
+}
+
 async function readAll(s: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const c of s) chunks.push(typeof c === "string" ? Buffer.from(c) : (c as Buffer));
@@ -800,9 +811,9 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(typeof v.task === "string" ? { task: v.task } : {}),
         });
         if ("result" in out && out.result === "lease busy") {
-          const dbPath = leaseDbPath(io.env, homedir);
-          io.stderr.write(`maestro: lease database ${dbPath} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.\n`);
+          leaseBusyDiagnostic(io);
         }
+        if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
@@ -811,6 +822,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const forSec = parseNumber("for", v.for);
         ctx = buildCtx(cwd, io.env);
         const out = await wait(ctx, pos, forSec);
+        for (const report of out.reports) if ("result" in report) leaseWaitDiagnostic(io, report);
         json(io, out);
         if (out.questions.length) return QUESTIONS;
         if (out.tasks.some(WAKING)) return TASKS;
@@ -830,13 +842,21 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(mux !== undefined ? { mux } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
         });
+        if ("result" in out && out.result === "lease busy") leaseBusyDiagnostic(io);
+        if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "stop": {
         if (pos.length < 1) throw new UsageError("usage: maestro stop <run>... [--reason R]");
         ctx = buildCtx(cwd, io.env);
-        json(io, await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined));
+        const queued = pos.filter(id => {
+          const run = ctx!.store.getRun(id), attempt = ctx!.store.attempts(id).at(-1);
+          return run?.status === "waiting_lease" && attempt?.launched_at === undefined && run.concluded_at === undefined;
+        });
+        const out = await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined);
+        for (const id of queued) if (out.stopped.includes(id)) io.stderr.write(`Stopped run ${id} while it was waiting for a host lease; queue entry removed.\n`);
+        json(io, out);
         return OK;
       }
       case "status": {

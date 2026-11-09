@@ -69,10 +69,20 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   const { leaseDbPath } = await import("../../src/config/home.ts");
   const { admit } = await import("../../src/lease/db.ts");
   const p = makeProject();
-  const ctx: Ctx = p.ctx();
+  const base = p.ctx();
+  const ctx = { ...base, leaseDeps: deps(base.env) } as Ctx;
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
   const d = deps(ctx.env);
   const now = ctx.now();
+
+  const occupierAdmit = admit(dbPath, d, {
+    runId: "occupier-run", attemptN: 1, checkout: p.root,
+    commands: [{ kind: "setup", command: "sleep 120" }],
+    width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: "F1-boot-id" },
+    proof: "occupier-proof", waitUntil: null,
+  }, 1);
+  assert.equal(occupierAdmit.ok, "granted");
 
   // Live: a real holder (this process) is the queue head.
   queuedRun(p, "live-run", now, now - 12_400);

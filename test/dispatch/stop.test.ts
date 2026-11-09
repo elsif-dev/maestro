@@ -45,7 +45,7 @@ test("F1 S14 stop waiting_lease run", async () => {
   const d = deps(ctx.env);
 
   // The run's own waiter: a real detached process this test can observe dying.
-  const waiter = spawn("sleep", ["30"]);
+  const waiter = spawn("sleep", ["30"], { detached: true });
   try {
     await new Promise<void>((resolve) => waiter.once("spawn", resolve));
     const waiterStart = procStart(waiter.pid!)!;
@@ -68,7 +68,7 @@ test("F1 S14 stop waiting_lease run", async () => {
       width: 1, rssBytes: 0, priority: 0,
       holder: { pid: waiter.pid!, start: waiterStart, bootId: "F1-boot-id" },
       proof: "queued-proof", waitUntil: t0 + 60_000,
-    }, 2);
+    }, 1);
     assert.equal(queuedAdmit.ok, "queued");
 
     const out = await stop(ctx, ["queued-run"]);
