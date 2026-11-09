@@ -161,21 +161,19 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
 });
 
 test("a later migration colliding with an unrecorded legacy index fails naming both ids and leaves schema_migrations unchanged", () => {
+  const beforeLeaseWait = migrations.slice(0, -1);
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  for (const m of migrations.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
+  for (const m of beforeLeaseWait.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
   db.exec("ALTER TABLE runs ADD COLUMN ghost_col TEXT;");
   db.exec(`PRAGMA user_version = ${LEGACY_ORDER.length + 1}`);
   db.close();
 
-  const store = openStore(p);
-  assert.deepEqual(store.unknownMigrations, ["legacy-index-9"]);
-  store.close();
-
   const raw = new DatabaseSync(p);
+  assert.deepEqual(migrate(raw, beforeLeaseWait), ["legacy-index-9"]);
   const before = appliedIds(raw);
 
-  const withDuplicate: Migration[] = [...migrations, { id: "new-dup", sql: "ALTER TABLE runs ADD COLUMN ghost_col TEXT;" }];
+  const withDuplicate: Migration[] = [...beforeLeaseWait, { id: "new-dup", sql: "ALTER TABLE runs ADD COLUMN ghost_col TEXT;" }];
   assert.throws(
     () => migrate(raw, withDuplicate),
     (err: Error) => err.message.includes("new-dup") && err.message.includes("legacy-index-9"),
@@ -216,10 +214,44 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("last migration id is 2026-11-02-session-markers", () => {
+test("F1 lease-wait migration rebuild preserves runs and initializes lease columns", () => {
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, migrations.slice(0, -1));
+  db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+    deadline_at, created_at, status) VALUES ('lease-old','impl','luna','','{}','b','/repo','/repo',60,987654,10,'running')`).run();
+  const migration = migrations.at(-1)!;
+  // The migration under test is appended after the prior schema.
+  assert.equal(migration.id, "2026-11-07-run-lease-wait");
+  migrate(db, migrations);
+  const row = db.prepare("SELECT deadline_at, lease_wait_ms, lease_deadline_remaining_ms, lease_wait_started_at, lease_wait_until FROM runs WHERE id='lease-old'").get() as Record<string, unknown>;
+  assert.deepEqual({ ...row }, { deadline_at: 987654, lease_wait_ms: 0, lease_deadline_remaining_ms: null, lease_wait_started_at: null, lease_wait_until: null });
+  db.close();
+});
+
+test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
+  const db = new DatabaseSync(tmpDb());
+  try {
+    assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
+    migrate(db, migrations.slice(0, -1));
+    db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+      deadline_at, created_at, status) VALUES ('lease-run','impl','luna','','{}','b','/repo','/repo',60,1000,10,'running')`).run();
+    db.prepare(`INSERT INTO attempts (run_id,n,tier,runtime,model,argv,env,env_keys,mux,launched_at,log_path) VALUES
+      ('lease-run',1,'luna','codex','m','[]','{}','[]','none',20,'log'),
+      ('lease-run',2,'luna','codex','m','[]','{}','[]','none',30,'log')`).run();
+
+    migrate(db, migrations);
+
+    assert.deepEqual((db.prepare("SELECT n FROM attempts WHERE run_id='lease-run' ORDER BY n").all() as { n: number }[]).map((row) => row.n), [1, 2]);
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
+  } finally { db.close(); }
+});
+
+test("last migration id is 2026-11-07-run-lease-wait", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-02-session-markers");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(last?.id, "2026-11-07-run-lease-wait");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-session-markers");
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -247,8 +279,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 1]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

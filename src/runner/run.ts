@@ -300,7 +300,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       try {
         const cur = store.getAttempt(runId, n);
         if (cur?.stop_requested_at !== undefined) terminate();
-        else if (now() >= run.deadline_at) requestStop("timeout");
+        else if (run.deadline_at !== undefined && now() >= run.deadline_at) requestStop("timeout");
         syncAgentState(cur?.pane_ref, () => (store.getRun(runId)?.status === "input_required" ? "blocked" : "working"));
         view.pump();
       } catch { /* a transient store error must not stop the supervisor */ }

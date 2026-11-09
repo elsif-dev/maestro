@@ -6,7 +6,7 @@ import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
 import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
 
 export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "rate_limited" | "provider_error" | "stopped" | "timeout" | "never_started";
-export type FinalStatus = Exclude<RunStatus, "pending" | "running">;
+export type FinalStatus = Exclude<RunStatus, "pending" | "running" | "waiting_lease">;
 
 export type AttemptSummary = { n: number; tier: string; model: string; outcome: Outcome; reason: string | null };
 
@@ -28,6 +28,7 @@ export type Report = {
   /** null when any attempt's price is unknown. */
   cost_usd: number | null;
   duration_s: number;
+  lease_wait_s: number;
   attempts: AttemptSummary[];
   /** The last attempt's log, relative to the main checkout. */
   log: string;
@@ -40,7 +41,7 @@ export type UnknownRunReport = { run_id: string; status: "error"; result: "unkno
 
 export const REPORT_KEYS: (keyof Report)[] = [
   "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason", "tier_reason",
-  "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
+  "session_id", "result", "tokens", "cost_usd", "duration_s", "lease_wait_s", "attempts", "log", "inbox", "worktree",
 ];
 
 /** Detects the worker inbox MCP injection from an attempt's recorded argv/env, since that is the
@@ -78,7 +79,8 @@ export const unknownRun = (run_id: string): UnknownRunReport => ({ run_id, statu
 
 /** Stops that mean the run broke rather than that someone ended it. */
 const brokenStop = (reason: string): boolean =>
-  reason === PANE_CLOSED || reason.startsWith("signal:") || reason.startsWith("host failed");
+  reason === PANE_CLOSED || reason.startsWith("signal:") || reason.startsWith("host failed") ||
+  ["lease wait exceeded", "lease busy", "lease lost", "lease wider than capacity"].includes(reason);
 
 /** A user stop (Task 10's `stop`) is recorded as `stop` or `stop: <reason>`. */
 export const isUserStop = (reason: string): boolean => reason === "stop" || reason.startsWith("stop: ");
@@ -118,6 +120,7 @@ function neverStartedResult(a: Attempt): string {
 
 function resultOf(a: Attempt, parsed: Parsed, outcome: Outcome): string {
   if (outcome === "never_started") return neverStartedResult(a);
+  if (["lease wait exceeded", "lease busy", "lease lost", "lease wider than capacity"].includes(a.stop_reason ?? "")) return a.stop_reason!;
   if (a.stop_reason !== undefined) return `killed: ${shownStopReason(a.stop_reason)}`;
   if (parsed.result) return parsed.result;
   if (a.exit_code === undefined || a.exit_code === 0) return "";
@@ -158,6 +161,8 @@ export function buildReport(
   }
   const fellBack = [...attempts].reverse().find((a) => a.fallback_reason !== undefined);
   const end = last.ended_at ?? now;
+  const leaseWaitMs = run.lease_wait_ms ?? 0;
+  const roundedLeaseWait = Math.round(leaseWaitMs / 100) / 10;
   return {
     run_id: run.id,
     status: statusOf(outcome),
@@ -173,7 +178,8 @@ export function buildReport(
     result: resultOf(last, lastParsed, outcome),
     tokens,
     cost_usd: cost,
-    duration_s: Math.max(0, Math.round((end - run.created_at) / 100) / 10),
+    duration_s: Math.max(0, Math.round((end - run.created_at - leaseWaitMs) / 100) / 10),
+    lease_wait_s: roundedLeaseWait,
     attempts: summaries,
     log: relative(mainCheckout, last.log_path),
     inbox: inboxOf(last),

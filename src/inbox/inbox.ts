@@ -77,7 +77,7 @@ export function askQuestion(
     const run = store.getRun(runId);
     if (!run) throw new InboxError(`inbox: unknown run ${runId}`);
     if (run.concluded_at !== undefined) throw new InboxError(`inbox: run ${runId} has concluded`);
-    const deadline_at = Math.min(now + (deadlineS ?? DEFAULT_DEADLINE_S) * 1000, run.deadline_at);
+    const deadline_at = Math.min(now + (deadlineS ?? DEFAULT_DEADLINE_S) * 1000, run.deadline_at ?? Number.POSITIVE_INFINITY);
     const id = newMessageId();
     const { body: storedBody, body_path } = storeBody(id, body, runsDir);
     store.insertMessage(

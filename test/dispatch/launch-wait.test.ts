@@ -885,7 +885,7 @@ test("a never_started result surfaces the runner's own last words from its view.
 test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.deepEqual(REPORT_KEYS, [
     "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
-    "tier_reason", "session_id", "result", "tokens", "cost_usd", "duration_s", "attempts", "log", "inbox", "worktree",
+    "tier_reason", "session_id", "result", "tokens", "cost_usd", "duration_s", "lease_wait_s", "attempts", "log", "inbox", "worktree",
   ]);
   const p = makeProject();
   const ctx = p.ctx();

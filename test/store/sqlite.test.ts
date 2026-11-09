@@ -16,7 +16,7 @@ function run(id: string, over: Partial<Run> = {}): Run {
   return {
     id, role: "impl", requested_tier: "luna", label: "lbl",
     tags: { a: "1", b: "2" }, brief_path: "/b.md", checkout: "/c", cwd: "/w",
-    timeout_s: 60, deadline_at: 2000, created_at: 1000, status: "pending", ...over,
+    timeout_s: 60, deadline_at: 2000, lease_wait_ms: 0, created_at: 1000, status: "pending", ...over,
   };
 }
 

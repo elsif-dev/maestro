@@ -264,7 +264,9 @@ function waiter(ctx: Ctx) {
 
   /** No pid yet: past the startup deadline, or with its pane gone, the worker never started. */
   const unstarted = async (run: Run, a: Attempt): Promise<boolean> => {
-    const startedBy = Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
+    const startedBy = run.deadline_at === undefined
+      ? a.launched_at! + STARTUP_LIMIT_MS
+      : Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
     if (!(ctx.now() > startedBy) && (await alive(a))) return false;
     // A runner that starts after this sees the stop request and ends at once.
     return store.casAttempt(run.id, a.n, { pid: undefined, stop_requested_at: undefined, exit_code: undefined }, {
@@ -299,7 +301,7 @@ function waiter(ctx: Ctx) {
         return (await unstarted(run, a)) ? ended(run, store.getAttempt(id, a.n)!) : undefined;
       }
       if (run.status === "pending") store.casRun(id, { status: "pending" }, { status: "running" });
-      if (ctx.now() >= run.deadline_at) stop(a, "timeout");
+      if (run.deadline_at !== undefined && ctx.now() >= run.deadline_at) stop(a, "timeout");
       else if (!(await alive(a)) && store.getAttempt(id, a.n)?.exit_code === undefined) stop(a, PANE_CLOSED);
       return undefined;
     },
