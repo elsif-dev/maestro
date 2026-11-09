@@ -448,7 +448,7 @@ test("Minor: each worker tool enforces its own token scope", async () => {
   }
 });
 
-const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"];
+const QUEUE_WORKER_TOOLS = ["merge_queue_next", "merge_queue_update", "dispatch", "wait", "stop", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"];
 
 test("S1: queue-granted worker exposes and authorizes queue operations and token identity", async () => {
   const p = makeProject();
@@ -482,6 +482,23 @@ test("S2: worker without queue scope is refused every queue operation at the ser
       const text = denied.result?.content?.[0]?.text ?? denied.error?.message ?? "";
       assert.match(text, /not found|invalid or revoked token/i, JSON.stringify(denied));
     }
+  } finally { await c.close(); }
+});
+
+test("#202: a queue worker stops only runs it dispatched", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  p.store.insertRun(run("own-child", { role: "reviewer", tags: { queue_child_of: "queue-run" } }));
+  p.store.insertRun(run("foreign", { role: "reviewer" }));
+  const c = workerClient(p, mintScopedToken(p, "queue-run", ["queue", "inbox"]));
+  await c.init();
+  try {
+    const refused = await c.call("stop", { ids: ["own-child", "foreign"] });
+    assert.equal(refused.result?.isError, true, JSON.stringify(refused));
+    assert.match(refused.result.content[0].text, /not dispatched by this queue run: foreign/);
+    const stopped = await c.call("stop", { ids: ["own-child"], reason: "qa failed" });
+    assert.equal(stopped.result?.isError, undefined, JSON.stringify(stopped));
+    assert.deepEqual(stopped.result.structuredContent, { stopped: [], unknown: [], already_ended: ["own-child"] });
   } finally { await c.close(); }
 });
 

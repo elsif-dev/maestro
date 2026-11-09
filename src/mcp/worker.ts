@@ -9,6 +9,7 @@ import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
 import { dispatch, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
+import { stop } from "../dispatch/stop.ts";
 import { wait } from "../dispatch/wait.ts";
 import {
   InboxError, askQuestion, fillerQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
@@ -107,6 +108,14 @@ function hostCtx(d: Deps): Ctx {
     cfg, store: d.store, mux: noneMux({ runsDir: runsDirOf(cfg), store: d.store }),
     probe: realProbe(env), now: d.now, env, self: [process.execPath, MAIN_ENTRY],
   };
+}
+
+/** Refuses any id this queue run did not dispatch. */
+function ownedChildren(ctx: Ctx, d: Deps, ids: string[], tool: string): void {
+  const { runId } = whoFor(d, "queue");
+  const owned = new Set(ctx.store.listRuns({}).filter((r) => r.tags[QUEUE_CHILD_TAG] === runId).map((r) => r.id));
+  const foreign = [...new Set(ids)].filter((id) => !owned.has(id));
+  if (foreign.length) throw new QueueDenied(`${tool}: not dispatched by this queue run: ${foreign.join(", ")}`);
 }
 
 function runCwd(d: Deps, runId: string): string {
@@ -447,12 +456,18 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     inputSchema: z.object({ ids: z.array(z.string()).min(1), for: z.number().optional() }),
   }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
-    const { runId } = whoFor(d, "queue");
-    const owned = new Set(ctx.store.listRuns({}).filter((r) => r.tags[QUEUE_CHILD_TAG] === runId).map((r) => r.id));
-    const foreign = [...new Set(a.ids)].filter((id) => !owned.has(id));
-    if (foreign.length) throw new QueueDenied(`wait: not dispatched by this queue run: ${foreign.join(", ")}`);
+    ownedChildren(ctx, d, a.ids, "wait");
     const seconds = a.for === undefined || Number.isNaN(a.for) ? WAIT_DEFAULT_SEC : Math.min(WAIT_MAX_SEC, Math.max(0, a.for));
     return wait(ctx, a.ids, seconds);
+  }));
+
+  server.registerTool("stop", {
+    description: `${FRAMING_PREAMBLE} Stop runs this queue worker dispatched, such as the reviewer once qa has failed.`,
+    inputSchema: z.object({ ids: z.array(z.string()).min(1), reason: z.string().optional() }),
+  }, (a) => queueGuarded(async () => {
+    const ctx = hostCtx(d);
+    ownedChildren(ctx, d, a.ids, "stop");
+    return stop(ctx, a.ids, a.reason);
   }));
 
   server.registerTool("pr_watch", {
