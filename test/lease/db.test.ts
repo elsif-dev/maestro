@@ -58,7 +58,7 @@ test("F1 S2 rejects unsupported and incomplete stores without changing bytes", (
   db.exec("PRAGMA user_version = 2");
   db.close();
   const before = readFileSync(newer);
-  assert.throws(() => openLease(newer, deps), /newer lease database format/i);
+  assert.throws(() => openLease(newer, deps), /has format version 2, newer than supported version 1/);
   assert.deepEqual(readFileSync(newer), before);
 
   const partial = join(root, "partial.db");
@@ -79,16 +79,23 @@ test("F1 S3 enforces private directory, database, and sidecar modes", () => {
   openLease(dbPath, deps);
   assert.equal(statSync(leaseHome).mode & 0o777, 0o700);
   assert.equal(statSync(dbPath).mode & 0o777, 0o600);
-  admit(dbPath, deps, request("mode", 101), 1);
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const path = dbPath + suffix;
-    assert.ok(existsSync(path), `${path} exists`);
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+  const keepSidecars = rawDb(dbPath);
+  try {
+    keepSidecars.exec("PRAGMA journal_mode = WAL");
+    keepSidecars.prepare("SELECT name FROM sqlite_master").all();
+    admit(dbPath, deps, request("mode", 101), 1);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const path = dbPath + suffix;
+      assert.ok(existsSync(path), `${path} exists`);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
+  } finally {
+    keepSidecars.close();
   }
 });
 
 test("F1 S4 reclaims stale holders and skips a dead queue head", () => {
-  const { dbPath, deps, starts } = setup();
+  const { dbPath, deps, starts, root } = setup();
   openLease(dbPath, deps);
   const holder = admit(dbPath, deps, request("holder", 101), 1);
   assert.equal(holder.ok, "granted");
@@ -96,14 +103,13 @@ test("F1 S4 reclaims stale holders and skips a dead queue head", () => {
   const holderRow = readPrefixRow(dbPath, deps, "holder", 1);
   assert.ok(holderRow);
   assert.equal(typeof holderRow.proof, "string");
-  assert.equal(holderRow.proof.length, 64);
   assert.deepEqual(holderRow, {
     id: holder.id,
     state: "granted",
     holderPid: 101,
     holderStart: "start-101",
     bootId: "boot-a",
-    proof: holderRow.proof,
+    proof: "proof-holder",
     waitUntil: null,
   });
   assert.equal(admit(dbPath, deps, request("dead-head", 102), 1).ok, "queued");
@@ -114,18 +120,32 @@ test("F1 S4 reclaims stale holders and skips a dead queue head", () => {
   assert.deepEqual(promoted, { state: "granted", id: readPrefixRow(dbPath, deps, "live-next", 1)?.id });
   assert.equal(readPrefixRow(dbPath, deps, "dead-head", 1), undefined);
 
+  starts.set(105, "start-105");
+  starts.set(106, "start-106");
+  const bootDbPath = join(root, "boot-leases.db");
+  openLease(bootDbPath, deps);
+  assert.equal(admit(bootDbPath, deps, request("old-boot-holder", 105), 1).ok, "granted");
+  assert.equal(admit(bootDbPath, deps, request("new-boot-waiter", 106, {
+    holder: { pid: 106, start: "start-106", bootId: "boot-b" },
+  }), 1).ok, "queued");
   const changedBoot = { ...deps, bootId: () => "boot-b" };
-  assert.equal(admit(dbPath, deps, request("boot-holder", 101), undefined).ok, "granted");
-  assert.equal(admit(dbPath, deps, request("after-boot", 102), undefined).ok, "granted");
-  assert.equal(poll(dbPath, changedBoot, { runId: "after-boot", attemptN: 1 }, undefined).state, "granted");
+  assert.deepEqual(poll(bootDbPath, changedBoot, { runId: "new-boot-waiter", attemptN: 1 }, 1), {
+    state: "granted",
+    id: readPrefixRow(bootDbPath, changedBoot, "new-boot-waiter", 1)?.id,
+  });
+  assert.equal(readPrefixRow(bootDbPath, changedBoot, "old-boot-holder", 1), undefined);
 
-  const adopted = admit(dbPath, deps, request("adopted", 101), undefined);
+  starts.set(107, "start-107");
+  starts.set(108, "start-108");
+  const adopted = admit(dbPath, deps, request("adopted", 107), undefined);
   if (adopted.ok !== "granted") assert.fail("adoption fixture should be granted");
-  assert.equal(adopt(dbPath, deps, adopted.id, "proof-adopted", 102).updated, true);
-  assert.equal(readPrefixRow(dbPath, deps, "adopted", 1)?.holderPid, 102);
-  const nullStart = { ...deps, procStart: (pid: number) => pid === 104 ? null : deps.procStart(pid) };
-  assert.deepEqual(adopt(dbPath, nullStart, adopted.id, "proof-adopted", 104), { updated: false });
-  assert.equal(readPrefixRow(dbPath, deps, "adopted", 1)?.holderPid, 102);
+  const adoptedRow = readPrefixRow(dbPath, deps, "adopted", 1);
+  assert.ok(adoptedRow);
+  assert.equal(adopt(dbPath, deps, adopted.id, "proof-adopted", 108).updated, true);
+  assert.equal(readPrefixRow(dbPath, deps, "adopted", 1)?.holderPid, 108);
+  const nullStart = { ...deps, procStart: (pid: number) => pid === 109 ? null : deps.procStart(pid) };
+  assert.deepEqual(adopt(dbPath, nullStart, adopted.id, "proof-adopted", 109), { updated: false });
+  assert.equal(readPrefixRow(dbPath, deps, "adopted", 1)?.holderPid, 108);
 });
 
 test("F1 S5 serializes capacity-one admissions and leaves unset capacity unlimited", () => {

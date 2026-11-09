@@ -13,6 +13,15 @@ export function procStart(pid: number): string | null {
   }
 }
 
+/** Linux boot identity, or null when the kernel does not expose it. */
+export function bootId(): string | null {
+  try {
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Signals a process group, but only when the leader's start time still equals `expectStart`. */
 export function signalGroup(pgid: number, sig: NodeJS.Signals, expectStart: string): boolean {
   if (procStart(pgid) !== expectStart) return false;
