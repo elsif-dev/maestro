@@ -1,0 +1,86 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { dispatch, type Ctx } from "../../src/dispatch/launch.ts";
+import type { Report } from "../../src/dispatch/report.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { admit, readPrefixRow, type LeaseDeps } from "../../src/lease/db.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
+import { CONFIG, makeProject } from "../helpers/project.ts";
+
+const LEASE_FOUR = ["MAESTRO_LEASE_ID", "MAESTRO_LEASE_PROOF", "MAESTRO_LEASE_NODE", "MAESTRO_LEASE_MAIN"];
+
+/** Deps for driving `src/lease/db.ts` directly in these tests, never the developer's real home. */
+function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): LeaseDeps {
+  return {
+    env,
+    homedir: () => env.HOME!,
+    now: () => Date.now(),
+    procStart,
+    bootId: () => "F1-boot-id",
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    fits: (live, request, cap) => cap === undefined || live.reduce((sum, l) => sum + l.width, 0) + request.width <= cap,
+    ...over,
+  };
+}
+
+const CONFIG_WITH_SETUP = `${CONFIG}workflow:\n  setup_command: "true"\n`;
+
+test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+
+  // Empty prefix: no setup, no prepare commands, no test tag. No lease is ever taken.
+  const empty = (await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false })) as Report;
+  assert.equal(empty.status, "done");
+  const emptyAttempt = p.store.getAttempt(empty.run_id, 1)!;
+  for (const key of LEASE_FOUR) assert.equal(key in emptyAttempt.env, false, `${key} must be absent for an empty prefix`);
+  assert.equal(readPrefixRow(dbPath, deps(ctx.env), empty.run_id, 1), undefined);
+
+  // Non-empty setup prefix: the shell leases only the setup command and releases before the worker's argv.
+  const withSetup = makeProject(CONFIG_WITH_SETUP);
+  const setupCtx = withSetup.ctx();
+  const setupDbPath = leaseDbPath(setupCtx.env, () => setupCtx.env.HOME!);
+  const report = (await dispatch(setupCtx, { role: "ts-writer", brief: "b", cwd: withSetup.root, setup: true, detach: false })) as Report;
+  assert.equal(report.status, "done");
+  const attempt = withSetup.store.getAttempt(report.run_id, 1)!;
+  for (const key of LEASE_FOUR) assert.equal(key in attempt.env, true, `${key} must be set for a non-empty prefix`);
+  // The prefix released its lease before `exec`: no row remains after the run concludes.
+  assert.equal(readPrefixRow(setupDbPath, deps(setupCtx.env), report.run_id, 1), undefined);
+  // The worker itself never saw the lease identity: the prefix unset it before exec.
+  const call = withSetup.calls(attempt.runtime).at(-1)!;
+  for (const key of LEASE_FOUR) assert.equal(key in call.env, false, `${key} must not reach the worker`);
+});
+
+test("F1 S19 dispatch JSON for immediate and queued lease paths", async () => {
+  const p = makeProject(CONFIG_WITH_SETUP);
+  const ctx = p.ctx();
+
+  // No lease needed: today's bare object, unchanged.
+  const immediate = await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: true });
+  assert.deepEqual(Object.keys(immediate).sort(), ["run_id"]);
+
+  // Queued: capacity 1, already occupied by another holder, so this dispatch must queue.
+  const cappedCtx: Ctx = { ...ctx, cfg: { ...ctx.cfg, leaseCapacity: 1 } };
+  const dbPath = leaseDbPath(cappedCtx.env, () => cappedCtx.env.HOME!);
+  const holderBootId = bootId()!;
+  const occupierDeps = deps(cappedCtx.env, { bootId: () => holderBootId });
+  const occupied = admit(dbPath, occupierDeps, {
+    runId: "occupier", attemptN: 1, checkout: p.root,
+    commands: [{ kind: "setup", command: "sleep 120" }],
+    width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: holderBootId },
+    proof: "occupier-proof", waitUntil: null,
+  }, 1);
+  assert.equal(occupied.ok, "granted");
+
+  let spawned = 0;
+  const queuedCtx: Ctx = { ...cappedCtx, spawnWaiter: async () => { spawned++; return { pid: process.pid }; } };
+  const queued = await dispatch(queuedCtx, { role: "ts-writer", brief: "b", cwd: p.root, setup: true, detach: true }) as { run_id: string; status?: string; lease_position?: number };
+  assert.deepEqual(Object.keys(queued).sort(), ["lease_position", "run_id", "status"]);
+  assert.equal(queued.status, "waiting_lease");
+  assert.equal(queued.lease_position, 1);
+  assert.equal(p.store.getRun(queued.run_id)!.status, "waiting_lease");
+  assert.equal(p.store.getAttempt(queued.run_id, 1)!.launched_at, undefined);
+  assert.equal(spawned, 1);
+});

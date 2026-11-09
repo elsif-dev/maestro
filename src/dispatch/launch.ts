@@ -23,12 +23,13 @@ import { concludeRun } from "./conclude.ts";
 import { buildReport, type Report } from "./report.ts";
 import { wait, type WaitResult } from "./wait.ts";
 import { finishWorktree, sweepWorktrees } from "../worktree/finish.ts";
-import { addWorktree, headOf, worktreeTree } from "../worktree/worktree.ts";
+import { addWorktree, headOf, removeWorktree, worktreeTree } from "../worktree/worktree.ts";
 import type { Worktree } from "../worktree/worktree.ts";
 import type { WorktreeState } from "../worktree/state.ts";
 import { createBudgetRefresher, type BudgetRefresher } from "../budget/refresh.ts";
 import { budgetSourceFor } from "../budget/registry.ts";
 import { subscriptions } from "../routing/rotate.ts";
+import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
 
 export { RoutingError };
 
@@ -50,6 +51,7 @@ export type Ctx = {
   env: Record<string, string>;
   /** The argv prefix that invokes maestro; the runner is `<self…> _run <run>/<n>`. */
   self: string[];
+  spawnWaiter?: (options: { argv: string[]; cwd: string; env: Record<string, string>; detached: true; stderr: number }) => Promise<{ pid: number }>;
   budgetRefresh?: BudgetRefresher;
 };
 
@@ -512,7 +514,7 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
 export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; questions: WaitResult["questions"] };
 
 /** Starts a run (the spec's "Flow of dispatch"). Returns `{run_id}` when detached, else waits for a report or question. */
-export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: string } | Report | QuestionPending) & { warning?: string }> {
+export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: string } | { run_id: string; status: "waiting_lease"; lease_position: number } | Report | QuestionPending) & { warning?: string }> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   if (o.task !== undefined) validateTask(store, o.task);
@@ -564,40 +566,54 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     runCwd = subdir && !subdir.startsWith("..") && !isAbsolute(subdir) && existsSync(mapped) ? mapped : added.path;
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const runTags = { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
+    ...(o.setup ? { [SETUP_TAG]: "true" } : {}), ...(o.test ? { [TEST_TAG]: "true" } : {}),
+    ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees), [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) };
+  const needsLease = hasHostPrefix(ctx, { role: role.name, tags: runTags });
   const run: Run = {
     id,
     role: role.name,
     requested_tier: o.tier ?? place.requested,
     tier_reason: place.why,
     label: o.label ?? "",
-    tags: { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
-      ...(o.setup ? { [SETUP_TAG]: "true" } : {}),
-      ...(o.test ? { [TEST_TAG]: "true" } : {}),
-      ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees),
-      [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) },
+    tags: runTags,
     brief_path: join(runsDir(cfg), `${id}.brief.md`),
     checkout: runCheckout,
     controller,
     cwd: runCwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
-    deadline_at: now + timeout_s * 1000,
+    deadline_at: needsLease ? undefined : now + timeout_s * 1000,
+    ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
     created_at: now,
-    status: "pending",
+    status: needsLease ? "waiting_lease" : "pending",
   };
-  const first = store.tx(() => {
+  let first: Attempt;
+  let leasePreflightBusy = false;
+  try { first = store.tx(() => {
     const bound = o.task ? bindTask(store, o.task, run.id, now) : undefined;
     if (bound) run.task_tree = bound.tree_id;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
     const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
     writeFileSync(run.brief_path, brief);
+    leasePreflightBusy = checkLease(ctx, run, a);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
-  });
+  }); } catch (error) {
+    if (worktree) removeWorktree(cfg.mainCheckout, worktree, ctx.env);
+    throw error;
+  }
   try {
-    await hostAttempt(ctx, run, first);
+    const admission = await leaseThenHost(ctx, run, first, 0, leasePreflightBusy);
+    if (admission.queued) {
+      if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(warning ? { warning } : {}) };
+    } else {
+      const fresh = store.getRun(id);
+      const report = fresh?.report as Report | undefined;
+      if (report && o.detach) return { ...report, ...(warning ? { warning } : {}) };
+    }
   } catch (e) {
     await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;

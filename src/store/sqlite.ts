@@ -22,6 +22,7 @@ const TOKEN_COLS: Record<keyof Tokens, string> = {
 const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
   "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "task_tree", "tier_reason", "controller",
+  "lease_wait_ms", "lease_deadline_remaining_ms", "lease_wait_started_at", "lease_wait_until",
 ];
 const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
 const TASK_COLS = ["id", "tree_id", "parent_id", "title", "body", "body_path", "state", "assignee", "created_by", "note", "note_by", "position", "created_at", "updated_at"];
@@ -193,6 +194,11 @@ export function migrate(db: DatabaseSync, list: Migration[] = migrations): strin
     const insert = db.prepare("INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)");
     for (const m of list) {
       if (applied.has(m.id)) continue;
+      const rebuildingRuns = m.id === "2026-11-07-run-lease-wait";
+      if (rebuildingRuns) {
+        // Defer DROP checks, then return to immediate mode to clear their counter after rebuilding runs.
+        db.exec("PRAGMA defer_foreign_keys = ON");
+      }
       try {
         db.exec(m.sql);
       } catch (e) {
@@ -201,6 +207,11 @@ export function migrate(db: DatabaseSync, list: Migration[] = migrations): strin
           ? ` Unknown applied migrations [${unknown.join(", ")}] were likely applied by another branch's build against this shared database.`
           : "";
         throw new Error(`migration '${m.id}' failed: ${(e as Error).message}${hint}`);
+      }
+      if (rebuildingRuns) {
+        const violations = db.prepare("PRAGMA foreign_key_check").all();
+        if (violations.length > 0) throw new Error(`foreign_key_check found ${violations.length} violation(s)`);
+        db.exec("PRAGMA defer_foreign_keys = OFF");
       }
       insert.run(m.id, Date.now());
       applied.add(m.id);

@@ -11,6 +11,7 @@ import { frame } from "../inbox/framing.ts";
 import { rebindTasks } from "../tasks/tree.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { readdWorktree } from "../worktree/worktree.ts";
+import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -39,6 +40,9 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   let last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
+  if (parent.status === "waiting_lease" && parent.concluded_at === undefined) {
+    throw new UsageError(`run ${parent.id} is still waiting for a lease`);
+  }
   const neverStarted = last.stop_reason === NEVER_STARTED;
   if (last.exit_code === undefined && !neverStarted) {
     throw new UsageError(`run ${parent.id} is still running`);
@@ -96,6 +100,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     worktree = await openWorktree(ctx, checkout, muxName, `${role.name}: ${parent.label}`);
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
+  const needsLease = hasHostPrefix(ctx, { role: role.name, tags: parent.tags });
   const run: Run = {
     id,
     role: role.name,
@@ -108,12 +113,14 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     cwd: parent.cwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
-    deadline_at: now + timeout_s * 1000,
+    deadline_at: needsLease ? undefined : now + timeout_s * 1000,
+    ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
     created_at: now,
-    status: "pending",
+    status: needsLease ? "waiting_lease" : "pending",
     parent_run_id: parent.id,
     ...(parent.task_tree ? { task_tree: parent.task_tree } : {}),
   };
+  let leasePreflightBusy = false;
   const first = store.tx(() => {
     rebindTasks(store, parent.id, run.id, now);
     const deliveries = store.deliveries({ recipient: parent.id, states: ["sent"] });
@@ -129,12 +136,13 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     const brief = neverStarted ? `${digest}${originalBrief}${o.brief.trim() ? `\n\n${o.brief}` : ""}` : `${digest}${o.brief}`;
     const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, muxName);
     writeFileSync(run.brief_path, brief);
+    leasePreflightBusy = checkLease(ctx, run, a);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
   });
   try {
-    await hostAttempt(ctx, run, first);
+    await leaseThenHost(ctx, run, first, 0, leasePreflightBusy);
   } catch (e) {
     await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;

@@ -11,12 +11,13 @@ import { opencode, runtimeFor } from "../runtimes/index.ts";
 import type { Parsed, Tokens } from "../runtimes/runtime.ts";
 import { WATCH_PRICE, WATCH_TIER } from "../runtimes/watch.ts";
 import { stopAttempt } from "../runner/procs.ts";
+import { ensureWaiter, leaseThenHost } from "../lease/gate.ts";
 import { isBusy } from "../store/sqlite.ts";
 import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, hostAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
@@ -164,9 +165,14 @@ function waiter(ctx: Ctx) {
 
   const host = async (run: Run, a: Attempt): Promise<void> => {
     try {
-      await hostAttempt(ctx, run, a);
+      await leaseThenHost(ctx, run, a);
     } catch {
       // recorded on the attempt as its exit; the next step concludes it
+      const current = store.getRun(run.id);
+      if (current?.concluded_at !== undefined && current.report) {
+        await finishNotice(run, current.report as Report);
+        await finished(run.id);
+      }
     }
   };
 
@@ -264,7 +270,9 @@ function waiter(ctx: Ctx) {
 
   /** No pid yet: past the startup deadline, or with its pane gone, the worker never started. */
   const unstarted = async (run: Run, a: Attempt): Promise<boolean> => {
-    const startedBy = Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
+    const startedBy = run.deadline_at === undefined
+      ? a.launched_at! + STARTUP_LIMIT_MS
+      : Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
     if (!(ctx.now() > startedBy) && (await alive(a))) return false;
     // A runner that starts after this sees the stop request and ends at once.
     return store.casAttempt(run.id, a.n, { pid: undefined, stop_requested_at: undefined, exit_code: undefined }, {
@@ -290,6 +298,12 @@ function waiter(ctx: Ctx) {
       const all = store.attempts(id);
       const a = all[all.length - 1];
       if (!a) throw new Error(`run ${id} has no attempts`);
+      if (run.status === "waiting_lease" && a.launched_at === undefined) {
+        if (a.stop_requested_at === undefined) {
+          try { await ensureWaiter(ctx, id); } catch { /* a later poll retries transient lease-store failures */ }
+        }
+        return undefined;
+      }
       if (a.launched_at === undefined) {
         await host(run, a); // a rerun recorded by a controller that died before hosting it
         return undefined;
@@ -299,7 +313,7 @@ function waiter(ctx: Ctx) {
         return (await unstarted(run, a)) ? ended(run, store.getAttempt(id, a.n)!) : undefined;
       }
       if (run.status === "pending") store.casRun(id, { status: "pending" }, { status: "running" });
-      if (ctx.now() >= run.deadline_at) stop(a, "timeout");
+      if (run.deadline_at !== undefined && ctx.now() >= run.deadline_at) stop(a, "timeout");
       else if (!(await alive(a)) && store.getAttempt(id, a.n)?.exit_code === undefined) stop(a, PANE_CLOSED);
       return undefined;
     },

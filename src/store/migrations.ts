@@ -394,6 +394,45 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: "2026-11-07-run-lease-wait",
+    sql: `
+      CREATE TABLE runs_lease_wait (
+        id TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        requested_tier TEXT NOT NULL,
+        label TEXT NOT NULL,
+        tags TEXT NOT NULL,
+        brief_path TEXT NOT NULL,
+        checkout TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        timeout_s INTEGER NOT NULL,
+        deadline_at INTEGER,
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        parent_run_id TEXT,
+        concluded_at INTEGER,
+        report TEXT,
+        worktree TEXT,
+        task_tree TEXT,
+        tier_reason TEXT,
+        controller TEXT,
+        lease_wait_ms INTEGER NOT NULL DEFAULT 0,
+        lease_deadline_remaining_ms INTEGER,
+        lease_wait_started_at INTEGER,
+        lease_wait_until INTEGER
+      );
+      INSERT INTO runs_lease_wait (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+        deadline_at, created_at, status, parent_run_id, concluded_at, report, worktree, task_tree, tier_reason, controller,
+        lease_wait_ms, lease_deadline_remaining_ms, lease_wait_started_at, lease_wait_until)
+      SELECT id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+        deadline_at, created_at, status, parent_run_id, concluded_at, report, worktree, task_tree, tier_reason, controller,
+        0, NULL, NULL, NULL FROM runs;
+      DROP TABLE runs;
+      ALTER TABLE runs_lease_wait RENAME TO runs;
+      CREATE INDEX runs_active ON runs(concluded_at);
+    `,
+  },
 ];
 
 /**

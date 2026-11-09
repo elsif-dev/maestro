@@ -7,8 +7,23 @@ import type { Attempt, RunStatus, TaskState } from "../store/store.ts";
 import { UsageError, type Ctx } from "./launch.ts";
 import { buildReport, type Report } from "./report.ts";
 import { recordPath } from "../serve/lifecycle.ts";
+import { homedir } from "node:os";
+import { leaseDbPath } from "../config/home.ts";
+import { classify, type LeaseDeps } from "../lease/db.ts";
+import { bootId, procStart } from "../runner/procs.ts";
 
-export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState } };
+export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
+
+function leaseState(ctx: Ctx, runId: string, attemptN: number) {
+  const path = leaseDbPath(ctx.env, homedir);
+  const deps: LeaseDeps = (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
+    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+  };
+  const state = classify(path, deps, runId, attemptN);
+  return "error" in state && !state.error.includes(path) ? { error: `maestro: lease database ${path}: ${state.error}` } : state;
+}
 
 function docsUrl(ctx: Ctx, run: { worktree?: { branch: string; path: string } }): string | undefined {
   const worktree = run.worktree;
@@ -53,7 +68,15 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
       : run.task_tree === undefined ? undefined : store.tasks.list(run.task_tree).find(task => task.assignee === run.id);
     const task = bound && { id: bound.id, state: bound.state };
     const docs_url = docsUrl(ctx, run);
-    if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
+    const queued = run.status === "waiting_lease";
+    const waitStarted = run.lease_wait_started_at;
+    const leaseWait = queued ? { lease_wait_s: Math.round(Math.max(0, ctx.now() - (waitStarted ?? ctx.now())) / 100) / 10 } : {};
+    const lease = queued ? leaseState(ctx, run.id, attempts.at(-1)!.n) : undefined;
+    const leaseFields = lease && "waiter" in lease && lease.waiter === "live"
+      ? { lease_waiter: "live" as const, ...(lease.position > 0 ? { lease_position: lease.position } : {}) }
+      : lease && "waiter" in lease && lease.waiter === "dead" ? { lease_waiter: "dead" as const }
+      : lease && "error" in lease ? { lease_error: lease.error } : {};
+    if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
     const open_questions = openQuestions(store, [run.id], ctx.now()).length;
     const freshStatus = store.getRun(run.id)!.status; // openQuestions may have just expired a question and flipped status
     // In flight: a requested or finished stop shows as its outcome, else the run's own status.
@@ -61,7 +84,7 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
     const ending = last.stop_requested_at !== undefined || last.exit_code !== undefined;
     // `wait` is what flips pending to running, so a live pid counts too.
     const live: RunStatus = freshStatus === "pending" && last.pid !== undefined ? "running" : freshStatus;
-    return [ending ? { ...rest, open_questions, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }
-      : { ...rest, status: live, open_questions, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
+    return [ending ? { ...rest, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }
+      : { ...rest, status: live, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
   });
 }

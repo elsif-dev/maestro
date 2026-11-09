@@ -5,6 +5,17 @@ import { findMainCheckout } from "../../src/config/checkout.ts";
 import { runAttempt } from "../../src/runner/run.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 
+if (process.argv[2] === "_lease" || process.argv[2] === "_lease-wait") {
+  const { main } = await import("../../src/cli/main.ts");
+  const code = await main(process.argv.slice(2), {
+    stdout: process.stdout,
+    stderr: process.stderr,
+    env: process.env as Record<string, string>,
+    cwd: process.cwd(),
+  });
+  process.exit(code);
+}
+
 const spec = process.argv[3] ?? "";
 const slash = spec.lastIndexOf("/");
 const runId = spec.slice(0, slash);

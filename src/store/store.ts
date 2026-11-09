@@ -7,6 +7,7 @@ import type { BudgetSnapshot } from "../budget/source.ts";
 export type RunStatus =
   | "pending"
   | "running"
+  | "waiting_lease"
   | "input_required"
   | "done"
   | "error"
@@ -27,7 +28,11 @@ export type Run = {
   controller?: string;
   cwd: string;
   timeout_s: number;
-  deadline_at: number;
+  deadline_at?: number;
+  lease_wait_ms?: number;
+  lease_deadline_remaining_ms?: number | null;
+  lease_wait_started_at?: number | null;
+  lease_wait_until?: number | null;
   created_at: number;
   status: RunStatus;
   parent_run_id?: string;

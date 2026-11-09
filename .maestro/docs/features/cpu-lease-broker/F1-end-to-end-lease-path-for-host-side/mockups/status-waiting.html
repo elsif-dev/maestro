@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Status: waiting for lease</title><style>body{background:#111;color:#eee;font:16px system-ui;margin:2rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}</style><h1>Run status · JSON only</h1><pre>{
+  "run_id": "run-b7",
+  "status": "waiting_lease",
+  "lease_wait_s": 12.4,
+  "lease_position": 1,
+  "lease_waiter": "live"
+}</pre><h2>Lease database error variant</h2><pre>{
+  "run_id": "run-b7",
+  "status": "waiting_lease",
+  "lease_wait_s": 12.4,
+  "lease_error": "maestro: lease database /home/user/.maestro/leases.db is on a non-local or unverified filesystem (nfs); move MAESTRO_HOME to a local filesystem and retry."
+}</pre><p>When lease_error is present, omit lease_position and lease_waiter. Position is machine-wide.</p></html>

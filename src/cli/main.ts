@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,6 +37,10 @@ import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueW
 import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
+import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
+import { leaseDbPath } from "../config/home.ts";
+import { bootId, procStart } from "../runner/procs.ts";
+import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -92,6 +97,17 @@ const QUESTIONS = 4;
 const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
+
+function leaseBusyDiagnostic(io: IO): void {
+  const dbPath = leaseDbPath(io.env, homedir);
+  io.stderr.write(`maestro: lease database ${dbPath} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.\n`);
+}
+
+function leaseWaitDiagnostic(io: IO, value: unknown): void {
+  if (!value || typeof value !== "object" || !("result" in value) || value.result !== "lease wait exceeded" ||
+      !("run_id" in value) || typeof value.run_id !== "string" || !("lease_wait_s" in value) || typeof value.lease_wait_s !== "number") return;
+  io.stderr.write(`Run ${value.run_id} failed: lease wait exceeded after ${value.lease_wait_s.toFixed(1)}s. Increase lease_max_wait_s or stop dispatching while host capacity is occupied.\n`);
+}
 
 async function readAll(s: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
@@ -312,7 +328,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "feature": {
         const sub = pos[0];
-        const roles = Object.keys(loadConfig(cwd).roles);
+        const roles = Object.keys(loadConfig(cwd, io.env).roles);
         let out: unknown;
         if (sub === "start" && pos.length === 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
@@ -403,7 +419,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           throw new UsageError("usage: maestro _serve <root> <port>");
         }
         const root = resolve(pos[0]!);
-        const signoff = loadConfig(root).workflow.signoff_url;
+        const signoff = loadConfig(root, io.env).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
         return OK;
       }
@@ -412,7 +428,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const root = realpathSync(pos[0]!);
         const target = new URL(pos[2]!);
         validSlug(pos[3]!);
-        const cfg = loadConfig(root);
+        const cfg = loadConfig(root, io.env);
         const store = openStore(resolve(cfg.dir, "maestro.db"));
         try { await runProxy(root, Number(pos[1]), { target, slug: pos[3]!, store, checkout: root, now: Date.now }); }
         finally { store.close(); }
@@ -499,7 +515,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         for (const flag of Object.keys(v)) if (!allowed.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro bug-report ${sub}`);
         const runs = v.run as string[] | undefined;
         let cfg: ReturnType<typeof loadConfig> | undefined;
-        try { cfg = loadConfig(io.cwd); }
+        try { cfg = loadConfig(io.cwd, io.env); }
         catch (error) { if (!(error instanceof ConfigError)) throw error; }
         const projectRoot = cfg ? dirname(cfg.dir) : projectRootFor(io.cwd);
         if (sub === "context") {
@@ -794,6 +810,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
           ...(typeof v.task === "string" ? { task: v.task } : {}),
         });
+        if ("result" in out && out.result === "lease busy") {
+          leaseBusyDiagnostic(io);
+        }
+        if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
@@ -802,6 +822,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const forSec = parseNumber("for", v.for);
         ctx = buildCtx(cwd, io.env);
         const out = await wait(ctx, pos, forSec);
+        for (const report of out.reports) if ("result" in report) leaseWaitDiagnostic(io, report);
         json(io, out);
         if (out.questions.length) return QUESTIONS;
         if (out.tasks.some(WAKING)) return TASKS;
@@ -821,13 +842,21 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(mux !== undefined ? { mux } : {}),
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
         });
+        if ("result" in out && out.result === "lease busy") leaseBusyDiagnostic(io);
+        if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "stop": {
         if (pos.length < 1) throw new UsageError("usage: maestro stop <run>... [--reason R]");
         ctx = buildCtx(cwd, io.env);
-        json(io, await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined));
+        const queued = pos.filter(id => {
+          const run = ctx!.store.getRun(id), attempt = ctx!.store.attempts(id).at(-1);
+          return run?.status === "waiting_lease" && attempt?.launched_at === undefined && run.concluded_at === undefined;
+        });
+        const out = await stop(ctx, pos, typeof v.reason === "string" ? v.reason : undefined);
+        for (const id of queued) if (out.stopped.includes(id)) io.stderr.write(`Stopped run ${id} while it was waiting for a host lease; queue entry removed.\n`);
+        json(io, out);
         return OK;
       }
       case "status": {
@@ -912,6 +941,35 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         } catch { /* malformed optional recovery metadata is ignored */ }
         delete ctx.env.MAESTRO_QUEUE_RECOVERY;
         await runQueueDriver(ctx, { driverId: v.id, ...(recovery ? { recovery } : {}) });
+        return OK;
+      }
+      case "_lease": {
+        const operation = pos[0];
+        if (operation !== "adopt" && operation !== "release") throw new UsageError("usage: maestro _lease adopt --pid PID|release");
+        const id = io.env.MAESTRO_LEASE_ID;
+        const proof = io.env.MAESTRO_LEASE_PROOF;
+        if (!id || !/^\d+$/.test(id) || !proof) throw new UsageError("_lease requires MAESTRO_LEASE_ID and MAESTRO_LEASE_PROOF");
+        const dbPath = leaseDbPath(io.env, homedir);
+        const deps: LeaseDeps = {
+          env: io.env, homedir, now: Date.now, procStart, bootId,
+          readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+          fits: () => true,
+        };
+        if (operation === "release") {
+          if (pos.length !== 1 || v.pid !== undefined) throw new UsageError("usage: maestro _lease release");
+          releaseLease(dbPath, deps, proof);
+          return OK;
+        }
+        if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
+        return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
+      }
+      case "_lease-wait": {
+        if (pos.length !== 1) throw new UsageError("usage: maestro _lease-wait <run>");
+        ctx = buildCtx(cwd, io.env);
+        const run = ctx.store.getRun(pos[0]!);
+        const attempt = run ? ctx.store.attempts(run.id).at(-1) : undefined;
+        if (!run || run.concluded_at !== undefined || run.status !== "waiting_lease" || !attempt || attempt.launched_at !== undefined) return OK;
+        await leaseWait(ctx, run.id);
         return OK;
       }
       case "tune":

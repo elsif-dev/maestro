@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
+import { leaseCapacity } from "./home.ts";
 import { expand } from "./candidates.ts";
 import { findCheckouts } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
@@ -113,7 +114,8 @@ function defaultPortRange(data: Obj, value: string | undefined): void {
   data.ports = { ...ports, range: [lo, hi] };
 }
 
-export function loadConfig(cwd: string): Config {
+export function loadConfig(cwd: string, env: Record<string, string | undefined> = process.env): Config {
+  const capacity = leaseCapacity(env.MAESTRO_LEASE_CAPACITY);
   const { main: mainCheckout, toplevel } = findCheckouts(cwd);
   // State (store, runs, config.local.yml) lives in the main checkout. The committed config.yml
   // and its prompt files come from the checkout holding `cwd`, so a branch's config takes
@@ -216,6 +218,8 @@ export function loadConfig(cwd: string): Config {
     mainCheckout,
     dir,
   };
+  if (final.lease_max_wait_s !== undefined) cfg.lease_max_wait_s = final.lease_max_wait_s;
+  if (capacity !== undefined) cfg.leaseCapacity = capacity;
   if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
   if (final.issue_tracker !== undefined) cfg.issue_tracker = final.issue_tracker;
   if (final.billing !== undefined) cfg.billing = final.billing;
