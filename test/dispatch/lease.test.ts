@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { askQuestion, InboxError } from "../../src/inbox/inbox.ts";
-import { procStart } from "../../src/runner/procs.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
 import { fakeClock, makeProject } from "../helpers/project.ts";
 
 const runIdOf = (value: unknown): string => (value as { run_id: string }).run_id;
@@ -13,7 +13,7 @@ const mounts = () => "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n";
 
 function leaseDeps(env: Record<string, string>, now: () => number, extra: Record<string, unknown> = {}) {
   return {
-    env, homedir: () => env.HOME!, now, procStart, bootId: boot, readMounts: mounts,
+    env, homedir: () => env.HOME!, now, procStart, bootId: () => bootId() ?? boot(), readMounts: mounts,
     fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
       cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
     ...extra,

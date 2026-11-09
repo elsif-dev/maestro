@@ -799,6 +799,10 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           ...(timeoutMin !== undefined ? { timeoutMin } : {}),
           ...(typeof v.task === "string" ? { task: v.task } : {}),
         });
+        if ("result" in out && out.result === "lease busy") {
+          const dbPath = leaseDbPath(io.env, homedir);
+          io.stderr.write(`maestro: lease database ${dbPath} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.\n`);
+        }
         json(io, out);
         return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
