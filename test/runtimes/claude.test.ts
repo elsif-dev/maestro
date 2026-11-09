@@ -260,7 +260,7 @@ test("S41: Claude queue role allowlists identity, queue operations, and child to
     inbox: { node: "/usr/bin/node", main: "/maestro/main.ts" } } as any;
   const argv = claude.command(queueSpec).argv;
   const allowed = argv[argv.indexOf("--allowedTools") + 1] ?? "";
-  for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "pr_watch", "pr_merge"]) {
+  for (const tool of ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "stop", "pr_watch", "pr_merge"]) {
     assert.ok(allowed.includes(`mcp__maestro__${tool}`), `${tool} is allowed`);
   }
   assert.ok(allowed.includes("mcp__maestro__pr_push"));

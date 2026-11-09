@@ -20,7 +20,7 @@ test("skill integrates with git merge origin/main, not rebase", () => {
 
 test("skill tests before pushing", () => {
   assert.ok(skill.indexOf("test: true") >= 0);
-  assert.ok(skill.indexOf("host-side test output") < skill.indexOf("If green: push"));
+  assert.ok(skill.indexOf("host-side test output") < skill.indexOf("When both are green, push"));
 });
 
 test("queue refreshes dependencies when integration changes a manifest or lockfile", () => {
@@ -84,7 +84,7 @@ test("skill fetches with the host-side pr_fetch, not a sandboxed git fetch that 
 });
 
 test("queue review brief names stage docs only for a feature or task with a docs folder; bug branches review against the linked issue (#144)", () => {
-  const step = skill.slice(skill.indexOf("5. Update to `reviewing`"), skill.indexOf("6. `pr_watch"));
+  const step = skill.slice(skill.indexOf("5. Reviewer brief"), skill.indexOf("6. Wait for both"));
   assert.match(step, /git -C <wt> diff --name-only origin\/main\.\.\.HEAD -- \.maestro\/docs\/features/);
   assert.match(step, /feature or task[^\n]*docs folder/i);
   assert.match(step, /otherwise[^\n]*(?:bug|no stage docs)[^\n]*linked issue/i);
@@ -96,4 +96,36 @@ test("reviewer role reads plan and QA plan only when the brief names a docs fold
   assert.match(reviewer, /When the brief names a `<folder>`[^\n]*plan\.md/);
   assert.match(reviewer, /no (?:docs )?folder[^\n]*(?:bug|linked issue)/i);
   assert.match(reviewer, /never ask for stage docs/i);
+});
+
+test("#202: qa and the reviewer dispatch together and the drain waits for both", () => {
+  const step4 = skill.slice(skill.indexOf("4. Update to `testing`"), skill.indexOf("5. Reviewer brief"));
+  assert.match(step4, /without waiting for (?:it|qa)[^\n]*dispatch `reviewer`/i);
+  const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+  assert.match(step6, /`wait \{ids: \[<qa>, <reviewer>\]/);
+  assert.match(step6, /until both (?:have )?concluded/i);
+});
+
+test("#202: either red run bounces with its own report, after stopping the other run", () => {
+  const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+  assert.match(step6, /QA is red[^\n]*bounce with (?:its|the QA) failures/i);
+  assert.match(step6, /verdict is not approve[^\n]*bounce with (?:its|the reviewer's) findings/i);
+  assert.match(step6, /`stop \{ids: \[<other>\]/);
+  assert.ok(step6.indexOf("`stop {ids: [<other>]") < step6.indexOf("reset --hard"), "stop the other run before resetting the worktree under it");
+  assert.match(step6, /nothing was pushed/);
+});
+
+test("#202: the drain pushes only after both qa and the reviewer are green", () => {
+  const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+  assert.match(step6, /When both are green, push with `pr_push \{cwd: <wt>\}`/);
+  assert.match(step6, /`reviewing`[^\n]*`tested_tree`/);
+});
+
+test("#202: the queue prompt names stop for its own children", () => {
+  assert.match(prompt, /`stop`/);
+});
+
+test("#202: the drain never resets the worktree under a run that stop could not end", () => {
+  const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+  assert.match(step6, /`alive`[^\n]*do not reset/i);
 });
