@@ -70,10 +70,12 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   const { admit } = await import("../../src/lease/db.ts");
   const p = makeProject();
   const base = p.ctx();
-  const ctx = { ...base, leaseDeps: deps(base.env) } as Ctx;
+  const fixedNow = Date.now();
+  const now = () => fixedNow;
+  const ctx = { ...base, now, leaseDeps: deps(base.env, { now }) } as Ctx;
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
-  const d = deps(ctx.env);
-  const now = ctx.now();
+  const d = deps(ctx.env, { now });
+  const fixtureNow = now();
 
   const occupierAdmit = admit(dbPath, d, {
     runId: "occupier-run", attemptN: 1, checkout: p.root,
@@ -85,7 +87,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   assert.equal(occupierAdmit.ok, "granted");
 
   // Live: a real holder (this process) is the queue head.
-  queuedRun(p, "live-run", now, now - 12_400);
+  queuedRun(p, "live-run", fixtureNow, fixtureNow - 12_400);
   const liveAdmit = admit(dbPath, d, {
     runId: "live-run", attemptN: 1, checkout: p.root,
     commands: [{ kind: "setup", command: "sleep 120" }],
@@ -104,7 +106,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   assert.equal("lease_error" in live, false);
 
   // Dead: the stored holder is not alive.
-  queuedRun(p, "dead-run", now, now - 3_000);
+  queuedRun(p, "dead-run", fixtureNow, fixtureNow - 3_000);
   const deadAdmit = admit(dbPath, d, {
     runId: "dead-run", attemptN: 1, checkout: p.root,
     commands: [{ kind: "setup", command: "sleep 120" }],
@@ -123,7 +125,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   assert.equal("lease_error" in dead, false);
 
   // DB error: a corrupt lease file fails every read closed.
-  queuedRun(p, "error-run", now, now - 7_000);
+  queuedRun(p, "error-run", fixtureNow, fixtureNow - 7_000);
   writeFileSync(dbPath, "not a sqlite database");
   const errored = status(ctx, { ids: ["error-run"] })[0] as unknown as {
     status: string; lease_wait_s?: number; lease_position?: number; lease_waiter?: string; lease_error?: string;
