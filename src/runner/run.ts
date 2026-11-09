@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync, writeFileSync } from "node:fs";
-import { constants as osConstants } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { PANE_CLOSED } from "../dispatch/report.ts";
 import type { Runtime } from "../config/schema.ts";
@@ -9,7 +9,9 @@ import { muxFor } from "../mux/select.ts";
 import { missingClaudeStubs, queueStubsPath, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
-import { procStart, signalGroup } from "./procs.ts";
+import { bootId, procStart, signalGroup } from "./procs.ts";
+import { leaseDbPath } from "../config/home.ts";
+import { adopt, release, type LeaseDeps } from "../lease/db.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
@@ -186,12 +188,41 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   };
   const finalCode = (fallback: number): number => store.getAttempt(runId, n)?.exit_code ?? fallback;
 
+  const attemptEnv = attempt.env as Record<string, string>;
+  const env = { ...(o.env ?? definedEnv()), ...attemptEnv };
+  const leaseId = attemptEnv.MAESTRO_LEASE_ID;
+  const leaseProof = attemptEnv.MAESTRO_LEASE_PROOF;
+  const hasLease = leaseId !== undefined || leaseProof !== undefined;
+  const leaseDeps: LeaseDeps = {
+    env, homedir, now,
+    procStart,
+    bootId,
+    readMounts: () => {
+      try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; }
+    },
+    fits: () => true,
+  };
+
   // A stop (or never-started) recorded before this runner ever spawned means it has
   // nothing to do: starting the worker just to send it TERM a moment later is pointless.
   if (attempt.exit_code !== undefined) return attempt.exit_code;
   if (attempt.stop_requested_at !== undefined) {
     writeExit(STOP_EXIT_CODE);
     return finalCode(STOP_EXIT_CODE);
+  }
+
+  if (hasLease) {
+    const id = Number(leaseId);
+    const dbPath = leaseDbPath(env, homedir);
+    const updated = leaseId !== undefined && leaseProof !== undefined && Number.isSafeInteger(id) && id > 0
+      && adopt(dbPath, leaseDeps, id, leaseProof, process.pid).updated;
+    if (!updated) {
+      store.casAttempt(runId, n, { exit_code: undefined }, {
+        exit_code: 127, ended_at: now(), stop_reason: "lease lost",
+      });
+      store.casRun(runId, {}, { lease_wait_until: null });
+      return finalCode(127);
+    }
   }
 
   const mux: Multiplexer = muxFor(attempt.mux === "cmux" || attempt.mux === "herdr" ? attempt.mux as MuxName : "none", { runsDir: dirname(attempt.log_path), store, env: o.env ?? definedEnv() });
@@ -237,6 +268,11 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const queueStubs = attempt.runtime === "claude" ? queueStubsAbsent(run.tags.queue_worktrees) : {};
   if (Object.keys(queueStubs).length) writeFileSync(queueStubsPath(attempt.log_path), JSON.stringify(queueStubs));
 
+  const releaseLease = (): void => {
+    if (!hasLease || leaseProof === undefined) return;
+    try { release(leaseDbPath(env, homedir), leaseDeps, leaseProof); } catch { /* cleanup is best effort */ }
+  };
+
   let child: ChildProcess;
   try {
     child = spawn(attempt.argv[0]!, attempt.argv.slice(1), {
@@ -246,6 +282,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       stdio: [stdinData ? "pipe" : "ignore", logFd, logFd] as const,
     });
   } catch {
+    releaseLease();
     closeSync(logFd);
     writeExit(SPAWN_FAILED);
     view.line(`── exit: ${finalCode(SPAWN_FAILED)}`);
@@ -371,10 +408,12 @@ export async function runAttempt(o: RunOpts): Promise<number> {
 
     child.on("error", () => {
       // spawn failed (ENOENT, EACCES, bad cwd); there is no process to clean up
+      releaseLease();
       finish(SPAWN_FAILED);
     });
 
     child.on("exit", (code, sig) => {
+      releaseLease();
       // The leader is gone; sweep stragglers in its group before the pgid can be reused.
       if (child.pid !== undefined) {
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ }

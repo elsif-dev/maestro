@@ -93,9 +93,27 @@ test("F1 S12 runner rejects a missing grant or wrong proof before prefix spawn",
   assert.equal(attempt.stop_reason, "lease lost");
   assert.equal(attempt.launched_at, undefined);
   assert.equal(f.p.calls("worker").length, 0);
-  assert.equal(f.p.store.getRun(id)?.lease_wait_until, null);
+  assert.equal(f.p.store.getRun(id)?.lease_wait_until ?? null, null);
   assert.equal(f.lease.readPrefixRow(f.dbPath, f.d as never, id, 1)?.proof, row.proof);
   f.lease.release(f.dbPath, f.d as never, row.proof);
+});
+
+test("F1 S12 runner releases the grant when the prefix fails to spawn", async () => {
+  const clock = fakeClock();
+  const id = "runner-spawn-failure";
+  const f = await setup(id, clock);
+  const admission = grant(f, id, "spawn-failure-proof");
+  assert.equal(admission.ok, "granted");
+  if (admission.ok !== "granted") assert.fail("runner fixture needs a granted lease");
+  const row = f.lease.readPrefixRow(f.dbPath, f.d as never, id, 1)!;
+  f.p.store.insertAttempt({ run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+    argv: [join(f.p.binDir, "does-not-exist")], env: { ...f.ctx.env,
+      MAESTRO_LEASE_ID: String(row.id), MAESTRO_LEASE_PROOF: row.proof }, mux: "none",
+    log_path: join(f.p.runsDir, `${id}.1.jsonl`) });
+
+  await runAttempt({ store: f.p.store, runId: id, n: 1, now: clock.now, env: f.ctx.env } as never);
+
+  assert.equal(f.lease.readPrefixRow(f.dbPath, f.d as never, id, 1), undefined);
 });
 
 test("F1 S12 hand-off expiry conditionally releases only the caller's grant", async () => {

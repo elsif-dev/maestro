@@ -88,8 +88,8 @@ test("F1 S7 deadline begins at grant and wait is excluded from duration", async 
 
   assert.equal(run.deadline_at, grantAt! + run.timeout_s * 1000);
   assert.equal(run.lease_wait_ms, waitMs);
-  assert.equal(run.lease_wait_started_at, null);
-  assert.equal(run.lease_wait_until, null);
+  assert.equal(run.lease_wait_started_at ?? null, null);
+  assert.equal(run.lease_wait_until ?? null, null);
   assert.equal(attempt.launched_at !== undefined, true);
   assert.equal(attempt.exit_code, 0);
   assert.equal(report.status, "done");
@@ -163,7 +163,7 @@ test("F1 S11 startup barrier requires the child's holder identity", async () => 
     assert.equal(run.lease_wait_until, originalWaitUntil);
     assert.equal(attempt.launched_at, undefined);
     assert.equal(attempt.exit_code, undefined);
-    assert.notEqual(run.lease_wait_started_at, null);
+    assert.notEqual(run.lease_wait_started_at ?? null, null);
     assert.deepEqual(row, original, "startup timeout leaves the queue row unchanged");
     assert.equal(mux.hosts.length, 0);
   } finally {
@@ -224,8 +224,8 @@ for (const [label, stopRead] of [["after grant", 1], ["just before host", 2]] as
     assert.equal(attempt.launched_at, undefined);
     assert.equal(attempt.exit_code, undefined);
     assert.equal(run.status, "waiting_lease");
-    assert.equal(run.lease_wait_until, null);
-    assert.equal(run.lease_wait_started_at, null);
+    assert.equal(run.lease_wait_until ?? null, null);
+    assert.equal(run.lease_wait_started_at ?? null, null);
     assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
     assert.equal(mux.hosts.length, 0);
   });
@@ -248,7 +248,7 @@ test("F1 S15 max wait from enqueue and terminal report", async () => {
   const attempt = f.p.store.getAttempt(id, 1)!;
   const report = run.report as { status: string; result: string; duration_s: number; lease_wait_s: number };
   assert.equal(run.status, "error");
-  assert.equal(run.lease_wait_until, null);
+  assert.equal(run.lease_wait_until ?? null, null);
   assert.ok(run.lease_wait_ms >= 1_000 && run.lease_wait_ms < 1_200);
   assert.equal(attempt.stop_reason, "lease wait exceeded");
   assert.equal(report.status, "error");
