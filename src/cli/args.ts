@@ -141,6 +141,7 @@ const SPECS: Record<string, Spec> = {
     top: { type: "boolean" }, note: { type: "string" }, title: { type: "string" },
   },
   _run: {},
+  _lease: { pid: { type: "string" } },
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
   _proxy: {},

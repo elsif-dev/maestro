@@ -15,24 +15,52 @@ export const testLogPath = (logPath: string): string => logPath.replace(/\.jsonl
 // without the run token and with /dev/null stdin, so the worker still gets its piped stdin.
 // exec keeps the worker in this pid and process group, so stop and timeout still reach it.
 const SCRIPT = `log=$1; n=$2; shift 2
+leased=0
+if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
+  lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
+  if ! lease_cli adopt --pid "$$"; then
+    printf '${PREPARE_FAILED} (exit 127): lease adopt\\n' >>"$log"; exit 127
+  fi
+  leased=1
+  trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
+fi
 while [ "$n" -gt 0 ]; do
   printf '$ %s\\n' "$1" >>"$log"
-  (unset MAESTRO_RUN_TOKEN; exec sh -c "$1") </dev/null >>"$log" 2>&1 || {
+  (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$1") </dev/null >>"$log" 2>&1 || {
     s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$1" >>"$log"; exit "$s"; }
   shift; n=$((n - 1))
 done
+if [ "$leased" -eq 1 ]; then
+  trap - EXIT
+  if ! lease_cli release; then exit 127; fi
+  unset MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN
+fi
 exec "$@"`;
 
 const TEST_SCRIPT = `prep_log=$1; n=$2; test_log=$3; test_command=$4; shift 4
+leased=0
+if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
+  lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
+  if ! lease_cli adopt --pid "$$"; then
+    printf '${PREPARE_FAILED} (exit 127): lease adopt\\n' >>"$prep_log"; exit 127
+  fi
+  leased=1
+  trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
+fi
 while [ "$n" -gt 0 ]; do
   printf '$ %s\\n' "$1" >>"$prep_log"
-  (unset MAESTRO_RUN_TOKEN; exec sh -c "$1") </dev/null >>"$prep_log" 2>&1 || {
+  (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$1") </dev/null >>"$prep_log" 2>&1 || {
     s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$1" >>"$prep_log"; exit "$s"; }
   shift; n=$((n - 1))
 done
 printf '$ %s\\n' "$test_command" >>"$test_log"
-(unset MAESTRO_RUN_TOKEN; exec sh -c "$test_command") </dev/null >>"$test_log" 2>&1
+(unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$test_command") </dev/null >>"$test_log" 2>&1
 s=$?; printf 'maestro test exit %s\\n' "$s" >>"$test_log"
+if [ "$leased" -eq 1 ]; then
+  trap - EXIT
+  if ! lease_cli release; then exit 127; fi
+  unset MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN
+fi
 exec "$@"`;
 
 /**

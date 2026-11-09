@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,6 +37,9 @@ import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueW
 import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
+import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
+import { leaseDbPath } from "../config/home.ts";
+import { bootId, procStart } from "../runner/procs.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -913,6 +917,26 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         delete ctx.env.MAESTRO_QUEUE_RECOVERY;
         await runQueueDriver(ctx, { driverId: v.id, ...(recovery ? { recovery } : {}) });
         return OK;
+      }
+      case "_lease": {
+        const operation = pos[0];
+        if (operation !== "adopt" && operation !== "release") throw new UsageError("usage: maestro _lease adopt --pid PID|release");
+        const id = io.env.MAESTRO_LEASE_ID;
+        const proof = io.env.MAESTRO_LEASE_PROOF;
+        if (!id || !/^\d+$/.test(id) || !proof) throw new UsageError("_lease requires MAESTRO_LEASE_ID and MAESTRO_LEASE_PROOF");
+        const dbPath = leaseDbPath(io.env, homedir);
+        const deps: LeaseDeps = {
+          env: io.env, homedir, now: Date.now, procStart, bootId,
+          readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+          fits: () => true,
+        };
+        if (operation === "release") {
+          if (pos.length !== 1 || v.pid !== undefined) throw new UsageError("usage: maestro _lease release");
+          releaseLease(dbPath, deps, proof);
+          return OK;
+        }
+        if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
+        return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
       }
       case "tune":
       case "balance-agents": {
