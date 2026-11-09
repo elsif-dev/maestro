@@ -40,6 +40,7 @@ import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
 import { leaseDbPath } from "../config/home.ts";
 import { bootId, procStart } from "../runner/procs.ts";
+import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -937,6 +938,15 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
         return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
+      }
+      case "_lease-wait": {
+        if (pos.length !== 1) throw new UsageError("usage: maestro _lease-wait <run>");
+        ctx = buildCtx(cwd, io.env);
+        const run = ctx.store.getRun(pos[0]!);
+        const attempt = run ? ctx.store.attempts(run.id).at(-1) : undefined;
+        if (!run || run.concluded_at !== undefined || run.status !== "waiting_lease" || !attempt || attempt.launched_at !== undefined) return OK;
+        await leaseWait(ctx, run.id);
+        return OK;
       }
       case "tune":
       case "balance-agents": {

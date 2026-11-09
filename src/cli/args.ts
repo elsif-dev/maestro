@@ -142,6 +142,7 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   _lease: { pid: { type: "string" } },
+  "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
   _proxy: {},
