@@ -121,6 +121,14 @@ Before each attempt, including reruns and resumes, Maestro runs these commands i
 Set `workflow.setup_command` to an idempotent dependency setup command, such as `mix deps.get` or `npm ci`. `maestro dispatch --setup` (or MCP `dispatch {setup: true}`) runs it on the host in the run's cwd before role `prepare`, including on reruns and resumes. When unset, dispatch returns a `warning` that dependencies were not refreshed. Setup is available only to `docs` or `write` roles. The merge queue requests setup for QA when merging main changes a dependency lockfile or manifest.
 Use `maestro dispatch --test` (or MCP `dispatch {test: true}`) to run `workflow.test_command` on the host in the run's cwd before the worker starts, then give the worker the attempt's full output log to report. This is intended for long test suites and is available only to `docs` or `write` roles. A fallback attempt (for example after a rate limit) reuses an earlier attempt's finished test log when the tree, `HEAD` and `workflow.test_command` are unchanged, rather than running the suite again; this assumes setup and `prepare` commands are deterministic.
 
+### Host-side command leases
+
+When a host-side heavy command needs to wait for capacity, the run has status `waiting_lease`. A detached CLI or MCP `dispatch` returns its `run_id`, `status: "waiting_lease"` and 1-based `lease_position`; immediately admitted dispatch responses are unchanged. `maestro status <run>` (or MCP `status`) reports `lease_wait_s` while waiting, plus `lease_position` and `lease_waiter` (`live` or `dead`) when available. If the lease state cannot be read, it reports `lease_error` instead of those queue fields. `maestro wait <run> --for <seconds>` leaves a queued run in `pending` when the interval expires. To cancel it, use `maestro stop <run>`; the run concludes as stopped and its queue entry is removed.
+
+Set the optional positive integer `lease_max_wait_s` at the top level of `.maestro/config.yml`, or override it in `.maestro/config.local.yml`, to conclude a queued run after that many seconds. When the limit is reached, the run concludes with status `error` and result `lease wait exceeded`.
+
+Final reports include `lease_wait_s` separately from `duration_s`. The former is accumulated time waiting for a lease; the latter excludes that time. See `src/dispatch/launch.ts`, `src/dispatch/status.ts`, `src/dispatch/wait.ts`, `src/dispatch/stop.ts`, `src/dispatch/report.ts` and `src/config/schema.ts`.
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
