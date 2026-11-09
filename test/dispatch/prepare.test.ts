@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
 import { completedTestLog, prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
@@ -13,6 +13,117 @@ function runWrapped(argv: string[], cwd: string, input?: string): { status: numb
   const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret" }, input: input ?? "", encoding: "utf8" });
   return { status: r.status, stdout: r.stdout };
 }
+
+/**
+ * A stand-in for `MAESTRO_LEASE_NODE` (and the `maestro _lease adopt|release` it would run):
+ * logs its full argv to `$LEASE_LOG`, one call per line, and exits `ADOPT_EXIT`/`RELEASE_EXIT`
+ * (default 0) depending on whether "adopt" or "release" appears in its args.
+ */
+function leaseStub(dir: string): string {
+  const stub = join(dir, "lease-stub.sh");
+  writeFileSync(
+    stub,
+    "#!/bin/sh\n" +
+      'echo "$@" >>"$LEASE_LOG"\n' +
+      'case "$*" in\n' +
+      '  *adopt*) exit "${ADOPT_EXIT:-0}" ;;\n' +
+      '  *release*) exit "${RELEASE_EXIT:-0}" ;;\n' +
+      "esac\n" +
+      "exit 0\n",
+  );
+  chmodSync(stub, 0o755);
+  return stub;
+}
+
+/** Runs a prepared argv with the lease bracket's env vars, as the dispatcher or waiter hand-off would set them. */
+function runLeased(argv: string[], cwd: string, env: Record<string, string>): { status: number | null; stdout: string } {
+  const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret", ...env }, encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout };
+}
+
+test("F1 S13 lease bracket: adopt runs first, release runs on success, before exec", () => {
+  const dir = tempDir("lease-prep-");
+  const log = join(dir, "r.1.jsonl");
+  const stub = leaseStub(dir);
+  const leaseLog = join(dir, "lease.log");
+  const argv = withPrepare(["sh", "-c", 'printf "%s/%s/%s/%s" "${MAESTRO_LEASE_ID:-u}" "${MAESTRO_LEASE_PROOF:-u}" "${MAESTRO_LEASE_NODE:-u}" "${MAESTRO_LEASE_MAIN:-u}" > workervars; echo worker >>"$LEASE_LOG"'], ["echo prepared"], log);
+  const r = runLeased(argv, dir, {
+    MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1",
+    MAESTRO_LEASE_NODE: stub, MAESTRO_LEASE_MAIN: "main.js", LEASE_LOG: leaseLog,
+  });
+  assert.equal(r.status, 0);
+  const kinds = readFileSync(leaseLog, "utf8").trim().split("\n").map((l) => (l.includes("adopt") ? "adopt" : l.includes("release") ? "release" : "worker"));
+  assert.deepEqual(kinds, ["adopt", "release", "worker"]);
+  // The worker never sees the lease id, proof, or the adopt/release wiring.
+  assert.equal(readFileSync(join(dir, "workervars"), "utf8"), "u/u/u/u");
+});
+
+test("F1 S13 lease bracket: a non-zero release exits 127 and does not exec the worker", () => {
+  const dir = tempDir("lease-prep-");
+  const log = join(dir, "r.1.jsonl");
+  const stub = leaseStub(dir);
+  const leaseLog = join(dir, "lease.log");
+  const argv = withPrepare(["touch", "worker-ran"], ["echo prepared"], log);
+  const r = runLeased(argv, dir, {
+    MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1",
+    MAESTRO_LEASE_NODE: stub, MAESTRO_LEASE_MAIN: "main.js", LEASE_LOG: leaseLog, RELEASE_EXIT: "9",
+  });
+  assert.equal(r.status, 127);
+  assert.equal(existsSync(join(dir, "worker-ran")), false);
+  const kinds = readFileSync(leaseLog, "utf8").trim().split("\n").map((l) => (l.includes("adopt") ? "adopt" : "release"));
+  assert.deepEqual(kinds, ["adopt", "release"]);
+});
+
+test("F1 S13 lease bracket: a failing prepare command still releases via the EXIT trap", () => {
+  const dir = tempDir("lease-prep-");
+  const log = join(dir, "r.1.jsonl");
+  const stub = leaseStub(dir);
+  const leaseLog = join(dir, "lease.log");
+  const argv = withPrepare(["touch", "worker-ran"], ["echo compiling", "exit 5", "touch later"], log);
+  const r = runLeased(argv, dir, {
+    MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1",
+    MAESTRO_LEASE_NODE: stub, MAESTRO_LEASE_MAIN: "main.js", LEASE_LOG: leaseLog,
+  });
+  assert.equal(r.status, 5);
+  assert.equal(existsSync(join(dir, "worker-ran")), false);
+  assert.equal(existsSync(join(dir, "later")), false);
+  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 5\): exit 5\n$/);
+  const kinds = readFileSync(leaseLog, "utf8").trim().split("\n").map((l) => (l.includes("adopt") ? "adopt" : "release"));
+  assert.deepEqual(kinds, ["adopt", "release"]);
+});
+
+test("F1 S13 lease bracket: a failing adopt stops before any setup, prepare, or test command", () => {
+  const dir = tempDir("lease-prep-");
+  const log = join(dir, "r.1.jsonl");
+  const stub = leaseStub(dir);
+  const leaseLog = join(dir, "lease.log");
+  const argv = withPrepare(["touch", "worker-ran"], ["touch prepared"], log);
+  const r = runLeased(argv, dir, {
+    MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1",
+    MAESTRO_LEASE_NODE: stub, MAESTRO_LEASE_MAIN: "main.js", LEASE_LOG: leaseLog, ADOPT_EXIT: "1",
+  });
+  assert.equal(r.status, 127);
+  assert.equal(existsSync(join(dir, "prepared")), false);
+  assert.equal(existsSync(join(dir, "worker-ran")), false);
+  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 127\): lease adopt\n$/);
+  assert.deepEqual(readFileSync(leaseLog, "utf8").trim().split("\n"), readFileSync(leaseLog, "utf8").trim().split("\n").filter((l) => l.includes("adopt")));
+});
+
+test("F1 S17: one lease bracket covers setup, role prepare, and the host test, released once before exec", () => {
+  const dir = tempDir("lease-prep-");
+  const log = join(dir, "r.1.jsonl");
+  const stub = leaseStub(dir);
+  const leaseLog = join(dir, "lease.log");
+  const argv = withPrepare(["sh", "-c", 'echo worker >>"$LEASE_LOG"'], ["echo setup", "echo prepare"], log, "echo test");
+  const r = runLeased(argv, dir, {
+    MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1",
+    MAESTRO_LEASE_NODE: stub, MAESTRO_LEASE_MAIN: "main.js", LEASE_LOG: leaseLog,
+  });
+  assert.equal(r.status, 0);
+  const kinds = readFileSync(leaseLog, "utf8").trim().split("\n").map((l) => (l.includes("adopt") ? "adopt" : l.includes("release") ? "release" : "worker"));
+  // Exactly one adopt and one release regardless of how many setup/prepare/test commands ran.
+  assert.deepEqual(kinds, ["adopt", "release", "worker"]);
+});
 
 test("withPrepare leaves the argv alone when there is nothing to prepare", () => {
   assert.deepEqual(withPrepare(["codex", "exec"], [], "/r/x.1.jsonl"), ["codex", "exec"]);

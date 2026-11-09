@@ -1,8 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { main } from "../../src/cli/main.ts";
 import { loadConfig } from "../../src/config/load.ts";
 import { tierIndex } from "../../src/config/merge.ts";
 import { ConfigError, envVar } from "../../src/config/schema.ts";
+import { makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { BASE, makeRepo, repoWith } from "./helpers.ts";
 
 function errorsOf(repo: string): string[] {
@@ -530,6 +536,39 @@ test("S12: loadConfig resolves Codex home once from the environment", () => {
     if (prior === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = prior;
   }
+});
+
+/** Runs `body` with the given env vars set (or unset, for `undefined`), restoring their prior values afterwards. */
+function withEnv<T>(vars: Record<string, string | undefined>, body: () => T): T {
+  const saved = new Map(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  try { return body(); }
+  finally { for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+}
+
+test("F1 S9: MAESTRO_LEASE_CAPACITY=0 fails config loading with a field-specific ConfigError", () => {
+  assert.throws(
+    () => withEnv({ MAESTRO_LEASE_CAPACITY: "0" }, () => loadConfig(repoWith(BASE))),
+    (e) => e instanceof ConfigError && e.messages.includes('MAESTRO_LEASE_CAPACITY must be a positive integer; got "0"'),
+  );
+  // Unset and absent both leave leaseCapacity off the loaded Config.
+  assert.equal((loadConfig(repoWith(BASE)) as any).leaseCapacity, undefined);
+});
+
+test("F1 S9: CLI exits 2 on invalid lease capacity before opening a lease database", async () => {
+  const p = makeProject();
+  const leaseHome = tempDir("lease-home-");
+  let stderr = "";
+  const stream = (write: (s: string) => void) => new Writable({ write(chunk, _encoding, done) { write(chunk.toString()); done(); } });
+  const code = await main(["status"], {
+    cwd: p.root,
+    env: { ...p.ctx().env, MAESTRO_LEASE_CAPACITY: "0", MAESTRO_HOME: leaseHome },
+    stdout: stream(() => {}),
+    stderr: stream((s) => { stderr += s; }),
+  });
+  assert.equal(code, 2);
+  assert.match(stderr, /MAESTRO_LEASE_CAPACITY must be a positive integer; got "0"/);
+  assert.equal(existsSync(join(leaseHome, ".maestro", "leases.db")), false);
 });
 
 test("S1: subscription budget config accepts supported positive windows and rejects invalid values", () => {

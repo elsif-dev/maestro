@@ -1,0 +1,260 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fakeClock, makeProject, until, inertMux } from "../helpers/project.ts";
+import { procStart } from "../../src/runner/procs.ts";
+import type { Run } from "../../src/store/store.ts";
+
+const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+const mounts = "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n";
+
+function deps(env: Record<string, string>, now: () => number, extra: Record<string, unknown> = {}) {
+  return {
+    env, homedir: () => env.HOME!, now, procStart, bootId: () => bootId, readMounts: () => mounts,
+    fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
+      cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    ...extra,
+  };
+}
+
+async function fixture(id: string, clock: ReturnType<typeof fakeClock>, mux?: ReturnType<typeof inertMux>, waitMs = 0) {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const lease = await import("../../src/lease/db.ts");
+  const p = makeProject();
+  p.bin("worker", { stdout: "" });
+  const ctx = p.ctx({ now: clock.now, ...(mux === undefined ? {} : { mux }) });
+  ctx.env.MAESTRO_LEASE_CAPACITY = "1";
+  Object.assign(ctx.cfg, { leaseCapacity: 1 });
+  const t0 = clock.now() - waitMs;
+  const deadline = t0 + 60_000;
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  const d = deps(ctx.env, clock.now);
+  Object.assign(ctx, { leaseDeps: d });
+  lease.openLease(dbPath, d as never);
+  writeFileSync(join(p.runsDir, `${id}.brief.md`), "brief");
+  p.store.insertRun({ id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {},
+    brief_path: join(p.runsDir, `${id}.brief.md`), checkout: p.root, cwd: p.root, timeout_s: 60,
+    deadline_at: undefined, created_at: t0, status: "waiting_lease", lease_wait_ms: 0,
+    lease_deadline_remaining_ms: 60_000, lease_wait_started_at: t0, lease_wait_until: deadline,
+  } as never);
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+    argv: [join(p.binDir, "worker")], env: { ...ctx.env }, mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`) });
+  return { p, ctx, clock, dbPath, deps: d, lease };
+}
+
+function request(runId: string, holderPid: number, proof: string, waitUntil: number | null = null) {
+  return {
+    runId, attemptN: 1, checkout: "/tmp/checkout", commands: [{ kind: "setup" as const, command: "sleep 120" }],
+    width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: holderPid, start: procStart(holderPid)!, bootId }, proof, waitUntil,
+  };
+}
+
+async function occupyAndQueue(f: Awaited<ReturnType<typeof fixture>>, id: string, holderPid: number, waitUntil: number) {
+  const blockerId = `${id}-blocker`;
+  const blockerProof = `${id}-blocker-proof`;
+  const blocker = f.lease.admit(f.dbPath, f.deps as never, request(blockerId, process.pid, blockerProof), 1);
+  assert.equal(blocker.ok, "granted");
+  const proof = `${id}-proof`;
+  const queued = f.lease.admit(f.dbPath, f.deps as never, request(id, holderPid, proof, waitUntil), 1);
+  assert.equal(queued.ok, "queued");
+  return { blockerId, blockerProof, proof, id: queued.id };
+}
+
+test("F1 S7 deadline begins at grant and wait is excluded from duration", async () => {
+  const clock = fakeClock();
+  const id = "lease-s7";
+  const f = await fixture(id, clock, undefined, 2_000);
+  const t0 = f.p.store.getRun(id)!.lease_wait_started_at!;
+  const rows = await occupyAndQueue(f, id, process.pid, f.p.store.getRun(id)!.lease_wait_until!);
+  let grantAt: number | undefined;
+  const { leaseWait } = await import("../../src/lease/wait.ts");
+
+  await leaseWait(f.ctx, id, { sleep: async (ms) => {
+    clock.advance(ms);
+    f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
+    grantAt ??= clock.now();
+  } });
+  await until(() => f.p.store.getRun(id)?.concluded_at !== undefined);
+
+  const run = f.p.store.getRun(id)! as Run & {
+    lease_wait_ms: number; lease_wait_until: number | null; lease_wait_started_at: number | null;
+  };
+  const attempt = f.p.store.getAttempt(id, 1)!;
+  const report = run.report as { status: string; result: string; duration_s: number; lease_wait_s: number };
+  const waitMs = grantAt! - t0;
+
+  assert.equal(run.deadline_at, grantAt! + run.timeout_s * 1000);
+  assert.equal(run.lease_wait_ms, waitMs);
+  assert.equal(run.lease_wait_started_at, null);
+  assert.equal(run.lease_wait_until, null);
+  assert.equal(attempt.launched_at !== undefined, true);
+  assert.equal(attempt.exit_code, 0);
+  assert.equal(report.status, "done");
+  assert.equal(report.lease_wait_s, Math.round(waitMs / 100) / 10);
+  assert.equal(report.duration_s, Math.max(0, Math.round((attempt.ended_at! - run.created_at - waitMs) / 100) / 10));
+  assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
+});
+
+test("F1 S11 transient busy poll keeps waiting", async () => {
+  const clock = fakeClock();
+  const id = "lease-s11-busy";
+  const f = await fixture(id, clock);
+  const rows = await occupyAndQueue(f, id, process.pid, f.p.store.getRun(id)!.lease_wait_until!);
+  const blocker = new DatabaseSync(f.dbPath, { timeout: 0 });
+  blocker.exec("BEGIN IMMEDIATE");
+  let retryTicks = 0;
+  f.deps.now = () => {
+    clock.advance(50);
+    retryTicks++;
+    if (retryTicks === 3) { blocker.exec("ROLLBACK"); blocker.close(); }
+    return clock.now();
+  };
+  let freedCapacity = false;
+  const { leaseWait } = await import("../../src/lease/wait.ts");
+  try {
+    await leaseWait(f.ctx, id, { sleep: async (ms) => {
+      clock.advance(ms);
+      if (!freedCapacity) {
+        freedCapacity = true;
+        f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
+      }
+    } });
+  } finally {
+    try { blocker.exec("ROLLBACK"); } catch { /* already released by the retry clock */ }
+    try { blocker.close(); } catch { /* already closed by the retry clock */ }
+  }
+  await until(() => f.p.store.getRun(id)?.concluded_at !== undefined);
+
+  const run = f.p.store.getRun(id)!;
+  const attempt = f.p.store.getAttempt(id, 1)!;
+  assert.ok(retryTicks >= 3, "the lease DB retried the real busy transaction");
+  assert.equal(run.status, "done");
+  assert.equal(attempt.stop_reason, undefined);
+  assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
+});
+
+test("F1 S11 startup barrier requires the child's holder identity", async () => {
+  const { spawn } = await import("node:child_process");
+  const clock = fakeClock();
+  const mux = inertMux();
+  const id = "lease-s11-barrier";
+  const f = await fixture(id, clock, mux);
+  const holder = spawn("sleep", ["30"]);
+  try {
+    await new Promise<void>((resolve) => holder.once("spawn", resolve));
+    const rows = await occupyAndQueue(f, id, holder.pid!, f.p.store.getRun(id)!.lease_wait_until!);
+    f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
+    const original = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1)!;
+    const startedAt = clock.now();
+    const originalWaitUntil = f.p.store.getRun(id)!.lease_wait_until;
+    const { leaseWait } = await import("../../src/lease/wait.ts");
+    await leaseWait(f.ctx, id, { sleep: async (ms) => { clock.advance(ms); } });
+
+    const run = f.p.store.getRun(id)!;
+    const attempt = f.p.store.getAttempt(id, 1)!;
+    const row = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1);
+    assert.ok(clock.now() - startedAt >= 5_000);
+    assert.equal(run.status, "waiting_lease");
+    assert.equal(run.deadline_at, undefined);
+    assert.equal(run.lease_wait_ms, 0);
+    assert.equal(run.lease_wait_until, originalWaitUntil);
+    assert.equal(attempt.launched_at, undefined);
+    assert.equal(attempt.exit_code, undefined);
+    assert.notEqual(run.lease_wait_started_at, null);
+    assert.deepEqual(row, original, "startup timeout leaves the queue row unchanged");
+    assert.equal(mux.hosts.length, 0);
+  } finally {
+    holder.kill("SIGKILL");
+  }
+});
+
+test("F1 S11 attempt credentials come from the prefix row and waiter env stays clean", async () => {
+  const clock = fakeClock();
+  const id = "lease-s11-env";
+  const f = await fixture(id, clock);
+  const cap = f.lease.admit(f.dbPath, f.deps as never, request(id, process.pid, "row-proof"), 1);
+  assert.equal(cap.ok, "granted");
+  const row = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1)!;
+  const { leaseWait } = await import("../../src/lease/wait.ts");
+
+  await leaseWait(f.ctx, id, { sleep: async (ms) => { clock.advance(ms); } });
+  await until(() => f.p.store.getRun(id)?.concluded_at !== undefined);
+  const attempt = f.p.store.getAttempt(id, 1)!;
+
+  assert.equal(attempt.env.MAESTRO_LEASE_ID, String(row.id));
+  assert.equal(attempt.env.MAESTRO_LEASE_PROOF, row.proof);
+  assert.equal("MAESTRO_LEASE_ID" in f.ctx.env, false);
+  assert.equal("MAESTRO_LEASE_PROOF" in f.ctx.env, false);
+});
+
+for (const [label, stopRead] of [["after grant", 1], ["just before host", 2]] as const) {
+  test(`F1 S11 stop recheck ${label} releases the row and skips hosting`, async () => {
+    const clock = fakeClock();
+    const mux = inertMux();
+    const id = `lease-s11-stop-${stopRead}`;
+    const f = await fixture(id, clock, mux);
+    const rows = await occupyAndQueue(f, id, process.pid, f.p.store.getRun(id)!.lease_wait_until!);
+    let afterGrantReads = 0;
+    const originalGetAttempt = f.p.store.getAttempt.bind(f.p.store);
+    const store = Object.create(f.p.store) as typeof f.p.store;
+    store.getAttempt = ((runId: string, n: number) => {
+      const granted = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1)?.state === "granted";
+      if (runId === id && granted) {
+        afterGrantReads++;
+        if (afterGrantReads === stopRead) {
+          f.p.store.casAttempt(id, n, { stop_requested_at: undefined }, { stop_requested_at: clock.now(), stop_reason: "stop" });
+        }
+      }
+      return originalGetAttempt(runId, n);
+    }) as typeof store.getAttempt;
+    const ctx = { ...f.ctx, store };
+    const { leaseWait } = await import("../../src/lease/wait.ts");
+    await leaseWait(ctx as never, id, { sleep: async (ms) => {
+      clock.advance(ms);
+      f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
+    } });
+
+    const run = f.p.store.getRun(id)!;
+    const attempt = f.p.store.getAttempt(id, 1)!;
+    assert.ok(afterGrantReads >= stopRead);
+    assert.notEqual(attempt.stop_requested_at, undefined);
+    assert.equal(attempt.launched_at, undefined);
+    assert.equal(attempt.exit_code, undefined);
+    assert.equal(run.status, "waiting_lease");
+    assert.equal(run.lease_wait_until, null);
+    assert.equal(run.lease_wait_started_at, null);
+    assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
+    assert.equal(mux.hosts.length, 0);
+  });
+}
+
+test("F1 S15 max wait from enqueue and terminal report", async () => {
+  const clock = fakeClock();
+  const id = "lease-s15";
+  const f = await fixture(id, clock);
+  const currentBound = f.p.store.getRun(id)!.lease_wait_until!;
+  const originalBound = f.p.store.getRun(id)!.lease_wait_started_at! + 1_000;
+  f.p.store.casRun(id, { lease_wait_until: currentBound }, { lease_wait_until: originalBound } as never);
+  await occupyAndQueue(f, id, process.pid, originalBound);
+  Object.assign(f.ctx.cfg, { lease_max_wait_s: 100 }); // a later config change must not move the stored bound
+  const { leaseWait } = await import("../../src/lease/wait.ts");
+
+  await leaseWait(f.ctx, id, { sleep: async (ms) => { clock.advance(ms); } });
+
+  const run = f.p.store.getRun(id)! as Run & { lease_wait_ms: number; lease_wait_until: number | null };
+  const attempt = f.p.store.getAttempt(id, 1)!;
+  const report = run.report as { status: string; result: string; duration_s: number; lease_wait_s: number };
+  assert.equal(run.status, "error");
+  assert.equal(run.lease_wait_until, null);
+  assert.ok(run.lease_wait_ms >= 1_000 && run.lease_wait_ms < 1_200);
+  assert.equal(attempt.stop_reason, "lease wait exceeded");
+  assert.equal(report.status, "error");
+  assert.equal(report.result, "lease wait exceeded");
+  assert.equal(report.lease_wait_s, Math.round(run.lease_wait_ms / 100) / 10);
+  assert.equal(report.duration_s,
+    Math.max(0, Math.round(((attempt.ended_at ?? clock.now()) - run.created_at - run.lease_wait_ms) / 100) / 10));
+  assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
+});
