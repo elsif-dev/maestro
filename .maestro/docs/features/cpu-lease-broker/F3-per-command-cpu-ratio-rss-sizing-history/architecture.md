@@ -1,5 +1,5 @@
 # Architecture: Per-command CPU-ratio/RSS sizing history
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Per-command CPU-ratio/RSS sizing history (#188)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@16115275c7950a72504f2e855275886e2300e0ce
 **User-visible:** no — this changes internal capacity estimates and checkout history, without adding a CLI field, screen, or action. F2's admission decisions may change as history accumulates; automated scenarios can verify them without user sign-off.
