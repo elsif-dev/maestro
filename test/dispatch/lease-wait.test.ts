@@ -306,3 +306,42 @@ test("F1 S15 max wait from enqueue and terminal report", async () => {
     Math.max(0, Math.round(((attempt.ended_at ?? clock.now()) - run.created_at - run.lease_wait_ms) / 100) / 10));
   assert.equal(f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1), undefined);
 });
+
+test("#204 recovery of a pending, unlaunched lease run re-arms its bookkeeping so a queued re-admission can be granted", async () => {
+  const clock = fakeClock();
+  const id = "lease-204";
+  const f = await fixture(id, clock);
+  f.ctx.cfg.roles.explorer!.prepare = ["sleep 120"];
+  // The state a dispatcher leaves when it dies between the immediate grant and hostAttempt.
+  const staleDeadline = clock.now() + 60_000;
+  assert.equal(f.p.store.casRun(id, {}, { status: "pending", deadline_at: staleDeadline, lease_wait_ms: 1_234,
+    lease_wait_started_at: null, lease_wait_until: null, lease_deadline_remaining_ms: null }), true);
+  const blocker = f.lease.admit(f.dbPath, f.deps as never, request(`${id}-blocker`, process.pid, `${id}-blocker-proof`), 1);
+  assert.equal(blocker.ok, "granted");
+  clock.advance(5_000);
+
+  const { leaseThenHost } = await import("../../src/lease/gate.ts");
+  const ctx = { ...f.ctx, spawnWaiter: async () => ({ pid: process.pid }) } as typeof f.ctx;
+  const admission = await leaseThenHost(ctx, f.p.store.getRun(id)!, f.p.store.getAttempt(id, 1)!);
+  assert.equal(admission.queued, true);
+  const rearmed = f.p.store.getRun(id)!;
+  assert.equal(rearmed.status, "waiting_lease");
+  assert.equal(rearmed.deadline_at, undefined);
+  assert.equal(rearmed.lease_wait_ms, 1_234);
+  assert.equal(rearmed.lease_wait_started_at, clock.now());
+
+  let grantAt: number | undefined;
+  let ticks = 0;
+  const { leaseWait } = await import("../../src/lease/wait.ts");
+  await leaseWait(f.ctx, id, { sleep: async (ms) => {
+    if (++ticks > 200) throw new Error("lease waiter never transitioned after grant");
+    await advanceAfterAdoption(f, id, clock, ms);
+    f.lease.release(f.dbPath, f.deps as never, `${id}-blocker-proof`);
+    grantAt ??= clock.now();
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  } });
+  const run = f.p.store.getRun(id)!;
+  assert.equal(run.status, "pending");
+  assert.equal(run.deadline_at, grantAt! + run.timeout_s * 1000);
+  assert.ok(f.p.store.getAttempt(id, 1)!.launched_at !== undefined);
+});
