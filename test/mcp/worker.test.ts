@@ -21,6 +21,7 @@ import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
+import { procStart } from "../../src/runner/procs.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -498,7 +499,23 @@ test("#202: a queue worker stops only runs it dispatched", async () => {
     assert.match(refused.result.content[0].text, /not dispatched by this queue run: foreign/);
     const stopped = await c.call("stop", { ids: ["own-child"], reason: "qa failed" });
     assert.equal(stopped.result?.isError, undefined, JSON.stringify(stopped));
-    assert.deepEqual(stopped.result.structuredContent, { stopped: [], unknown: [], already_ended: ["own-child"] });
+    assert.deepEqual(stopped.result.structuredContent, { stopped: [], unknown: [], already_ended: ["own-child"], alive: [] });
+  } finally { await c.close(); }
+});
+
+test("#202: queue stop lists a child whose process group outlived the stop as alive, so the drain does not reset under it", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("queue-run"));
+  p.store.insertRun(run("stubborn", { role: "qa", tags: { queue_child_of: "queue-run" } }));
+  // A stop that could not confirm the exit still records one; the process group (here: this test process) lives on.
+  p.store.insertAttempt({ run_id: "stubborn", n: 1, tier: "t", runtime: "claude", model: "m", argv: [], env: {}, mux: "none",
+    pid: process.pid, pgid: process.pid, pid_start: Number(procStart(process.pid)), exit_code: 137, log_path: "l.jsonl" } as never);
+  const c = workerClient(p, mintScopedToken(p, "queue-run", ["queue", "inbox"]));
+  await c.init();
+  try {
+    const stopped = await c.call("stop", { ids: ["stubborn"] });
+    assert.equal(stopped.result?.isError, undefined, JSON.stringify(stopped));
+    assert.deepEqual(stopped.result.structuredContent.alive, ["stubborn"]);
   } finally { await c.close(); }
 });
 

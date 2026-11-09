@@ -10,6 +10,7 @@ import type { Config } from "../config/schema.ts";
 import { dispatch, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
+import { procStart } from "../runner/procs.ts";
 import { wait } from "../dispatch/wait.ts";
 import {
   InboxError, askQuestion, fillerQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
@@ -108,6 +109,13 @@ function hostCtx(d: Deps): Ctx {
     cfg, store: d.store, mux: noneMux({ runsDir: runsDirOf(cfg), store: d.store }),
     probe: realProbe(env), now: d.now, env, self: [process.execPath, MAIN_ENTRY],
   };
+}
+
+/** Whether a run's last attempt's process group leader is still the same live process. */
+function attemptAlive(store: Store, runId: string): boolean {
+  const a = store.attempts(runId).at(-1);
+  const pgid = a?.pgid ?? a?.pid;
+  return pgid !== undefined && a?.pid_start !== undefined && procStart(pgid) === String(a.pid_start);
 }
 
 /** Refuses any id this queue run did not dispatch. */
@@ -467,7 +475,9 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }, (a) => queueGuarded(async () => {
     const ctx = hostCtx(d);
     ownedChildren(ctx, d, a.ids, "stop");
-    return stop(ctx, a.ids, a.reason);
+    const result = await stop(ctx, a.ids, a.reason);
+    // stop records an exit after 2 s even when it could not confirm one; name any group still running.
+    return { ...result, alive: a.ids.filter((id) => attemptAlive(ctx.store, id)) };
   }));
 
   server.registerTool("pr_watch", {

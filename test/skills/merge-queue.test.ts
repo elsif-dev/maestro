@@ -124,3 +124,8 @@ test("#202: the drain pushes only after both qa and the reviewer are green", () 
 test("#202: the queue prompt names stop for its own children", () => {
   assert.match(prompt, /`stop`/);
 });
+
+test("#202: the drain never resets the worktree under a run that stop could not end", () => {
+  const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+  assert.match(step6, /`alive`[^\n]*do not reset/i);
+});
