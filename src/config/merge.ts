@@ -34,6 +34,7 @@ export function mergeConfig(base: Obj, local: Obj): { merged: Obj; errors: strin
   if (local.workflow !== undefined) merged.workflow = { ...(merged.workflow ?? {}), ...structuredClone(local.workflow) };
   if (local.weights !== undefined) merged.weights = { ...(merged.weights ?? {}), ...structuredClone(local.weights) };
   if (local.agents !== undefined) merged.agents = structuredClone(local.agents);
+  if (local.lease_max_wait_s !== undefined) merged.lease_max_wait_s = local.lease_max_wait_s;
 
   const tiers: Obj[] = Array.isArray(merged.tiers) ? merged.tiers : [];
   for (const raw of (local.tiers ?? []) as Obj[]) {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import { main } from "../../src/cli/main.ts";
 import { loadConfig } from "../../src/config/load.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
 import { tierIndex } from "../../src/config/merge.ts";
 import { ConfigError, envVar } from "../../src/config/schema.ts";
 import { makeProject } from "../helpers/project.ts";
@@ -569,6 +570,24 @@ test("F1 S9: CLI exits 2 on invalid lease capacity before opening a lease databa
   assert.equal(code, 2);
   assert.match(stderr, /MAESTRO_LEASE_CAPACITY must be a positive integer; got "0"/);
   assert.equal(existsSync(join(leaseHome, ".maestro", "leases.db")), false);
+});
+
+test("lease database path uses the first non-empty configured home", () => {
+  const path = (env: Record<string, string | undefined>) => leaseDbPath(env, () => "/homedir");
+  assert.equal(path({ MAESTRO_HOME: "/maestro", HOME: "/home" }), "/maestro/.maestro/leases.db");
+  assert.equal(path({ HOME: "/home" }), "/home/.maestro/leases.db");
+  assert.equal(path({}), "/homedir/.maestro/leases.db");
+  assert.equal(path({ MAESTRO_HOME: "", HOME: "/home" }), "/home/.maestro/leases.db");
+  assert.equal(path({ MAESTRO_HOME: "", HOME: "" }), "/homedir/.maestro/leases.db");
+});
+
+test("lease_max_wait_s loads from yaml and local config overrides it", () => {
+  assert.equal(loadConfig(repoWith(BASE + "lease_max_wait_s: 15\n")).lease_max_wait_s, 15);
+  assert.equal(loadConfig(repoWith(BASE + "lease_max_wait_s: 15\n", "lease_max_wait_s: 8\n")).lease_max_wait_s, 8);
+  for (const value of [0, -1]) {
+    assert.ok(errors(BASE + `lease_max_wait_s: ${value}\n`).some((message) => message.includes("lease_max_wait_s")));
+    assert.ok(errors(BASE, `lease_max_wait_s: ${value}\n`).some((message) => message.includes("lease_max_wait_s")));
+  }
 });
 
 test("S1: subscription budget config accepts supported positive windows and rejects invalid values", () => {

@@ -312,7 +312,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       }
       case "feature": {
         const sub = pos[0];
-        const roles = Object.keys(loadConfig(cwd).roles);
+        const roles = Object.keys(loadConfig(cwd, io.env).roles);
         let out: unknown;
         if (sub === "start" && pos.length === 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
@@ -403,7 +403,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           throw new UsageError("usage: maestro _serve <root> <port>");
         }
         const root = resolve(pos[0]!);
-        const signoff = loadConfig(root).workflow.signoff_url;
+        const signoff = loadConfig(root, io.env).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
         return OK;
       }
@@ -412,7 +412,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const root = realpathSync(pos[0]!);
         const target = new URL(pos[2]!);
         validSlug(pos[3]!);
-        const cfg = loadConfig(root);
+        const cfg = loadConfig(root, io.env);
         const store = openStore(resolve(cfg.dir, "maestro.db"));
         try { await runProxy(root, Number(pos[1]), { target, slug: pos[3]!, store, checkout: root, now: Date.now }); }
         finally { store.close(); }
@@ -499,7 +499,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         for (const flag of Object.keys(v)) if (!allowed.includes(flag)) throw new UsageError(`--${flag} is not valid for maestro bug-report ${sub}`);
         const runs = v.run as string[] | undefined;
         let cfg: ReturnType<typeof loadConfig> | undefined;
-        try { cfg = loadConfig(io.cwd); }
+        try { cfg = loadConfig(io.cwd, io.env); }
         catch (error) { if (!(error instanceof ConfigError)) throw error; }
         const projectRoot = cfg ? dirname(cfg.dir) : projectRootFor(io.cwd);
         if (sub === "context") {

@@ -57,6 +57,8 @@ export type Config = {
   worktree_links: string[];
   env_passthrough: string[];
   default_timeout_min: number;
+  lease_max_wait_s?: number;
+  leaseCapacity?: number;
   tiers: Tier[];
   weights: Partial<Record<Weight, string[]>>;
   agents?: string[];
@@ -259,6 +261,7 @@ export const ConfigSchema = z
     worktree_links: z.array(RelPath).default([]),
     env_passthrough: z.array(z.string()).default([]),
     default_timeout_min: z.number(TIMEOUT_MSG).int(TIMEOUT_MSG).positive(TIMEOUT_MSG).default(60),
+    lease_max_wait_s: z.number().int().positive().optional(),
     tiers: z.array(TierSchema).min(1, "must list at least one tier"),
     weights: WeightsSchema.optional(),
     agents: z.array(Name).optional(),
@@ -366,6 +369,7 @@ export const LocalConfigSchema = z.strictObject({
   roles: z.record(RoleKey, RoleObject.partial()).optional(),
   billing: BillingSchema.optional(),
   workflow: Workflow.partial().optional(),
+  lease_max_wait_s: z.number().int().positive().optional(),
 });
 
 type Path = PropertyKey[];
