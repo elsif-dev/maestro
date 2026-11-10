@@ -1,0 +1,140 @@
+import type { Ctx } from "../dispatch/launch.ts";
+import type { PaneProcessInfo } from "../mux/mux.ts";
+import { envVar } from "../ports/envfile.ts";
+import { claudeConfigDir as resolveClaudeConfigDir } from "../config/home.ts";
+import type { ClaudeSession } from "./claude-session.ts";
+import type { SessionDeps } from "./deps.ts";
+import { listWorktrees, type SessionWorktree } from "./enumerate.ts";
+
+const LEASE_MS = 120_000;
+const WORK_BUDGET_MS = 90_000;
+type Target = Pick<SessionWorktree, "path" | "branch">;
+type Cursor = { targets: Target[]; index: number; branches?: string[] };
+type Restarted = { path: string; branch: string; sessionId: string; pane: unknown };
+type Skipped = { path: string; branch: string; reason: string };
+type Failed = { path: string; branch: string; reason: string };
+type Outcome = { done: boolean; next?: string; restarted: Restarted[]; skipped: Skipped[]; failed: Failed[] };
+
+function parseCursor(value: string): Cursor {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== "object" || parsed === null) throw new Error();
+    const cursor = parsed as Partial<Cursor>;
+    if (!Array.isArray(cursor.targets) || !Number.isSafeInteger(cursor.index) || cursor.index! < 0 || cursor.index! > cursor.targets.length ||
+      cursor.targets.some(row => !row || typeof row.path !== "string" || typeof row.branch !== "string") ||
+      (cursor.branches !== undefined && (!Array.isArray(cursor.branches) || cursor.branches.some(branch => typeof branch !== "string")))) throw new Error();
+    return cursor as Cursor;
+  } catch {
+    throw new Error("invalid restart cursor");
+  }
+}
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sessionMatches(session: ClaudeSession | undefined, info: PaneProcessInfo, target: Target): session is ClaudeSession & { sessionId: string } {
+  return !!session && typeof session.sessionId === "string" && session.sessionId.length > 0 &&
+    session.pid === info.pid && session.cwd === target.path && session.kind === "interactive" &&
+    !(session.procStart !== undefined && info.procStart !== undefined && session.procStart !== info.procStart);
+}
+
+function activity(herdr: string, session: ClaudeSession | undefined): string | undefined {
+  if (session?.status === "waiting") return "waiting on question";
+  if (session?.status === "busy" || herdr === "working" || herdr === "blocked") return "busy";
+  if (herdr !== "idle" || session?.status !== "idle") return "unknown activity";
+  return undefined;
+}
+
+async function getSession(deps: SessionDeps, ctx: Ctx, info: PaneProcessInfo, target: Target): Promise<(ClaudeSession & { sessionId: string }) | undefined> {
+  const configDir = deps.claudeConfigDir ?? resolveClaudeConfigDir(ctx.env);
+  if (!configDir) return undefined;
+  const read = deps.readClaudeSession;
+  if (!read) return undefined;
+  const session = await read({ configDir, pid: info.pid, cwd: target.path });
+  return sessionMatches(session, info, target) ? session : undefined;
+}
+
+async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<{ restarted?: Restarted; skipped?: Skipped; failed?: Failed }> {
+  const skipped = (why: string): { skipped: Skipped } => ({ skipped: { ...target, reason: why } });
+  const failed = (why: string): { failed: Failed } => ({ failed: { ...target, reason: why } });
+  const mux = deps.mux;
+  if (mux.name !== "herdr" || !mux.replaceController || !mux.controllerState || !mux.paneProcessInfo) {
+    return skipped(`unsupported multiplexer ${mux.name}`);
+  }
+
+  let found;
+  try { found = await mux.findController?.({ cwd: target.path, label: "controller" }); }
+  catch { return skipped("unknown controller"); }
+  if (!found || found.state === "unknown") return skipped("unknown controller");
+  if (found.state === "absent") return skipped("absent controller");
+  const ref = found.ref;
+  if (ref === undefined) return skipped("unknown controller");
+
+  try {
+    const info = await mux.paneProcessInfo(ref);
+    if (!info || !Number.isSafeInteger(info.pid) || info.pid <= 0) return skipped("absent session id");
+    const session = await getSession(deps, ctx, info, target);
+    if (!session || (info.agentSessionId !== undefined && info.agentSessionId !== session.sessionId)) return skipped("absent session id");
+    const state = await mux.controllerState(ref);
+    const why = activity(state, session);
+    if (why) return skipped(why);
+
+    // Recheck process identity and both activity sources immediately before replacement.
+    const currentInfo = await mux.paneProcessInfo(ref);
+    if (!currentInfo || currentInfo.pid !== info.pid || (info.procStart !== undefined && currentInfo.procStart !== info.procStart)) return skipped("absent session id");
+    const currentSession = await getSession(deps, ctx, currentInfo, target);
+    if (!currentSession || currentSession.sessionId !== session.sessionId ||
+      (currentInfo.agentSessionId !== undefined && currentInfo.agentSessionId !== currentSession.sessionId)) return skipped("absent session id");
+    const currentState = await mux.controllerState(ref);
+    const changed = activity(currentState, currentSession);
+    if (changed) return skipped(changed);
+
+    const ports = ctx.store.ports?.list(target.branch) ?? [];
+    const portEnv = Object.fromEntries(ports.map(row => [envVar(row.service), String(row.port)]));
+    const pane = await mux.replaceController(ref, { cwd: target.path, sessionId: session.sessionId, env: portEnv });
+    return { restarted: { ...target, sessionId: session.sessionId, pane: pane.pane } };
+  } catch (error) {
+    return failed(reason(error));
+  }
+}
+
+export async function restart(
+  deps: SessionDeps, ctx: Ctx, options?: { branches?: string[]; cursor?: string },
+): Promise<{ busy: true } | Outcome> {
+  if (options?.branches && new Set(options.branches).size !== options.branches.length) throw new Error("duplicate branch selection");
+  const owner = `restart:${deps.clock.now()}:${Math.random()}`;
+  if (!ctx.store.sessionLock.acquire(owner, deps.clock.now(), LEASE_MS)) return { busy: true };
+  try {
+    const cursor = options?.cursor ? parseCursor(options.cursor) : undefined;
+    if (cursor && options?.branches && JSON.stringify([...options.branches].sort()) !== JSON.stringify([...(cursor.branches ?? [])].sort())) {
+      throw new Error("invalid restart cursor: branch selection changed");
+    }
+    const branches = cursor?.branches ?? options?.branches;
+    const worktrees = await listWorktrees(deps, ctx.cfg, ctx.env, ctx.store);
+    const targets = cursor?.targets ?? worktrees.map(({ path, branch }) => ({ path, branch }))
+      .filter(row => !branches || branches.includes(row.branch)).sort((a, b) => a.path.localeCompare(b.path) || a.branch.localeCompare(b.branch));
+    const current = new Map(worktrees.map(row => [row.path, row]));
+    const restarted: Restarted[] = [];
+    const skipped: Skipped[] = [];
+    const failed: Failed[] = [];
+    let index = cursor?.index ?? 0;
+    const start = deps.clock.now();
+    const missing = !cursor && branches ? [...new Set(branches)].filter(branch => !worktrees.some(row => row.branch === branch)) : [];
+    for (const branch of missing) skipped.push({ path: "", branch, reason: "branch not found" });
+    for (; index < targets.length; index++) {
+      if (index > (cursor?.index ?? 0) && deps.clock.now() - start >= WORK_BUDGET_MS) break;
+      const target = targets[index]!;
+      const row = current.get(target.path);
+      if (row && !row.eligible) { skipped.push({ ...target, reason: row.reason ?? "ineligible" }); continue; }
+      const outcome = await restartOne(deps, ctx, target);
+      if (outcome.restarted) restarted.push(outcome.restarted);
+      else if (outcome.skipped) skipped.push(outcome.skipped);
+      else if (outcome.failed) failed.push(outcome.failed);
+    }
+    const done = index >= targets.length;
+    return { done, ...(done ? {} : { next: JSON.stringify({ targets, index, ...(branches ? { branches } : {}) }) }), restarted, skipped, failed };
+  } finally {
+    ctx.store.sessionLock.release(owner);
+  }
+}

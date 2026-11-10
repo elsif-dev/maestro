@@ -16,9 +16,13 @@ import { tempDir } from "../helpers/tmp.ts";
  * Every selected path appears in exactly one page-local outcome list. The
  * readClaudeSession(configDir, pid) helper reads sessions/<pid>.json and
  * returns the parsed session record or undefined when absent/malformed.
- * multiplexer exposes controllerState(ref), paneProcessInfo(ref), and
- * replaceController(ref, { cwd, sessionId, env }) -> { pane }; controller
- * process info is { pid, procStart? }, and state is idle|working|blocked|unknown.
+ * multiplexer exposes findController({ cwd, label }) for the current pane,
+ * controllerState(ref), paneProcessInfo(ref), and replaceController(ref,
+ * { cwd, sessionId, env }) -> { pane }. Restart does not write muxState: its
+ * ref remains the worktree workspace reference, not the controller pane.
+ * Controller launch env contains only the branch's port variables.
+ * Process info is { pid, procStart? }, and state is
+ * idle|working|blocked|unknown.
  */
 
 const worktree = (branch: string) => namedWorktreePath("/repo", branch);
@@ -37,6 +41,7 @@ function fixture(branches = ["feat/a", "feat/b"]) {
     }));
   });
   const heldRuns = [{ id: "worker-1", status: "running", attempt: 2, lease: "lease-1" }];
+  const replaceEnvs: Array<Record<string, string>> = [];
   const ctx: any = {
     cfg: { mainCheckout: "/repo", multiplexer: "herdr" }, env: { HOME: "/home/test", CLAUDE_CONFIG_DIR: configDir },
     now: () => elapsed,
@@ -44,6 +49,7 @@ function fixture(branches = ["feat/a", "feat/b"]) {
       sessionLock: { acquire: () => { if (locked) return false; locked = true; calls.push("acquire"); return true; }, release: () => { locked = false; calls.push("release"); } },
       muxState: { get: (_kind: string, path: string) => { const row = rows.find((item) => item.path === path); return row ? JSON.stringify({ mux: "herdr", ref: row.ref }) : undefined; },
         set: (_kind: string, path: string, value: string) => { calls.push(`save:${path}:${value}`); } },
+      ports: { list: () => [{ service: "api-service", port: 4301 }, { service: "web", port: 4302 }] },
       listRuns: () => heldRuns,
     },
   };
@@ -58,14 +64,14 @@ function fixture(branches = ["feat/a", "feat/b"]) {
         const index = rows.findIndex((row) => ref.pane.includes(row.branch));
         return { pid: (ref.pane.includes("new") ? 201 : 101) + index, procStart: "start" };
       },
-      replaceController: async (ref: any, input: any) => { calls.push(`replace:${ref.pane}:${input.sessionId}:${input.cwd}:${input.env.HOME}`); return { pane: { pane: `new-${ref.pane}` } }; },
+      replaceController: async (ref: any, input: any) => { calls.push(`replace:${ref.pane}:${input.sessionId}:${input.cwd}`); replaceEnvs.push(input.env); return { pane: { pane: `new-${ref.pane}` } }; },
     },
     readClaudeSession: async ({ pid }: any) => {
       calls.push(`read-session:${pid}`);
       try { return JSON.parse(readFileSync(join(configDir, "sessions", `${pid}.json`), "utf8")); } catch { return undefined; }
     },
   };
-  return { ctx, deps, calls, rows, heldRuns, configDir, setElapsed(value: number) { elapsed = value; }, lock() { locked = true; }, unlock() { locked = false; } };
+  return { ctx, deps, calls, rows, heldRuns, configDir, replaceEnvs, setElapsed(value: number) { elapsed = value; }, lock() { locked = true; }, unlock() { locked = false; } };
 }
 
 async function restartModule() {
@@ -84,13 +90,14 @@ test("Claude session reader reads only the requested PID file and rejects malfor
 });
 
 test("restart enumerates live worktrees and filters exact requested branches", async () => {
-  const { ctx, deps, calls } = fixture();
+  const { ctx, deps, calls, replaceEnvs } = fixture();
   const { restart } = await restartModule();
   const result = await restart(deps, ctx, { branches: ["feat/b"] });
   assert.deepEqual(result.restarted.map((row: any) => [row.branch, row.sessionId]), [["feat/b", "session-102"]]);
   assert.ok(calls.includes("read-session:102"));
-  assert.ok(calls.includes(`replace:old-feat/b:session-102:${worktree("feat/b")}:/home/test`));
-  assert.ok(calls.some((call) => call.startsWith(`save:${worktree("feat/b")}:`) && call.includes("new-old-feat/b")));
+  assert.ok(calls.includes(`replace:old-feat/b:session-102:${worktree("feat/b")}`));
+  assert.deepEqual(replaceEnvs, [{ API_SERVICE_PORT: "4301", WEB_PORT: "4302" }]);
+  assert.equal(calls.some((call) => call.startsWith("save:")), false);
   assert.deepEqual(result.skipped, []);
   assert.equal(calls.some((call) => call.includes("feat/a")), false);
 });
@@ -131,7 +138,7 @@ test("restart reports unsupported muxes, missing or ambiguous controllers, and p
     const result = await restart(deps, ctx);
     assert.match(result.skipped[0]?.reason ?? "", /unsupported/i);
   }
-  const { ctx, deps } = fixture(["feat/a", "feat/b"]);
+  const { ctx, deps, calls } = fixture(["feat/a", "feat/b"]);
   deps.mux.replaceController = async () => { throw new Error("split failed"); };
   const { restart } = await restartModule();
   const result = await restart(deps, ctx);
@@ -154,10 +161,20 @@ test("restart reports absent, unknown, and requested branches that were not enum
   assert.ok(result.skipped.some((row: any) => row.branch === "feat/missing" && /not found|unknown branch/i.test(row.reason)));
 });
 
+test("restart does not use the stored workspace ref when the controller pane ref is missing", async () => {
+  const { ctx, deps, calls } = fixture(["feat/a"]);
+  deps.mux.findController = async () => ({ state: "live" });
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx);
+  assert.match(result.skipped[0]?.reason ?? "", /unknown controller/i);
+  assert.equal(calls.some((call) => call.startsWith("replace:")), false);
+  assert.equal(calls.some((call) => call.startsWith("save:")), false);
+});
+
 test("restart uses bounded cursor pages, preserves selected worktrees, and releases the lease", async () => {
   const { ctx, deps, calls, lock, unlock } = fixture(Array.from({ length: 8 }, (_, i) => `feat/${i}`));
   deps.mux.replaceController = async (ref: any, input: any) => {
-    calls.push(`replace:${ref.pane}:${input.sessionId}:${input.cwd}:${input.env.HOME}`);
+    calls.push(`replace:${ref.pane}:${input.sessionId}:${input.cwd}:${JSON.stringify(input.env)}`);
     await deps.clock.sleep(20_000);
     return { pane: { pane: `new-${ref.pane}` } };
   };
