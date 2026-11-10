@@ -154,7 +154,11 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pri
   const meStart = d.procStart(process.pid), bid = d.bootId();
   if (meStart === null || bid === null) throw new Error("lease dispatcher identity unavailable");
   const now = ctx.now();
-  ctx.store.casRun(run.id, {}, { status: "waiting_lease", deadline_at: undefined, lease_wait_started_at: now, lease_wait_ms: 0, lease_wait_until: null });
+  // casRun skips undefined fields, so clear deadline_at with null. A recovery of a run whose dispatcher died
+  // between the grant and hostAttempt (#204) re-enters here as pending with the first grant's deadline; a
+  // queued re-admission's waiter only grants when deadline_at IS NULL. Keep the wait already accrued.
+  ctx.store.casRun(run.id, {}, { status: "waiting_lease", deadline_at: null as unknown as undefined, lease_wait_started_at: now,
+    lease_wait_ms: ctx.store.getRun(run.id)?.lease_wait_ms ?? 0, lease_wait_until: null });
   const size = sizePrefix(commands);
   const proof = newProof();
   let admission: ReturnType<typeof admit>;
