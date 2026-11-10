@@ -1,5 +1,5 @@
 # Load/memory probe with auto threshold and config override
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Load/memory probe with auto threshold and config override (#187)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **User-visible:** yes — automatic admission and the environment override can change a detached dispatch from immediate grant to `waiting_lease`, or reject a request wider than the effective threshold.
