@@ -15,6 +15,7 @@ function deps(env: Record<string, string>, now: () => number, extra: Record<stri
     env, homedir: () => env.HOME!, now, procStart, bootId: () => bootId, readMounts: () => mounts,
     fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
       cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...extra,
   };
 }
@@ -106,6 +107,32 @@ test("F1 S7 deadline begins at grant and wait is excluded from duration", async 
   assert.equal(run.lease_wait_until ?? null, null);
   assert.equal(attempt.launched_at !== undefined, true);
   assert.equal(run.status, "pending");
+});
+
+test("F2 S22 status and wait keep the F1 waiting shape", async () => {
+  const { status } = await import("../../src/dispatch/status.ts");
+  const { wait } = await import("../../src/dispatch/wait.ts");
+  const clock = fakeClock();
+  const f = await fixture("f2-s22-wait", clock);
+  const rows = await occupyAndQueue(f, "f2-s22-wait", process.pid, f.p.store.getRun("f2-s22-wait")!.lease_wait_until!);
+
+  const [row] = status(f.ctx, { ids: ["f2-s22-wait"] });
+  assert.equal(row?.status, "waiting_lease");
+  assert.equal(row?.lease_position, 1);
+  assert.equal(typeof row?.lease_wait_s, "number");
+  assert.equal("load1" in (row ?? {}), false);
+  assert.equal("freeMemBytes" in (row ?? {}), false);
+  assert.equal("cpu" in (row ?? {}), false);
+  assert.equal("memory" in (row ?? {}), false);
+  assert.equal("threshold" in (row ?? {}), false);
+  assert.equal("probe_error" in (row ?? {}), false);
+
+  const waiting = wait(f.ctx, ["f2-s22-wait"], 2, { tasks: false });
+  clock.advance(2_000);
+  const result = await waiting;
+  assert.deepEqual(result, { reports: [], pending: ["f2-s22-wait"], questions: [], tasks: [] });
+  f.lease.release(f.dbPath, f.deps as never, rows.proof);
+  f.lease.release(f.dbPath, f.deps as never, rows.blockerProof);
 });
 
 test("F1 S11 transient busy poll keeps waiting", async () => {

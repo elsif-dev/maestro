@@ -16,6 +16,7 @@ function leaseDeps(env: Record<string, string>, now: () => number, extra: Record
     env, homedir: () => env.HOME!, now, procStart, bootId: () => bootId() ?? boot(), readMounts: mounts,
     fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
       cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...extra,
   };
 }
@@ -128,4 +129,130 @@ test("F1 S21 resume", async () => {
   await assert.rejects(resume(p.ctx(), { runId: "lease-resume", brief: "continue", detach: true }),
     /run lease-resume is still waiting for a lease/);
   assert.equal(p.store.getRun("lease-resume")?.status, "waiting_lease");
+});
+
+test("F2 S8 dispatch rejects a width wider than the automatic threshold", async () => {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const { openLease, readPrefixRow } = await import("../../src/lease/db.ts");
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const deps = leaseDeps(ctx.env, clock.now, { hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 1 } });
+  Object.assign(ctx, { leaseDeps: deps });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  openLease(dbPath, deps as never);
+  let waiterCalls = 0;
+  const dispatchCtx = { ...ctx, spawnWaiter: async () => { waiterCalls++; return { pid: process.pid }; } } as typeof ctx;
+
+  const result = await dispatch(dispatchCtx, { role: "ts-writer", brief: "too wide", cwd: p.root, detach: true });
+  const id = runIdOf(result);
+
+  assert.equal(p.store.getRun(id)?.status, "error");
+  assert.equal((result as { result?: string }).result, "lease wider than capacity");
+  assert.equal(readPrefixRow(dbPath, deps as never, id, 1), undefined);
+  assert.equal(p.store.getAttempt(id, 1)?.launched_at, undefined);
+  assert.equal(waiterCalls, 0);
+});
+
+test("F2 S13 probe failures keep dispatch alive and unknown cores queue", async () => {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const { openLease, readPrefixRow } = await import("../../src/lease/db.ts");
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.env.MAESTRO_LEASE_CAPACITY = "";
+  ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const deps = leaseDeps(ctx.env, clock.now, {
+    hostProbe: {
+      load1: () => { throw new Error("load unavailable"); },
+      freeMemBytes: () => { throw new Error("memory unavailable"); },
+      cores: () => { throw new Error("cores unavailable"); },
+    },
+  });
+  Object.assign(ctx, { leaseDeps: deps });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  openLease(dbPath, deps as never);
+  const spawnWaiter = async () => ({ pid: process.pid });
+
+  const thrown = await dispatch({ ...ctx, spawnWaiter } as typeof ctx, { role: "ts-writer", brief: "unknown probe", cwd: p.root, detach: true });
+  const thrownId = runIdOf(thrown);
+  assert.equal((thrown as { status?: string }).status, "waiting_lease");
+  assert.equal(p.store.getRun(thrownId)?.status, "waiting_lease");
+  assert.equal(readPrefixRow(dbPath, deps as never, thrownId, 1)?.state, "queued");
+  assert.equal("probe_error" in thrown, false);
+
+  const nanDeps = leaseDeps(ctx.env, clock.now, { hostProbe: { load1: () => Number.NaN, freeMemBytes: () => Number.NaN, cores: () => Number.NaN } });
+  Object.assign(ctx, { leaseDeps: nanDeps });
+  const nan = await dispatch({ ...ctx, spawnWaiter } as typeof ctx, { role: "ts-writer", brief: "nan probe", cwd: p.root, detach: true });
+  const nanId = runIdOf(nan);
+  assert.deepEqual(nan, { run_id: nanId, status: "waiting_lease", lease_position: 1 });
+  assert.equal((nan as { status?: string }).status, "waiting_lease");
+  assert.notEqual((nan as { result?: string }).result, "lease wider than capacity");
+  assert.equal(readPrefixRow(dbPath, nanDeps as never, nanId, 1)?.state, "queued");
+});
+
+test("F2 S22 low override preserves the F1 queued dispatch response", async () => {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const { openLease, readPrefixRow } = await import("../../src/lease/db.ts");
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.env.MAESTRO_LEASE_CAPACITY = "1";
+  Object.assign(ctx.cfg, { leaseCapacity: 1 });
+  ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const deps = leaseDeps(ctx.env, clock.now);
+  Object.assign(ctx, { leaseDeps: deps });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  openLease(dbPath, deps as never);
+  const spawnWaiter = async () => ({ pid: process.pid });
+  const dispatchCtx = { ...ctx, spawnWaiter } as typeof ctx;
+
+  const first = await dispatch(dispatchCtx, { role: "ts-writer", brief: "first", cwd: p.root, detach: true });
+  const firstId = runIdOf(first);
+  assert.equal(readPrefixRow(dbPath, deps as never, firstId, 1)?.state, "granted");
+  const second = await dispatch(dispatchCtx, { role: "ts-writer", brief: "second", cwd: p.root, detach: true });
+  const secondId = runIdOf(second);
+
+  assert.deepEqual(second, { run_id: secondId, status: "waiting_lease", lease_position: 1 });
+  assert.equal(readPrefixRow(dbPath, deps as never, secondId, 1)?.state, "queued");
+});
+
+test("F2 S24 override still respects load and reserved width", async () => {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const { openLease, readPrefixRow } = await import("../../src/lease/db.ts");
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.env.MAESTRO_LEASE_CAPACITY = "1";
+  Object.assign(ctx.cfg, { leaseCapacity: 1 });
+  ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const deps = leaseDeps(ctx.env, clock.now);
+  Object.assign(ctx, { leaseDeps: deps });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  openLease(dbPath, deps as never);
+  const spawnWaiter = async () => ({ pid: process.pid });
+  const dispatchCtx = { ...ctx, spawnWaiter } as typeof ctx;
+
+  const first = await dispatch(dispatchCtx, { role: "ts-writer", brief: "first", cwd: p.root, detach: true });
+  const firstId = runIdOf(first);
+  assert.equal(readPrefixRow(dbPath, deps as never, firstId, 1)?.state, "granted");
+  const second = await dispatch(dispatchCtx, { role: "ts-writer", brief: "second", cwd: p.root, detach: true });
+  const secondId = runIdOf(second);
+  assert.equal((second as { status?: string }).status, "waiting_lease");
+  assert.equal(readPrefixRow(dbPath, deps as never, secondId, 1)?.state, "queued");
+
+  const loadedProject = makeProject();
+  const loadedCtx = loadedProject.ctx({ now: clock.now });
+  loadedCtx.env.MAESTRO_LEASE_CAPACITY = "1";
+  Object.assign(loadedCtx.cfg, { leaseCapacity: 1 });
+  loadedCtx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const loadDeps = leaseDeps(loadedCtx.env, clock.now, { hostProbe: { load1: () => 1, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 } });
+  Object.assign(loadedCtx, { leaseDeps: loadDeps });
+  const loadedDbPath = leaseDbPath(loadedCtx.env, () => loadedCtx.env.HOME!);
+  openLease(loadedDbPath, loadDeps as never);
+  const loaded = await dispatch({ ...loadedCtx, spawnWaiter } as typeof loadedCtx, { role: "ts-writer", brief: "loaded", cwd: loadedProject.root, detach: true });
+  const loadedId = runIdOf(loaded);
+  assert.equal((loaded as { status?: string }).status, "waiting_lease");
+  assert.equal(readPrefixRow(loadedDbPath, loadDeps as never, loadedId, 1)?.state, "queued");
 });
