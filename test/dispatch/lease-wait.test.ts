@@ -345,3 +345,22 @@ test("#204 recovery of a pending, unlaunched lease run re-arms its bookkeeping s
   assert.equal(run.deadline_at, grantAt! + run.timeout_s * 1000);
   assert.ok(f.p.store.getAttempt(id, 1)!.launched_at !== undefined);
 });
+
+test("F4 S8 ensureWaiter recovery preserves priority and wait bound", async () => {
+  const clock = fakeClock();
+  const id = "lease-f4-recovery";
+  const f = await fixture(id, clock);
+  f.ctx.cfg.roles.explorer!.prepare = ["true"];
+  const bound = clock.now() + 12_345;
+  f.p.store.casRun(id, {}, { lease_priority: 1, lease_wait_until: bound } as never);
+  f.p.store.casRun(id, { status: "waiting_lease" }, {});
+  Object.assign(f.ctx, { spawnWaiter: async () => ({ pid: process.pid }) });
+  const { ensureWaiter } = await import("../../src/lease/gate.ts");
+  await ensureWaiter(f.ctx, id);
+  const db = new DatabaseSync(f.dbPath, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT priority, wait_until FROM lease WHERE run_id = ?").get(id) as { priority: number; wait_until: number };
+    assert.equal(row.priority, 1);
+    assert.equal(row.wait_until, bound);
+  } finally { db.close(); }
+});

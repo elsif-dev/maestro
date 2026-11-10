@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
+import type { Run } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
@@ -212,6 +213,32 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   const reopened = openStore(p);
   assert.deepEqual(reopened.unknownMigrations, []);
   reopened.close();
+});
+
+test("F4 S10 existing runs default to routine lease priority", () => {
+  const leaseWaitIndex = migrations.findIndex((m) => m.id === "2026-11-07-run-lease-wait");
+  assert.notEqual(leaseWaitIndex, -1);
+
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, migrations.slice(0, leaseWaitIndex + 1));
+  db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+    deadline_at, created_at, status) VALUES ('legacy-priority','impl','luna','','{}','b','/repo','/repo',60,987654,10,'running')`).run();
+  migrate(db, migrations.slice(leaseWaitIndex + 1));
+  assert.equal((db.prepare("SELECT lease_priority FROM runs WHERE id='legacy-priority'").get() as { lease_priority: number }).lease_priority, 0);
+  db.close();
+
+  const store = openStore(tmpDb());
+  const run = (id: string, over: Partial<Run> = {}): Run => ({
+    id, role: "impl", requested_tier: "luna", label: "lbl", tags: {}, brief_path: "b",
+    checkout: "/repo", cwd: "/repo", timeout_s: 60, created_at: 10, status: "pending", ...over,
+  });
+  try {
+    store.insertRun(run("priority-run", { lease_priority: 1 }));
+    store.insertRun(run("routine-run"));
+    assert.equal(store.getRun("priority-run")?.lease_priority, 1);
+    assert.equal(store.getRun("routine-run")?.lease_priority, 0);
+  } finally { store.close(); }
 });
 
 test("F1 lease-wait migration rebuild preserves runs and initializes lease columns", () => {

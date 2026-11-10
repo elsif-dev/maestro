@@ -103,6 +103,40 @@ test("F1 S10 busy admission", async () => {
   }
 });
 
+test("F4 S2 caller tag does not elevate admission", async () => {
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const { openLease, readPrefixRow } = await import("../../src/lease/db.ts");
+  const { stop } = await import("../../src/dispatch/stop.ts");
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.env.MAESTRO_LEASE_CAPACITY = "1";
+  Object.assign(ctx.cfg, { leaseCapacity: 1 });
+  ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  const deps = leaseDeps(ctx.env, clock.now);
+  Object.assign(ctx, { leaseDeps: deps });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  openLease(dbPath, deps as never);
+  const live = { pid: process.pid };
+  const dispatchCtx = { ...ctx, spawnWaiter: async () => live } as typeof ctx;
+  const ids: string[] = [];
+  try {
+    const holder = await dispatch(dispatchCtx, { role: "ts-writer", brief: "holder", cwd: p.root, detach: true });
+    const holderId = runIdOf(holder); ids.push(holderId);
+    const waiter = await dispatch(dispatchCtx, { role: "ts-writer", brief: "older", cwd: p.root, detach: true });
+    const waiterId = runIdOf(waiter); ids.push(waiterId);
+    const tagged = await dispatch(dispatchCtx, { role: "ts-writer", brief: "tagged", cwd: p.root, detach: true, tags: { queue_child_of: "queue-run" } });
+    const taggedId = runIdOf(tagged); ids.push(taggedId);
+    assert.equal(p.store.getRun(taggedId)?.lease_priority ?? 0, 0);
+    const db = new DatabaseSync(dbPath);
+    try { assert.equal((db.prepare("SELECT priority FROM lease WHERE run_id = ? AND attempt_n = 1").get(taggedId) as { priority: number } | undefined)?.priority, 0); }
+    finally { db.close(); }
+    assert.equal(readPrefixRow(dbPath, deps as never, waiterId, 1)?.state, "queued");
+    assert.equal(readPrefixRow(dbPath, deps as never, taggedId, 1)?.state, "queued");
+    await assert.rejects(dispatch(dispatchCtx, { role: "ts-writer", brief: "invalid", cwd: p.root, detach: true, leasePriority: 2 } as never), /lease priority must be 0 or 1/);
+  } finally { await stop(dispatchCtx, ids); }
+});
+
 test("F1 S21 ask", () => {
   const p = makeProject();
   const now = Date.now();
