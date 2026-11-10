@@ -1,16 +1,18 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./herdr-errors.ts";
-import { MuxUnavailable, type Multiplexer } from "./mux.ts";
+import { MuxUnavailable, type ControllerAgentState, type Multiplexer, type PaneProcessInfo } from "./mux.ts";
 
 export type HerdrRef = { session: string | null; workspace: string; tab: string; pane: string; terminal: string };
 export type HerdrWorkspaceRef = { session: string | null; workspace: string; root?: string; created?: boolean };
 
 const TIMEOUT_MS = 12_000;
+const RESTART_WAIT_MS = 5_000;
+const RESTART_POLL_MS = 100;
 const WORKER_TAB = /^workers(-\d+)?$/;
 
 export const HERDR_EVENT_STATE: Record<string, "idle" | "working" | "blocked" | "release"> = {
@@ -49,9 +51,11 @@ function sameCwd(paneCwd: unknown, cwd: string): boolean {
 
 export function shQuote(s: string): string { return `'${s.replaceAll("'", "'\\''")}'`; }
 
-export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir: string; bin?: string; now?: () => number }): Multiplexer {
+export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir: string; bin?: string; now?: () => number; sleep?: (ms: number) => Promise<void>; readProcStat?: (path: string) => string; restartWaitMs?: number }): Multiplexer {
   const bin = o.bin ?? "herdr";
   const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const readProcStat = o.readProcStat ?? ((path: string) => readFileSync(path, "utf8"));
   const env = Object.fromEntries(Object.entries(o.env).filter(([key]) => !key.startsWith("HERDR_")));
 
   async function call(session: string | null, args: string[]): Promise<any> {
@@ -99,6 +103,63 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       if (found) return found.pane_id;
     } catch (error) { if (!(error instanceof HerdrCallError && error.kind === "gone")) throw error; }
     return (await panes(ref.session)).find(p => p.terminal_id === ref.terminal)?.pane_id ?? null;
+  }
+
+  async function paneGet(ref: HerdrRef): Promise<any | undefined> {
+    try {
+      const result = await call(ref.session, ["pane", "get", ref.pane]);
+      const pane = result?.result?.pane;
+      if (!pane || pane.pane_id !== ref.pane || pane.workspace_id !== ref.workspace || pane.tab_id !== ref.tab || pane.terminal_id !== ref.terminal) return undefined;
+      return pane;
+    } catch (error) {
+      if (error instanceof HerdrCallError && error.kind === "gone") return undefined;
+      throw error;
+    }
+  }
+
+  function processStart(pid: number): string | undefined {
+    try {
+      const stat = readProcStat(`/proc/${pid}/stat`);
+      const end = stat.lastIndexOf(")");
+      if (end < 0) return undefined;
+      const start = stat.slice(end + 1).trim().split(/\s+/)[19];
+      return start || undefined;
+    } catch { return undefined; }
+  }
+
+  async function processInfo(ref: HerdrRef): Promise<PaneProcessInfo | undefined> {
+    const current = await paneGet(ref);
+    if (!current) return undefined;
+    try {
+      const result = await call(ref.session, ["pane", "process-info", "--pane", ref.pane]);
+      const info = result?.result?.process_info;
+      if (!Number.isSafeInteger(info?.shell_pid) || info.shell_pid < 1 || info.pane_id !== ref.pane) return undefined;
+      const pane = current;
+      const session = pane.agent_session;
+      const start = processStart(info.shell_pid);
+      return {
+        pid: info.shell_pid,
+        ...(start === undefined ? {} : { procStart: start }),
+        ...(session?.agent === "claude" && session.kind === "id" && typeof session.value === "string" ? { agentSessionId: session.value } : {}),
+      };
+    } catch (error) {
+      if (error instanceof HerdrCallError && error.kind === "gone") return undefined;
+      throw error;
+    }
+  }
+
+  async function controllerState(ref: HerdrRef): Promise<ControllerAgentState> {
+    const pane = await paneGet(ref);
+    const state = pane?.agent_status;
+    return state === "idle" || state === "working" || state === "blocked" ? state : "unknown";
+  }
+
+  function launchScript(cwd: string, argv: string[], launchEnv: Record<string, string>, prefix = "start"): string {
+    const script = join(o.runsDir, `${prefix}-${now()}-${randomUUID()}.launch.sh`);
+    const words = [...Object.entries(launchEnv).map(([k, v]) => `${k}=${v}`), ...argv].map(shQuote);
+    mkdirSync(o.runsDir, { recursive: true });
+    writeFileSync(script, `rm -- "$0"\ncd ${shQuote(cwd)}\nexec env ${words.join(" ")}\n`, { mode: 0o600 });
+    return script;
   }
 
   async function listLive(session: string | null, workspaceId: string, screen?: string): Promise<LivePane[]> {
@@ -296,10 +357,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         try { await call(value.session, ["tab", "rename", root.tab_id, opts.label ?? "controller"]); } catch { /* best effort */ }
       }
       const paneRef: HerdrRef = { session: value.session, workspace: value.workspace, tab: root.tab_id, pane: root.pane_id, terminal: root.terminal_id };
-      const script = join(o.runsDir, `start-${value.workspace}-${now()}-${randomUUID()}.launch.sh`);
-      const words = [...Object.entries(opts.env).map(([k, v]) => `${k}=${v}`), ...opts.argv].map(shQuote);
-      mkdirSync(o.runsDir, { recursive: true });
-      writeFileSync(script, `rm -- "$0"\ncd ${shQuote(opts.cwd)}\nexec env ${words.join(" ")}\n`, { mode: 0o600 });
+      const script = launchScript(opts.cwd, opts.argv, opts.env, `start-${value.workspace}`);
       try { await call(value.session, ["pane", "run", root.pane_id, `exec sh ${shQuote(script)}`]); }
       catch (error) {
         rmSync(script, { force: true });
@@ -307,6 +365,86 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
         throw error;
       }
       return paneRef;
+    },
+    async controllerState(value) {
+      if (!isRef(value)) return "unknown";
+      return controllerState(value);
+    },
+    async paneProcessInfo(value) {
+      if (!isRef(value)) return undefined;
+      return processInfo(value);
+    },
+    async replaceController(value, opts) {
+      if (!isRef(value)) throw new Error("malformed herdr pane ref");
+      const old = await paneGet(value);
+      if (!old) throw new Error("old controller pane changed");
+      const oldInfo = await processInfo(value);
+      if (!oldInfo) throw new Error("old controller process is unavailable");
+      if (await controllerState(value) !== "idle") throw new Error("old controller is not idle");
+
+      const split = await call(value.session, ["pane", "split", value.pane, "--direction", "right", "--cwd", opts.cwd]);
+      const splitPane = split?.result?.pane;
+      if (typeof splitPane?.pane_id !== "string" || typeof splitPane?.terminal_id !== "string" ||
+        typeof splitPane?.workspace_id !== "string" || typeof splitPane?.tab_id !== "string") throw new Error("malformed herdr split response");
+      const newRef: HerdrRef = { session: value.session, workspace: splitPane.workspace_id, tab: splitPane.tab_id, pane: splitPane.pane_id, terminal: splitPane.terminal_id };
+      if (newRef.workspace !== value.workspace || newRef.tab !== value.tab) {
+        try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
+        throw new Error("replacement pane is outside the controller workspace slot");
+      }
+
+      const beforeExit = await processInfo(value);
+      if (!beforeExit || beforeExit.pid !== oldInfo.pid || await controllerState(value) !== "idle") {
+        try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
+        throw new Error("old controller changed or is no longer idle");
+      }
+
+      try {
+        await call(value.session, ["pane", "send-text", value.pane, "/exit"]);
+        await call(value.session, ["pane", "send-keys", value.pane, "Enter"]);
+      } catch (error) {
+        try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
+        throw error;
+      }
+
+      const waitMs = o.restartWaitMs ?? RESTART_WAIT_MS;
+      const deadline = now() + waitMs;
+      let ended = false;
+      while (now() <= deadline) {
+        try {
+          const current = await processInfo(value);
+          if (!current || current.pid !== oldInfo.pid) { ended = true; break; }
+        } catch (error) {
+          if (error instanceof HerdrCallError && error.kind === "gone") { ended = true; break; }
+          throw error;
+        }
+        await sleep(RESTART_POLL_MS);
+      }
+      if (!ended) {
+        try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
+        throw new Error("old controller did not exit");
+      }
+      if (await paneGet(value)) {
+        try { await call(value.session, ["pane", "close", value.pane]); }
+        catch (error) { if (!(error instanceof HerdrCallError && error.kind === "gone")) throw error; }
+      }
+
+      const script = launchScript(opts.cwd, ["claude", "--resume", opts.sessionId], opts.env, `start-${value.workspace}`);
+      try {
+        await call(value.session, ["pane", "run", newRef.pane, `exec sh ${shQuote(script)}`]);
+      } catch (error) {
+        rmSync(script, { force: true });
+        throw error;
+      }
+      const verifyDeadline = now() + waitMs;
+      while (now() <= verifyDeadline) {
+        const pane = await paneGet(newRef);
+        if (pane?.agent === "claude") {
+          try { await call(value.session, ["pane", "read", newRef.pane, "--source", "recent", "--lines", "1"]); } catch { /* Agent identity is the readiness signal. */ }
+          return { pane: newRef };
+        }
+        await sleep(RESTART_POLL_MS);
+      }
+      throw new Error("replacement controller did not report agent claude");
     },
     async closeWorktree(value) {
       if (!isWorkspaceRef(value)) return "gone";

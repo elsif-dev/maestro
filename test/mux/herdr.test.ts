@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, 
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { herdrMux, shQuote, type HerdrRef } from "../../src/mux/herdr.ts";
+import { claudeConfigDir } from "../../src/config/home.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
@@ -12,12 +13,12 @@ import { cmuxMux } from "../../src/mux/cmux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
-function setup(extraEnv: Record<string, string> = {}, runsDir?: string) {
+function setup(extraEnv: Record<string, string> = {}, runsDir?: string, muxOptions: { sleep?: (ms: number) => Promise<void>; readProcStat?: (path: string) => string; now?: () => number; restartWaitMs?: number } = {}) {
   const dir = tempDir("maestro-herdr-");
   const fake = fakeHerdr(join(dir, "bin"));
   const store = openStore(join(dir, "maestro.db"));
   const env = { PATH: [dirname(fake.bin), dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: dir, ...extraEnv };
-  const mux = herdrMux({ env, store, runsDir: runsDir ?? dir, bin: fake.bin });
+  const mux = herdrMux({ env, store, runsDir: runsDir ?? dir, bin: fake.bin, ...muxOptions });
   const call = (...args: string[]) => spawnSync(fake.bin, args, { encoding: "utf8", env });
   const addRun = (id: string, n = 1) => {
     store.insertRun({ id, role: "x", requested_tier: "t", label: id, tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "pending" });
@@ -62,19 +63,88 @@ test("muxFor selects herdr", () => {
   assert.equal(muxFor("herdr", { env: x.env, store: x.store, runsDir: x.dir }).name, "herdr");
 });
 
-test("Herdr exposes controller process identity and same-slot replacement operations", async () => {
+test("Herdr exposes controller process identity and same-slot replacement operations", async (t) => {
   const x = setup();
   const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
-  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {}, label: "controller" }) as HerdrRef;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
   assert.equal(typeof x.mux.controllerState, "function");
   assert.equal(typeof x.mux.paneProcessInfo, "function");
   assert.equal(typeof x.mux.replaceController, "function");
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
   const processInfo = await x.mux.paneProcessInfo!(old);
   assert.ok(Number.isInteger(processInfo.pid));
   const replacement = await x.mux.replaceController!(old, { cwd: x.dir, sessionId: "session-1", env: {} });
   assert.equal(replacement.pane.workspace, old.workspace);
   assert.equal(replacement.pane.tab, old.tab);
   assert.notEqual(replacement.pane.pane, old.pane);
+});
+
+test("controller reads parse real Herdr state, Claude session ID, and process start", async (t) => {
+  const x = setup({}, undefined, { readProcStat: () => "42 (claude (test)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 98765" });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle").status, 0);
+  assert.equal(await x.mux.controllerState!(old), "idle");
+  assert.deepEqual(await x.mux.paneProcessInfo!(old), { pid: x.fake.state().panes[0]?.pid, procStart: "98765", agentSessionId: "fake-session-id" });
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "working").status, 0);
+  assert.equal(await x.mux.controllerState!(old), "working");
+  assert.equal(claudeConfigDir({ CLAUDE_CONFIG_DIR: "/custom/claude", HOME: "/home/test" }), "/custom/claude");
+  assert.equal(claudeConfigDir({ HOME: "/home/test" }), "/home/test/.claude");
+  assert.equal(claudeConfigDir({}), undefined);
+});
+
+test("unknown Herdr agent status stays unknown", async () => {
+  const x = setup();
+  const ref = await host(x, "unknown-state") as HerdrRef;
+  assert.equal(await x.mux.controllerState!(ref), "unknown");
+});
+
+test("replacement split failure leaves the old controller untouched", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  x.fake.failSplitOnce();
+  await assert.rejects(x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-1", env: {} }));
+  assert.equal(x.fake.state().panes.some(p => p.id === old.pane), true);
+  assert.equal(x.fake.state().panes.find(p => p.id === old.pane)?.typed.some(text => text === "/exit"), false);
+});
+
+test("replacement closes its empty pane when the old Claude does not exit", async (t) => {
+  let elapsed = 0;
+  const x = setup({}, undefined, { now: () => elapsed, sleep: async (ms) => { elapsed += ms; }, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  x.fake.keepControllerOnExit(true);
+  await assert.rejects(x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-1", env: {} }), /old controller did not exit/);
+  assert.deepEqual(x.fake.state().panes.map(p => p.id), [old.pane]);
+  assert.deepEqual(x.fake.state().panes.find(p => p.id === old.pane)?.typed.slice(-2), ["/exit", "Enter"]);
+});
+
+test("replacement resumes in the same workspace and tab after old pane exits", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  const result = await x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-1", env: { TEST_RESTART: "yes" } });
+  const pane = result.pane as HerdrRef;
+  assert.equal(pane.workspace, old.workspace);
+  assert.equal(pane.tab, old.tab);
+  assert.notEqual(pane.pane, old.pane);
+  assert.deepEqual(x.fake.state().panes.map(p => p.id), [pane.pane]);
+  const calls = x.fake.calls().map(c => c.argv);
+  assert.ok(calls.some(argv => argv[0] === "pane" && argv[1] === "send-text" && argv[3] === "/exit"));
+  assert.ok(calls.some(argv => argv[0] === "pane" && argv[1] === "send-keys" && argv[3] === "Enter"));
+  assert.ok(calls.some(argv => argv[0] === "pane" && argv[1] === "read" && argv[2] === pane.pane));
+  const launch = x.fake.state().panes.find(p => p.id === pane.pane)?.typed[0] ?? "";
+  assert.match(launch, /exec sh/);
+  assert.equal((await x.mux.paneProcessInfo!(pane))?.agentSessionId, "resume-1");
 });
 
 test("worktree capability belongs only to herdr", () => {
