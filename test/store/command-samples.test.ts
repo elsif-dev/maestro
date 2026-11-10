@@ -16,7 +16,7 @@ test("F3 S1 checkout command samples", () => {
   assert.equal(store.commandSamples.recent(p.root, "setup", "echo hi").length, 1);
   assert.equal(store.commandSamples.recent(p.root, "test", "echo hi").length, 1);
   assert.equal(store.commandSamples.recent(p.root, "setup", "echo hi")[0]?.id, setup.id);
-  store.commandSamples.append({ ...base, cpuMs: 999 });
+  store.commandSamples.append({ ...base, kind: "setup", cpuMs: 999 });
   assert.equal(store.commandSamples.recent(p.root, "setup", "echo hi").length, 1);
   assert.equal(store.commandSamples.recent(p.root, "setup", "echo hi")[0]?.cpuMs, 1);
 
