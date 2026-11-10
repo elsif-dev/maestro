@@ -12,7 +12,8 @@ test("F3 S5 defaults and last-ten median", () => {
   const rows = Array.from({ length: 11 }, (_, id) => ({ id, wallMs: id, cpuRatio: id, peakRssBytes: id * 10 }));
   const result = sizePrefix([{ kind: "test", command: " echo  hi " }], "/checkout", () => rows);
   assert.deepEqual([result.cpuRatio, result.rssBytes], [5.5, 55]);
-  assert.throws(() => sizePrefix([{ kind: "test", command: "x" }], "/checkout", () => { throw Error("db"); }), { message: "db" });
+  const failedRead = sizePrefix([{ kind: "test", command: "x" }], "/checkout", () => { throw Error("db"); });
+  assert.deepEqual([failedRead.cpuRatio, failedRead.rssBytes], [1, 1_073_741_824]);
 });
 
 test("F3 S6 prefix maxima", () => {
