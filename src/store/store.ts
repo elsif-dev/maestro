@@ -33,6 +33,7 @@ export type Run = {
   lease_deadline_remaining_ms?: number | null;
   lease_wait_started_at?: number | null;
   lease_wait_until?: number | null;
+  lease_priority?: number;
   created_at: number;
   status: RunStatus;
   parent_run_id?: string;

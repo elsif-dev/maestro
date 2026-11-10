@@ -433,6 +433,7 @@ export const migrations: Migration[] = [
       CREATE INDEX runs_active ON runs(concluded_at);
     `,
   },
+  { id: "2026-11-10-run-lease-priority", sql: `ALTER TABLE runs ADD COLUMN lease_priority INTEGER NOT NULL DEFAULT 0;` },
 ];
 
 /**
