@@ -816,7 +816,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
-        return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
+        return "status" in out && out.status !== "waiting_lease" ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "wait": {
         if (pos.length < 1) throw new UsageError("usage: maestro wait <run>... [--for SEC]");
