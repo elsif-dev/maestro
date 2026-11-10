@@ -69,6 +69,28 @@ test("F3 S3 ancestor reaped counter replaces provisional child CPU", async () =>
   assert.equal(artifact.cpuMs, 12);
 });
 
+test("F3 S3 partially reported reaped child is counted once", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 10, "A")] },
+    { nodes: [node(1, 0, 5, 10, "1", 4)] },
+    { nodes: [node(1, 0, 5, 10, "1", 7)] },
+  ];
+  let i = 0;
+  const artifact = await sampleCommand({ command: "sleep 0.03", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" }, reader: { read: () => snapshots[Math.min(i++, 2)]! }, clock: clock([0, 20, 20]), intervalMs: 2 });
+  assert.equal(artifact.cpuMs, 12);
+});
+
+test("F3 S3 reaped counter also includes untracked child CPU", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 10, "A")] },
+    { nodes: [node(1, 0, 5, 10, "1", 10)] },
+    { nodes: [node(1, 0, 5, 10, "1", 10)] },
+  ];
+  let i = 0;
+  const artifact = await sampleCommand({ command: "sleep 0.03", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" }, reader: { read: () => snapshots[Math.min(i++, 2)]! }, clock: clock([0, 20, 20]), intervalMs: 2 });
+  assert.equal(artifact.cpuMs, 15);
+});
+
 test("F3 S3 darwin ps snapshot", async () => {
   const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
   const output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n11 10 00:00.02 200 Mon Nov 10 00:00:01 2026\n";

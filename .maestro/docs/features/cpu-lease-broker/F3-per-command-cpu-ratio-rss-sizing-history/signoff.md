@@ -1,7 +1,7 @@
 # Sign-off: F3 Per-command CPU-ratio/RSS sizing history
 **Feature:** F3 Per-command CPU-ratio/RSS sizing history (#188)
 **Readiness:** Verified
-**Readiness note:** All S1-S12 scenarios are automated; full npm run test:quiet run exited 0 with 2293 passed and 0 failed. No user-facing URL checks apply.; probe: 
+**Readiness note:** All S1-S12 scenarios are automated; full npm run test:quiet run exited 0 with 2293 passed and 0 failed. No user-facing URL checks apply.; probe:
 
 | Id | Scenario | Mode | User-facing | QA | User | Note |
 |---|---|---|---|---|---|---|
