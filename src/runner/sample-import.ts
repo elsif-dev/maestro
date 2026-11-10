@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Attempt, CommandSampleKind, CommandSampleMethod, Run, Store } from "../store/store.ts";
 import { sampleArtifactPath } from "../dispatch/prepare.ts";
 
