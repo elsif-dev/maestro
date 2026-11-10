@@ -1,5 +1,5 @@
 # QA Plan: Load/memory probe with auto threshold and config override
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Load/memory probe with auto threshold and config override (#187)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c66
 
