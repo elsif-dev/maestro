@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -72,6 +72,9 @@ import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { OutcomeInput } from "../session/wrapup.ts";
+import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
+import { createLinuxReader } from "../runner/sample-linux.ts";
+import { createDarwinReader } from "../runner/sample-darwin.ts";
 
 export { buildCtx };
 
@@ -963,6 +966,33 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
         return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
+      }
+      case "_sample": {
+        const kind = v.kind, index = Number(v.index), attempt = Number(v.attempt);
+        if (pos.length < 1 || typeof v.artifact !== "string" || typeof v.run !== "string" || typeof v.checkout !== "string" ||
+            (kind !== "setup" && kind !== "prepare" && kind !== "test") || !Number.isInteger(index) || index < 0 || !Number.isInteger(attempt) || attempt < 1) {
+          throw new UsageError("usage: maestro _sample --kind setup|prepare|test --index N --artifact PATH --run ID --attempt N --checkout PATH -- COMMAND");
+        }
+        const reader = process.platform === "darwin"
+          ? createDarwinReader({ run: (args) => {
+            try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
+            catch (error) {
+              const failure = error as { stdout?: string; status?: number };
+              return { stdout: failure.stdout ?? "", status: failure.status ?? 1 };
+            }
+          } })
+          : createLinuxReader();
+        const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
+        const startedAt = Date.now();
+        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+        Object.assign(artifact, {
+          version: 1, run_id: v.run, attempt_n: attempt, checkout: v.checkout, kind, command_index: index, started_at: startedAt, ended_at: Date.now(),
+          wall_ms: artifact.wallMs, cpu_ms: artifact.cpuMs, cpu_ratio: artifact.cpuRatio,
+          peak_rss_bytes: artifact.peakRssBytes, exit_code: artifact.exitCode ?? null, exit_signal: artifact.exitSignal ?? null,
+          method: process.platform === "darwin" ? "darwin-ps" : "linux-proc",
+        });
+        await writeSampleArtifact(v.artifact, artifact);
+        return artifact.exitCode ?? (artifact.exitSignal ? 128 + ((osConstants.signals as Record<string, number>)[artifact.exitSignal] ?? 0) : OK);
       }
       case "_lease-wait": {
         if (pos.length !== 1) throw new UsageError("usage: maestro _lease-wait <run>");

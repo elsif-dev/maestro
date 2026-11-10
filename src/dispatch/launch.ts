@@ -341,20 +341,32 @@ export function buildAttempt(
   const stdinPath = join(dir, `${run.id}.${n}.stdin`);
   if (cmd.stdin !== undefined) writeFileSync(stdinPath, cmd.stdin);
   else rmSync(stdinPath, { force: true });
+  const prepareCommands = [
+    ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [ctx.cfg.workflow.setup_command] : []),
+    ...(role.prepare ?? []),
+  ];
+  const prepareKinds = [
+    ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? ["setup" as const] : []),
+    ...(role.prepare ?? []).map(() => "prepare" as const),
+  ];
   const a: Attempt = {
     run_id: run.id,
     n,
     tier: place.tier.name,
     runtime: place.tier.runtime,
     model: place.model,
-    argv: withPrepare(cmd.argv, [
-      ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [ctx.cfg.workflow.setup_command] : []),
-      ...(role.prepare ?? []),
-    ], log_path, reused !== undefined ? undefined : testCommand),
+    argv: withPrepare(cmd.argv, prepareCommands, log_path, reused !== undefined ? undefined : testCommand, prepareKinds),
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
   };
+  const prefixCommands = [
+    ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [{ kind: "setup", command: ctx.cfg.workflow.setup_command }] : []),
+    ...(role.prepare ?? []).map(command => ({ kind: "prepare", command })),
+    ...(testCommand && reused === undefined ? [{ kind: "test", command: testCommand }] : []),
+  ];
+  if (prefixCommands.length) writeFileSync(log_path.replace(/\.jsonl$/, ".prefix.json"), JSON.stringify(prefixCommands), { mode: 0o600 });
+  else rmSync(log_path.replace(/\.jsonl$/, ".prefix.json"), { force: true });
   if (fallbackReason !== undefined) a.fallback_reason = fallbackReason;
   if (snapshot !== null) {
     a.tree = snapshot.tree;

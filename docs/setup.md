@@ -154,6 +154,14 @@ export MAESTRO_LEASE_CAPACITY=12   # e.g. in ~/.profile, so every Maestro proces
 
 The variable is read from the environment of each Maestro process (CLI, MCP server and workers), not from `.maestro/config.yml`. Set it where every Maestro process for that user inherits it, such as your shell profile, and restart running MCP servers so they pick it up. A value that is not a positive integer is a configuration error. See `src/config/home.ts`, `src/lease/db.ts` and `src/lease/admission.ts`.
 
+#### Per-command sizing
+
+Maestro keeps command measurements in the checkout's `.maestro/maestro.db`, keyed by checkout, command kind (`setup`, `prepare` or `test`) and normalized command text. They are separate from the per-user lease database. A command with fewer than three complete samples uses CPU ratio `1.0` (lease width `1`) and `1 GiB` RSS. With three or more samples, sizing uses the median of the latest ten. Since prefix commands run one after another, the prefix uses the largest per-command CPU ratio and RSS estimate; its CPU width is `max(1, ceil(ratio))`. Median wall time is retained for reporting and does not affect sizing. (Checked in `src/lease/size.ts` and `src/lease/gate.ts`.)
+
+A reused test log adds no test sample. A command that exits nonzero still contributes when its measurement completed. Linux reads `/proc` and accounts for reaped children once. macOS uses `ps`, which has no reaped-child counter, so a child that starts and exits between polls can be missed. Both samplers poll about every 250 ms, which can also miss a short RSS spike. This is a known limit of macOS leasing. (Checked in `src/dispatch/launch.ts`, `src/runner/sample.ts`, `src/runner/sample-darwin.ts` and `src/runner/sample-import.ts`.)
+
+For diagnostics, each attempt keeps its sampling metadata beside the attempt log: `<attempt>.prefix.json` lists the executed command prefix, and `<attempt>.sample.<index>.json` holds a complete measurement for that zero-based command index. These files are internal run artifacts; Maestro imports validated measurements into `command_samples` in the checkout's `.maestro/maestro.db`. The hidden `maestro _sample` command is an internal wrapper helper, not a command to run manually. (Checked in `src/dispatch/launch.ts`, `src/dispatch/prepare.ts`, `src/runner/sample-import.ts`, `src/cli/main.ts` and `src/store/migrations.ts`.)
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:

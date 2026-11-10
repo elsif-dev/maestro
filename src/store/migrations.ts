@@ -434,6 +434,31 @@ export const migrations: Migration[] = [
     `,
   },
   { id: "2026-11-10-run-lease-priority", sql: `ALTER TABLE runs ADD COLUMN lease_priority INTEGER NOT NULL DEFAULT 0;` },
+  {
+    id: "2026-11-10-command-samples",
+    sql: `
+      CREATE TABLE command_samples (
+        id INTEGER PRIMARY KEY,
+        checkout TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('setup', 'prepare', 'test')),
+        command TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        attempt_n INTEGER NOT NULL,
+        command_index INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER NOT NULL,
+        wall_ms INTEGER NOT NULL,
+        cpu_ms INTEGER NOT NULL,
+        cpu_ratio REAL NOT NULL,
+        peak_rss_bytes INTEGER NOT NULL,
+        exit_code INTEGER,
+        exit_signal TEXT,
+        method TEXT NOT NULL,
+        UNIQUE (run_id, attempt_n, command_index)
+      );
+      CREATE INDEX command_samples_identity ON command_samples (checkout, kind, command, id DESC);
+    `,
+  },
 ];
 
 /**

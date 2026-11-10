@@ -10,11 +10,15 @@ export const prepareLogPath = (logPath: string): string => logPath.replace(/\.js
 /** Where an attempt's host-side test output goes. */
 export const testLogPath = (logPath: string): string => logPath.replace(/\.jsonl$/, "") + ".test.log";
 
+/** Where a command's complete sampling artifact goes, beside its attempt log. */
+export const sampleArtifactPath = (logPath: string, index: number): string => logPath.replace(/\.jsonl$/, "") + `.sample.${index}.json`;
+
 // $1 is the prepare log, $2 the command count, then the commands, then the worker argv.
 // Each command runs on the host (the runtime's sandbox only wraps the worker's own tools)
 // without the run token and with /dev/null stdin, so the worker still gets its piped stdin.
 // exec keeps the worker in this pid and process group, so stop and timeout still reach it.
 const SCRIPT = `log=$1; n=$2; shift 2
+sample_node=\${MAESTRO_SAMPLE_NODE:-}; sample_main=\${MAESTRO_SAMPLE_MAIN:-}; sample_run=\${MAESTRO_SAMPLE_RUN:-}; sample_attempt=\${MAESTRO_SAMPLE_ATTEMPT:-}; sample_checkout=\${MAESTRO_SAMPLE_CHECKOUT:-}
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
@@ -24,19 +28,25 @@ if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
 fi
 while [ "$n" -gt 0 ]; do
-  printf '$ %s\\n' "$1" >>"$log"
-  (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$1") </dev/null >>"$log" 2>&1 || {
-    s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$1" >>"$log"; exit "$s"; }
-  shift; n=$((n - 1))
+  kind=$1; index=$2; artifact=$3; command=$4; shift 4
+  printf '$ %s\\n' "$command" >>"$log"
+  if [ -n "$sample_node" ]; then
+    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$log" 2>&1
+    else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$log" 2>&1; fi
+  else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$command") </dev/null >>"$log" 2>&1; fi || {
+    s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$command" >>"$log"; exit "$s"; }
+  n=$((n - 1))
 done
 if [ "$leased" -eq 1 ]; then
   trap - EXIT
   if ! lease_cli release; then exit 127; fi
   unset MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN
 fi
+unset MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT
 exec "$@"`;
 
-const TEST_SCRIPT = `prep_log=$1; n=$2; test_log=$3; test_command=$4; shift 4
+const TEST_SCRIPT = `prep_log=$1; n=$2; prepare_count=$2; test_log=$3; test_command=$4; test_artifact=$5; shift 5
+sample_node=\${MAESTRO_SAMPLE_NODE:-}; sample_main=\${MAESTRO_SAMPLE_MAIN:-}; sample_run=\${MAESTRO_SAMPLE_RUN:-}; sample_attempt=\${MAESTRO_SAMPLE_ATTEMPT:-}; sample_checkout=\${MAESTRO_SAMPLE_CHECKOUT:-}
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
@@ -46,19 +56,28 @@ if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
 fi
 while [ "$n" -gt 0 ]; do
-  printf '$ %s\\n' "$1" >>"$prep_log"
-  (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$1") </dev/null >>"$prep_log" 2>&1 || {
-    s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$1" >>"$prep_log"; exit "$s"; }
-  shift; n=$((n - 1))
+  kind=$1; index=$2; artifact=$3; command=$4; shift 4
+  printf '$ %s\\n' "$command" >>"$prep_log"
+  if [ -n "$sample_node" ]; then
+    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$prep_log" 2>&1
+    else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$prep_log" 2>&1; fi
+  else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$command") </dev/null >>"$prep_log" 2>&1; fi || {
+    s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$command" >>"$prep_log"; exit "$s"; }
+  n=$((n - 1))
 done
 printf '$ %s\\n' "$test_command" >>"$test_log"
-(unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN; exec sh -c "$test_command") </dev/null >>"$test_log" 2>&1
+  if [ -n "$sample_node" ]; then
+    index=$prepare_count; kind=test; artifact=$test_artifact
+    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$test_command" </dev/null >>"$test_log" 2>&1
+    else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$test_command" </dev/null >>"$test_log" 2>&1; fi
+  else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$test_command") </dev/null >>"$test_log" 2>&1; fi
 s=$?; printf 'maestro test exit %s\\n' "$s" >>"$test_log"
 if [ "$leased" -eq 1 ]; then
   trap - EXIT
   if ! lease_cli release; then exit 127; fi
   unset MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN
 fi
+unset MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT
 exec "$@"`;
 
 /**
@@ -67,10 +86,17 @@ exec "$@"`;
  * them compiled (Mix touches stale sources while it compiles). A failure ends the attempt
  * with that command's exit code and the worker never starts.
  */
-export function withPrepare(argv: string[], prepare: string[], logPath: string, testCommand?: string): string[] {
+export function withPrepare(argv: string[], prepare: string[], logPath: string, testCommand?: string, kinds?: ("setup" | "prepare")[]): string[] {
   if (!prepare.length && testCommand === undefined) return argv;
-  if (testCommand !== undefined) return ["/bin/sh", "-c", TEST_SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), testLogPath(logPath), testCommand, ...prepare, ...argv];
-  return ["/bin/sh", "-c", SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), ...prepare, ...argv];
+  const entries = prepare.map((command, index) => ({ kind: kinds?.[index] ?? "prepare", command }));
+  const args = entries.flatMap(({ kind, command }, index) => [kind, String(index), sampleArtifactPath(logPath, index), command]);
+  if (testCommand !== undefined) return ["/bin/sh", "-c", TEST_SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), testLogPath(logPath), testCommand, sampleArtifactPath(logPath, prepare.length), ...args, ...argv];
+  return ["/bin/sh", "-c", SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), ...args, ...argv];
+}
+
+/** True only for argv produced by withPrepare; bare shell workers can use the same shell shape. */
+export function isPrepareWrapper(argv: string[]): boolean {
+  return argv[0] === "/bin/sh" && argv[1] === "-c" && (argv[2] === SCRIPT || argv[2] === TEST_SCRIPT) && argv[3] === "maestro-prepare";
 }
 
 /**
