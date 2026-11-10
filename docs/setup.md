@@ -215,6 +215,21 @@ Use `maestro session wrapup --phase summary --session ID` after finalize. Kickof
 
 Summary documents are written under `.maestro/docs/sessions/`. For touched open issues, the summary phase posts a wrapup digest comment carrying a hidden session marker; it skips closed issues and avoids duplicate comments. These comments require both the tracker and PR client to be configured.
 
+### Restart live controllers after a rebuild
+
+After rebuilding Maestro, a live controller's old MCP server refuses calls with `Maestro was rebuilt since this MCP server started`. Restart reconnects that controller to the current build and resumes its Claude conversation. Run restart from the main checkout so it can find the project's worktrees:
+
+```sh
+maestro session restart
+maestro session restart --branch feat/my-change
+```
+
+The equivalent MCP tool is `session_restart`, with `{}` to select every worktree or `{ branches: ["feat/my-change"] }` to select named branches. The CLI accepts repeated `--branch` flags. Both interfaces accept a cursor (`--cursor C` in the CLI, `cursor` in MCP) to continue a page. If a result has `done: false`, pass its `next` value as the next cursor until it is done. A concurrent session operation can return `{ busy: true }`; retry after the other operation releases the repository lease.
+
+Restart only proceeds when Herdr and Claude both report the controller idle. Busy controllers, controllers waiting on a question, unknown activity, absent controllers, missing or unverifiable session IDs, missing branches and unsupported multiplexers are skipped with a reason. Each page reports `restarted`, `skipped` and `failed` controllers separately. If a replacement fails after the old controller exits, the failure may include a `manual recovery` command; use that command from the worktree to resume the recorded conversation.
+
+For each controller, Maestro gets the Claude process ID from its Herdr pane and checks the matching `sessions/<pid>.json` file under `~/.claude/` (or the directory set by `CLAUDE_CONFIG_DIR`). It verifies that the session belongs to that process and worktree before using its session ID. Herdr splits a replacement pane in the same tab, exits the old Claude process, then runs `claude --resume <id>` in the new pane with the worktree's port environment. The pane ID changes; the workspace and layout slot stay in place. The resumed controller reconnects to Maestro, and dispatched worker runs keep running so the controller can reattach to them with `wait`. This operation supports Herdr only; `cmux` and `none` report unsupported. See `src/session/restart.ts`, `src/session/claude-session.ts` and `src/mux/herdr.ts` for these checks and pane steps.
+
 #### Verifying the queue
 
 Set up a disposable fixture with `bash scripts/qa/merge-queue-signoff.sh --reset --profile herdr|headless|none`. It uses fake `gh` and `claude` commands, creates no real PRs, and calls no model. To check the Claude sandbox, run `bash scripts/qa/merge-queue-sandbox-smoke.sh`. This makes one real `claude -p` call with the shipped sandbox settings and reports `S38 PASS` or exits nonzero.
