@@ -74,7 +74,7 @@ test("F4 S6 queue session unleased and child heavy prefix leased", async () => {
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
   execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "f4-queue-owner", wt]);
   execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
   const wtReal = realpathSync(wt);
   const snapshot = resolveQueueGitPaths(p.root, [wtReal]);

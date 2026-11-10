@@ -31,6 +31,9 @@ import { budgetSourceFor } from "../budget/registry.ts";
 import { subscriptions } from "../routing/rotate.ts";
 import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
 
+export const ROUTINE_LEASE_PRIORITY = 0;
+export const MERGE_QUEUE_LEASE_PRIORITY = 1;
+
 export { RoutingError };
 
 /** A bad request (exit 2), such as a brief containing NUL. */
@@ -81,6 +84,7 @@ export type DispatchOpts = {
   task?: string;
   /** Queue role only: this run's owner worktrees, realpath-validated against `<mainCheckout>/.maestro/worktrees/`. */
   queueWorktrees?: string[];
+  leasePriority?: number;
 };
 
 /** `run.tags` key the validated queue worktree snapshot is persisted under, so every attempt (including retries) can read it back. */
@@ -517,6 +521,9 @@ export type QuestionPending = { run_id: string; pending: WaitResult["pending"]; 
 export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: string } | { run_id: string; status: "waiting_lease"; lease_position: number } | Report | QuestionPending) & { warning?: string }> {
   const { cfg, store } = ctx;
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
+  if (o.leasePriority !== undefined && o.leasePriority !== ROUTINE_LEASE_PRIORITY && o.leasePriority !== MERGE_QUEUE_LEASE_PRIORITY) {
+    throw new UsageError("lease priority must be 0 or 1");
+  }
   if (o.task !== undefined) validateTask(store, o.task);
   await sweepWorktrees(ctx);
   const role = Object.hasOwn(cfg.roles, o.role) ? cfg.roles[o.role] : undefined;
@@ -597,6 +604,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
     created_at: now,
     status: needsLease ? "waiting_lease" : "pending",
+    lease_priority: o.leasePriority ?? ROUTINE_LEASE_PRIORITY,
   };
   let first: Attempt;
   let leasePreflightBusy = false;
@@ -616,7 +624,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     throw error;
   }
   try {
-    const admission = await leaseThenHost(ctx, run, first, 0, leasePreflightBusy);
+    const admission = await leaseThenHost(ctx, run, first, leasePreflightBusy);
     if (admission.queued) {
       if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(warning ? { warning } : {}) };
     } else {

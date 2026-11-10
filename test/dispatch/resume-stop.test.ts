@@ -188,8 +188,9 @@ function neverStartedRun(p: Project, opts: { concluded: boolean; tags?: Record<s
   p.store.insertRun({
     id, role: "explorer", requested_tier: "free-cloud", label: "", tags: opts.tags ?? {}, brief_path,
     checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() - 1000, created_at: Date.now() - 2000, status: "never_started",
+    ...(opts.lease_priority !== undefined ? { lease_priority: opts.lease_priority } : {}),
     ...(opts.concluded ? { concluded_at: Date.now() - 500 } : {}),
-  } as never);
+  });
   p.store.insertAttempt({
     run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "opencode/big-pickle", argv: [], env: {},
     mux: "none", log_path: join(p.runsDir, `${id}.1.jsonl`), launched_at: Date.now() - 2000,
@@ -252,13 +253,6 @@ test("F4 S9 resume inherits parent lease priority", async () => {
   const clock = fakeClock();
   const ctx = p.ctx({ now: clock.now });
   ctx.cfg.workflow.setup_command = "sleep 120";
-  const projectDb = new DatabaseSync(join(p.root, ".maestro", "maestro.db"));
-  try {
-    const columns = projectDb.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>;
-    if (!columns.some(column => column.name === "lease_priority")) {
-      projectDb.exec("ALTER TABLE runs ADD COLUMN lease_priority INTEGER NOT NULL DEFAULT 0");
-    }
-  } finally { projectDb.close(); }
   const deps = {
     env: ctx.env,
     homedir: () => ctx.env.HOME!,
@@ -273,9 +267,6 @@ test("F4 S9 resume inherits parent lease priority", async () => {
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
   const priorityParent = neverStartedRun(p, { id: "f4-priority-parent", concluded: true, tags: { setup: "true" }, lease_priority: 1 });
   const routineParent = neverStartedRun(p, { id: "f4-routine-parent", concluded: true, tags: { setup: "true", queue_child_of: "some-queue-run" } });
-  const parentDb = new DatabaseSync(join(p.root, ".maestro", "maestro.db"));
-  try { parentDb.prepare("UPDATE runs SET lease_priority = 1 WHERE id = ?").run(priorityParent); }
-  finally { parentDb.close(); }
   const resumedIds: string[] = [];
   try {
     const resumed = await resume(ctx, { runId: priorityParent, brief: "continue", detach: true }) as { run_id: string };

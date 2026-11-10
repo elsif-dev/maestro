@@ -352,8 +352,7 @@ test("F4 S8 ensureWaiter recovery preserves priority and wait bound", async () =
   const f = await fixture(id, clock);
   f.ctx.cfg.roles.explorer!.prepare = ["true"];
   const bound = clock.now() + 12_345;
-  f.p.store.casRun(id, {}, { lease_priority: 1, lease_wait_until: bound } as never);
-  f.p.store.casRun(id, { status: "waiting_lease" }, {});
+  f.p.store.casRun(id, { status: "waiting_lease" }, { lease_priority: 1, lease_wait_until: bound });
   Object.assign(f.ctx, { spawnWaiter: async () => ({ pid: process.pid }) });
   const { ensureWaiter } = await import("../../src/lease/gate.ts");
   await ensureWaiter(f.ctx, id);
