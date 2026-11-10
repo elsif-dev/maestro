@@ -8,7 +8,7 @@
  *   };
  *   export type ExplicitServiceDeps = {
  *     dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined;
- *     sizeReader: SizeReader; resolveOwner: () => OwnerIdentity;
+ *     sizeReader: HistoryReader; resolveOwner: () => OwnerIdentity;
  *   };
  *   export type AcquireResult =
  *     | { lease_id: number; state: "granted" }
@@ -35,7 +35,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createExplicitLeaseService, type OwnerIdentity } from "../../src/lease/explicit.ts";
 import type { LeaseDeps } from "../../src/lease/db.ts";
-import type { SizeReader } from "../../src/lease/size.ts";
+import type { HistoryReader } from "../../src/lease/size.ts";
 import { fakeClock } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -58,13 +58,13 @@ function fixture() {
   return { dbPath, clock, starts, leaseDeps };
 }
 
-const noHistory: SizeReader = { widthFor: () => undefined, rssBytesFor: () => undefined };
+const noHistory: HistoryReader = () => [];
 
 function owner(ownerKey: string, pid: number, over: Partial<OwnerIdentity> = {}): OwnerIdentity {
   return { ownerKey, checkout: "/checkout/a", runId: null, attemptN: null, holder: { pid, start: `start-${pid}`, bootId: "boot-a" }, ...over };
 }
 
-function service(fx: ReturnType<typeof fixture>, currentOwner: () => OwnerIdentity, over: { cap?: number; maxWaitS?: number; sizeReader?: SizeReader; leaseDeps?: LeaseDeps } = {}) {
+function service(fx: ReturnType<typeof fixture>, currentOwner: () => OwnerIdentity, over: { cap?: number; maxWaitS?: number; sizeReader?: HistoryReader; leaseDeps?: LeaseDeps } = {}) {
   return createExplicitLeaseService({
     dbPath: fx.dbPath,
     leaseDeps: over.leaseDeps ?? fx.leaseDeps,
@@ -193,7 +193,7 @@ test("F5 S9 acquire rejects an empty command before sizing or admission", () => 
 
 test("F5 S9 too-wide and unknown-threshold acquires throw their exact errors and insert no row", () => {
   const fx = fixture();
-  const wideReader: SizeReader = { widthFor: () => 4, rssBytesFor: () => 0 };
+  const wideReader: HistoryReader = () => [1, 2, 3].map((cpuRatio, id) => ({ id, wallMs: 1, cpuRatio: 4, peakRssBytes: 0 }));
   const wide = service(fx, () => owner("owner-a", 301), { cap: 1, sizeReader: wideReader });
   assert.throws(() => wide.acquire("npm run build"), /^lease wider than capacity$/);
   const raw = new DatabaseSync(fx.dbPath);

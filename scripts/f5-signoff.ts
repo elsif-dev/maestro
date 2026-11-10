@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/tools.ts";
 import type { LeaseDeps } from "../src/lease/db.ts";
-import type { SizeReader } from "../src/lease/size.ts";
+import type { HistoryReader } from "../src/lease/size.ts";
 
 type Client = ReturnType<typeof link>;
 function link(server: { connect: (transport: unknown) => Promise<void> }) {
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     readMounts: () => "rootfs / ext4 rw 0 0\n",
     hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
-  const sizeReader: SizeReader = { widthFor: () => undefined, rssBytesFor: () => undefined };
+  const sizeReader: HistoryReader = () => [];
   const context = { env: leaseDeps.env, now: () => now };
   const makeServer = (pid: number) => createServer(() => context as any, checkout, leaseDeps.env, undefined, undefined, {
     dbPath, leaseDeps, cap: 1, maxWaitS: undefined, sizeReader, parentPid: pid,

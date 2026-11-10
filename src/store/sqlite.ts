@@ -4,7 +4,7 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -85,6 +85,16 @@ function attemptFromRow(row: Row): Attempt {
 
 function messageFromRow(row: Row): Message { return fromRow(row, new Set()) as unknown as Message; }
 function deliveryFromRow(row: Row): Delivery { return fromRow(row, new Set()) as unknown as Delivery; }
+function commandSampleFromRow(row: Row): CommandSample {
+  return {
+    id: row.id as number, checkout: row.checkout as string, kind: row.kind as CommandSample["kind"],
+    command: row.command as string, runId: row.run_id as string, attemptN: row.attempt_n as number,
+    commandIndex: row.command_index as number, startedAt: row.started_at as number, endedAt: row.ended_at as number,
+    wallMs: row.wall_ms as number, cpuMs: row.cpu_ms as number, cpuRatio: row.cpu_ratio as number,
+    peakRssBytes: row.peak_rss_bytes as number, exitCode: row.exit_code as number | null,
+    exitSignal: row.exit_signal as string | null, method: row.method as CommandSample["method"],
+  };
+}
 
 const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
 const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
@@ -328,6 +338,38 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
 
   const store: Store = {
     tx,
+    commandSamples: {
+      append(sample: CommandSampleInput) {
+        const existing = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
+          .get(sample.runId, sample.attemptN, sample.commandIndex);
+        if (existing) return commandSampleFromRow(existing);
+        const command = sample.command.trim().replace(/\s+/g, " ");
+        db.prepare(`INSERT INTO command_samples
+          (checkout, kind, command, run_id, attempt_n, command_index, started_at, ended_at, wall_ms, cpu_ms,
+           cpu_ratio, peak_rss_bytes, exit_code, exit_signal, method)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (run_id, attempt_n, command_index) DO NOTHING`)
+          .run(sample.checkout, sample.kind, command, sample.runId, sample.attemptN, sample.commandIndex,
+            sample.startedAt, sample.endedAt, sample.wallMs, sample.cpuMs, sample.cpuRatio, sample.peakRssBytes,
+            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method);
+        const row = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
+          .get(sample.runId, sample.attemptN, sample.commandIndex);
+        if (!row) throw new Error("command sample insert did not produce a row");
+        return commandSampleFromRow(row);
+      },
+      recent(checkout, kind, normalizedCommand, limit = 10) {
+        const command = normalizedCommand.trim().replace(/\s+/g, " ");
+        return (db.prepare(`SELECT * FROM command_samples WHERE checkout = ? AND kind = ? AND command = ?
+          ORDER BY id DESC LIMIT ?`).all(checkout, kind, command, Math.max(0, Math.floor(limit))) as Row[]).map(commandSampleFromRow);
+      },
+      medianWall(checkout, kind, normalizedCommand) {
+        const rows = store.commandSamples.recent(checkout, kind, normalizedCommand);
+        if (rows.length === 0) return undefined;
+        const sorted = rows.map((row) => row.wallMs).sort((a, b) => a - b);
+        const middle = Math.floor(sorted.length / 2);
+        return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
+      },
+    },
     insertRun: (r) => insert("runs", RUN_COLS, toCells(r, RUN_JSON, false)),
     getRun(id) {
       const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);

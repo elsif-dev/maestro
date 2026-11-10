@@ -41,9 +41,9 @@ import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.
 import type { Opener } from "../serve/opener.ts";
 import { createExplicitLeaseService, type ExplicitServiceDeps } from "../lease/explicit.ts";
 import { cleanupOwner, type LeaseDeps } from "../lease/db.ts";
-import type { SizeReader } from "../lease/size.ts";
+import type { HistoryReader } from "../lease/size.ts";
 
-export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: SizeReader; parentPid: number };
+export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number };
 
 const leaseDescriptions = {
   lease_acquire: "Acquire capacity before running this heavy command yourself. Returns `granted` or `queued`; queued requests do not block this call. If queued, do not run the command; poll with `lease_poll` or cancel if you no longer need it. Run the command once only after grant, then call `lease_release` as soon as it ends. If the response was lost, repeat acquire with the same command to recover the same active id. Never hold one lease while waiting for another.",

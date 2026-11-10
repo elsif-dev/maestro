@@ -5,12 +5,12 @@
  *   // src/mcp/tools.ts
  *   export type ControllerLeaseDeps = {
  *     dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined;
- *     sizeReader: SizeReader; parentPid: number;
+ *     sizeReader: HistoryReader; parentPid: number;
  *   };
  *   export function createServer(getCtx, cwd?, bugEnv?, openDeps?, stale?, lease?: ControllerLeaseDeps): McpServer;
  *
  *   // src/mcp/worker.ts
- *   export type WorkerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: SizeReader };
+ *   export type WorkerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader };
  *   // Deps (the existing createWorkerServer parameter type) gains: lease?: WorkerLeaseDeps
  *   export function createWorkerServer(d: Deps): McpServer;
  *
@@ -32,7 +32,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { createServer, type ControllerLeaseDeps } from "../../src/mcp/tools.ts";
 import { createWorkerServer, type WorkerLeaseDeps } from "../../src/mcp/worker.ts";
 import type { LeaseDeps } from "../../src/lease/db.ts";
-import type { SizeReader } from "../../src/lease/size.ts";
+import type { HistoryReader } from "../../src/lease/size.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
 import { fakeClock, makeProject } from "../helpers/project.ts";
@@ -70,7 +70,7 @@ function leaseFixture() {
     readMounts: () => "rootfs / ext4 rw 0 0\n",
     hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
-  const sizeReader: SizeReader = { widthFor: () => undefined, rssBytesFor: () => undefined };
+  const sizeReader: HistoryReader = () => [];
   return { dbPath, clock, starts, leaseDeps, sizeReader };
 }
 

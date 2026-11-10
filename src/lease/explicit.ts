@@ -12,7 +12,7 @@ import {
   type LeaseDeps,
 } from "./db.ts";
 import { effectiveThreshold, readSnapshot } from "./admission.ts";
-import { sizeExplicit, type SizeReader } from "./size.ts";
+import { sizeExplicit, type HistoryReader } from "./size.ts";
 
 export type OwnerIdentity = {
   ownerKey: string;
@@ -27,7 +27,7 @@ export type ExplicitServiceDeps = {
   leaseDeps: LeaseDeps;
   cap: number | undefined;
   maxWaitS: number | undefined;
-  sizeReader: SizeReader;
+  sizeReader: HistoryReader;
   resolveOwner: (requireHolder?: boolean) => OwnerIdentity;
 };
 

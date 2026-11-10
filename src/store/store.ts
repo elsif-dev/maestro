@@ -104,6 +104,27 @@ export type SessionPreparedWorktree = { path: string; branch: string; issue?: st
 export type SessionStepState = "started" | "done" | "failed";
 export type SessionOutcome = { outcome: "safe" | "idle" | "timeout" | "unreachable"; status?: string };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
+export type CommandSampleKind = "setup" | "prepare" | "test";
+export type CommandSampleMethod = "linux-proc" | "darwin-ps";
+export type CommandSample = {
+  id: number;
+  checkout: string;
+  kind: CommandSampleKind;
+  command: string;
+  runId: string;
+  attemptN: number;
+  commandIndex: number;
+  startedAt: number;
+  endedAt: number;
+  wallMs: number;
+  cpuMs: number;
+  cpuRatio: number;
+  peakRssBytes: number;
+  exitCode: number | null;
+  exitSignal: string | null;
+  method: CommandSampleMethod;
+};
+export type CommandSampleInput = Omit<CommandSample, "id">;
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
 
@@ -152,6 +173,11 @@ export interface Store {
   tierUsage(since: number): Map<string, number>;
   /** Token load and attempt counts per runtime/tier/model at or after the given timestamp. */
   modelUsage(since: number): ModelUsage[];
+  commandSamples: {
+    append(sample: CommandSampleInput): CommandSample;
+    recent(checkout: string, kind: CommandSampleKind, normalizedCommand: string, limit?: number): CommandSample[];
+    medianWall(checkout: string, kind: CommandSampleKind, normalizedCommand: string): number | undefined;
+  };
   budget: {
     snapshots(): BudgetSnapshot[];
     setSnapshot(s: BudgetSnapshot): void;

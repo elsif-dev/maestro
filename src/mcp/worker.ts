@@ -39,7 +39,7 @@ import { readReadiness, readinessFor } from "../feature/signoff.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { probeReadiness } from "../feature/readiness-probe.ts";
 import { createExplicitLeaseService, type OwnerIdentity } from "../lease/explicit.ts";
-import type { SizeReader } from "../lease/size.ts";
+import type { HistoryReader } from "../lease/size.ts";
 import type { LeaseDeps } from "../lease/db.ts";
 import { registerLeaseTools } from "./tools.ts";
 
@@ -91,7 +91,7 @@ async function queueGuarded(fn: () => unknown | Promise<unknown>): Promise<ToolR
   }
 }
 
-export type WorkerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: SizeReader };
+export type WorkerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader };
 type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal; cfg?: Config; env?: Record<string, string>; ctx?: Ctx; lease?: WorkerLeaseDeps };
 
 /** Whichever CLI entry is running: src/cli/main.ts or dist/cli/main.js. */
