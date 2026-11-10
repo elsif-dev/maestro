@@ -1,0 +1,36 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { sizePrefix, DEFAULT_LEASE_CPU_RATIO, DEFAULT_LEASE_RSS_BYTES } from "../../src/lease/size.ts";
+
+test("F3 S5 defaults and last-ten median", () => {
+  assert.equal(DEFAULT_LEASE_CPU_RATIO, 1);
+  assert.equal(DEFAULT_LEASE_RSS_BYTES, 1_073_741_824);
+  for (const count of [0, 2]) {
+    const result = sizePrefix([{ kind: "test", command: "echo hi" }], "/checkout", () => Array.from({ length: count }, (_, id) => ({ id, wallMs: 1, cpuRatio: 9, peakRssBytes: 9 })));
+    assert.deepEqual([result.cpuRatio, result.rssBytes], [1, 1_073_741_824]);
+  }
+  const rows = Array.from({ length: 11 }, (_, id) => ({ id, wallMs: id, cpuRatio: id, peakRssBytes: id * 10 }));
+  const result = sizePrefix([{ kind: "test", command: " echo  hi " }], "/checkout", () => rows);
+  assert.deepEqual([result.cpuRatio, result.rssBytes], [5.5, 55]);
+  assert.throws(() => sizePrefix([{ kind: "test", command: "x" }], "/checkout", () => { throw Error("db"); }), { message: "db" });
+});
+
+test("F3 S6 prefix maxima", () => {
+  const calls: string[] = [];
+  const result = sizePrefix([{ kind: "setup", command: "echo hi" }, { kind: "test", command: "echo hi" }], "/checkout", (id) => {
+    calls.push(id.kind);
+    return Array.from({ length: 3 }, (_, i) => ({ id: i, wallMs: 100 + i, cpuRatio: id.kind === "setup" ? 0.8 : 2.2, peakRssBytes: id.kind === "setup" ? 50 : 80 }));
+  });
+  assert.deepEqual(calls, ["setup", "test"]);
+  assert.deepEqual([result.cpuRatio, result.rssBytes], [2.2, 80]);
+  assert.deepEqual(sizePrefix([{ kind: "setup", command: "x" }], "/checkout", () => Array.from({ length: 3 }, (_, id) => ({ id, wallMs: id * 10, cpuRatio: 1, peakRssBytes: 5 }))), { cpuRatio: 1, rssBytes: 5, commands: [{ kind: "setup", command: "x" }] });
+});
+
+test("F3 S7 ceil at the boundary", () => {
+  for (const ratio of [0.9, 1.1, 1.9]) {
+    const sized = sizePrefix([{ kind: "test", command: "x" }], "/c", () => [ratio, ratio, ratio].map((cpuRatio, id) => ({ id, wallMs: 1, cpuRatio, peakRssBytes: 2.2 })));
+    assert.equal(sized.cpuRatio, ratio);
+    assert.equal(Math.max(1, Math.ceil(sized.cpuRatio)), ratio < 1 ? 1 : 2);
+    assert.equal(sized.rssBytes, 3);
+  }
+});
