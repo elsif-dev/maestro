@@ -8,6 +8,7 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { buildReport } from "./report.ts";
 import type { Ctx } from "./launch.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 /** The stop reason stored for a user stop; never equal to an internal reason. */
 export const userStopReason = (reason?: string): string => (reason ? `stop: ${reason}` : "stop");
@@ -18,7 +19,7 @@ function leaseDeps(ctx: Ctx): LeaseDeps {
       try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null; } catch { return null; }
     },
     readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: realHostProbe(),
   };
 }
 

@@ -1,19 +1,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { makeProject } from "../helpers/project.ts";
 import { leaseThenHost, ensureWaiter } from "../../src/lease/gate.ts";
 import type { LeaseDeps } from "../../src/lease/db.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+
+function admittedSizing(path: string, runId: string): { width: number; rssBytes: number } | undefined {
+  const db = new DatabaseSync(path);
+  try {
+    const row = db.prepare("SELECT width, rss_bytes FROM lease WHERE run_id = ? AND kind = 'prefix'").get(runId) as
+      { width: number; rss_bytes: number } | undefined;
+    return row && { width: Number(row.width), rssBytes: Number(row.rss_bytes) };
+  } finally { db.close(); }
+}
 
 test("F3 S8 admission uses median-derived RSS and CPU width", async () => {
   const p = makeProject();
   const ctx = p.ctx();
-  const requests: { width: number; rssBytes: number }[] = [];
   ctx.cfg.workflow.test_command = "echo test";
   ctx.cfg.leaseCapacity = 4;
   Object.assign(ctx, { leaseDeps: {
-    env: ctx.env, homedir: () => ctx.env.HOME!, now: () => 1, procStart: (pid: number) => pid === 424242 ? null : "start", bootId: () => "boot",
+    env: ctx.env, homedir: () => ctx.env.HOME!, now: () => 1, procStart: () => "start", bootId: () => "boot",
     readMounts: () => "dev / ext4 rw 0 0",
-    fits: (_live: unknown, request: { width: number; rssBytes: number }) => { requests.push(request); return false; },
+    hostProbe: { load1: () => 0, freeMemBytes: () => 0, cores: () => 24 },
   } satisfies LeaseDeps, spawnWaiter: async () => ({ pid: 424242 }) });
   for (const [index, peakRssBytes] of [100, 201, 300].entries()) {
     p.store.commandSamples.append({ checkout: p.root, kind: "test", command: "echo test", runId: `sample-${index}`, attemptN: 1,
@@ -26,10 +36,13 @@ test("F3 S8 admission uses median-derived RSS and CPU width", async () => {
   const run = p.store.getRun("f3")!;
   const attempt = p.store.getAttempt("f3", 1)!;
   await leaseThenHost(ctx, run, attempt);
-  assert.equal(requests.at(-1)?.rssBytes, 201);
-  assert.equal(requests.at(-1)?.width, 2);
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  assert.deepEqual(admittedSizing(dbPath, "f3"), { rssBytes: 201, width: 2 });
   p.store.casRun("f3", {}, { status: "waiting_lease" });
+  const db = new DatabaseSync(dbPath);
+  try { db.prepare("DELETE FROM lease WHERE run_id = ? AND kind = 'prefix'").run("f3"); }
+  finally { db.close(); }
+  assert.equal(admittedSizing(dbPath, "f3"), undefined);
   await ensureWaiter(ctx, "f3");
-  assert.equal(requests.at(-1)?.rssBytes, 201);
-  assert.equal(requests.at(-1)?.width, 2);
+  assert.deepEqual(admittedSizing(dbPath, "f3"), { rssBytes: 201, width: 2 });
 });

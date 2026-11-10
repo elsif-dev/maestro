@@ -10,6 +10,15 @@ import { importAttemptSamples } from "../../src/runner/sample-import.ts";
 import { commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
+
+function withIdleLeaseProbe<T extends { env: Record<string, string> }>(ctx: T): T {
+  return Object.assign(ctx, { leaseDeps: {
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: () => Date.now(),
+    procStart: (pid: number) => pid === process.pid ? "test-process-start" : procStart(pid), bootId: () => bootId(), readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  } });
+}
 
 function runWrapped(argv: string[], cwd: string, input?: string): { status: number | null; stdout: string } {
   const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret" }, input: input ?? "", encoding: "utf8" });
@@ -332,7 +341,7 @@ test("test tagged attempts run host tests after preparation and add the attempt 
 
 test("dispatch persists only its trusted setup flag and rejects setup for read roles", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, setup: true, tags: { setup: "false" } }) as { run_id: string };
   assert.equal(p.store.getRun(good.run_id)?.tags.setup, "true");
   const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { setup: "true" } }) as { run_id: string };
@@ -342,7 +351,7 @@ test("dispatch persists only its trusted setup flag and rejects setup for read r
 
 test("dispatch persists only its trusted test flag and rejects test for read roles", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, test: true, tags: { test: "false" } }) as { run_id: string };
   assert.equal(p.store.getRun(good.run_id)?.tags.test, "true");
   const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { test: "true" } }) as { run_id: string };
@@ -352,7 +361,7 @@ test("dispatch persists only its trusted test flag and rejects test for read rol
 
 test("dispatch warns only when setup was requested without a configured command", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
   const missing = await dispatch(ctx, { ...opts, setup: true });
   assert.deepEqual(missing, { run_id: missing.run_id, warning: "setup requested but workflow.setup_command is not set; dependencies were not refreshed" });

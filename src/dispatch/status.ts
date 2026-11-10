@@ -12,6 +12,7 @@ import { leaseDbPath } from "../config/home.ts";
 import { classify, type LeaseDeps } from "../lease/db.ts";
 import { bootId, procStart } from "../runner/procs.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
 
@@ -20,7 +21,7 @@ function leaseState(ctx: Ctx, runId: string, attemptN: number) {
   const deps: LeaseDeps = (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
     readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: realHostProbe(),
   };
   const state = classify(path, deps, runId, attemptN);
   return "error" in state && !state.error.includes(path) ? { error: `maestro: lease database ${path}: ${state.error}` } : state;

@@ -10,6 +10,7 @@ import { runtimeFor } from "../runtimes/index.ts";
 import type { Attempt } from "../store/store.ts";
 import { procStart, bootId } from "../runner/procs.ts";
 import { conditionalRelease, poll, readPrefixRow, release, type Holder, type LeaseDeps } from "./db.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 export const HOLDER_TRANSFER_WAIT_MS = 5_000;
 export const ADOPT_WAIT_MS = 5_000;
@@ -21,7 +22,7 @@ function deps(ctx: WaitCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
     readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: realHostProbe(),
   };
 }
 function dbPath(ctx: WaitCtx): string { return leaseDbPath(ctx.env, homedir); }

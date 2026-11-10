@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { createWorkerServer } from "../../src/mcp/worker.ts";
 import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } from "../../src/inbox/inbox.ts";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
@@ -16,12 +18,12 @@ import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { initRepo } from "../helpers/git.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
-import { procStart } from "../../src/runner/procs.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
 function mintScopedToken(p: Project, runId: string, scopes: string[]): string {
@@ -555,6 +557,29 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
   const c = workerClient(p, token);
   await c.init();
+  const [qaClient, qaTransport] = InMemoryTransport.createLinkedPair();
+  const qaCtx = p.ctx();
+  Object.assign(qaCtx, { leaseDeps: {
+    env: qaCtx.env, homedir: () => qaCtx.env.HOME ?? "", now: qaCtx.now,
+    procStart: (pid: number) => pid === process.pid ? "test-process-start" : procStart(pid), bootId: () => bootId(), readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  } });
+  const qaServer = createWorkerServer({ store: p.store, token, now: qaCtx.now, runsDir: p.runsDir,
+    askWaitMs: 50_000, cfg: qaCtx.cfg, env: qaCtx.env, ctx: qaCtx });
+  await qaServer.connect(qaTransport);
+  await qaClient.start();
+  let qaRequestId = 0;
+  const qaPending = new Map<number, (message: any) => void>();
+  qaClient.onmessage = (message) => {
+    if ("id" in message) qaPending.get(Number(message.id))?.(message);
+  };
+  const qaRequest = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+    const id = ++qaRequestId;
+    qaPending.set(id, resolve);
+    void qaClient.send({ jsonrpc: "2.0", id, method, params });
+  });
+  await qaRequest("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+  await qaClient.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   try {
     const list = await c.req("tools/list", {});
     const names = list.result.tools.map((t: { name: string }) => t.name);
@@ -562,7 +587,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     assert.ok(names.includes("inbox"), "queue token must retain inbox");
     assert.equal((await c.call("inbox", {})).result.isError, undefined);
     for (const role of ["qa", "reviewer"]) {
-      const dispatched = await c.call("dispatch", { role, brief: "check the claimed PR", cwd: wt, ...(role === "qa" ? { setup: true, test: true } : {}) });
+      const dispatched = await qaRequest("tools/call", { name: "dispatch", arguments: { role, brief: "check the claimed PR", cwd: wt, ...(role === "qa" ? { setup: true, test: true } : {}) } });
       assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
       assert.match(dispatched.result?.structuredContent?.run_id ?? "", /^\d{8}T\d{6}-(qa|reviewer)-[0-9a-f]{6}$/);
       if (role === "qa") {
@@ -599,7 +624,7 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
     const unlisted = await c.call("dispatch", { role: "qa", brief: "check", cwd: wt });
     assert.equal(unlisted.result?.isError, true, JSON.stringify(unlisted));
     assert.match(unlisted.result.content[0].text, /allowlist/, JSON.stringify(unlisted));
-  } finally { await c.close(); }
+  } finally { await qaClient.close(); await c.close(); }
 });
 
 test("F4 S1 queue-worker dispatch persists priority for allowed children", async () => {

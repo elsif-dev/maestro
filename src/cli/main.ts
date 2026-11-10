@@ -47,6 +47,7 @@ import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
+import { realHostProbe } from "../routing/probe.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
@@ -818,7 +819,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
-        return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
+        return "status" in out && out.status !== "waiting_lease" ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "wait": {
         if (pos.length < 1) throw new UsageError("usage: maestro wait <run>... [--for SEC]");
@@ -956,7 +957,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const deps: LeaseDeps = {
           env: io.env, homedir, now: Date.now, procStart, bootId,
           readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-          fits: () => true,
+          hostProbe: realHostProbe(),
         };
         if (operation === "release") {
           if (pos.length !== 1 || v.pid !== undefined) throw new UsageError("usage: maestro _lease release");

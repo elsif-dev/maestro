@@ -14,6 +14,7 @@ import { leaseDbPath } from "../config/home.ts";
 import { adopt, release, type LeaseDeps } from "../lease/db.ts";
 import { fileURLToPath } from "node:url";
 import { importAttemptSamples } from "./sample-import.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
@@ -212,7 +213,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     readMounts: () => {
       try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; }
     },
-    fits: () => true,
+    hostProbe: realHostProbe(),
   };
 
   // A stop (or never-started) recorded before this runner ever spawned means it has

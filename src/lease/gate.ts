@@ -13,6 +13,7 @@ import { admit, compareAndSetHolder, conditionalRelease, newProof, openLease, re
 import { sizePrefix } from "./size.ts";
 import { concludeHostFailure, hostAttempt, type Ctx } from "../dispatch/launch.ts";
 import { waitForAdopt } from "./wait.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 type LeaseCtx = Ctx & {
   leaseDeps?: LeaseDeps;
@@ -23,7 +24,7 @@ function deps(ctx: LeaseCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
     readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, item) => sum + item.width, 0) + request.width <= cap,
+    hostProbe: realHostProbe(),
   };
 }
 

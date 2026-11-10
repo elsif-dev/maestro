@@ -16,7 +16,7 @@ function setup() {
   mkdirSync(leaseHome, { recursive: true, mode: 0o700 });
   const dbPath = join(leaseHome, "leases.db");
   const clock = fakeClock(1_000);
-  const starts = new Map([[101, "start-101"], [102, "start-102"], [103, "start-103"]]);
+  const starts = new Map([[101, "start-101"], [102, "start-102"], [103, "start-103"], [104, "start-104"]]);
   const deps: LeaseDeps = {
     env: { HOME: home, MAESTRO_HOME: leaseHome },
     homedir: () => home,
@@ -24,7 +24,7 @@ function setup() {
     procStart: (pid) => starts.get(pid) ?? null,
     bootId: () => "boot-a",
     readMounts: () => mounts,
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
   return { root, leaseHome, dbPath, clock, starts, deps };
 }
@@ -84,10 +84,7 @@ test("F4 S4 equal-priority FIFO and non-fitting priority head blocks later rows"
   const blockedBase = setup();
   const blockedDeps: LeaseDeps = {
     ...blockedBase.deps,
-    fits: (live, request, cap) => {
-      if (request.width === 2) return false;
-      return cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap;
-    },
+    hostProbe: { ...blockedBase.deps.hostProbe, load1: () => 2 },
   };
   openLease(blockedBase.dbPath, blockedDeps);
   assert.equal(admit(blockedBase.dbPath, blockedDeps, request("blocked-holder", 101), 3).ok, "granted");
@@ -247,10 +244,7 @@ test("F1 S8 preserves FIFO and rejects a request wider than capacity", () => {
   const { dbPath, deps: baseDeps } = setup();
   const deps: LeaseDeps = {
     ...baseDeps,
-    fits: (live, request, cap) => {
-      if (live.length > 0 && request.width === 2) return false;
-      return cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap;
-    },
+    hostProbe: { ...baseDeps.hostProbe, load1: () => 2 },
   };
   openLease(dbPath, deps);
   assert.equal(admit(dbPath, deps, request("holder", 101), 3).ok, "granted");
@@ -261,6 +255,141 @@ test("F1 S8 preserves FIFO and rejects a request wider than capacity", () => {
   assert.equal(readPrefixRow(dbPath, deps, "too-wide", 1), undefined);
   assert.equal(readPrefixRow(dbPath, deps, "wide-head", 1)?.state, "queued");
   assert.equal(readPrefixRow(dbPath, deps, "blocked", 1)?.state, "queued");
+});
+
+test("F2 S1 grants when max(load, reserved) plus request fits automatic capacity", () => {
+  const grantedFixture = setup();
+  grantedFixture.deps.hostProbe = { ...grantedFixture.deps.hostProbe, load1: () => 10 };
+  openLease(grantedFixture.dbPath, grantedFixture.deps);
+  assert.equal(admit(grantedFixture.dbPath, grantedFixture.deps, request("reserved-eight", 101, { width: 8 }), undefined).ok, "granted");
+  const grant = admit(grantedFixture.dbPath, grantedFixture.deps, request("binding-grant", 102, { width: 4 }), undefined);
+  assert.equal(grant.ok, "granted");
+});
+
+test("F2 S2 queues when reserved width is the binding capacity constraint", () => {
+  const queuedFixture = setup();
+  queuedFixture.deps.hostProbe = { ...queuedFixture.deps.hostProbe, load1: () => 10 };
+  openLease(queuedFixture.dbPath, queuedFixture.deps);
+  assert.equal(admit(queuedFixture.dbPath, queuedFixture.deps, request("reserve-a", 101, { width: 9 }), undefined).ok, "granted");
+  assert.equal(admit(queuedFixture.dbPath, queuedFixture.deps, request("reserve-b", 102, { width: 9 }), undefined).ok, "granted");
+  const denied = admit(queuedFixture.dbPath, queuedFixture.deps, request("binding-queue", 103, { width: 4 }), undefined);
+  assert.equal(denied.ok, "queued");
+});
+
+test("F2 S3 queues below RSS and grants at the memory boundary", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, freeMemBytes: () => 99 } };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("memory-low", 101, { rssBytes: 100 }), 24).ok, "queued");
+  assert.equal(readPrefixRow(dbPath, deps, "memory-low", 1)?.state, "queued");
+  deps.hostProbe = { ...deps.hostProbe, freeMemBytes: () => 100 };
+  assert.equal(admit(dbPath, deps, request("memory-equal", 102, { rssBytes: 100 }), 24).ok, "granted");
+});
+
+test("F2 S4 reclaim happens before the reservation snapshot", () => {
+  const { dbPath, deps: baseDeps, starts } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, load1: () => 0 } };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("dead-wide", 101, { width: 8 }), 10).ok, "granted");
+  assert.equal(admit(dbPath, deps, request("live-four", 102, { width: 4 }), 10).ok, "queued");
+  assert.equal(admit(dbPath, deps, request("queued-four", 103, { width: 4 }), 10).ok, "queued");
+  starts.delete(101);
+  const candidate = admit(dbPath, deps, request("candidate-four", 102, { width: 4 }), 10);
+  assert.equal(candidate.ok, "queued");
+  assert.equal(readPrefixRow(dbPath, deps, "dead-wide", 1), undefined);
+  assert.equal(readPrefixRow(dbPath, deps, "queued-four", 1)?.state, "granted");
+  assert.equal(readPrefixRow(dbPath, deps, "candidate-four", 1)?.state, "queued");
+});
+
+test("F2 S5 promotion counts each promoted row before testing the next head", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, load1: () => 0 } };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("holder", 101), 4).ok, "granted");
+  deps.hostProbe = { ...deps.hostProbe, load1: () => 4 };
+  assert.equal(admit(dbPath, deps, request("first-head", 102, { width: 2 }), 4).ok, "queued");
+  assert.equal(admit(dbPath, deps, request("second-head", 103, { width: 2 }), 4).ok, "queued");
+  assert.equal(admit(dbPath, deps, request("candidate", 104), 4).ok, "queued");
+  deps.hostProbe = { ...deps.hostProbe, load1: () => 0 };
+  assert.deepEqual(poll(dbPath, deps, { runId: "candidate", attemptN: 1 }, 4), { state: "queued", id: readPrefixRow(dbPath, deps, "candidate", 1)?.id, position: 2 });
+  assert.equal(readPrefixRow(dbPath, deps, "first-head", 1)?.state, "granted");
+  assert.equal(readPrefixRow(dbPath, deps, "second-head", 1)?.state, "queued");
+});
+
+test("F2 S6 admit applies the explicit capacity override", () => {
+  const { dbPath, deps } = setup();
+  deps.hostProbe = { ...deps.hostProbe, load1: () => 10, cores: () => 2 };
+  openLease(dbPath, deps);
+  const first = admit(dbPath, deps, request("reserved-eight", 101, { width: 8 }), 24);
+  assert.equal(first.ok, "granted");
+  const result = admit(dbPath, deps, request("override-binding", 102, { width: 4 }), 24);
+  assert.equal(result.ok, "granted");
+});
+
+test("F2 S8 rejects requests wider than override or automatic capacity before insert", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  openLease(dbPath, baseDeps);
+  assert.deepEqual(admit(dbPath, baseDeps, request("too-wide-override", 101, { width: 2 }), 1), { ok: "rejected", reason: "lease wider than capacity" });
+  assert.equal(readPrefixRow(dbPath, baseDeps, "too-wide-override", 1), undefined);
+  const oneCore: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, cores: () => 1 } };
+  assert.deepEqual(admit(dbPath, oneCore, request("too-wide-auto", 102), undefined), { ok: "rejected", reason: "lease wider than capacity" });
+  assert.equal(readPrefixRow(dbPath, oneCore, "too-wide-auto", 1), undefined);
+});
+
+test("F2 S12 queues with unknown cores without an override and uses a valid override", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, cores: () => Number.NaN } };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("unknown-capacity", 101), undefined).ok, "queued");
+  assert.equal(admit(dbPath, deps, request("override-valid", 102), 24).ok, "granted");
+});
+
+test("F2 S13 probe failures and invalid readings do not abort admission", () => {
+  for (const [name, hostProbe, rssBytes, expected] of [
+    ["throw-load", { load1: () => { throw new Error("probe failed"); }, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 }, 0, "granted"],
+    ["nan-load", { load1: () => Number.NaN, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 }, 0, "granted"],
+    ["inf-memory", { load1: () => 0, freeMemBytes: () => Number.POSITIVE_INFINITY, cores: () => 24 }, 100, "queued"],
+    ["negative-cores", { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => -1 }, 0, "granted"],
+  ] as const) {
+    const { dbPath, deps: baseDeps } = setup();
+    openLease(dbPath, baseDeps);
+    if (expected === "queued") {
+      assert.equal(admit(dbPath, baseDeps, request(`${name}-holder`, 101), 24).ok, "granted");
+    }
+    const result = admit(dbPath, { ...baseDeps, hostProbe }, request(name, 102, { rssBytes }), 24);
+    assert.equal(result.ok, expected, name);
+  }
+  for (const [name, freeMemBytes] of [
+    ["throw-memory", () => { throw new Error("probe failed"); }],
+    ["negative-memory", () => -1],
+  ] as const) {
+    const { dbPath, deps: baseDeps } = setup();
+    openLease(dbPath, baseDeps);
+    const probeDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, freeMemBytes } };
+    assert.equal(admit(dbPath, probeDeps, request(`${name}-holder`, 101), 24).ok, "granted");
+    assert.equal(admit(dbPath, probeDeps, request(name, 102, { rssBytes: 100 }), 24).ok, "queued", name);
+  }
+  const { dbPath, deps: baseDeps } = setup();
+  openLease(dbPath, baseDeps);
+  const invalid: LeaseDeps["hostProbe"] = {
+    load1: () => { throw new Error("probe failed"); },
+    freeMemBytes: () => Number.NaN,
+    cores: () => Number.NaN,
+  };
+  assert.equal(admit(dbPath, { ...baseDeps, hostProbe: invalid }, request("unknown-core", 103), undefined).ok, "queued");
+});
+
+test("F2 S14 lease transactions use only the injected HostProbe", () => {
+  const { dbPath, deps } = setup();
+  let reads = 0;
+  deps.hostProbe = {
+    load1: () => { reads++; return 0; },
+    freeMemBytes: () => { reads++; return 8 * 1024 ** 3; },
+    cores: () => { reads++; return 24; },
+  };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("injected-only", 101), undefined).ok, "granted");
+  assert.ok(reads > 0);
 });
 
 test("F1 S10 busy retry retries the whole operation through its five-second budget", () => {
