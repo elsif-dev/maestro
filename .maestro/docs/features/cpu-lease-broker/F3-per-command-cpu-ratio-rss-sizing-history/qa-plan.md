@@ -1,5 +1,5 @@
 # QA Plan: Per-command CPU-ratio/RSS sizing history
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Per-command CPU-ratio/RSS sizing history (#188)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@1611527
 
