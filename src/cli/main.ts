@@ -280,9 +280,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
       const liveCtx = ctx;
-      const sizeReader: HistoryReader = identity => identity.kind === "explicit"
-        ? (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx!.store.commandSamples.recent(identity.checkout, kind, identity.command))
-        : liveCtx!.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+      const sizeReader: HistoryReader = identity => {
+        if (configError) throw configError;
+        if (!liveCtx) throw new Error("MCP configuration is unavailable");
+        return identity.kind === "explicit"
+          ? (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command))
+          : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+      };
       const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
       const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {

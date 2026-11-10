@@ -61,6 +61,10 @@ test("maestro mcp serves bug-report tools without config and preserves config er
     const wait = await client.call("wait", { ids: ["missing"], for: 0 });
     assert.equal(wait.result.isError, true);
     assert.match(wait.result.content[0].text, /config.yml is missing/);
+    const acquire = await client.call("lease_acquire", { command: "npm run build" });
+    assert.equal(acquire.result.isError, true);
+    assert.match(acquire.result.content[0].text, /config.yml is missing/);
+    assert.doesNotMatch(acquire.result.content[0].text, /TypeError/);
   } finally { client.child.kill(); }
 });
 

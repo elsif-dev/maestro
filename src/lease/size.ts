@@ -15,8 +15,11 @@ function normalize(command: string): string {
   return command.trim().replace(/\s+/g, " ");
 }
 
-function sizeHistory(rows: HistorySample[]): { width: number; rssBytes: number } {
-  const recent = [...rows].sort((a, b) => b.id - a.id).slice(0, 10);
+function recentHistory(rows: HistorySample[]): HistorySample[] {
+  return [...rows].sort((a, b) => b.id - a.id).slice(0, 10);
+}
+
+function sizeRecent(recent: HistorySample[]): { width: number; rssBytes: number } {
   if (recent.length < 3) return { width: Math.max(1, Math.ceil(DEFAULT_LEASE_CPU_RATIO)), rssBytes: DEFAULT_LEASE_RSS_BYTES };
   return {
     width: Math.max(1, Math.ceil(median(recent.map(row => row.cpuRatio)))),
@@ -31,7 +34,7 @@ export function sizeExplicit(command: string, checkout: string, read: HistoryRea
 } {
   const normalized = normalize(command);
   if (normalized.length === 0) throw new Error("empty command");
-  return { ...sizeHistory(read({ checkout, kind: "explicit", command: normalized })), commands: [{ kind: "explicit", command: normalized }] };
+  return { ...sizeRecent(recentHistory(read({ checkout, kind: "explicit", command: normalized }))), commands: [{ kind: "explicit", command: normalized }] };
 }
 
 export function sizePrefix(commands: Command[], checkout: string, read: HistoryReader): {
@@ -51,8 +54,9 @@ export function sizePrefix(commands: Command[], checkout: string, read: HistoryR
     } catch {
       // Prefix admission treats unavailable history as no usable samples.
     }
-    const sized = sizeHistory(rows);
-    cpuRatio = Math.max(cpuRatio, rows.length < 3 ? DEFAULT_LEASE_CPU_RATIO : median([...rows].sort((a, b) => b.id - a.id).slice(0, 10).map(row => row.cpuRatio)));
+    const recent = recentHistory(rows);
+    const sized = sizeRecent(recent);
+    cpuRatio = Math.max(cpuRatio, recent.length < 3 ? DEFAULT_LEASE_CPU_RATIO : median(recent.map(row => row.cpuRatio)));
     rssBytes = Math.max(rssBytes, sized.rssBytes);
   }
   return { cpuRatio, rssBytes, commands: normalized };
