@@ -54,6 +54,7 @@ test("kickoff acquires and releases the repo session lease around each call, inc
   const result = await kickoff(deps, ctx);
   assert.deepEqual(calls.filter(x => x === "acquire" || x === "release"), ["acquire", "release"]);
   assert.equal(typeof result.done, "boolean");
+  if (!result.done) assert.equal(typeof result.next, "string");
 });
 
 test("competing kickoff calls on an empty store let only one create a session and reopen", async () => {

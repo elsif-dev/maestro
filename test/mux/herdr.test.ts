@@ -62,6 +62,21 @@ test("muxFor selects herdr", () => {
   assert.equal(muxFor("herdr", { env: x.env, store: x.store, runsDir: x.dir }).name, "herdr");
 });
 
+test("Herdr exposes controller process identity and same-slot replacement operations", async () => {
+  const x = setup();
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: [process.execPath, "-e", ""], env: {}, label: "controller" }) as HerdrRef;
+  assert.equal(typeof x.mux.controllerState, "function");
+  assert.equal(typeof x.mux.paneProcessInfo, "function");
+  assert.equal(typeof x.mux.replaceController, "function");
+  const processInfo = await x.mux.paneProcessInfo!(old);
+  assert.ok(Number.isInteger(processInfo.pid));
+  const replacement = await x.mux.replaceController!(old, { cwd: x.dir, sessionId: "session-1", env: {} });
+  assert.equal(replacement.pane.workspace, old.workspace);
+  assert.equal(replacement.pane.tab, old.tab);
+  assert.notEqual(replacement.pane.pane, old.pane);
+});
+
 test("worktree capability belongs only to herdr", () => {
   const x = setup();
   assert.equal(x.mux.capabilities.has("worktree"), true);

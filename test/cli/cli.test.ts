@@ -49,6 +49,31 @@ test("session CLI parser accepts kickoff cursor and bound finalize outcome optio
   assert.deepEqual(wrapup.values.outcome, ["/repo/wt/a=timeout"]);
 });
 
+test("session restart CLI accepts repeated branch filters, cursor, and JSON", () => {
+  assert.match(USAGE, /session restart \[--branch BRANCH\]\.\.\. \[--cursor C\] \[--json\]/);
+  const parsed = parseCommand("session", ["restart", "--branch", "feat/a", "--branch", "feat/b", "--cursor", "next", "--json"]);
+  assert.deepEqual(parsed.positionals, ["restart"]);
+  assert.deepEqual(parsed.values.branch, ["feat/a", "feat/b"]);
+  assert.equal(parsed.values.cursor, "next");
+  assert.equal(parsed.values.json, true);
+  assert.throws(() => parseCommand("session", ["restart", "--branch", "feat/a", "--branch", "feat/a"]), /duplicate.*branch/i);
+  assert.throws(() => parseCommand("session", ["restart", "--phase", "finalize"]), /unknown|not allowed|restart/i);
+});
+
+test("session restart CLI JSON and human output retain per-controller reasons", async (t) => {
+  const p = makeProject();
+  commitInit(p.root);
+  t.after(() => p.store.close());
+  const json = await maestroWithPorts(p, ["session", "restart", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  assert.ok(Array.isArray(json.json.restarted));
+  assert.ok(Array.isArray(json.json.skipped));
+  assert.ok(Array.isArray(json.json.failed));
+  const human = await maestroWithPorts(p, ["session", "restart"]);
+  assert.equal(human.code, 0, human.stderr);
+  assert.match(human.stdout, /restarted|skipped|failed/i);
+});
+
 test("session CLI carries SAFE status through finalize into the summary document", async (t) => {
   const p = makeProject();
   commitInit(p.root);
