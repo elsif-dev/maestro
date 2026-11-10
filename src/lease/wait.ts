@@ -11,6 +11,7 @@ import type { Attempt } from "../store/store.ts";
 import { procStart, bootId } from "../runner/procs.ts";
 import { conditionalRelease, poll, readPrefixRow, release, type Holder, type LeaseDeps } from "./db.ts";
 import { realHostProbe } from "../routing/probe.ts";
+import { leaseAttemptEnv } from "./attempt-env.ts";
 
 export const HOLDER_TRANSFER_WAIT_MS = 5_000;
 export const ADOPT_WAIT_MS = 5_000;
@@ -118,7 +119,7 @@ export async function leaseWait(ctxArg: Ctx, runId: string, opts: WaitOpts = {})
       }
       const confirmed = readPrefixRow(path, d, runId, attempt.n);
       if (!confirmed) return;
-      const env = { ...currentAttempt.env, MAESTRO_LEASE_ID: String(confirmed.id), MAESTRO_LEASE_PROOF: confirmed.proof };
+      const env = leaseAttemptEnv(currentAttempt.env, confirmed, ctx.self);
       ctx.store.casAttempt(runId, attempt.n, {}, { env });
       const hostedAttempt = ctx.store.getAttempt(runId, attempt.n)!;
       if (await stopGranted(ctx, runId, attempt.n, path, d)) return;
