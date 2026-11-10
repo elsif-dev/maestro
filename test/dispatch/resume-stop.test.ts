@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dispatch } from "../../src/dispatch/launch.ts";
@@ -9,7 +10,9 @@ import { status } from "../../src/dispatch/status.ts";
 import { stop } from "../../src/dispatch/stop.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { frame } from "../../src/inbox/framing.ts";
-import { fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { fakeClock, fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
 
 const downProbe = { onPath: () => false, healthy: async () => false };
 
@@ -178,13 +181,14 @@ test("Important 4: a resume whose hosting fails concludes the resumed run and na
 });
 
 /** Builds a never_started run with a brief file on disk, optionally concluded. */
-function neverStartedRun(p: Project, opts: { concluded: boolean; tags?: Record<string, string> }) {
-  const id = "20260101T000000-explorer-ffffff";
+function neverStartedRun(p: Project, opts: { concluded: boolean; tags?: Record<string, string>; lease_priority?: number; id?: string }) {
+  const id = opts.id ?? "20260101T000000-explorer-ffffff";
   const brief_path = join(p.runsDir, `${id}.brief.md`);
   writeFileSync(brief_path, "original brief");
   p.store.insertRun({
     id, role: "explorer", requested_tier: "free-cloud", label: "", tags: opts.tags ?? {}, brief_path,
     checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() - 1000, created_at: Date.now() - 2000, status: "never_started",
+    ...(opts.lease_priority !== undefined ? { lease_priority: opts.lease_priority } : {}),
     ...(opts.concluded ? { concluded_at: Date.now() - 500 } : {}),
   });
   p.store.insertAttempt({
@@ -242,4 +246,38 @@ test("resuming a never_started run whose brief file is missing throws, naming th
     () => resume(ctx, { runId: id, brief: "x", detach: true }),
     (e: Error) => { assert.match(e.message, /never started/); assert.match(e.message, new RegExp(brief_path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))); return true; },
   );
+});
+
+test("F4 S9 resume inherits parent lease priority", async () => {
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ now: clock.now });
+  ctx.cfg.workflow.setup_command = "sleep 120";
+  const deps = {
+    env: ctx.env,
+    homedir: () => ctx.env.HOME!,
+    now: clock.now,
+    procStart,
+    bootId: () => bootId() ?? "f4-resume-test",
+    readMounts: () => "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n",
+    fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
+      cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+  };
+  Object.assign(ctx, { leaseDeps: deps, spawnWaiter: async () => ({ pid: process.pid }) });
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  const priorityParent = neverStartedRun(p, { id: "f4-priority-parent", concluded: true, tags: { setup: "true" }, lease_priority: 1 });
+  const routineParent = neverStartedRun(p, { id: "f4-routine-parent", concluded: true, tags: { setup: "true", queue_child_of: "some-queue-run" } });
+  const resumedIds: string[] = [];
+  try {
+    const resumed = await resume(ctx, { runId: priorityParent, brief: "continue", detach: true }) as { run_id: string };
+    resumedIds.push(resumed.run_id);
+    const ordinary = await resume(ctx, { runId: routineParent, brief: "continue", detach: true }) as { run_id: string };
+    resumedIds.push(ordinary.run_id);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const priorities = [resumed.run_id, ordinary.run_id].map(runId =>
+        (db.prepare("SELECT priority FROM lease WHERE run_id = ?").get(runId) as { priority: number } | undefined)?.priority);
+      assert.deepEqual(priorities, [1, 0]);
+    } finally { db.close(); }
+  } finally { await stop(ctx, resumedIds); }
 });

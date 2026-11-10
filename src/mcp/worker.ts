@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { dispatch, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, MERGE_QUEUE_LEASE_PRIORITY, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
 import { procStart } from "../runner/procs.ts";
@@ -451,6 +451,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     entryCwd(entry, a.cwd);
     const opts: Parameters<typeof dispatch>[1] = {
       role: a.role, brief: a.brief, cwd: entry.worktree, detach: true, worktree: false,
+      leasePriority: MERGE_QUEUE_LEASE_PRIORITY,
       tags: { ...(a.tags ?? {}), [QUEUE_CHILD_TAG]: runId },
     };
     if (a.label !== undefined) opts.label = a.label;

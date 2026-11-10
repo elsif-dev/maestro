@@ -1,6 +1,104 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { queueStop } from "../../src/queue/ops.ts";
+import { runQueueDriver } from "../../src/queue/driver.ts";
+import { makeProject } from "../helpers/project.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { existsSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
+import { CONFIG, type Project } from "../helpers/project.ts";
+
+const WORKER_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "worker-mcp-entry.ts");
+
+function workerClient(p: Project, token: string) {
+  const child = spawn(process.execPath, [WORKER_ENTRY, p.root, token], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
+  const pending = new Map<number, (message: any) => void>();
+  let buffered = "";
+  child.stdout!.on("data", chunk => {
+    buffered += chunk.toString();
+    for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+      const line = buffered.slice(0, end);
+      buffered = buffered.slice(end + 1);
+      if (line.trim()) { const message = JSON.parse(line); pending.get(message.id)?.(message); }
+    }
+  });
+  let nextId = 1;
+  const request = (method: string, params: unknown) => new Promise<any>(resolve => {
+    const id = nextId++;
+    pending.set(id, resolve);
+    child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+  return {
+    init: async () => {
+      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+      child.stdin!.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    },
+    call: (name: string, args: unknown) => request("tools/call", { name, arguments: args }),
+    close: () => new Promise<void>(resolve => { child.once("exit", () => resolve()); child.stdin!.end(); }),
+  };
+}
+
+test("F4 S6 queue session unleased and child heavy prefix leased", async () => {
+  const config = CONFIG.replace("roles:\n", 'workflow:\n  test_command: "sleep 5"\nroles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n');
+  const p = makeProject(config);
+  const ctx = p.ctx();
+  const dispatchOptions: any[] = [];
+  p.store.mergeQueue.setLock({ driver_id: "f4-driver", generation: 1, state: "launching", heartbeat_at: ctx.now() } as any);
+  await runQueueDriver(ctx, { driverId: "f4-driver" }, {
+    dispatch: async (inner, options) => {
+      dispatchOptions.push(options);
+      return await import("../../src/dispatch/launch.ts").then(({ dispatch }) => dispatch(inner, options as any) as any);
+    },
+    wait: async () => {
+      const run = p.store.listRuns({}).find(row => row.role === "merge-queue");
+      return { reports: run ? [{ run_id: run.id, status: "done" }] : [], pending: [] } as any;
+    },
+    out: () => {}, sleep: async () => {},
+  });
+  assert.equal(dispatchOptions[0].role, "merge-queue");
+  assert.equal(dispatchOptions[0].setup, undefined);
+  assert.equal(dispatchOptions[0].test, undefined);
+  assert.equal(dispatchOptions[0].leasePriority, undefined);
+  const run = p.store.listRuns({}).find(row => row.role === "merge-queue")!;
+  assert.equal(run.lease_priority ?? 0, 0);
+  assert.equal(existsSync(leaseDbPath(ctx.env, () => ctx.env.HOME!)), false);
+
+  const wt = join(p.root, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "f4-queue-owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun({ id: "queue-parent", role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  }, brief_path: "queue.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "running" });
+  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wtReal, report_to: "owner", enqueued_at: ctx.now(), state: "integrating", updated_at: ctx.now() });
+  p.store.mergeQueue.setLock({ driver_id: "f4-child", generation: 1, state: "running", run_id: "queue-parent", heartbeat_at: ctx.now() } as any);
+  const token = randomBytes(32).toString("hex");
+  p.store.insertToken({ hash: createHash("sha256").update(token).digest("hex"), run_id: "queue-parent", scopes: ["queue", "inbox"], issued_at: ctx.now() });
+  const worker = workerClient(p, token);
+  await worker.init();
+  try {
+    const dispatched = await worker.call("dispatch", { role: "qa", brief: "test the claimed PR", cwd: wt, test: true });
+    assert.equal(dispatched.result?.isError, undefined, JSON.stringify(dispatched));
+    const child = p.store.getRun(dispatched.result.structuredContent.run_id)!;
+    assert.equal(child.tags.test, "true");
+    const db = new DatabaseSync(leaseDbPath(ctx.env, () => ctx.env.HOME!), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT priority FROM lease WHERE run_id = ? AND attempt_n = 1").get(child.id) as { priority: number } | undefined;
+      assert.equal(row?.priority, 1);
+    } finally { db.close(); }
+  } finally { await worker.close(); }
+});
 
 test("queueStop verifies stored pid and process start identity before signalling", async () => {
   const calls: string[] = [];

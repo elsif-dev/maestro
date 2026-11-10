@@ -289,6 +289,11 @@ export const ConfigSchema = z
       if (vars.has(variable)) ctx.addIssue({ code: "custom", path: ["services"], message: `duplicate env var ${variable}` });
       vars.add(variable);
     }
+    for (const [name, role] of Object.entries(c.roles)) {
+      if (name === MERGE_QUEUE_ROLE && role.prepare?.length) {
+        ctx.addIssue({ code: "custom", path: ["roles", name, "prepare"], message: "the merge-queue session is never leased" });
+      }
+    }
     const order = new Map<string, number>();
     c.tiers.forEach((t, i) => {
       if (order.has(t.name)) ctx.addIssue({ code: "custom", path: ["tiers", i, "name"], message: `duplicate tier ${t.name}` });

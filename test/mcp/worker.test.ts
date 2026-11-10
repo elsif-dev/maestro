@@ -602,6 +602,60 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
   } finally { await c.close(); }
 });
 
+test("F4 S1 queue-worker dispatch persists priority for allowed children", async () => {
+  const config = CONFIG.replace("roles:\n", 'workflow:\n  test_command: "true"\nroles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n');
+  const p = makeProject(config);
+  const wt = join(p.root, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(wt), { recursive: true });
+  execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  execFileSync("git", ["-C", p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
+  execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
+  const wtReal = realpathSync(wt);
+  const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
+  p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
+    queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
+  } }));
+  p.store.mergeQueue.insert({ pr: 42, branch: "feature", worktree: wtReal, report_to: "owner", enqueued_at: Date.now(), state: "integrating", updated_at: Date.now() });
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: Date.now() } as never);
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
+  const c = workerClient(p, token);
+  await c.init();
+  try {
+    for (const role of ["qa", "reviewer"]) {
+      const result = await c.call("dispatch", { role, brief: "check", cwd: wt, ...(role === "qa" ? { test: true } : {}) });
+      assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+      const id = result.result.structuredContent.run_id;
+      assert.equal(p.store.getRun(id)?.lease_priority, 1);
+      assert.equal(p.store.getRun(id)?.tags.queue_child_of, "queue-run");
+      if (role === "qa") {
+        const { DatabaseSync } = await import("node:sqlite");
+        const { leaseDbPath } = await import("../../src/config/home.ts");
+        const db = new DatabaseSync(leaseDbPath(p.ctx().env, () => p.ctx().env.HOME!));
+        try { assert.equal((db.prepare("SELECT priority FROM lease WHERE run_id = ?").get(id) as { priority: number } | undefined)?.priority, 1); }
+        finally { db.close(); }
+      } else {
+        const { DatabaseSync } = await import("node:sqlite");
+        const { leaseDbPath } = await import("../../src/config/home.ts");
+        const db = new DatabaseSync(leaseDbPath(p.ctx().env, () => p.ctx().env.HOME!));
+        try { assert.equal(db.prepare("SELECT priority FROM lease WHERE run_id = ?").get(id), undefined); }
+        finally { db.close(); }
+      }
+    }
+    const listed = await c.req("tools/list", {});
+    const workerDispatch = listed.result.tools.find((tool: any) => tool.name === "dispatch");
+    assert.equal("priority" in workerDispatch.inputSchema.properties, false);
+    assert.equal("leasePriority" in workerDispatch.inputSchema.properties, false);
+    const beforeRefusals = p.store.listRuns({}).length;
+    const refusedRole = await c.call("dispatch", { role: "dev", brief: "refused", cwd: wt });
+    const refusedCwd = await c.call("dispatch", { role: "qa", brief: "refused", cwd: p.root });
+    assert.equal(refusedRole.result.isError, true);
+    assert.equal(refusedCwd.result.isError, true);
+    assert.equal(p.store.listRuns({}).length, beforeRefusals);
+  } finally { await c.close(); }
+});
+
 test("#98: removing one merged queued worktree does not break dispatch, watch or push into another", async () => {
   const p = makeProject(CONFIG.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: read\n    default_tier: free-cloud\n    prompt: QA\n"));
   const remote = join(p.root, "queue-origin.git");
