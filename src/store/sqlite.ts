@@ -351,7 +351,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           ON CONFLICT (run_id, attempt_n, command_index) DO NOTHING`)
           .run(sample.checkout, sample.kind, command, sample.runId, sample.attemptN, sample.commandIndex,
             sample.startedAt, sample.endedAt, sample.wallMs, sample.cpuMs, sample.cpuRatio, sample.peakRssBytes,
-            sample.exitCode, sample.exitSignal, sample.method);
+            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method);
         const row = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
           .get(sample.runId, sample.attemptN, sample.commandIndex);
         if (!row) throw new Error("command sample insert did not produce a row");
