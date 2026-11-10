@@ -132,9 +132,12 @@ test("maestro mcp session_restart accepts the CLI-equivalent branch list and cur
     assert.ok(tool);
     assert.ok(tool.inputSchema.properties.branches);
     assert.ok(tool.inputSchema.properties.cursor);
-    const result = await client.call("session_restart", { branches: ["feat/a", "feat/b"], cursor: "cursor" });
+    const result = await client.call("session_restart", { branches: ["feat/a", "feat/b"] });
     assert.equal(result.result.isError, undefined);
     assert.ok(result.result.structuredContent.done === false || result.result.structuredContent.done === true || result.result.structuredContent.busy === true);
+    const invalid = await client.call("session_restart", { cursor: "cursor" });
+    assert.equal(invalid.result.isError, true);
+    assert.match(JSON.stringify(invalid), /cursor/i);
   } finally { await client.close(); p.store.close(); }
 });
 
