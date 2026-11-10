@@ -137,7 +137,8 @@ export async function restart(
       if (index > (cursor?.index ?? 0) && deps.clock.now() - start >= WORK_BUDGET_MS) break;
       const target = targets[index]!;
       const row = current.get(target.path);
-      if (row && !row.eligible) { skipped.push({ ...target, reason: row.reason ?? "ineligible" }); continue; }
+      if (!row || row.branch !== target.branch) { skipped.push({ ...target, reason: "worktree not found" }); continue; }
+      if (!row.eligible) { skipped.push({ ...target, reason: row.reason ?? "ineligible" }); continue; }
       const outcome = await restartOne(deps, ctx, target);
       if (outcome.restarted) restarted.push(outcome.restarted);
       else if (outcome.skipped) skipped.push(outcome.skipped);

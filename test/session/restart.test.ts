@@ -230,6 +230,21 @@ test("restart rejects malformed and out-of-range cursors", async () => {
   await assert.rejects(restart(deps, ctx, { cursor: "999999" }), /cursor/i);
 });
 
+test("restart skips cursor targets missing from the current path and branch enumeration", async () => {
+  const { ctx, deps, calls } = fixture(["feat/a"]);
+  const { restart } = await restartModule();
+  const cursor = JSON.stringify({ targets: [
+    { path: "/arbitrary/path", branch: "feat/other" },
+    { path: worktree("feat/a"), branch: "feat/changed" },
+  ], index: 0 });
+  const result = await restart(deps, ctx, { cursor });
+  assert.deepEqual(result.skipped, [
+    { path: "/arbitrary/path", branch: "feat/other", reason: "worktree not found" },
+    { path: worktree("feat/a"), branch: "feat/changed", reason: "worktree not found" },
+  ]);
+  assert.equal(calls.some((call) => call.startsWith("replace:")), false);
+});
+
 test("restart leaves dispatched workers and their attempt and lease untouched", async () => {
   const { ctx, deps, heldRuns } = fixture(["feat/a"]);
   const before = structuredClone(heldRuns);
