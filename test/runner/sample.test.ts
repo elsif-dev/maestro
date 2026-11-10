@@ -2,12 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { sampleCommand } from "../../src/runner/sample.ts";
+import { cleanSampleEnv, sampleCommand } from "../../src/runner/sample.ts";
 
 const node = (pid: number, ppid: number, cpu: number, rssBytes: number, start = String(pid), cutime = 0) => ({
   identity: { pid, start }, ppid, utime: cpu, stime: 0, cutime, cstime: 0, rssBytes,
 });
-const clock = (times: number[]) => { let i = 0; return { now: () => times[Math.min(i++, times.length - 1)]!, sleep: async () => {} }; };
+const clock = (times: number[]) => { let i = 0; return { now: () => times[Math.min(i++, times.length - 1)]!, sleep: async (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) }; };
+
+test("F3 sampler command env drops control tokens and preserves lease config", () => {
+  const env = cleanSampleEnv({ MAESTRO_RUN_TOKEN: "x", MAESTRO_LEASE_ID: "x", MAESTRO_LEASE_PROOF: "x", MAESTRO_LEASE_NODE: "x", MAESTRO_LEASE_MAIN: "x", MAESTRO_LEASE_CAPACITY: "4", MAESTRO_SAMPLE_RUN: "x", KEEP: "yes" });
+  assert.deepEqual(env, { MAESTRO_LEASE_CAPACITY: "4", KEEP: "yes" });
+});
 
 test("F3 S2 summed live RSS", async () => {
   const snapshots = [
@@ -34,11 +39,33 @@ test("F3 S3 reaped child and PID reuse", async () => {
   assert.equal(reparented.cpuMs, 12);
 });
 
+test("F3 S3 vanished unreaped child stays provisionally counted", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 10, "A")] },
+    { nodes: [node(1, 0, 5, 10), node(3, 1, 3, 10, "C")] },
+  ];
+  const artifact = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" }, reader: { read: () => snapshots.shift()! }, clock: clock([0, 20, 20]) });
+  assert.equal(artifact.cpuMs, 15);
+});
+
+test("F3 S3 ancestor reaped counter replaces provisional child CPU", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 10, "A")] },
+    { nodes: [node(1, 0, 5, 10)] },
+    { nodes: [node(1, 0, 5, 10, "1", 7)] },
+  ];
+  let i = 0;
+  const artifact = await sampleCommand({ command: "sleep 0.03", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" }, reader: { read: () => snapshots[Math.min(i++, 2)]! }, clock: clock([0, 20, 20]), intervalMs: 2 });
+  assert.equal(artifact.cpuMs, 12);
+});
+
 test("F3 S3 darwin ps snapshot", async () => {
   const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
-  const output = "  PID  PPID TIME STIME RSS\n  10     1 00:00.05 2026-11-10 100\n  11    10 00:00.02 2026-11-10 200\n";
-  const reader = createDarwinReader({ run: () => ({ stdout: output, status: 0 }) });
-  assert.deepEqual(reader.read({ pid: 10, start: "2026-11-10" }).nodes.map((n: { identity: { pid: number } }) => n.identity.pid), [10, 11]);
+  const output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n11 10 00:00.02 200 Mon Nov 10 00:00:01 2026\n";
+  let actualArgs: string[] | undefined;
+  const reader = createDarwinReader({ run: (args) => { actualArgs = args; return { stdout: output, status: 0 }; } });
+  assert.deepEqual(reader.read({ pid: 10, start: "Mon Nov 10 00:00:00 2026" }).nodes.map((n: { identity: { pid: number } }) => n.identity.pid), [10, 11]);
+  assert.deepEqual(actualArgs, ["-axo", "pid=,ppid=,time=,rss=,lstart="]);
 });
 
 test("F3 S4 incomplete reads and failed command", async () => {
