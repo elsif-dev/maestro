@@ -1,14 +1,15 @@
-import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import type { Report } from "../dispatch/report.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Attempt, Run } from "../store/store.ts";
-import { procStart, bootId } from "../runner/procs.ts";
+import { procStart, bootId, readMounts } from "../runner/procs.ts";
 import { finishWorktree } from "../worktree/finish.ts";
 import { runsDir } from "../dispatch/launch.ts";
 import { testLogPath } from "../dispatch/prepare.ts";
+import { leaseAttemptEnv } from "./attempt-env.ts";
 import { admit, compareAndSetHolder, conditionalRelease, newProof, openLease, readPrefixRow, type Holder, type LeaseDeps } from "./db.ts";
 import { DEFAULT_LEASE_RSS_BYTES, sizePrefix } from "./size.ts";
 import { concludeHostFailure, hostAttempt, type Ctx } from "../dispatch/launch.ts";
@@ -23,7 +24,7 @@ type LeaseCtx = Ctx & {
 function deps(ctx: LeaseCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+    readMounts,
     hostProbe: realHostProbe(),
   };
 }
@@ -184,8 +185,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
     if (!ok) return { queued: false, report: ctx.store.getRun(run.id)?.report as Report };
     return { queued: true, position: admission.position };
   }
-  const env = { ...attempt.env, MAESTRO_LEASE_ID: String(row.id), MAESTRO_LEASE_PROOF: row.proof,
-    MAESTRO_LEASE_NODE: ctx.self[0]!, MAESTRO_LEASE_MAIN: ctx.self[1]! };
+  const env = leaseAttemptEnv(attempt.env, row, ctx.self);
   ctx.store.casAttempt(run.id, attempt.n, {}, { env });
   const grantAt = ctx.now();
   ctx.store.casRun(run.id, { status: "waiting_lease" }, { status: "pending", deadline_at: grantAt + run.timeout_s * 1000, lease_wait_started_at: null, lease_wait_until: null });

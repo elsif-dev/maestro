@@ -18,9 +18,8 @@ const SCRIPT = `log=$1; n=$2; shift 2
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
-  if ! lease_cli adopt --pid "$$"; then
-    printf '${PREPARE_FAILED} (exit 127): lease adopt\\n' >>"$log"; exit 127
-  fi
+  lease_cli adopt --pid "$$" || {
+    s=$?; printf '${PREPARE_FAILED} (exit %s): lease adopt\\n' "$s" >>"$log"; exit 127; }
   leased=1
   trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
 fi
@@ -41,9 +40,8 @@ const TEST_SCRIPT = `prep_log=$1; n=$2; test_log=$3; test_command=$4; shift 4
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
-  if ! lease_cli adopt --pid "$$"; then
-    printf '${PREPARE_FAILED} (exit 127): lease adopt\\n' >>"$prep_log"; exit 127
-  fi
+  lease_cli adopt --pid "$$" || {
+    s=$?; printf '${PREPARE_FAILED} (exit %s): lease adopt\\n' "$s" >>"$prep_log"; exit 127; }
   leased=1
   trap 'lease_cli release >/dev/null 2>&1 || true' EXIT
 fi

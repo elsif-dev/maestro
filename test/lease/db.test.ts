@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { admit, adopt, openLease, poll, readPrefixRow, release, type LeaseDeps } from "../../src/lease/db.ts";
+import { parseDarwinMounts } from "../../src/runner/procs.ts";
 import { fakeClock } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -150,6 +151,12 @@ test("F1 S2 rejects unsupported and incomplete stores without changing bytes", (
   assert.throws(() => openLease(partial, deps), /incomplete version-0 format/i);
 
   assert.throws(() => openLease(join(root, "network.db"), { ...deps, readMounts: () => "server:/x /tmp nfs rw 0 0\n" }), /non-local or unverified filesystem \(nfs\)/);
+  for (const type of ["smbfs", "afpfs", "webdav", "macfuse"]) {
+    assert.throws(() => openLease(join(root, `${type}.db`), { ...deps, readMounts: () => `server:/x /tmp ${type} rw 0 0\n` }), new RegExp(`non-local or unverified filesystem \\(${type}\\)`));
+  }
+  const darwinMounts = parseDarwinMounts("/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n//user@server/share on /Volumes/my share (smbfs, nodev, nosuid)");
+  assert.ok(darwinMounts?.includes("/Volumes/my\\040share smbfs"));
+  openLease(join(root, "local-apfs.db"), { ...deps, readMounts: () => darwinMounts });
   assert.throws(() => openLease(join(root, "unknown.db"), { ...deps, readMounts: () => null }), /non-local or unverified filesystem \(unknown\)/);
 });
 

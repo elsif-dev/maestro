@@ -10,7 +10,7 @@ import { recordPath } from "../serve/lifecycle.ts";
 import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import { classify, type LeaseDeps } from "../lease/db.ts";
-import { bootId, procStart } from "../runner/procs.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { realHostProbe } from "../routing/probe.ts";
 
 export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
@@ -19,7 +19,7 @@ function leaseState(ctx: Ctx, runId: string, attemptN: number) {
   const path = leaseDbPath(ctx.env, homedir);
   const deps: LeaseDeps = (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+    readMounts,
     hostProbe: realHostProbe(),
   };
   const state = classify(path, deps, runId, attemptN);
