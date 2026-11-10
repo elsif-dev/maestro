@@ -983,7 +983,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           : createLinuxReader();
         const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
         const startedAt = Date.now();
-        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: Date.now, sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
         Object.assign(artifact, {
           version: 1, run_id: v.run, attempt_n: attempt, checkout: v.checkout, kind, command_index: index, started_at: startedAt, ended_at: Date.now(),
           wall_ms: artifact.wallMs, cpu_ms: artifact.cpuMs, cpu_ratio: artifact.cpuRatio,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { importAttemptSamples } from "../../src/runner/sample-import.ts";
@@ -57,6 +57,24 @@ test("F3 S4 failed command imports", () => {
   importSamples(f);
   const [row] = f.store.commandSamples.recent(f.run.checkout, "test", "npm run test:quiet");
   assert.deepEqual([row?.exitCode, row?.cpuMs, row?.peakRssBytes], [7, 19, 8192]);
+});
+
+test("sample importer rejects symlinks for sample and prefix artifacts", () => {
+  const sampleLink = fixture();
+  writePrefix(sampleLink);
+  const outsideSample = join(sampleLink.run.checkout, "outside.sample.json");
+  writeFileSync(outsideSample, JSON.stringify(artifact(sampleLink)));
+  symlinkSync(outsideSample, sampleLink.samplePath(0));
+  importSamples(sampleLink);
+  assert.equal(rowCount(sampleLink), 0);
+
+  const prefixLink = fixture();
+  const outsidePrefix = join(prefixLink.run.checkout, "outside.prefix.json");
+  writeFileSync(outsidePrefix, JSON.stringify([{ kind: "test", command: "npm run test:quiet" }]));
+  symlinkSync(outsidePrefix, prefixLink.prefixPath);
+  writeFileSync(prefixLink.samplePath(0), JSON.stringify(artifact(prefixLink)));
+  importSamples(prefixLink);
+  assert.equal(rowCount(prefixLink), 0);
 });
 
 test("F3 S9 retry and reject", () => {

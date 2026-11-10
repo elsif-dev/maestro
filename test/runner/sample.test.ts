@@ -17,6 +17,13 @@ test("F3 sampler command env drops control tokens and preserves lease config", (
   assert.deepEqual(env, { MAESTRO_LEASE_CAPACITY: "4", KEEP: "yes" });
 });
 
+test("sample wall duration uses the injected monotonic clock", async () => {
+  let tick = 0;
+  const artifact = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },
+    reader: { read: () => ({ nodes: [] }) }, clock: { now: () => [1000, 1300][Math.min(tick++, 1)]!, sleep: async (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+  assert.equal(artifact.wallMs, 300);
+});
+
 test("F3 S2 summed live RSS", async () => {
   const snapshots = [
     { nodes: [node(1, 0, 0, 100), node(2, 1, 0, 700), node(3, 1, 0, 200)] },

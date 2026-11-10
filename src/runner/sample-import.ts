@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { Attempt, CommandSampleKind, CommandSampleMethod, Run, Store } from "../store/store.ts";
 import { sampleArtifactPath } from "../dispatch/prepare.ts";
 
@@ -23,12 +24,29 @@ function prefix(path: string): PrefixEntry[] | undefined {
 
 /** Imports complete attempt-local measurements. Every validation/store error is retryable and ignored. */
 export function importAttemptSamples(store: Store, run: Run, attempt: Attempt): void {
+  if (!isAbsolute(attempt.log_path) || !attempt.log_path.endsWith(".jsonl")) return;
+  const directory = dirname(resolve(attempt.log_path));
+  let realDirectory: string;
+  try { realDirectory = realpathSync(directory); } catch { return; }
+  const isAttemptFile = (path: string): boolean => {
+    try {
+      const stat = lstatSync(path);
+      if (stat.isSymbolicLink() || !stat.isFile()) return false;
+      const realFile = realpathSync(path);
+      const fromDirectory = relative(realDirectory, realFile);
+      return fromDirectory !== ".." && !fromDirectory.startsWith(`..${sep}`) && !isAbsolute(fromDirectory);
+    } catch { return false; }
+  };
   const stem = attempt.log_path.replace(/\.jsonl$/, "");
-  const entries = prefix(`${stem}.prefix.json`);
+  const prefixPath = `${stem}.prefix.json`;
+  if (!isAttemptFile(prefixPath)) return;
+  const entries = prefix(prefixPath);
   if (!entries) return;
   for (let index = 0; index < entries.length; index += 1) {
     try {
-      const value: unknown = JSON.parse(readFileSync(sampleArtifactPath(attempt.log_path, index), "utf8"));
+      const path = sampleArtifactPath(attempt.log_path, index);
+      if (!isAttemptFile(path)) continue;
+      const value: unknown = JSON.parse(readFileSync(path, "utf8"));
       if (!value || typeof value !== "object") continue;
       const a = value as Record<string, unknown>;
       const entry = entries[index]!;
