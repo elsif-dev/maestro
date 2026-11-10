@@ -116,9 +116,28 @@ test("F1 S13 lease bracket: a failing adopt stops before any setup, prepare, or 
   assert.equal(r.status, 127);
   assert.equal(existsSync(join(dir, "prepared")), false);
   assert.equal(existsSync(join(dir, "worker-ran")), false);
-  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 127\): lease adopt\n$/);
+  // #213: the message carries adopt's real status, so a rejected adopt reads apart from a missing command.
+  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 1\): lease adopt\n$/);
   assert.deepEqual(readFileSync(leaseLog, "utf8").trim().split("\n"), readFileSync(leaseLog, "utf8").trim().split("\n").filter((l) => l.includes("adopt")));
 });
+
+for (const [label, testCommand] of [["prepare", undefined], ["test", "echo test"]] as const) {
+  test(`#213 ${label} script: an adopt whose command is missing reports exit 127, a rejected one its own status`, () => {
+    const dir = tempDir("lease-prep-");
+    const log = join(dir, "r.1.jsonl");
+    const stub = leaseStub(dir);
+    const argv = withPrepare(["touch", "worker-ran"], ["touch prepared"], log, testCommand);
+    const base = { MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1", LEASE_LOG: join(dir, "lease.log") };
+    const missing = runLeased(argv, dir, { ...base, MAESTRO_LEASE_NODE: join(dir, "no-such-node") });
+    assert.equal(missing.status, 127);
+    assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 127\): lease adopt\n$/);
+    const rejected = runLeased(argv, dir, { ...base, MAESTRO_LEASE_NODE: stub, ADOPT_EXIT: "3" });
+    assert.equal(rejected.status, 127);
+    assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 3\): lease adopt\n$/);
+    assert.equal(existsSync(join(dir, "prepared")), false);
+    assert.equal(existsSync(join(dir, "worker-ran")), false);
+  });
+}
 
 test("F1 S17: one lease bracket covers setup, role prepare, and the host test, released once before exec", () => {
   const dir = tempDir("lease-prep-");
