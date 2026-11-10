@@ -991,7 +991,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           peak_rss_bytes: artifact.peakRssBytes, exit_code: artifact.exitCode ?? null, exit_signal: artifact.exitSignal ?? null,
           method: process.platform === "darwin" ? "darwin-ps" : "linux-proc",
         });
-        writeSampleArtifact(v.artifact, artifact);
+        await writeSampleArtifact(v.artifact, artifact);
         return artifact.exitCode ?? (artifact.exitSignal ? 128 + ((osConstants.signals as Record<string, number>)[artifact.exitSignal] ?? 0) : OK);
       }
       case "_lease-wait": {

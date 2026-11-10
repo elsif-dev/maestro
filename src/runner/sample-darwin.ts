@@ -15,7 +15,7 @@ export function createDarwinReader(deps: { run: (args: string[]) => { stdout: st
       } catch {}
       return null;
     },
-    read(root: ProcessIdentity) {
+    read(root: ProcessIdentity, previouslySeen: ProcessIdentity[] = []) {
       try {
         const result = deps.run(DARWIN_PS_ARGS);
         if (result.status !== 0) return { error: "ps failed" };
@@ -33,6 +33,10 @@ export function createDarwinReader(deps: { run: (args: string[]) => { stdout: st
         const rootNode = byPid.get(root.pid);
         if (!rootNode || rootNode.identity.start !== root.start) return { error: "root process unavailable" };
         const tree = [rootNode];
+        for (const identity of previouslySeen) {
+          const node = byPid.get(identity.pid);
+          if (node?.identity.start === identity.start && !tree.includes(node)) tree.push(node);
+        }
         for (let i=0; i<tree.length; i++) for (const n of nodes) if (n.ppid === tree[i]!.identity.pid && !tree.includes(n)) tree.push(n);
         return { nodes: tree };
       } catch (error) {

@@ -33,6 +33,33 @@ test("F3 S2 summed live RSS", async () => {
   assert.equal(artifact.peakRssBytes, 1000);
 });
 
+test("sampler retains a live reparented descendant and measures its later CPU and RSS", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 20, "child")] },
+    { nodes: [node(1, 0, 5, 10), node(2, 99, 9, 30, "child")] },
+    { nodes: [node(1, 0, 5, 10), node(2, 99, 12, 40, "child")] },
+  ];
+  let snapshotIndex = 0;
+  const result = await sampleCommand({ command: "sleep 0.03", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },
+    reader: { read: (_root, previouslySeen) => {
+      const snapshot = snapshots[Math.min(snapshotIndex++, snapshots.length - 1)]!;
+      return { nodes: snapshot.nodes.filter((n) => n.identity.pid === 1 || n.ppid === 1 || previouslySeen?.some((id) => id.pid === n.identity.pid && id.start === n.identity.start)) };
+    } }, clock: clock([0, 20, 20]), intervalMs: 2 });
+  assert.equal(result.complete, true);
+  assert.equal(result.cpuMs, 17);
+  assert.equal(result.peakRssBytes, 50);
+});
+
+test("sampler marks a live node with regressed cumulative CPU counters incomplete", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 10, 10)] },
+    { nodes: [node(1, 0, 8, 10)] },
+  ];
+  const result = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },
+    reader: { read: () => snapshots.shift()! }, clock: clock([0, 20, 20]) });
+  assert.equal(result.complete, false);
+});
+
 test("F3 S3 reaped child and PID reuse", async () => {
   const snapshots = [
     { nodes: [node(1, 0, 5, 10), node(2, 1, 7, 10, "old")] },
@@ -93,10 +120,13 @@ test("F3 S3 reaped counter also includes untracked child CPU", async () => {
 
 test("F3 S3 darwin ps snapshot", async () => {
   const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
-  const output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n11 10 00:00.02 200 Mon Nov 10 00:00:01 2026\n";
+  let output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n11 10 00:00.02 200 Mon Nov 10 00:00:01 2026\n";
   let actualArgs: string[] | undefined;
   const reader = createDarwinReader({ run: (args) => { actualArgs = args; return { stdout: output, status: 0 }; } });
-  assert.deepEqual(reader.read({ pid: 10, start: "Mon Nov 10 00:00:00 2026" }).nodes.map((n: { identity: { pid: number } }) => n.identity.pid), [10, 11]);
+  const root = { pid: 10, start: "Mon Nov 10 00:00:00 2026" };
+  assert.deepEqual(reader.read(root).nodes.map((n) => n.identity.pid), [10, 11]);
+  output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n11 1 00:00.03 300 Mon Nov 10 00:00:01 2026\n";
+  assert.deepEqual(reader.read(root, [root, { pid: 11, start: "Mon Nov 10 00:00:01 2026" }]).nodes.map((n) => n.identity.pid), [10, 11]);
   assert.deepEqual(actualArgs, ["-axo", "pid=,ppid=,time=,rss=,lstart="]);
 });
 

@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 export type ProcessIdentity = { pid: number; start: string };
 export type TreeNode = { identity: ProcessIdentity; ppid: number; utime: number; stime: number; cutime: number; cstime: number; rssBytes: number };
 export type TreeSnapshot = { nodes: TreeNode[] };
-export type TreeReader = { read(root: ProcessIdentity): TreeSnapshot | { error: string }; identity?(pid: number): ProcessIdentity | null };
+export type TreeReader = { read(root: ProcessIdentity, previouslySeen?: ProcessIdentity[]): TreeSnapshot | { error: string }; identity?(pid: number): ProcessIdentity | null };
 export type SampleArtifact = { version: 1; command: string; wallMs: number; cpuMs?: number; cpuRatio?: number; peakRssBytes?: number; complete: boolean; exitCode?: number; exitSignal?: string; method?: string; [key: string]: unknown };
 type Clock = { now(): number; sleep(ms: number): Promise<void> };
 
@@ -20,7 +20,7 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
   const read = () => {
     if (!root) { complete = false; return; }
     let snapshot: ReturnType<TreeReader["read"]>;
-    try { snapshot = input.reader.read(root); }
+    try { snapshot = input.reader.read(root, [...live.values()].map((node) => node.identity)); }
     catch { complete = false; return; }
     if ("error" in snapshot) { complete = false; return; }
     let rss = 0;
@@ -36,6 +36,7 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
     }
     for (const [key, node] of nextLive) {
       const prior = live.get(key);
+      if (prior && (node.utime < prior.utime || node.stime < prior.stime || node.cutime < prior.cutime || node.cstime < prior.cstime)) complete = false;
       const childDelta = prior ? node.cutime + node.cstime - prior.cutime - prior.cstime : 0;
       if (childDelta <= 0) continue;
       let remaining = childDelta;
