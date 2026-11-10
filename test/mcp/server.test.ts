@@ -118,6 +118,23 @@ test("tools/list returns the controller tools", async () => {
   }
 });
 
+test("F4 S2 generic dispatch schema and tag stay routine", async () => {
+  const p = makeProject();
+  const c = new Client(p);
+  try {
+    await c.init();
+    const listed = await c.request("tools/list", {});
+    const dispatch = listed.result.tools.find((tool: any) => tool.name === "dispatch");
+    assert.ok(dispatch);
+    assert.equal("priority" in dispatch.inputSchema.properties, false);
+    assert.equal("leasePriority" in dispatch.inputSchema.properties, false);
+    const { parseCommand } = await import("../../src/cli/args.ts");
+    assert.throws(() => parseCommand("dispatch", ["worker", "--brief-text", "x", "--priority", "1"]), /Unknown option.*priority/i);
+    const result = await c.call("dispatch", { role: "explorer", brief: "routine", tags: { queue_child_of: "queue-run" } });
+    assert.equal(p.store.getRun(result.structuredContent.run_id)?.lease_priority ?? 0, 0);
+  } finally { await c.close(); }
+});
+
 test("session MCP tools expose phase, prepare sequence, outcomes, cursor, and kickoff", async () => {
   const c = new Client(makeProject());
   try {

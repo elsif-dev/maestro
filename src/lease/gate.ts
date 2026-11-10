@@ -119,7 +119,7 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   let admission: ReturnType<typeof admit>;
   try {
     admission = admit(db, d, { runId, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: size.width,
-      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority: 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
+      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (((errorCode(error) ?? 0) & 0xff) === 19) return; // UNIQUE means another recovery admitted the prefix.
     throw error;
@@ -134,7 +134,7 @@ function errorCode(error: unknown): number | undefined {
   return typeof error === "object" && error !== null && "errcode" in error ? Number((error as { errcode: unknown }).errcode) : undefined;
 }
 
-export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, priority = 0, preflightBusy = false): Promise<{ queued: false; report?: Report } | { queued: true; position: number }> {
+export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, preflightBusy = false): Promise<{ queued: false; report?: Report } | { queued: true; position: number }> {
   const ctx = ctxArg as LeaseCtx;
   const commands = commandsFor(ctx, run, attempt);
   if (commands.length === 0) {
@@ -165,7 +165,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pri
   let admission: ReturnType<typeof admit>;
   try {
     admission = admit(db, d, { runId: run.id, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: size.width,
-      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
+      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
       waitUntil: ctx.cfg.lease_max_wait_s === undefined ? null : now + ctx.cfg.lease_max_wait_s * 1000 }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("remained busy")) throw error;

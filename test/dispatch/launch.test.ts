@@ -6,6 +6,7 @@ import { leaseDbPath } from "../../src/config/home.ts";
 import { admit, readPrefixRow, type LeaseDeps } from "../../src/lease/db.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
 import { CONFIG, makeProject } from "../helpers/project.ts";
+import { existsSync } from "node:fs";
 
 const LEASE_FOUR = ["MAESTRO_LEASE_ID", "MAESTRO_LEASE_PROOF", "MAESTRO_LEASE_NODE", "MAESTRO_LEASE_MAIN"];
 
@@ -24,6 +25,22 @@ function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): Lease
 }
 
 const CONFIG_WITH_SETUP = `${CONFIG}workflow:\n  setup_command: "true"\n`;
+
+test("F4 S7 merge-queue host prefix rejected before run creation", async () => {
+  for (const opts of [{ setup: true }, { test: true }, { worktree: true, setup: true }]) {
+    const p = makeProject(`${CONFIG}workflow:\n  setup_command: "true"\n  test_command: "true"\n`);
+    await assert.rejects(() => dispatch(p.ctx(), { role: "merge-queue", brief: "b", cwd: p.root, ...opts } as any),
+      /merge-queue cannot run a host prefix; the merge-queue session is never leased/);
+    assert.equal(p.store.listRuns({}).length, 0);
+    assert.equal(existsSync(leaseDbPath(p.ctx().env, () => p.ctx().env.HOME!)), false);
+  }
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.roles["merge-queue"]!.prepare = ["true"];
+  await assert.rejects(() => dispatch(ctx, { role: "merge-queue", brief: "b", cwd: p.root, detach: true }),
+    /merge-queue cannot run a host prefix; the merge-queue session is never leased/);
+  assert.equal(p.store.listRuns({}).length, 0);
+});
 
 test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
   const p = makeProject();

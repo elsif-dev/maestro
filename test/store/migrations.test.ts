@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
+import type { Run } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function tmpDb(): string {
@@ -161,7 +162,9 @@ test("legacy bootstrap: user_version beyond known legacy ids records a legacy-in
 });
 
 test("a later migration colliding with an unrecorded legacy index fails naming both ids and leaves schema_migrations unchanged", () => {
-  const beforeLeaseWait = migrations.slice(0, -1);
+  const leaseWaitIndex = migrations.findIndex((m) => m.id === "2026-11-07-run-lease-wait");
+  assert.notEqual(leaseWaitIndex, -1);
+  const beforeLeaseWait = migrations.slice(0, leaseWaitIndex);
   const p = tmpDb();
   const db = new DatabaseSync(p);
   for (const m of beforeLeaseWait.slice(0, LEGACY_ORDER.length)) db.exec(m.sql);
@@ -214,13 +217,41 @@ test("fresh db: all migrations applied, sentinel set, reopen is a no-op", () => 
   reopened.close();
 });
 
-test("F1 lease-wait migration rebuild preserves runs and initializes lease columns", () => {
+test("F4 S10 existing runs default to routine lease priority", () => {
+  const leaseWaitIndex = migrations.findIndex((m) => m.id === "2026-11-07-run-lease-wait");
+  assert.notEqual(leaseWaitIndex, -1);
+
   const p = tmpDb();
   const db = new DatabaseSync(p);
-  migrate(db, migrations.slice(0, -1));
+  migrate(db, migrations.slice(0, leaseWaitIndex + 1));
+  db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
+    deadline_at, created_at, status) VALUES ('legacy-priority','impl','luna','','{}','b','/repo','/repo',60,987654,10,'running')`).run();
+  migrate(db, migrations.slice(leaseWaitIndex + 1));
+  assert.equal((db.prepare("SELECT lease_priority FROM runs WHERE id='legacy-priority'").get() as { lease_priority: number }).lease_priority, 0);
+  db.close();
+
+  const store = openStore(tmpDb());
+  const run = (id: string, over: Partial<Run> = {}): Run => ({
+    id, role: "impl", requested_tier: "luna", label: "lbl", tags: {}, brief_path: "b",
+    checkout: "/repo", cwd: "/repo", timeout_s: 60, created_at: 10, status: "pending", ...over,
+  });
+  try {
+    store.insertRun(run("priority-run", { lease_priority: 1 }));
+    store.insertRun(run("routine-run"));
+    assert.equal(store.getRun("priority-run")?.lease_priority, 1);
+    assert.equal(store.getRun("routine-run")?.lease_priority, 0);
+  } finally { store.close(); }
+});
+
+test("F1 lease-wait migration rebuild preserves runs and initializes lease columns", () => {
+  const leaseWaitIndex = migrations.findIndex((m) => m.id === "2026-11-07-run-lease-wait");
+  assert.notEqual(leaseWaitIndex, -1);
+  const p = tmpDb();
+  const db = new DatabaseSync(p);
+  migrate(db, migrations.slice(0, leaseWaitIndex));
   db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
     deadline_at, created_at, status) VALUES ('lease-old','impl','luna','','{}','b','/repo','/repo',60,987654,10,'running')`).run();
-  const migration = migrations.at(-1)!;
+  const migration = migrations[leaseWaitIndex]!;
   // The migration under test is appended after the prior schema.
   assert.equal(migration.id, "2026-11-07-run-lease-wait");
   migrate(db, migrations);
@@ -230,10 +261,12 @@ test("F1 lease-wait migration rebuild preserves runs and initializes lease colum
 });
 
 test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
+  const leaseWaitIndex = migrations.findIndex((m) => m.id === "2026-11-07-run-lease-wait");
+  assert.notEqual(leaseWaitIndex, -1);
   const db = new DatabaseSync(tmpDb());
   try {
     assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
-    migrate(db, migrations.slice(0, -1));
+    migrate(db, migrations.slice(0, leaseWaitIndex));
     db.prepare(`INSERT INTO runs (id, role, requested_tier, label, tags, brief_path, checkout, cwd, timeout_s,
       deadline_at, created_at, status) VALUES ('lease-run','impl','luna','','{}','b','/repo','/repo',60,1000,10,'running')`).run();
     db.prepare(`INSERT INTO attempts (run_id,n,tier,runtime,model,argv,env,env_keys,mux,launched_at,log_path) VALUES
@@ -248,10 +281,10 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migration id is 2026-11-07-run-lease-wait", () => {
+test("last migration id is 2026-11-10-run-lease-priority", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-07-run-lease-wait");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-session-markers");
+  assert.equal(last?.id, "2026-11-10-run-lease-priority");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-07-run-lease-wait");
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -279,8 +312,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

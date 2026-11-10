@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, openWorktree, runsDir, MERGE_QUEUE_LEASE_PRIORITY, ROUTINE_LEASE_PRIORITY, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
 import { NEVER_STARTED, outcomeOf } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
@@ -38,6 +38,8 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   if (o.brief.includes("\0")) throw new UsageError("the brief contains a NUL byte");
   let parent = store.getRun(o.runId);
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
+  const leasePriority = parent.lease_priority ?? ROUTINE_LEASE_PRIORITY;
+  if (leasePriority !== ROUTINE_LEASE_PRIORITY && leasePriority !== MERGE_QUEUE_LEASE_PRIORITY) throw new UsageError("lease priority must be 0 or 1");
   let last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
   if (parent.status === "waiting_lease" && parent.concluded_at === undefined) {
@@ -118,6 +120,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     created_at: now,
     status: needsLease ? "waiting_lease" : "pending",
     parent_run_id: parent.id,
+    lease_priority: leasePriority,
     ...(parent.task_tree ? { task_tree: parent.task_tree } : {}),
   };
   let leasePreflightBusy = false;
@@ -142,7 +145,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     return a;
   });
   try {
-    await leaseThenHost(ctx, run, first, 0, leasePreflightBusy);
+    await leaseThenHost(ctx, run, first, leasePreflightBusy);
   } catch (e) {
     await concludeHostFailure(ctx, run);
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;

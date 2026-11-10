@@ -26,3 +26,21 @@ test("role config accepts the signoff worker grant", () => {
   const root = makeRepo({ "config.yml": BASE.replace("roles:\n", "roles:\n  qa:\n    description: QA\n    access: write\n    default_tier: sonnet\n    prompt: Verify\n    grants: {signoff: true}\n") });
   assert.equal(loadConfig(root).roles.qa?.grants.signoff, true);
 });
+
+test("F4 S7 other roles may still configure prepare", () => {
+  const root = makeRepo({ "config.yml": BASE.replace("    access: read\n", "    access: write\n").replace("    prompt: You explore.\n", "    prompt: You explore.\n    prepare: [npm test]\n") });
+  assert.deepEqual(loadConfig(root).roles.explorer?.prepare, ["npm test"]);
+});
+
+test("F4 S7 merge-queue prepare rejected", () => {
+  const committed = BASE.replace("roles:\n", "roles:\n  merge-queue:\n    description: Queue\n    access: write\n    default_tier: sonnet\n    prompt: Drain\n    prepare: [npm test]\n");
+  for (const [file, root] of [
+    ["config.yml", makeRepo({ "config.yml": committed })],
+    ["config.local.yml", makeRepo({ "config.yml": BASE, "config.local.yml": "roles:\n  merge-queue:\n    prepare: [npm test]\n" })],
+  ] as const) assert.throws(() => loadConfig(root), (error: Error) => {
+    assert.match(error.message, new RegExp(`${file}: roles\\.merge-queue\\.prepare: the merge-queue session is never leased`));
+    return true;
+  });
+  const valid = makeRepo({ "config.yml": committed.replace("    prepare: [npm test]\n", "    prepare: []\n") });
+  assert.ok(loadConfig(valid).roles["merge-queue"]);
+});
