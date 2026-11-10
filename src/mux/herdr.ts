@@ -11,7 +11,7 @@ export type HerdrRef = { session: string | null; workspace: string; tab: string;
 export type HerdrWorkspaceRef = { session: string | null; workspace: string; root?: string; created?: boolean };
 
 const TIMEOUT_MS = 12_000;
-const RESTART_WAIT_MS = 5_000;
+const RESTART_WAIT_MS = 15_000;
 const RESTART_POLL_MS = 100;
 const WORKER_TAB = /^workers(-\d+)?$/;
 
@@ -415,6 +415,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
           if (!current || current.pid !== oldInfo.pid) { ended = true; break; }
         } catch (error) {
           if (error instanceof HerdrCallError && error.kind === "gone") { ended = true; break; }
+          try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
           throw error;
         }
         await sleep(RESTART_POLL_MS);
@@ -438,13 +439,14 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       const verifyDeadline = now() + waitMs;
       while (now() <= verifyDeadline) {
         const pane = await paneGet(newRef);
-        if (pane?.agent === "claude") {
+        const session = pane?.agent_session;
+        if (pane?.agent === "claude" && session?.agent === "claude" && session.kind === "id" && session.value === opts.sessionId) {
           try { await call(value.session, ["pane", "read", newRef.pane, "--source", "recent", "--lines", "1"]); } catch { /* Agent identity is the readiness signal. */ }
           return { pane: newRef };
         }
         await sleep(RESTART_POLL_MS);
       }
-      throw new Error("replacement controller did not report agent claude");
+      throw new Error(`old controller exited, but replacement did not report session ${opts.sessionId}; manual recovery: cd ${opts.cwd} && claude --resume ${opts.sessionId}`);
     },
     async closeWorktree(value) {
       if (!isWorkspaceRef(value)) return "gone";

@@ -126,6 +126,48 @@ test("replacement closes its empty pane when the old Claude does not exit", asyn
   assert.deepEqual(x.fake.state().panes.find(p => p.id === old.pane)?.typed.slice(-2), ["/exit", "Enter"]);
 });
 
+test("replacement does not accept a Claude agent reporting a different session ID", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  const requestedId = "expected' '--resume' 'other";
+  await assert.rejects(
+    x.mux.replaceController!(old, { cwd: x.dir, sessionId: requestedId, env: {} }),
+    new RegExp(`old controller exited.*cd ${x.dir} && claude --resume ${requestedId}`),
+  );
+  const replacement = x.fake.state().panes.find(p => p.id !== old.pane);
+  assert.equal(x.fake.state().agents[replacement!.terminal]?.agent, "claude");
+  assert.notEqual(x.fake.state().agents[replacement!.terminal]?.sessionId, requestedId);
+});
+
+test("exit poll errors close the replacement pane before rethrowing", async (t) => {
+  let freezeHerdr = () => {};
+  const x = setup({}, undefined, { sleep: async () => freezeHerdr(), restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  x.fake.keepControllerOnExit(true);
+  freezeHerdr = () => x.fake.freeze();
+  await assert.rejects(x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-1", env: {} }));
+  const splitPane = `${old.workspace}:p2`;
+  assert.ok(x.fake.calls().some(call => call.argv[0] === "pane" && call.argv[1] === "close" && call.argv[2] === splitPane));
+});
+
+test("a replacement without the resumed session reports a manual recovery command", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  await assert.rejects(
+    x.mux.replaceController!(old, { cwd: x.dir, sessionId: "", env: {} }),
+    new RegExp(`old controller exited.*manual recovery: cd ${x.dir} && claude --resume`),
+  );
+});
+
 test("replacement resumes in the same workspace and tab after old pane exits", async (t) => {
   const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
   const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
