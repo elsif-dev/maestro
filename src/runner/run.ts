@@ -9,7 +9,7 @@ import { muxFor } from "../mux/select.ts";
 import { missingClaudeStubs, queueStubsPath, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
-import { bootId, procStart, signalGroup } from "./procs.ts";
+import { bootId, procStart, readMounts, signalGroup } from "./procs.ts";
 import { leaseDbPath } from "../config/home.ts";
 import { adopt, release, type LeaseDeps } from "../lease/db.ts";
 import { fileURLToPath } from "node:url";
@@ -211,9 +211,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     env, homedir, now,
     procStart,
     bootId,
-    readMounts: () => {
-      try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; }
-    },
+    readMounts,
     hostProbe: realHostProbe(),
   };
 

@@ -39,7 +39,7 @@ import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
 import { leaseDbPath } from "../config/home.ts";
-import { bootId, procStart } from "../runner/procs.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
@@ -956,7 +956,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const dbPath = leaseDbPath(io.env, homedir);
         const deps: LeaseDeps = {
           env: io.env, homedir, now: Date.now, procStart, bootId,
-          readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+          readMounts,
           hostProbe: realHostProbe(),
         };
         if (operation === "release") {
