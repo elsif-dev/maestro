@@ -185,6 +185,15 @@ test("F3 S4 incomplete reads and failed command", async () => {
   assert.equal(result.cpuMs, undefined);
 });
 
+test("sampler marks a Linux root stat read failure incomplete", async () => {
+  const { createLinuxReader } = await import("../../src/runner/sample-linux.ts");
+  const reader = createLinuxReader({ pageSize: 4096, ticksPerSecond: 100, readDir: () => ["100"], readText: () => {
+    throw Object.assign(new Error("denied"), { code: "EACCES" });
+  } });
+  const result = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 100, start: "1" }, reader, clock: clock([0, 1]) });
+  assert.equal(result.complete, false);
+});
+
 test("F3 S4 darwin ps incomplete", async () => {
   const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
   const reader = createDarwinReader({ run: () => ({ stdout: "not ps output", status: 0 }) });
