@@ -84,10 +84,7 @@ test("F4 S4 equal-priority FIFO and non-fitting priority head blocks later rows"
   const blockedBase = setup();
   const blockedDeps: LeaseDeps = {
     ...blockedBase.deps,
-    fits: (live, request, cap) => {
-      if (request.width === 2) return false;
-      return cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap;
-    },
+    hostProbe: { ...blockedBase.deps.hostProbe, load1: () => 2 },
   };
   openLease(blockedBase.dbPath, blockedDeps);
   assert.equal(admit(blockedBase.dbPath, blockedDeps, request("blocked-holder", 101), 3).ok, "granted");
