@@ -1,5 +1,5 @@
 import type { Ctx } from "../dispatch/launch.ts";
-import type { PaneProcessInfo } from "../mux/mux.ts";
+import { ControllerReplacementAborted, type PaneProcessInfo } from "../mux/mux.ts";
 import { envVar } from "../ports/envfile.ts";
 import { claudeConfigDir as resolveClaudeConfigDir } from "../config/home.ts";
 import type { ClaudeSession } from "./claude-session.ts";
@@ -92,9 +92,20 @@ async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<
 
     const ports = ctx.store.ports?.list(target.branch) ?? [];
     const portEnv = Object.fromEntries(ports.map(row => [envVar(row.service), String(row.port)]));
-    const pane = await mux.replaceController(ref, { cwd: target.path, sessionId: session.sessionId, env: portEnv });
+    const pane = await mux.replaceController(ref, {
+      cwd: target.path, sessionId: session.sessionId, env: portEnv,
+      beforeExit: async () => {
+        const finalInfo = await mux.paneProcessInfo!(ref);
+        if (!finalInfo || finalInfo.pid !== info.pid || (info.procStart !== undefined && finalInfo.procStart !== info.procStart)) return "absent session id";
+        const finalSession = await getSession(deps, ctx, finalInfo, target);
+        if (!finalSession || finalSession.sessionId !== session.sessionId ||
+          (finalInfo.agentSessionId !== undefined && finalInfo.agentSessionId !== finalSession.sessionId)) return "absent session id";
+        return activity(await mux.controllerState!(ref), finalSession);
+      },
+    });
     return { restarted: { ...target, sessionId: session.sessionId, pane: pane.pane } };
   } catch (error) {
+    if (error instanceof ControllerReplacementAborted) return skipped(error.message);
     return failed(reason(error));
   }
 }

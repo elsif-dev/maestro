@@ -149,6 +149,19 @@ test("replacement closes its empty pane when the old Claude does not exit", asyn
   assert.deepEqual(x.fake.state().panes.find(p => p.id === old.pane)?.typed.slice(-2), ["/exit", "Enter"]);
 });
 
+test("replacement aborts before exiting the old pane when the final check rejects", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle");
+  await assert.rejects(x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-1", env: {}, beforeExit: async () => "busy" }), /busy/);
+  assert.deepEqual(x.fake.state().panes.map(p => p.id), [old.pane]);
+  const calls = x.fake.calls().map(c => c.argv);
+  assert.ok(calls.some(argv => argv[0] === "pane" && argv[1] === "close" && argv[2] === `${old.workspace}:p2`));
+  assert.equal(calls.some(argv => argv[0] === "pane" && argv[1] === "send-text" && argv[3] === "/exit"), false);
+});
+
 test("replacement does not accept a Claude agent reporting a different session ID", async (t) => {
   const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
   const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;

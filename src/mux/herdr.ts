@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./herdr-errors.ts";
-import { MuxUnavailable, type ControllerAgentState, type Multiplexer, type PaneProcessInfo } from "./mux.ts";
+import { ControllerReplacementAborted, MuxUnavailable, type ControllerAgentState, type Multiplexer, type PaneProcessInfo } from "./mux.ts";
 
 export type HerdrRef = { session: string | null; workspace: string; tab: string; pane: string; terminal: string };
 export type HerdrWorkspaceRef = { session: string | null; workspace: string; root?: string; created?: boolean };
@@ -396,6 +396,12 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       if (!beforeExit || beforeExit.pid !== oldInfo.pid || await controllerState(value) !== "idle") {
         try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
         throw new Error("old controller changed or is no longer idle");
+      }
+
+      const abortReason = await opts.beforeExit?.();
+      if (abortReason) {
+        try { await call(value.session, ["pane", "close", newRef.pane]); } catch { /* best effort */ }
+        throw new ControllerReplacementAborted(abortReason);
       }
 
       try {

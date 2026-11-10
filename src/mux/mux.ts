@@ -6,6 +6,13 @@ export class MuxUnavailable extends Error {
   }
 }
 
+export class ControllerReplacementAborted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ControllerReplacementAborted";
+  }
+}
+
 import type { Runtime } from "../config/schema.ts";
 
 export type AgentEvent = { source: Runtime; event: string };
@@ -62,6 +69,6 @@ export interface Multiplexer {
   startController?(ref: unknown, o: { cwd: string; argv: string[]; env: Record<string, string>; label?: string }): Promise<unknown>;
   controllerState?(ref: unknown): Promise<ControllerAgentState>;
   paneProcessInfo?(ref: unknown): Promise<PaneProcessInfo | undefined>;
-  replaceController?(ref: unknown, o: { cwd: string; sessionId: string; env: Record<string, string> }): Promise<{ pane: unknown }>;
+  replaceController?(ref: unknown, o: { cwd: string; sessionId: string; env: Record<string, string>; beforeExit?: () => Promise<string | undefined> }): Promise<{ pane: unknown }>;
   closeWorktree?(ref: unknown): Promise<"closed" | "gone">;
 }

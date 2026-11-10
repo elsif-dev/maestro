@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { namedWorktreePath } from "../../src/worktree/worktree.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { ControllerReplacementAborted } from "../../src/mux/mux.ts";
 
 /*
  * Pinned API for the implementation tasks:
@@ -115,6 +116,28 @@ test("restart verifies pane PID, cwd, interactive kind, and process start before
     const next = await restart(deps, ctx);
     assert.match(next.skipped[0]?.reason ?? "", /absent session id/i);
   }
+});
+
+test("restart skips when the session becomes waiting in the final pre-exit check", async () => {
+  const { ctx, deps, calls, configDir } = fixture(["feat/a"]);
+  let reads = 0;
+  deps.readClaudeSession = async ({ pid }: any) => {
+    reads++;
+    const record = JSON.parse(readFileSync(join(configDir, "sessions", `${pid}.json`), "utf8"));
+    if (reads >= 3) record.status = "waiting";
+    return record;
+  };
+  deps.mux.replaceController = async (_ref: any, input: any) => {
+    const abort = await input.beforeExit();
+    if (abort) throw new ControllerReplacementAborted(abort);
+    return { pane: { pane: "replacement" } };
+  };
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx);
+  assert.deepEqual(result.restarted, []);
+  assert.equal(result.skipped[0]?.reason, "waiting on question");
+  assert.deepEqual(result.failed, []);
+  assert.equal(calls.some(call => call.startsWith("replace:")), false);
 });
 
 test("restart skips a session with procStart when live process start is unavailable", async () => {
