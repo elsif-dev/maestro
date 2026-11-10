@@ -1,5 +1,5 @@
 # QA Plan: Restart every live controller in place
-**Status:** Draft
+**Status:** Approved
 **Task:** T209 Restart every live controller in place (#209)
 **PRD:** GitHub issue elsif-dev/maestro#209@6da3eec98b066fbc6ea851bcfd1e39fde2cbf2cf
 
