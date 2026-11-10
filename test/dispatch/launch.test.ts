@@ -39,7 +39,8 @@ test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
 
   // Non-empty setup prefix: the shell leases only the setup command and releases before the worker's argv.
   const withSetup = makeProject(CONFIG_WITH_SETUP);
-  const setupCtx = withSetup.ctx();
+  const setupBase = withSetup.ctx();
+  const setupCtx = { ...setupBase, leaseDeps: deps(setupBase.env) } as Ctx;
   const setupDbPath = leaseDbPath(setupCtx.env, () => setupCtx.env.HOME!);
   const report = (await dispatch(setupCtx, { role: "ts-writer", brief: "b", cwd: withSetup.root, setup: true, detach: false })) as Report;
   assert.equal(report.status, "done");

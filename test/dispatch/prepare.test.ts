@@ -258,7 +258,7 @@ test("dispatch persists only its trusted test flag and rejects test for read rol
 
 test("dispatch warns only when setup was requested without a configured command", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
   const missing = await dispatch(ctx, { ...opts, setup: true });
   assert.deepEqual(missing, { run_id: missing.run_id, warning: "setup requested but workflow.setup_command is not set; dependencies were not refreshed" });
