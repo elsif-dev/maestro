@@ -1,0 +1,25 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Status and wait by cohort</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:54rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}code{font-family:ui-monospace,monospace}</style><main><h1>Status and wait retain the run cohort</h1><h2><code>maestro status run-b8</code> · baseline running</h2><pre>{
+  "run_id": "run-b8",
+  "status": "running",
+  "cohort": "baseline",
+  "cohort_identity": "test: npm run test:quiet"
+}</pre><p>No lease was requested, so no lease-wait field is present.</p><h2><code>maestro wait run-b8</code> · baseline terminal</h2><pre>{
+  "reports": [{
+    "run_id": "run-b8",
+    "status": "done",
+    "cohort": "baseline",
+    "cohort_identity": "test: npm run test:quiet",
+    "duration_s": 31.6
+  }],
+  "pending": [],
+  "questions": [],
+  "tasks": []
+}</pre><h2>Brokered run while queued</h2><pre>{
+  "run_id": "run-b9",
+  "status": "waiting_lease",
+  "cohort": "brokered",
+  "cohort_identity": "test: npm run test:quiet",
+  "lease_wait_s": 12.4,
+  "lease_position": 1,
+  "lease_waiter": "live"
+}</pre><p>After grant, queue position and waiter fields disappear; accumulated lease wait may remain on the terminal report.</p></main></html>
