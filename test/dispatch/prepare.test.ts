@@ -4,8 +4,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
-import { completedTestLog, prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
+import { completedTestLog, prepareLogPath, sampleArtifactPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
+import { importAttemptSamples } from "../../src/runner/sample-import.ts";
 import { commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
@@ -174,7 +175,7 @@ test("F3 S10 no-capacity sampling", () => {
   const dir = tempDir("f3-no-capacity-");
   const log = join(dir, "r.1.jsonl");
   const sampler = join(dir, "sample-stub.sh");
-  writeFileSync(sampler, "#!/bin/sh\necho \"$*\" >>\"$SAMPLE_LOG\"\nshift\n[ \"$1\" = -- ] && shift\nexec sh -c \"$*\"\n");
+  writeFileSync(sampler, "#!/bin/sh\necho \"$*\" >>\"$SAMPLE_LOG\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec sh -c \"$*\"\n");
   chmodSync(sampler, 0o755);
   const argv = withPrepare(["true"], [], log, "echo test-ran");
   const result = runLeased(argv, dir, { MAESTRO_SAMPLE_NODE: sampler, MAESTRO_SAMPLE_MAIN: "", MAESTRO_SAMPLE_RUN: "r1", MAESTRO_SAMPLE_ATTEMPT: "1", MAESTRO_SAMPLE_CHECKOUT: dir, SAMPLE_LOG: join(dir, "sample.log") });
@@ -200,18 +201,56 @@ test("F3 S10 reused test log appends no sample", () => {
   p.store.insertAttempt(reused);
   assert.equal(readFileSync(testLogPath(reused.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
   const prefixPath = reused.log_path.replace(/\.jsonl$/, ".prefix.json");
-  assert.equal(existsSync(prefixPath), true, "buildAttempt should persist its executed prefix manifest");
+  assert.equal(existsSync(prefixPath), false, "an attempt with only a reused test has no host prefix");
+});
+
+test("F3 S10 reused test preserves setup and prepare samples, without a test sample", () => {
+  const p = treeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  ctx.cfg.workflow.setup_command = "true";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = { ...ctx.cfg.roles["ts-writer"]!, prepare: ["true"] };
+  const run = { id: "f3-reused-prefix", role: role.name, requested_tier: tier.name, label: "", tags: { setup: "true", test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  p.store.insertRun(run);
+  const first = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(first);
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 1\n# fail 0\nmaestro test exit 0\n");
+
+  const reused = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(reused);
+  const prefixPath = reused.log_path.replace(/\.jsonl$/, ".prefix.json");
   const prefix = JSON.parse(readFileSync(prefixPath, "utf8")) as { kind: string; command: string }[];
-  assert.equal(prefix.some((entry) => entry.kind === "test"), false, "reused test must not be planned for sampling");
+  assert.deepEqual(prefix, [{ kind: "setup", command: "true" }, { kind: "prepare", command: "true" }]);
+  assert.equal(readFileSync(testLogPath(reused.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
+
+  const wrapped = withPrepare(["true"], prefix.map((entry) => entry.command), reused.log_path, undefined, ["setup", "prepare"]);
+  const result = runLeased(wrapped, run.cwd, {
+    MAESTRO_SAMPLE_NODE: process.execPath, MAESTRO_SAMPLE_MAIN: join(process.cwd(), "src/cli/bin.ts"),
+    MAESTRO_SAMPLE_RUN: run.id, MAESTRO_SAMPLE_ATTEMPT: "2", MAESTRO_SAMPLE_CHECKOUT: run.checkout,
+  });
+  assert.equal(result.status, 0);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 0)), true);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 1)), true);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 2)), false);
+
+  importAttemptSamples(p.store, p.store.getRun(run.id)!, p.store.getAttempt(run.id, 2)!);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "setup", "true").filter((row) => row.runId === run.id).length, 1);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "prepare", "true").filter((row) => row.runId === run.id).length, 1);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "test", "npm run test:quiet").filter((row) => row.runId === run.id).length, 0);
 });
 
 test("F3 S11 wrapper compatibility", () => {
   const dir = tempDir("f3-wrapper-");
   const log = join(dir, "r.1.jsonl");
   const names = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  const sampler = join(dir, "sampler.sh");
+  writeFileSync(sampler, `#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nunset ${names.join(" ")}\nexec sh -c "$*"\n`);
+  chmodSync(sampler, 0o755);
   const inspect = `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > command-env`;
   const argv = withPrepare(["sh", "-c", `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > worker-env`], [inspect], log, "exit 7");
-  const result = runLeased(argv, dir, Object.fromEntries(names.map((name) => [name, "secret"])));
+  const result = runLeased(argv, dir, { MAESTRO_SAMPLE_NODE: sampler, MAESTRO_SAMPLE_MAIN: "", MAESTRO_SAMPLE_RUN: "r", MAESTRO_SAMPLE_ATTEMPT: "1", MAESTRO_SAMPLE_CHECKOUT: dir });
   assert.equal(result.status, 0);
   assert.equal(readFileSync(join(dir, "command-env"), "utf8"), names.map(() => "unset").join("/"));
   assert.equal(readFileSync(testLogPath(log), "utf8"), "$ exit 7\nmaestro test exit 7\n");
@@ -266,7 +305,7 @@ test("setup tagged attempts run workflow setup before role prepare, including re
   for (const n of [1, 2]) {
     const a = buildAttempt(ctx, run, n, { tier, model: tier.models[0]! }, role, "brief");
     const unprepared = buildAttempt(ctx, { ...run, tags: {} }, n + 2, { tier, model: tier.models[0]! }, { ...role, prepare: undefined }, "brief");
-    assert.deepEqual(a.argv, withPrepare(unprepared.argv, ["npm ci", "mix compile"], a.log_path));
+    assert.deepEqual(a.argv, withPrepare(unprepared.argv, ["npm ci", "mix compile"], a.log_path, undefined, ["setup", "prepare"]));
   }
   ctx.cfg.workflow.setup_command = undefined;
   const withoutCommand = buildAttempt(ctx, run, 5, { tier, model: tier.models[0]! }, role, "brief");

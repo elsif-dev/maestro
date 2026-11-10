@@ -12,6 +12,7 @@ import { rebindTasks } from "../tasks/tree.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { readdWorktree } from "../worktree/worktree.ts";
 import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
+import { importAttemptSamples } from "../runner/sample-import.ts";
 
 export type ResumeOpts = {
   runId: string;
@@ -40,6 +41,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
   if (!parent) throw new UsageError(`unknown run ${o.runId}`);
   let last = store.attempts(parent.id).at(-1);
   if (!last) throw new UsageError(`run ${parent.id} has no attempts`);
+  importAttemptSamples(store, parent, last);
   if (parent.status === "waiting_lease" && parent.concluded_at === undefined) {
     throw new UsageError(`run ${parent.id} is still waiting for a lease`);
   }
@@ -53,6 +55,7 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     await wait(ctx, [parent.id], 0, { tasks: false });
     parent = store.getRun(parent.id)!;
     last = store.attempts(parent.id).at(-1)!;
+    importAttemptSamples(store, parent, last);
     // Rebinding its tasks needs the parent's release, which only its conclusion records.
     if (parent.concluded_at === undefined) throw new UsageError(`run ${parent.id} is still being concluded; retry shortly`);
   }

@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { cleanSampleEnv, sampleCommand } from "../../src/runner/sample.ts";
+import { main } from "../../src/cli/main.ts";
+import { Writable } from "node:stream";
+import { readFileSync } from "node:fs";
 
 const node = (pid: number, ppid: number, cpu: number, rssBytes: number, start = String(pid), cutime = 0) => ({
   identity: { pid, start }, ppid, utime: cpu, stime: 0, cutime, cstime: 0, rssBytes,
@@ -87,4 +90,17 @@ test("F3 S4 killed sampler", async () => {
   const dir = (await import("../helpers/tmp.ts")).tempDir("f3-killed-");
   await assert.rejects(writeSampleArtifact(join(dir, "r.1.sample.0.json"), { complete: true } as never, { beforeRename: () => { throw new Error("killed"); } }));
   assert.equal(existsSync(join(dir, "r.1.sample.0.json")), false);
+});
+
+test("_sample runs a single configured command string as a shell command", async () => {
+  const dir = (await import("../helpers/tmp.ts")).tempDir("f3-sample-cli-");
+  const artifact = join(dir, "sample.json");
+  const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const code = await main(["_sample", "--kind", "prepare", "--index", "0", "--artifact", artifact, "--run", "r", "--attempt", "1", "--checkout", dir, "--", "printf a >/dev/null && printf b >/dev/null"],
+    { cwd: dir, env: {}, stdout: sink, stderr: sink });
+  assert.equal(code, 0);
+  const saved = JSON.parse(readFileSync(artifact, "utf8")) as { command: string; complete: boolean; exit_code: number };
+  assert.equal(saved.command, "printf a >/dev/null && printf b >/dev/null");
+  assert.equal(saved.complete, true);
+  assert.equal(saved.exit_code, 0);
 });
