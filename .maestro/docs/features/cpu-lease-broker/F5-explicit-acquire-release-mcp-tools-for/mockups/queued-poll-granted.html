@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Queued request becomes granted</title><style>
+:root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }
+body { max-width: 58rem; margin: 2rem auto; padding: 0 1rem; background: Canvas; color: CanvasText; }
+section { border: 1px solid GrayText; border-radius: .6rem; padding: 1rem 1.2rem; margin: 1rem 0; }
+pre { overflow-x: auto; padding: 1rem; border-radius: .4rem; background: color-mix(in srgb, CanvasText 8%, Canvas); color: CanvasText; }
+.next { border-inline-start: .25rem solid LinkText; padding-inline-start: .8rem; }
+code { font-family: ui-monospace, monospace; }
+</style></head><body><main><h1>Queued request becomes granted</h1><section><h2>Acquire</h2><h3>Tool call</h3><pre>lease_acquire({"command":"npm run build"})</pre><h3>Result</h3><pre>{"lease_id":52,"state":"queued","lease_position":2,"lease_wait_s":0.0}</pre><p class="next"><strong>Next:</strong> Do not run yet. Poll lease 52, about every 30 seconds, or between other useful work; each poll costs an agent model turn.</p></section><section><h2>Poll remains queued</h2><h3>Tool call</h3><pre>lease_poll({"lease_id":52})</pre><h3>Result</h3><pre>{"lease_id":52,"state":"queued","lease_position":1,"lease_wait_s":2.0}</pre><p class="next"><strong>Next:</strong> Keep waiting or cancel if no longer needed.</p></section><section><h2>Poll is granted</h2><h3>Tool call</h3><pre>lease_poll({"lease_id":52})</pre><h3>Result</h3><pre>{"lease_id":52,"state":"granted"}</pre><p class="next"><strong>Next:</strong> Run the command once, then release immediately.</p></section><section><h2>Release</h2><h3>Tool call</h3><pre>lease_release({"lease_id":52})</pre><h3>Result</h3><pre>{"lease_id":52,"state":"released"}</pre><p class="next"><strong>Next:</strong> Proceed; the lease is released.</p></section></main></body></html>

@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Recover after a lost response</title><style>
+:root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }
+body { max-width: 58rem; margin: 2rem auto; padding: 0 1rem; background: Canvas; color: CanvasText; }
+section { border: 1px solid GrayText; border-radius: .6rem; padding: 1rem 1.2rem; margin: 1rem 0; }
+pre { overflow-x: auto; padding: 1rem; border-radius: .4rem; background: color-mix(in srgb, CanvasText 8%, Canvas); color: CanvasText; }
+.next { border-inline-start: .25rem solid LinkText; padding-inline-start: .8rem; }
+code { font-family: ui-monospace, monospace; }
+</style></head><body><main><h1>Recover after a lost response</h1><section><h2>Acquire response was lost; repeat same identity</h2><h3>Tool call</h3><pre>lease_acquire({"command":"npm run typecheck"})</pre><h3>Result</h3><pre>{"lease_id":74,"state":"granted"}</pre><p class="next"><strong>Next:</strong> The active command identity returns the same id. Run once, then release.</p></section><section><h2>Release response was lost; retry</h2><h3>Tool call</h3><pre>lease_release({"lease_id":74})</pre><h3>Result</h3><pre>{"lease_id":74,"state":"released"}</pre><p class="next"><strong>Next:</strong> The owner-scoped receipt confirms release; do not reacquire unless more work remains.</p></section></main></body></html>
