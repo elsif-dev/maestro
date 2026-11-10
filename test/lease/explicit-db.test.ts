@@ -31,10 +31,10 @@
  *     | { ok: "cancelled" | "released"; id: number }
  *     | { ok: "receipt"; id: number; state: "cancelled" | "released" | "expired" | "reclaimed" }
  *     | { ok: "error"; reason: string } | { ok: "unavailable" };
- *   export function cancelExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string): ExplicitActionResult;
- *   export function releaseExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string): ExplicitActionResult;
+ *   export function cancelExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult;
+ *   export function releaseExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult;
  *
- *   export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string): { removed: number };
+ *   export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string, cap: number | undefined): { removed: number };
  *
  * `kind='explicit'` rows, `owner_key`, and `command_key` are v2 `lease` table columns; receipts
  * live in `explicit_receipt(lease_id, owner_key, terminal_state, ended_at)`. Both are asserted
@@ -46,8 +46,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  admitExplicit, cancelExplicit, cleanupOwner, LEASE_ALREADY_GRANTED, LEASE_IS_QUEUED,
-  LEASE_THRESHOLD_UNKNOWN, LEASE_WIDER_THAN_CAPACITY, openLease, pollExplicit, releaseExplicit,
+  admit, admitExplicit, cancelExplicit, cleanupOwner, LEASE_ALREADY_GRANTED, LEASE_IS_QUEUED,
+  LEASE_THRESHOLD_UNKNOWN, LEASE_WIDER_THAN_CAPACITY, openLease, poll, pollExplicit, release, releaseExplicit,
   type ExplicitAdmitRequest, type LeaseDeps,
 } from "../../src/lease/db.ts";
 import { fakeClock } from "../helpers/project.ts";
@@ -108,12 +108,12 @@ test("F5 S2 poll reports queued then granted, and terminal receipts without gran
   const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
   if (b.ok !== "queued") return assert.fail("fixture should queue");
   assert.deepEqual(pollExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "queued", id: b.id, position: 1 });
-  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a"), { ok: "released", id: a.id });
+  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a", 1), { ok: "released", id: a.id });
   assert.deepEqual(pollExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "granted", id: b.id });
 
   const c = admitExplicit(dbPath, deps, req("owner-c", 203, { checkout: "/checkout/c" }), 1);
   if (c.ok !== "queued") return assert.fail("fixture should queue");
-  assert.deepEqual(cancelExplicit(dbPath, deps, c.id, "owner-c"), { ok: "cancelled", id: c.id });
+  assert.deepEqual(cancelExplicit(dbPath, deps, c.id, "owner-c", 1), { ok: "cancelled", id: c.id });
   assert.deepEqual(pollExplicit(dbPath, deps, c.id, "owner-c", 1), { ok: "receipt", id: c.id, state: "cancelled" });
   // A terminal receipt never grants even once polled repeatedly.
   assert.deepEqual(pollExplicit(dbPath, deps, c.id, "owner-c", 1), { ok: "receipt", id: c.id, state: "cancelled" });
@@ -125,14 +125,84 @@ test("F5 S3 cancel removes an owned queued row before promotion, retries its rec
   if (a.ok !== "granted") return assert.fail();
   const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
   if (b.ok !== "queued") return assert.fail();
-  assert.deepEqual(cancelExplicit(dbPath, deps, b.id, "owner-b"), { ok: "cancelled", id: b.id });
+  assert.deepEqual(cancelExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "cancelled", id: b.id });
   const raw = rawDb(dbPath);
   try {
     assert.equal((raw.prepare("SELECT count(*) AS n FROM lease WHERE id = ?").get(b.id) as { n: number }).n, 0);
     assert.equal((raw.prepare("SELECT count(*) AS n FROM explicit_receipt WHERE lease_id = ? AND terminal_state = 'cancelled'").get(b.id) as { n: number }).n, 1);
   } finally { raw.close(); }
-  assert.deepEqual(cancelExplicit(dbPath, deps, b.id, "owner-b"), { ok: "receipt", id: b.id, state: "cancelled" });
-  assert.deepEqual(cancelExplicit(dbPath, deps, a.id, "owner-a"), { ok: "error", reason: LEASE_ALREADY_GRANTED });
+  assert.deepEqual(cancelExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "receipt", id: b.id, state: "cancelled" });
+  assert.deepEqual(cancelExplicit(dbPath, deps, a.id, "owner-a", 1), { ok: "error", reason: LEASE_ALREADY_GRANTED });
+});
+
+test("F5 explicit retry promotes an older queued lease after reclaiming a dead holder", () => {
+  const { dbPath, deps, starts } = setup();
+  const a = admitExplicit(dbPath, deps, req("owner-a", 201), 1);
+  if (a.ok !== "granted") return assert.fail();
+  const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
+  if (b.ok !== "queued") return assert.fail();
+  starts.delete(201);
+  assert.deepEqual(admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1), { ok: "granted", id: b.id });
+});
+
+test("F5 cancel uses the active capacity override while promoting after removal", () => {
+  const { dbPath, deps } = setup();
+  const a = admitExplicit(dbPath, deps, req("owner-a", 201), 1);
+  if (a.ok !== "granted") return assert.fail();
+  const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
+  const c = admitExplicit(dbPath, deps, req("owner-c", 203, { checkout: "/checkout/c" }), 1);
+  if (b.ok !== "queued" || c.ok !== "queued") return assert.fail();
+  assert.deepEqual(cancelExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "cancelled", id: b.id });
+  assert.deepEqual(pollExplicit(dbPath, deps, c.id, "owner-c", 1), { ok: "queued", id: c.id, position: 1 });
+});
+
+test("F5 cleanup uses the active capacity override while promoting after removal", () => {
+  const { dbPath, deps } = setup();
+  const a = admitExplicit(dbPath, deps, req("owner-a", 201), 1);
+  if (a.ok !== "granted") return assert.fail();
+  const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
+  const c = admitExplicit(dbPath, deps, req("owner-c", 203, { checkout: "/checkout/c" }), 1);
+  if (b.ok !== "queued" || c.ok !== "queued") return assert.fail();
+  assert.deepEqual(cleanupOwner(dbPath, deps, "owner-b", 1), { removed: 1 });
+  assert.deepEqual(pollExplicit(dbPath, deps, c.id, "owner-c", 1), { ok: "queued", id: c.id, position: 1 });
+});
+
+test("F5 promotion preserves queue order across prefix and explicit leases", () => {
+  const first = setup();
+  const holder = admitExplicit(first.dbPath, first.deps, req("owner-a", 201), 1);
+  if (holder.ok !== "granted") return assert.fail();
+  first.clock.advance(10);
+  const raw = rawDb(first.dbPath);
+  const prefixId = Number(raw.prepare("INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('prefix-waiter', 1, '/checkout/prefix', '[]', 1, 0, 'queued', 0, ?, NULL, 203, 'start-203', 'boot-a', 'prefix-proof', NULL)").run(first.clock.now()).lastInsertRowid);
+  raw.close();
+  first.clock.advance(10);
+  const later = admitExplicit(first.dbPath, first.deps, req("owner-e", 204, { checkout: "/checkout/e" }), 1);
+  if (later.ok !== "queued") return assert.fail();
+  assert.deepEqual(releaseExplicit(first.dbPath, first.deps, holder.id, "owner-a", 1), { ok: "released", id: holder.id });
+  const checkFirst = rawDb(first.dbPath);
+  try {
+    assert.equal((checkFirst.prepare("SELECT state FROM lease WHERE id=?").get(prefixId) as { state: string }).state, "granted");
+    assert.equal((checkFirst.prepare("SELECT state FROM lease WHERE id=?").get(later.id) as { state: string }).state, "queued");
+  } finally { checkFirst.close(); }
+
+  const second = setup();
+  const prefixHolder = admit(second.dbPath, second.deps, {
+    runId: "prefix-holder", attemptN: 1, checkout: "/checkout/a", commands: [{ kind: "test", command: "npm test" }],
+    width: 1, rssBytes: 0, priority: 0, holder: { pid: 201, start: "start-201", bootId: "boot-a" }, proof: "prefix-holder-proof", waitUntil: null,
+  }, 1);
+  if (prefixHolder.ok !== "granted") return assert.fail();
+  second.clock.advance(10);
+  const earlierExplicit = admitExplicit(second.dbPath, second.deps, req("owner-e", 203), 1);
+  if (earlierExplicit.ok !== "queued") return assert.fail();
+  second.clock.advance(10);
+  const prefixWaiter = admit(second.dbPath, second.deps, {
+    runId: "prefix-waiter", attemptN: 1, checkout: "/checkout/p", commands: [{ kind: "test", command: "npm test" }],
+    width: 1, rssBytes: 0, priority: 0, holder: { pid: 204, start: "start-204", bootId: "boot-a" }, proof: "prefix-waiter-proof", waitUntil: null,
+  }, 1);
+  if (prefixWaiter.ok !== "queued") return assert.fail();
+  assert.equal(release(second.dbPath, second.deps, "prefix-holder-proof").deleted, true);
+  assert.deepEqual(poll(second.dbPath, second.deps, { runId: "prefix-waiter", attemptN: 1 }, 1), { state: "queued", id: prefixWaiter.id, position: 1 });
+  assert.deepEqual(pollExplicit(second.dbPath, second.deps, earlierExplicit.id, "owner-e", 1), { ok: "granted", id: earlierExplicit.id });
 });
 
 test("F5 S4 release frees capacity for promotion, retries its receipt, and errors on a queued lease", () => {
@@ -141,16 +211,16 @@ test("F5 S4 release frees capacity for promotion, retries its receipt, and error
   if (a.ok !== "granted") return assert.fail();
   const b = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 1);
   if (b.ok !== "queued") return assert.fail();
-  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a"), { ok: "released", id: a.id });
+  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a", 1), { ok: "released", id: a.id });
   assert.deepEqual(pollExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "granted", id: b.id });
-  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a"), { ok: "receipt", id: a.id, state: "released" });
-  assert.deepEqual(releaseExplicit(dbPath, deps, b.id, "owner-b"), { ok: "released", id: b.id });
+  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a", 1), { ok: "receipt", id: a.id, state: "released" });
+  assert.deepEqual(releaseExplicit(dbPath, deps, b.id, "owner-b", 1), { ok: "released", id: b.id });
 
   const c = admitExplicit(dbPath, deps, req("owner-c", 203, { checkout: "/checkout/c" }), 1);
   if (c.ok !== "granted") return assert.fail();
   const d = admitExplicit(dbPath, deps, req("owner-d", 204, { checkout: "/checkout/d" }), 1);
   if (d.ok !== "queued") return assert.fail();
-  assert.deepEqual(releaseExplicit(dbPath, deps, d.id, "owner-d"), { ok: "error", reason: LEASE_IS_QUEUED });
+  assert.deepEqual(releaseExplicit(dbPath, deps, d.id, "owner-d", 1), { ok: "error", reason: LEASE_IS_QUEUED });
 });
 
 test("F5 S5 foreign and unknown ids share the identical unavailable error, including after a receipt exists", () => {
@@ -158,12 +228,12 @@ test("F5 S5 foreign and unknown ids share the identical unavailable error, inclu
   const a = admitExplicit(dbPath, deps, req("owner-a", 201), 1);
   if (a.ok !== "granted") return assert.fail();
   assert.deepEqual(pollExplicit(dbPath, deps, a.id, "owner-foreign", 1), { ok: "unavailable" });
-  assert.deepEqual(cancelExplicit(dbPath, deps, a.id, "owner-foreign"), { ok: "unavailable" });
-  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-foreign"), { ok: "unavailable" });
+  assert.deepEqual(cancelExplicit(dbPath, deps, a.id, "owner-foreign", 1), { ok: "unavailable" });
+  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-foreign", 1), { ok: "unavailable" });
   assert.deepEqual(pollExplicit(dbPath, deps, 999999, "owner-a", 1), { ok: "unavailable" });
-  assert.deepEqual(cancelExplicit(dbPath, deps, 999999, "owner-a"), { ok: "unavailable" });
-  assert.deepEqual(releaseExplicit(dbPath, deps, 999999, "owner-a"), { ok: "unavailable" });
-  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a"), { ok: "released", id: a.id });
+  assert.deepEqual(cancelExplicit(dbPath, deps, 999999, "owner-a", 1), { ok: "unavailable" });
+  assert.deepEqual(releaseExplicit(dbPath, deps, 999999, "owner-a", 1), { ok: "unavailable" });
+  assert.deepEqual(releaseExplicit(dbPath, deps, a.id, "owner-a", 1), { ok: "released", id: a.id });
   assert.deepEqual(pollExplicit(dbPath, deps, a.id, "owner-foreign", 1), { ok: "unavailable" });
 });
 
@@ -233,7 +303,7 @@ test("F5 S10 a queued explicit row expires before promotion, and its receipt pru
   if (b.ok !== "queued") return assert.fail();
   clock.advance(5_001);
   // A's release would otherwise free capacity, but B's deadline has already passed.
-  assert.deepEqual(releaseExplicit(dbPath, baseDeps, a.id, "owner-a"), { ok: "released", id: a.id });
+  assert.deepEqual(releaseExplicit(dbPath, baseDeps, a.id, "owner-a", 1), { ok: "released", id: a.id });
   assert.deepEqual(pollExplicit(dbPath, baseDeps, b.id, "owner-b", 1), { ok: "receipt", id: b.id, state: "expired" });
   const raw = rawDb(dbPath);
   try {
@@ -253,7 +323,7 @@ test("F5 server close cleanup: cleanupOwner removes only that owner's active row
   if (a.ok !== "granted") return assert.fail();
   const other = admitExplicit(dbPath, deps, req("owner-b", 202, { checkout: "/checkout/b" }), 10);
   if (other.ok !== "granted") return assert.fail();
-  assert.deepEqual(cleanupOwner(dbPath, deps, "owner-a"), { removed: 1 });
+  assert.deepEqual(cleanupOwner(dbPath, deps, "owner-a", 10), { removed: 1 });
   assert.deepEqual(pollExplicit(dbPath, deps, a.id, "owner-a", 10), { ok: "unavailable" });
   assert.deepEqual(pollExplicit(dbPath, deps, other.id, "owner-b", 10), { ok: "granted", id: other.id });
 });
@@ -274,7 +344,16 @@ test("F5 prefix rows never gain receipts or explicit expiry during explicit tran
   assert.equal(queued.ok === "granted" || queued.ok === "queued", true);
   const raw2 = rawDb(dbPath);
   try {
-    assert.equal((raw2.prepare("SELECT state FROM lease WHERE run_id = 'prefix-run'").get() as { state: string }).state, "queued");
+    assert.equal((raw2.prepare("SELECT state FROM lease WHERE run_id = 'prefix-run'").get() as { state: string }).state, "granted");
     assert.equal((raw2.prepare("SELECT count(*) AS n FROM explicit_receipt WHERE lease_id = (SELECT id FROM lease WHERE run_id = 'prefix-run')").get() as { n: number }).n, 0);
   } finally { raw2.close(); }
+});
+
+test("F5 explicit rows require run_id and attempt_n to be both null or both present", () => {
+  const { dbPath } = setup();
+  const raw = rawDb(dbPath);
+  try {
+    assert.throws(() => raw.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('explicit', 'owner', 'run-only', NULL, '/checkout', 'cmd', '[]', 1, 0, 'granted', 0, 1000, 1000, 201, 'start-201', 'boot-a', 'proof', NULL)").run(), /CHECK constraint failed/);
+    assert.throws(() => raw.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('explicit', 'owner', NULL, 1, '/checkout', 'cmd', '[]', 1, 0, 'granted', 0, 1000, 1000, 201, 'start-201', 'boot-a', 'proof', NULL)").run(), /CHECK constraint failed/);
+  } finally { raw.close(); }
 });

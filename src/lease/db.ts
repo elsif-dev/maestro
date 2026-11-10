@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { admissionChoice } from "./admission.ts";
+import { admissionChoice, effectiveThreshold, readSnapshot } from "./admission.ts";
 import type { HostProbe } from "../routing/probe.ts";
 
 export type LeaseDeps = {
@@ -22,16 +22,42 @@ export type AdmitRequest = {
   holder: Holder; proof: string; waitUntil: number | null;
 };
 
-const VERSION = 1;
+export type ExplicitCommand = { kind: "explicit"; command: string };
+export type ExplicitAdmitRequest = {
+  ownerKey: string; checkout: string; command: string; commands: ExplicitCommand[];
+  width: number; rssBytes: number; priority: number;
+  runId: string | null; attemptN: number | null;
+  holder: Holder; proof: string; waitUntil: number | null;
+};
+export type ExplicitOutcome = { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } | { ok: "rejected"; reason: "lease wider than capacity" | "lease threshold unknown" };
+export type ExplicitPollResult = { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } | { ok: "receipt"; id: number; state: "cancelled" | "released" | "expired" | "reclaimed" } | { ok: "unavailable" };
+export type ExplicitActionResult = { ok: "cancelled" | "released"; id: number } | { ok: "receipt"; id: number; state: "cancelled" | "released" | "expired" | "reclaimed" } | { ok: "error"; reason: string } | { ok: "unavailable" };
+export const LEASE_UNAVAILABLE = "lease unavailable to this owner";
+export const LEASE_ALREADY_GRANTED = "lease already granted; call lease_release";
+export const LEASE_IS_QUEUED = "lease is queued; call lease_cancel";
+export const LEASE_THRESHOLD_UNKNOWN = "lease threshold unknown";
+export const LEASE_WIDER_THAN_CAPACITY = "lease wider than capacity";
+
+const VERSION = 2;
 const NETWORK_FS = new Set(["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "smbfs", "afpfs", "webdav", "osxfuse", "macfuse", "fusefs", "ftp"]);
 const BUSY_TEXT = (path: string) => `maestro: lease database ${path} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.`;
 const schema = `CREATE TABLE lease (
- id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, attempt_n INTEGER NOT NULL, checkout TEXT NOT NULL,
- commands TEXT NOT NULL, width INTEGER NOT NULL, rss_bytes INTEGER NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'prefix' CHECK (kind IN ('prefix','explicit')),
+ owner_key TEXT, run_id TEXT, attempt_n INTEGER, checkout TEXT NOT NULL, command_key TEXT,
+ commands TEXT NOT NULL, width INTEGER NOT NULL CHECK (width > 0), rss_bytes INTEGER NOT NULL CHECK (rss_bytes >= 0),
  state TEXT NOT NULL CHECK (state IN ('queued', 'granted')), priority INTEGER NOT NULL DEFAULT 0,
- kind TEXT NOT NULL DEFAULT 'prefix', enqueued_at INTEGER NOT NULL, granted_at INTEGER,
- holder_pid INTEGER NOT NULL, holder_start TEXT NOT NULL, boot_id TEXT NOT NULL, proof TEXT NOT NULL,
- wait_until INTEGER, UNIQUE (run_id, attempt_n, kind)
+ enqueued_at INTEGER NOT NULL, granted_at INTEGER, holder_pid INTEGER NOT NULL, holder_start TEXT NOT NULL,
+ boot_id TEXT NOT NULL, proof TEXT NOT NULL, wait_until INTEGER,
+ CHECK ((kind='prefix' AND owner_key IS NULL AND command_key IS NULL AND run_id IS NOT NULL AND attempt_n IS NOT NULL) OR
+        (kind='explicit' AND owner_key IS NOT NULL AND command_key IS NOT NULL AND ((run_id IS NULL AND attempt_n IS NULL) OR (run_id IS NOT NULL AND attempt_n IS NOT NULL)))),
+ CHECK ((state='queued' AND granted_at IS NULL) OR (state='granted' AND granted_at IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX lease_prefix_identity ON lease(run_id, attempt_n) WHERE kind='prefix';
+CREATE UNIQUE INDEX lease_explicit_identity ON lease(owner_key, checkout, command_key) WHERE kind='explicit';
+CREATE TABLE explicit_receipt (
+ lease_id INTEGER NOT NULL, owner_key TEXT NOT NULL,
+ terminal_state TEXT NOT NULL CHECK (terminal_state IN ('cancelled','released','expired','reclaimed')),
+ ended_at INTEGER NOT NULL, PRIMARY KEY (lease_id, owner_key)
 ) STRICT`;
 
 export function newProof(): string {
@@ -69,7 +95,7 @@ function prepare(path: string, deps: LeaseDeps): void {
 }
 function checkVersion(db: DatabaseSync, path: string): number {
   const found = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
-  if (found > VERSION) throw new Error(`maestro: lease database ${path} has format version ${found}, newer than supported version 1; upgrade Maestro before retrying.`);
+  if (found > VERSION) throw new Error(`maestro: lease database ${path} has format version ${found}, newer than supported version 2; upgrade Maestro before retrying.`);
   if (found === 0) {
     const exists = Number((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n) > 0;
     if (exists) throw new Error(`maestro: lease database ${path} has an incomplete version-0 format; preserve or move the file, then restore a supported lease database before retrying.`);
@@ -83,7 +109,13 @@ function connection(path: string, deps: LeaseDeps): DatabaseSync {
     const version = checkVersion(db, path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
-    if (version === 0) { db.exec(schema); db.exec("PRAGMA user_version = 1"); }
+    if (version === 0) { db.exec(schema); db.exec("PRAGMA user_version = 2"); }
+    else if (version === 1) {
+      db.exec("ALTER TABLE lease RENAME TO lease_v1");
+      db.exec(schema);
+      db.exec("INSERT INTO lease (id, kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) SELECT id, 'prefix', NULL, run_id, attempt_n, checkout, NULL, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until FROM lease_v1");
+      db.exec("DROP TABLE lease_v1; PRAGMA user_version = 2");
+    }
     return db;
   } catch (error) { db.close(); throw error; }
 }
@@ -119,7 +151,23 @@ function alive(row: Record<string, unknown>, deps: LeaseDeps, bootId: string): b
   return start !== null && start === String(row.holder_start) && row.boot_id === bootId;
 }
 function reclaim(db: DatabaseSync, deps: LeaseDeps, currentBoot: string): void {
-  for (const row of rows(db)) if (!alive(row, deps, currentBoot)) db.prepare("DELETE FROM lease WHERE id = ?").run(Number(row.id));
+  for (const row of rows(db)) if (!alive(row, deps, currentBoot)) {
+    if (row.kind === "explicit") receipt(db, Number(row.id), String(row.owner_key), "reclaimed", deps.now());
+    db.prepare("DELETE FROM lease WHERE id = ?").run(Number(row.id));
+  }
+}
+type ReceiptState = "cancelled" | "released" | "expired" | "reclaimed";
+function receipt(db: DatabaseSync, id: number, owner: string, state: ReceiptState, now: number): void {
+  db.prepare("INSERT OR REPLACE INTO explicit_receipt (lease_id, owner_key, terminal_state, ended_at) VALUES (?, ?, ?, ?)").run(id, owner, state, now);
+}
+function pruneAndExpire(db: DatabaseSync, deps: LeaseDeps): void {
+  const now = deps.now();
+  const expired = db.prepare("SELECT id, owner_key FROM lease WHERE kind='explicit' AND state='queued' AND wait_until IS NOT NULL AND wait_until <= ?").all(now) as Array<{ id: number; owner_key: string }>;
+  for (const row of expired) {
+    receipt(db, Number(row.id), String(row.owner_key), "expired", now);
+    db.prepare("DELETE FROM lease WHERE id = ?").run(Number(row.id));
+  }
+  db.prepare("DELETE FROM explicit_receipt WHERE ended_at <= ?").run(now - 7 * 24 * 60 * 60 * 1000);
 }
 function promote(db: DatabaseSync, deps: LeaseDeps, cap: number | undefined): void {
   const ordered = rows(db);
@@ -150,6 +198,7 @@ export function admit(dbPath: string, deps: LeaseDeps, request: AdmitRequest, ca
   const currentBoot = boot(dbPath, deps);
   return run(dbPath, deps, (db) => {
     reclaim(db, deps, currentBoot);
+    pruneAndExpire(db, deps);
     promote(db, deps, cap);
     const currentRows = rows(db);
     const liveRows = currentRows.filter((r) => r.state === "granted").map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
@@ -170,6 +219,7 @@ export function poll(dbPath: string, deps: LeaseDeps, key: { runId: string; atte
   const currentBoot = boot(dbPath, deps);
   return run(dbPath, deps, (db) => {
     reclaim(db, deps, currentBoot);
+    pruneAndExpire(db, deps);
     promote(db, deps, cap);
     const row = db.prepare("SELECT id FROM lease WHERE run_id = ? AND attempt_n = ? AND kind = 'prefix'").get(key.runId, key.attemptN) as { id: number } | undefined;
     return row ? outcome(db, Number(row.id)) : { state: "missing" };
@@ -213,4 +263,83 @@ export function classify(dbPath: string, deps: LeaseDeps, runId: string, attempt
       return { waiter: "live", position: row.state === "queued" ? position(db, Number(row.id)) : 0 };
     });
   } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+}
+
+export function admitExplicit(dbPath: string, deps: LeaseDeps, request: ExplicitAdmitRequest, cap: number | undefined): ExplicitOutcome {
+  if (!request.proof) throw new Error("lease proof must be a non-empty string");
+  const currentBoot = boot(dbPath, deps);
+  return run(dbPath, deps, (db) => {
+    reclaim(db, deps, currentBoot);
+    pruneAndExpire(db, deps);
+    promote(db, deps, cap);
+    const normalized = request.command.trim().replace(/\s+/g, " ");
+    const identity = db.prepare("SELECT id FROM lease WHERE kind='explicit' AND owner_key=? AND checkout=? AND command_key=?").get(request.ownerKey, request.checkout, normalized) as { id: number } | undefined;
+    if (identity) return explicitOutcome(db, Number(identity.id));
+    const threshold = effectiveThreshold(cap, readSnapshot(deps.hostProbe).cores);
+    if (threshold === undefined) return { ok: "rejected", reason: LEASE_THRESHOLD_UNKNOWN };
+    if (request.width > threshold) return { ok: "rejected", reason: LEASE_WIDER_THAN_CAPACITY };
+    const current = rows(db);
+    const granted = current.filter((r) => r.state === "granted").map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
+    const choice = admissionChoice(deps.hostProbe, cap, granted, request);
+    const canGrant = choice === "grant" && !current.some((r) => r.state === "queued");
+    const inserted = db.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      request.ownerKey, request.runId, request.attemptN, request.checkout, normalized, JSON.stringify([{ kind: "explicit", command: normalized }]), request.width, request.rssBytes,
+      canGrant ? "granted" : "queued", request.priority, deps.now(), canGrant ? deps.now() : null, request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,
+    );
+    const id = Number(inserted.lastInsertRowid);
+    return canGrant ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
+  });
+}
+function explicitOutcome(db: DatabaseSync, id: number): { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } {
+  const state = db.prepare("SELECT state FROM lease WHERE id=?").get(id) as { state: "queued" | "granted" };
+  return state.state === "granted" ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
+}
+function ownedRow(db: DatabaseSync, id: number, owner: string): Record<string, unknown> | undefined {
+  return db.prepare("SELECT * FROM lease WHERE id=? AND owner_key=? AND kind='explicit'").get(id, owner) as Record<string, unknown> | undefined;
+}
+function ownedReceipt(db: DatabaseSync, id: number, owner: string): ReceiptState | undefined {
+  const row = db.prepare("SELECT terminal_state FROM explicit_receipt WHERE lease_id=? AND owner_key=?").get(id, owner) as { terminal_state: ReceiptState } | undefined;
+  return row?.terminal_state;
+}
+function promoteAfterChange(db: DatabaseSync, deps: LeaseDeps, cap: number | undefined): void { pruneAndExpire(db, deps); promote(db, deps, cap); }
+export function pollExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitPollResult {
+  const currentBoot = boot(dbPath, deps);
+  return run(dbPath, deps, (db) => {
+    reclaim(db, deps, currentBoot); promoteAfterChange(db, deps, cap);
+    const row = ownedRow(db, id, ownerKey);
+    if (row) return explicitOutcome(db, id);
+    const terminal = ownedReceipt(db, id, ownerKey);
+    return terminal ? { ok: "receipt", id, state: terminal } : { ok: "unavailable" };
+  });
+}
+function explicitAction(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, action: "cancel" | "release", cap: number | undefined): ExplicitActionResult {
+  const currentBoot = boot(dbPath, deps);
+  return run(dbPath, deps, (db) => {
+    reclaim(db, deps, currentBoot); pruneAndExpire(db, deps);
+    const row = ownedRow(db, id, ownerKey);
+    if (!row) {
+      const terminal = ownedReceipt(db, id, ownerKey);
+      if (terminal && ((action === "cancel" && terminal === "cancelled") || (action === "release" && terminal === "released"))) return { ok: "receipt", id, state: terminal };
+      return { ok: "unavailable" };
+    }
+    if (action === "cancel" && row.state === "granted") return { ok: "error", reason: LEASE_ALREADY_GRANTED };
+    if (action === "release" && row.state === "queued") return { ok: "error", reason: LEASE_IS_QUEUED };
+    const state = action === "cancel" ? "cancelled" : "released";
+    receipt(db, id, ownerKey, state, deps.now());
+    db.prepare("DELETE FROM lease WHERE id=? AND owner_key=?").run(id, ownerKey);
+    promoteAfterChange(db, deps, cap);
+    return { ok: state, id };
+  });
+}
+export function cancelExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult { return explicitAction(dbPath, deps, id, ownerKey, "cancel", cap); }
+export function releaseExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult { return explicitAction(dbPath, deps, id, ownerKey, "release", cap); }
+export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string, cap: number | undefined): { removed: number } {
+  const currentBoot = boot(dbPath, deps);
+  return run(dbPath, deps, (db) => {
+    reclaim(db, deps, currentBoot); pruneAndExpire(db, deps);
+    const owned = db.prepare("SELECT id FROM lease WHERE owner_key=? AND kind='explicit'").all(ownerKey) as Array<{ id: number }>;
+    for (const row of owned) db.prepare("DELETE FROM lease WHERE id=?").run(Number(row.id));
+    promote(db, deps, cap);
+    return { removed: owned.length };
+  });
 }

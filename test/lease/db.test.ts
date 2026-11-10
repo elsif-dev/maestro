@@ -128,7 +128,7 @@ test("F1 S1 initializes a separate versioned lease store", () => {
   const { dbPath, deps } = setup();
   openLease(dbPath, deps);
   const db = rawDb(dbPath);
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 2);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n, 1);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get() as { n: number }).n, 0);
   db.close();
@@ -138,10 +138,10 @@ test("F1 S2 rejects unsupported and incomplete stores without changing bytes", (
   const { dbPath, deps, root } = setup();
   const newer = join(root, "newer.db");
   let db = rawDb(newer);
-  db.exec("PRAGMA user_version = 2");
+  db.exec("PRAGMA user_version = 3");
   db.close();
   const before = readFileSync(newer);
-  assert.throws(() => openLease(newer, deps), /has format version 2, newer than supported version 1/);
+  assert.throws(() => openLease(newer, deps), /has format version 3, newer than supported version 2/);
   assert.deepEqual(readFileSync(newer), before);
 
   const partial = join(root, "partial.db");
