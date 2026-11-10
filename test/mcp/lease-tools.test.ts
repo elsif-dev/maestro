@@ -60,7 +60,7 @@ function leaseFixture() {
   mkdirSync(join(home, ".maestro"), { recursive: true, mode: 0o700 });
   const dbPath = join(home, ".maestro", "leases.db");
   const clock = fakeClock(1_000);
-  const starts = new Map<number, string>([[401, "start-401"], [402, "start-402"], [501, "start-501"]]);
+  const starts = new Map<number, string>([[401, "401"], [402, "402"], [501, "501"]]);
   const leaseDeps: LeaseDeps = {
     env: { HOME: home },
     homedir: () => home,
@@ -169,7 +169,7 @@ test("F5 S1/S11 acquire returns structured grant/queue results without owner_key
   const b = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, controllerLease(fx, 502)));
   await b.start();
   t.after(b.close);
-  fx.starts.set(502, "start-502");
+  fx.starts.set(502, "502");
 
   const granted = await a.call("lease_acquire", { command: "npm run build" });
   assert.equal(granted.result.isError, undefined, JSON.stringify(granted));
@@ -195,7 +195,7 @@ test("F5 S5/S11 two controller sessions are isolated; a worker token cannot see 
   const b = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, controllerLease(fx, 502)));
   await b.start();
   t.after(b.close);
-  fx.starts.set(502, "start-502");
+  fx.starts.set(502, "502");
 
   const granted = await a.call("lease_acquire", { command: "npm run build" });
   const leaseId = granted.result.structuredContent.lease_id;
@@ -221,12 +221,12 @@ test("F5 S5/S11 two controller sessions are isolated; a worker token cannot see 
 test("F5 S5/S11 two worker sessions are isolated; foreign and unknown ids share the identical error", async (t) => {
   const fx = leaseFixture();
   const p = makeProject();
-  fx.starts.set(403, "start-403");
+  fx.starts.set(403, "403");
 
   p.store.insertRun(run("worker-run-x"));
   p.store.insertAttempt({
     run_id: "worker-run-x", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
-    mux: "none", log_path: "lx", launched_at: Date.now(), pid: 401, pid_start: 401,
+    mux: "none", log_path: "lx", launched_at: Date.now(), pid: 401, pid_start: Number(fx.starts.get(401)),
   } as any);
   const tokenX = mintToken(p.store, "worker-run-x", Date.now());
   const workerX = link(createWorkerServer({ store: p.store, token: tokenX, now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx) } as any));
@@ -236,7 +236,7 @@ test("F5 S5/S11 two worker sessions are isolated; foreign and unknown ids share 
   p.store.insertRun(run("worker-run-y"));
   p.store.insertAttempt({
     run_id: "worker-run-y", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
-    mux: "none", log_path: "ly", launched_at: Date.now(), pid: 403, pid_start: 403,
+    mux: "none", log_path: "ly", launched_at: Date.now(), pid: 403, pid_start: Number(fx.starts.get(403)),
   } as any);
   const tokenY = mintToken(p.store, "worker-run-y", Date.now());
   const workerY = link(createWorkerServer({ store: p.store, token: tokenY, now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx) } as any));
@@ -280,7 +280,7 @@ test("F5 S6/S11 the stored holder is the injected controller parent, not the tes
   const row = rawRow(fx.dbPath, granted.result.structuredContent.lease_id);
   assert.ok(row);
   assert.equal(Number(row!.holder_pid), 501);
-  assert.equal(String(row!.holder_start), "start-501");
+  assert.equal(String(row!.holder_start), "501");
   assert.notEqual(Number(row!.holder_pid), process.pid);
 });
 
@@ -290,7 +290,7 @@ test("F5 S6/S11 the stored holder is the worker's live attempt, not the test pro
   p.store.insertRun(run("worker-run-holder"));
   p.store.insertAttempt({
     run_id: "worker-run-holder", n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
-    mux: "none", log_path: "l", launched_at: Date.now(), pid: 402, pid_start: 402,
+    mux: "none", log_path: "l", launched_at: Date.now(), pid: 402, pid_start: Number(fx.starts.get(402)),
   } as any);
   const token = mintToken(p.store, "worker-run-holder", Date.now());
   const worker = link(createWorkerServer({ store: p.store, token, now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx) } as any));
@@ -301,7 +301,7 @@ test("F5 S6/S11 the stored holder is the worker's live attempt, not the test pro
   const row = rawRow(fx.dbPath, granted.result.structuredContent.lease_id);
   assert.ok(row);
   assert.equal(Number(row!.holder_pid), 402);
-  assert.equal(String(row!.holder_start), "start-402");
+  assert.equal(String(row!.holder_start), "402");
   assert.notEqual(Number(row!.holder_pid), process.pid);
   assert.equal(row!.run_id, "worker-run-holder");
 });

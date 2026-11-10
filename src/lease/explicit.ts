@@ -19,7 +19,7 @@ export type OwnerIdentity = {
   checkout: string;
   runId: string | null;
   attemptN: number | null;
-  holder: { pid: number; start: string; bootId: string };
+  holder?: { pid: number; start: string; bootId: string };
 };
 
 export type ExplicitServiceDeps = {
@@ -28,7 +28,7 @@ export type ExplicitServiceDeps = {
   cap: number | undefined;
   maxWaitS: number | undefined;
   sizeReader: SizeReader;
-  resolveOwner: () => OwnerIdentity;
+  resolveOwner: (requireHolder?: boolean) => OwnerIdentity;
 };
 
 export type AcquireResult =
@@ -80,7 +80,8 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
 
   return {
     acquire(command) {
-      const owner = deps.resolveOwner();
+      const owner = deps.resolveOwner(true);
+      if (!owner.holder) throw serviceError("worker run has no live attempt");
       openLease(deps.dbPath, deps.leaseDeps);
       const sized = sizeExplicit(command, owner.checkout, deps.sizeReader);
       const threshold = effectiveThreshold(deps.cap, readSnapshot(deps.leaseDeps.hostProbe).cores);
