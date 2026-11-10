@@ -1,11 +1,11 @@
-import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import type { Report } from "../dispatch/report.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Attempt, Run } from "../store/store.ts";
-import { procStart, bootId } from "../runner/procs.ts";
+import { procStart, bootId, readMounts } from "../runner/procs.ts";
 import { finishWorktree } from "../worktree/finish.ts";
 import { runsDir } from "../dispatch/launch.ts";
 import { testLogPath } from "../dispatch/prepare.ts";
@@ -23,7 +23,7 @@ type LeaseCtx = Ctx & {
 function deps(ctx: LeaseCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+    readMounts,
     hostProbe: realHostProbe(),
   };
 }
