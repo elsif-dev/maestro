@@ -16,7 +16,7 @@ function setup() {
   mkdirSync(leaseHome, { recursive: true, mode: 0o700 });
   const dbPath = join(leaseHome, "leases.db");
   const clock = fakeClock(1_000);
-  const starts = new Map([[101, "start-101"], [102, "start-102"], [103, "start-103"]]);
+  const starts = new Map([[101, "start-101"], [102, "start-102"], [103, "start-103"], [104, "start-104"]]);
   const deps: LeaseDeps = {
     env: { HOME: home, MAESTRO_HOME: leaseHome },
     homedir: () => home,
@@ -24,7 +24,6 @@ function setup() {
     procStart: (pid) => starts.get(pid) ?? null,
     bootId: () => "boot-a",
     readMounts: () => mounts,
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
     hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
   return { root, leaseHome, dbPath, clock, starts, deps };
@@ -164,10 +163,6 @@ test("F1 S8 preserves FIFO and rejects a request wider than capacity", () => {
   const deps: LeaseDeps = {
     ...baseDeps,
     hostProbe: { ...baseDeps.hostProbe, load1: () => 2 },
-    fits: (live, request, cap) => {
-      if (live.length > 0 && request.width === 2) return false;
-      return cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap;
-    },
   };
   openLease(dbPath, deps);
   assert.equal(admit(dbPath, deps, request("holder", 101), 3).ok, "granted");

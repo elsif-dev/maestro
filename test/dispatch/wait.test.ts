@@ -18,7 +18,7 @@ function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): Lease
     procStart,
     bootId: () => "F1-boot-id",
     readMounts: () => "rootfs / ext4 rw 0 0\n",
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, l) => sum + l.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...over,
   };
 }

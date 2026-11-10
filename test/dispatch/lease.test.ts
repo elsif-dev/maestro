@@ -186,7 +186,7 @@ test("F2 S13 probe failures keep dispatch alive and unknown cores queue", async 
   Object.assign(ctx, { leaseDeps: nanDeps });
   const nan = await dispatch({ ...ctx, spawnWaiter } as typeof ctx, { role: "ts-writer", brief: "nan probe", cwd: p.root, detach: true });
   const nanId = runIdOf(nan);
-  assert.deepEqual(nan, { run_id: nanId, status: "waiting_lease", lease_position: 1 });
+  assert.deepEqual(nan, { run_id: nanId, status: "waiting_lease", lease_position: 2 });
   assert.equal((nan as { status?: string }).status, "waiting_lease");
   assert.notEqual((nan as { result?: string }).result, "lease wider than capacity");
   assert.equal(readPrefixRow(dbPath, nanDeps as never, nanId, 1)?.state, "queued");

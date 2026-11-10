@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { admissionChoice } from "./admission.ts";
+import type { HostProbe } from "../routing/probe.ts";
 
 export type LeaseDeps = {
   env: Record<string, string>;
@@ -10,7 +12,7 @@ export type LeaseDeps = {
   procStart: (pid: number) => string | null;
   bootId: () => string | null;
   readMounts: () => string | null;
-  fits: (live: { width: number; rssBytes: number }[], request: { width: number; rssBytes: number }, cap: number | undefined) => boolean;
+  hostProbe: HostProbe;
 };
 export type Holder = { pid: number; start: string; bootId: string };
 export type AdmitRequest = {
@@ -125,7 +127,7 @@ function promote(db: DatabaseSync, deps: LeaseDeps, cap: number | undefined): vo
   const live = () => granted.map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
   for (const row of ordered.filter((r) => r.state === "queued")) {
     const req = { width: Number(row.width), rssBytes: Number(row.rss_bytes) };
-    if (!deps.fits(live(), req, cap)) break;
+    if (admissionChoice(deps.hostProbe, cap, live(), req) !== "grant") break;
     db.prepare("UPDATE lease SET state = 'granted', granted_at = ? WHERE id = ? AND state = 'queued'").run(deps.now(), Number(row.id));
     granted.push({ ...row, state: "granted" });
   }
@@ -149,10 +151,11 @@ export function admit(dbPath: string, deps: LeaseDeps, request: AdmitRequest, ca
   return run(dbPath, deps, (db) => {
     reclaim(db, deps, currentBoot);
     promote(db, deps, cap);
-    if (cap !== undefined && request.width > cap) return { ok: "rejected", reason: "lease wider than capacity" };
     const currentRows = rows(db);
     const liveRows = currentRows.filter((r) => r.state === "granted").map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
-    const granted = !currentRows.some((r) => r.state === "queued") && deps.fits(liveRows, request, cap);
+    const choice = admissionChoice(deps.hostProbe, cap, liveRows, request);
+    if (choice === "reject") return { ok: "rejected", reason: "lease wider than capacity" };
+    const granted = !currentRows.some((r) => r.state === "queued") && choice === "grant";
     const normalized = request.commands.map((c) => ({ ...c, command: c.command.trim().replace(/\s+/g, " ") }));
     const result = db.prepare("INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       request.runId, request.attemptN, request.checkout, JSON.stringify(normalized), request.width, request.rssBytes,
