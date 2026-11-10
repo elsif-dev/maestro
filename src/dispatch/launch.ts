@@ -523,6 +523,16 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   if (!role) throw new RoutingError(`unknown role ${o.role}; known: ${Object.keys(cfg.roles).join(", ")}`);
   if (o.setup && role.access === "read") throw new UsageError(o.role + ": setup only applies to docs or write access");
   if (o.test && role.access === "read") throw new UsageError(o.role + ": test only applies to docs or write access");
+  if (role.name === MERGE_QUEUE_ROLE && hasHostPrefix(ctx, {
+    role: role.name,
+    tags: {
+      ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
+      ...(o.setup ? { [SETUP_TAG]: "true" } : {}),
+      ...(o.test ? { [TEST_TAG]: "true" } : {}),
+    },
+  })) {
+    throw new UsageError("merge-queue cannot run a host prefix; the merge-queue session is never leased");
+  }
   const warning = [
     o.setup && !cfg.workflow.setup_command ? "setup requested but workflow.setup_command is not set; dependencies were not refreshed" : undefined,
     o.test && !cfg.workflow.test_command ? "test requested but workflow.test_command is not set; the worker was given no test output" : undefined,
