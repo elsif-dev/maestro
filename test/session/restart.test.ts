@@ -11,6 +11,8 @@ import { tempDir } from "../helpers/tmp.ts";
  * { busy: true } or { done: boolean, next?: string,
  *   restarted: { path, branch, sessionId, pane }[],
  *   skipped: { path, branch, reason }[], failed: { path, branch, reason }[] }.
+ * Pages are bounded by the same work budget used by kickoff/wrapup. Invalid
+ * (malformed or out-of-range) cursors reject with an error.
  * Every selected path appears in exactly one page-local outcome list. The
  * readClaudeSession(configDir, pid) helper reads sessions/<pid>.json and
  * returns the parsed session record or undefined when absent/malformed.
@@ -135,20 +137,48 @@ test("restart reports unsupported muxes, missing or ambiguous controllers, and p
   const result = await restart(deps, ctx);
   assert.equal(result.failed.length, 2);
   assert.match(result.failed[0]?.reason ?? "", /split failed/i);
+  assert.equal(calls.some((call) => call.startsWith("save:")), false);
+});
+
+test("restart reports absent, unknown, and requested branches that were not enumerated", async () => {
+  for (const [state, reason] of [["absent", /absent/i], ["unknown", /unknown/i]] as const) {
+    const { ctx, deps } = fixture(["feat/a"]);
+    deps.mux.findController = async () => ({ state });
+    const { restart } = await restartModule();
+    const result = await restart(deps, ctx);
+    assert.match(result.skipped[0]?.reason ?? "", reason);
+  }
+  const { ctx, deps } = fixture(["feat/a"]);
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx, { branches: ["feat/missing"] });
+  assert.ok(result.skipped.some((row: any) => row.branch === "feat/missing" && /not found|unknown branch/i.test(row.reason)));
 });
 
 test("restart uses bounded cursor pages, preserves selected worktrees, and releases the lease", async () => {
-  const { ctx, deps, calls, lock } = fixture(Array.from({ length: 8 }, (_, i) => `feat/${i}`));
+  const { ctx, deps, calls, lock, unlock } = fixture(Array.from({ length: 8 }, (_, i) => `feat/${i}`));
+  deps.mux.replaceController = async (ref: any, input: any) => {
+    calls.push(`replace:${ref.pane}:${input.sessionId}:${input.cwd}:${input.env.HOME}`);
+    await deps.clock.sleep(20_000);
+    return { pane: { pane: `new-${ref.pane}` } };
+  };
   const { restart } = await restartModule();
   const first = await restart(deps, ctx);
   assert.equal(first.done, false); assert.ok(first.next);
   lock(); assert.deepEqual(await restart(deps, ctx, { cursor: first.next }), { busy: true });
+  unlock();
   // The same cursor remains valid if enumeration order changes between pages.
   deps.git = (...args: string[]) => args.includes("--porcelain") ? porcelain(...Array.from({ length: 8 }, (_, i) => `feat/${i}`).reverse()) : "";
   const second = await restart(deps, ctx, { cursor: first.next });
   assert.equal(second.done, true);
   assert.deepEqual([...first.restarted, ...second.restarted].map((row: any) => row.path).sort(), Array.from({ length: 8 }, (_, i) => worktree(`feat/${i}`)).sort());
   assert.deepEqual(calls.filter((call) => call === "acquire" || call === "release").length, 4);
+});
+
+test("restart rejects malformed and out-of-range cursors", async () => {
+  const { ctx, deps } = fixture(["feat/a"]);
+  const { restart } = await restartModule();
+  await assert.rejects(restart(deps, ctx, { cursor: "not-a-cursor" }), /cursor/i);
+  await assert.rejects(restart(deps, ctx, { cursor: "999999" }), /cursor/i);
 });
 
 test("restart leaves dispatched workers and their attempt and lease untouched", async () => {
