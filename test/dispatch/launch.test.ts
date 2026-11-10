@@ -16,10 +16,10 @@ function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): Lease
     env,
     homedir: () => env.HOME!,
     now: () => Date.now(),
-    procStart,
+    procStart: (pid) => pid === process.pid ? "test-process-start" : procStart(pid),
     bootId: () => "F1-boot-id",
     readMounts: () => "rootfs / ext4 rw 0 0\n",
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, l) => sum + l.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...over,
   };
 }
@@ -44,7 +44,7 @@ test("F4 S7 merge-queue host prefix rejected before run creation", async () => {
 
 test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = { ...p.ctx(), leaseDeps: deps(p.ctx().env) } as Ctx;
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
 
   // Empty prefix: no setup, no prepare commands, no test tag. No lease is ever taken.
@@ -56,7 +56,8 @@ test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
 
   // Non-empty setup prefix: the shell leases only the setup command and releases before the worker's argv.
   const withSetup = makeProject(CONFIG_WITH_SETUP);
-  const setupCtx = withSetup.ctx();
+  const setupBase = withSetup.ctx();
+  const setupCtx = { ...setupBase, leaseDeps: deps(setupBase.env) } as Ctx;
   const setupDbPath = leaseDbPath(setupCtx.env, () => setupCtx.env.HOME!);
   const report = (await dispatch(setupCtx, { role: "ts-writer", brief: "b", cwd: withSetup.root, setup: true, detach: false })) as Report;
   assert.equal(report.status, "done");
@@ -71,7 +72,8 @@ test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
 
 test("F1 S19 dispatch JSON for immediate and queued lease paths", async () => {
   const p = makeProject(CONFIG_WITH_SETUP);
-  const ctx = p.ctx();
+  const raw = p.ctx();
+  const ctx: Ctx = { ...raw, leaseDeps: deps(raw.env, { bootId: () => bootId()! }) };
 
   // No lease needed: today's bare object, unchanged.
   const immediate = await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: true });
@@ -86,7 +88,7 @@ test("F1 S19 dispatch JSON for immediate and queued lease paths", async () => {
     runId: "occupier", attemptN: 1, checkout: p.root,
     commands: [{ kind: "setup", command: "sleep 120" }],
     width: 1, rssBytes: 0, priority: 0,
-    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: holderBootId },
+    holder: { pid: process.pid, start: occupierDeps.procStart(process.pid)!, bootId: holderBootId },
     proof: "occupier-proof", waitUntil: null,
   }, 1);
   assert.equal(occupied.ok, "granted");

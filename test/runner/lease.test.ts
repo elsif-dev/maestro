@@ -13,8 +13,7 @@ function leaseDeps(env: Record<string, string>, now: () => number, procStartFn =
   return {
     env, homedir: () => env.HOME!, now, procStart: procStartFn, bootId: () => currentBoot,
     readMounts: () => mounts,
-    fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
-      cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
 }
 

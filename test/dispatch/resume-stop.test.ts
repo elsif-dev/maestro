@@ -12,6 +12,7 @@ import { wait } from "../../src/dispatch/wait.ts";
 import { frame } from "../../src/inbox/framing.ts";
 import { fakeClock, fixture, makeProject, until, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
+import type { LeaseDeps } from "../../src/lease/db.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
 
 const downProbe = { onPath: () => false, healthy: async () => false };
@@ -253,15 +254,14 @@ test("F4 S9 resume inherits parent lease priority", async () => {
   const clock = fakeClock();
   const ctx = p.ctx({ now: clock.now });
   ctx.cfg.workflow.setup_command = "sleep 120";
-  const deps = {
+  const deps: LeaseDeps = {
     env: ctx.env,
     homedir: () => ctx.env.HOME!,
     now: clock.now,
     procStart,
     bootId: () => bootId() ?? "f4-resume-test",
     readMounts: () => "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n",
-    fits: (live: { width: number }[], request: { width: number }, cap: number | undefined) =>
-      cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
   };
   Object.assign(ctx, { leaseDeps: deps, spawnWaiter: async () => ({ pid: process.pid }) });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);

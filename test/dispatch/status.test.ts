@@ -13,7 +13,7 @@ import { makeProject, type Project } from "../helpers/project.ts";
 type LeaseDeps = {
   env: Record<string, string>; homedir: () => string; now: () => number;
   procStart: (pid: number) => string | null; bootId: () => string | null; readMounts: () => string | null;
-  fits: (live: { width: number; rssBytes: number }[], request: { width: number; rssBytes: number }, cap: number | undefined) => boolean;
+  hostProbe: { load1: () => number | null; freeMemBytes: () => number | null; cores: () => number };
 };
 
 function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): LeaseDeps {
@@ -24,7 +24,7 @@ function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): Lease
     procStart,
     bootId: () => "F1-boot-id",
     readMounts: () => "rootfs / ext4 rw 0 0\n",
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, l) => sum + l.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...over,
   };
 }
