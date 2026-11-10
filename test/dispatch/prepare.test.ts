@@ -281,6 +281,20 @@ test("F3 S11 bare worker has no sample env", async () => {
   assert.equal(readFileSync(join(dir, "env"), "utf8"), names.map(() => "unset").join("/"));
 });
 
+test("bare shell worker has no sample env", async () => {
+  const { runAttempt } = await import("../../src/runner/run.ts");
+  const { openStore } = await import("../../src/store/sqlite.ts");
+  const dir = tempDir("bare-shell-worker-");
+  const store = openStore(join(dir, "maestro.db"));
+  const names = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  store.insertRun({ id: "r", role: "x", requested_tier: "x", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, created_at: 1, status: "running" });
+  const output = join(dir, "env");
+  const script = `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > '${output}'`;
+  store.insertAttempt({ run_id: "r", n: 1, tier: "x", runtime: "x", model: "x", argv: ["/bin/sh", "-c", script], env: Object.fromEntries(names.map((n) => [n, "secret"])), mux: "none", launched_at: 1, log_path: join(dir, "r.1.jsonl") });
+  await runAttempt({ store, runId: "r", n: 1, now: Date.now });
+  assert.equal(readFileSync(output, "utf8"), names.map(() => "unset").join("/"));
+});
+
 test("a failing prepare command prevents the host test and worker", () => {
   const dir = tempDir("test-command-");
   const log = join(dir, "r.1.jsonl");

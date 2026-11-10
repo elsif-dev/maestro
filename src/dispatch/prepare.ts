@@ -96,6 +96,11 @@ export function withPrepare(argv: string[], prepare: string[], logPath: string, 
   return ["/bin/sh", "-c", SCRIPT, "maestro-prepare", prepareLogPath(logPath), String(prepare.length), ...args, ...argv];
 }
 
+/** True only for argv produced by withPrepare; bare shell workers can use the same shell shape. */
+export function isPrepareWrapper(argv: string[]): boolean {
+  return argv[0] === "/bin/sh" && argv[1] === "-c" && (argv[2] === SCRIPT || argv[2] === TEST_SCRIPT) && argv[3] === "maestro-prepare";
+}
+
 /**
  * An attempt's host test log when it ran `testCommand` to completion (its first line is the
  * command and its last the exit line), else null. A fallback attempt on the same tree reuses it.

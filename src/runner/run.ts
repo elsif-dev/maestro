@@ -15,6 +15,7 @@ import { adopt, release, type LeaseDeps } from "../lease/db.ts";
 import { fileURLToPath } from "node:url";
 import { importAttemptSamples } from "./sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
+import { isPrepareWrapper } from "../dispatch/prepare.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
@@ -196,7 +197,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const attemptEnv = attempt.env as Record<string, string>;
   const env = { ...(o.env ?? definedEnv()), ...attemptEnv };
   const sampleNames = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
-  const wrapped = attempt.argv[0] === "/bin/sh" && attempt.argv[1] === "-c";
+  const wrapped = isPrepareWrapper(attempt.argv);
   const spawnEnv: Record<string, string> = { ...attemptEnv };
   if (wrapped) {
     const self = o.self ?? [process.execPath, fileURLToPath(new URL(`../cli/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url))] as [string, string];
