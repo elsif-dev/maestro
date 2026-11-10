@@ -1,6 +1,6 @@
 # Per-command CPU-ratio/RSS sizing history build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Per-command CPU-ratio/RSS sizing history (#188)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@1611527
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F3-per-command-cpu-ratio-rss-sizing-history/architecture.md@b7af9b5
