@@ -151,7 +151,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
   async function controllerState(ref: HerdrRef): Promise<ControllerAgentState> {
     const pane = await paneGet(ref);
     const state = pane?.agent_status;
-    return state === "idle" || state === "working" || state === "blocked" ? state : "unknown";
+    return state === "idle" || state === "working" || state === "blocked" ? state : state === "done" ? "idle" : "unknown";
   }
 
   function launchScript(cwd: string, argv: string[], launchEnv: Record<string, string>, prefix = "start"): string {

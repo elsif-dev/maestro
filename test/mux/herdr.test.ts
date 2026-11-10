@@ -101,6 +101,29 @@ test("unknown Herdr agent status stays unknown", async () => {
   assert.equal(await x.mux.controllerState!(ref), "unknown");
 });
 
+test("done Herdr agent status is idle and permits controller replacement", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "done").status, 0);
+  assert.equal(await x.mux.controllerState!(old), "idle");
+  const replacement = await x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-done", env: {} });
+  assert.equal(replacement.pane.workspace, old.workspace);
+  assert.equal(replacement.pane.tab, old.tab);
+  assert.notEqual(replacement.pane.pane, old.pane);
+});
+
+test("unknown Herdr agent status refuses controller replacement", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "unknown").status, 0);
+  await assert.rejects(x.mux.replaceController!(old, { cwd: x.dir, sessionId: "resume-unknown", env: {} }), /not idle/);
+  assert.deepEqual(x.fake.state().panes.map(p => p.id), [old.pane]);
+});
+
 test("replacement split failure leaves the old controller untouched", async (t) => {
   const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 20 });
   const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
