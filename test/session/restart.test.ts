@@ -117,6 +117,15 @@ test("restart verifies pane PID, cwd, interactive kind, and process start before
   }
 });
 
+test("restart skips a session with procStart when live process start is unavailable", async () => {
+  const { ctx, deps, calls } = fixture(["feat/a"]);
+  deps.mux.paneProcessInfo = async () => ({ pid: 101 });
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx);
+  assert.match(result.skipped[0]?.reason ?? "", /absent session id/i);
+  assert.equal(calls.some((call) => call.startsWith("replace:")), false);
+});
+
 test("restart requires Herdr and Claude activity both idle and retains per-controller reasons", async () => {
   for (const [herdr, status, reason] of [
     ["working", "idle", /busy/i], ["blocked", "idle", /busy/i], ["unknown", "idle", /unknown/i],

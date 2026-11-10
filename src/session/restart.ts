@@ -36,7 +36,7 @@ function reason(error: unknown): string {
 function sessionMatches(session: ClaudeSession | undefined, info: PaneProcessInfo, target: Target): session is ClaudeSession & { sessionId: string } {
   return !!session && typeof session.sessionId === "string" && session.sessionId.length > 0 &&
     session.pid === info.pid && session.cwd === target.path && session.kind === "interactive" &&
-    !(session.procStart !== undefined && info.procStart !== undefined && session.procStart !== info.procStart);
+    !(session.procStart !== undefined && (info.procStart === undefined || session.procStart !== info.procStart));
 }
 
 function activity(herdr: string, session: ClaudeSession | undefined): string | undefined {
