@@ -68,7 +68,7 @@ function service(fx: ReturnType<typeof fixture>, currentOwner: () => OwnerIdenti
   return createExplicitLeaseService({
     dbPath: fx.dbPath,
     leaseDeps: over.leaseDeps ?? fx.leaseDeps,
-    cap: over.cap ?? 1,
+    cap: "cap" in over ? over.cap : 1,
     maxWaitS: over.maxWaitS,
     sizeReader: over.sizeReader ?? noHistory,
     resolveOwner: currentOwner,
@@ -99,6 +99,7 @@ test("F5 S2 poll transitions queued to granted and later reports terminal receip
   assert.deepEqual(b.poll(queued.lease_id), queued);
   a.release(granted.lease_id);
   assert.deepEqual(b.poll(queued.lease_id), { lease_id: queued.lease_id, state: "granted" });
+  b.release(queued.lease_id);
 
   const c = service(fx, () => owner("owner-c", 303, { checkout: "/checkout/c" }));
   const held = c.acquire("npm run build");
