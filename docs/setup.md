@@ -137,6 +137,8 @@ Maestro keeps command measurements in the checkout's `.maestro/maestro.db`, keye
 
 A reused test log adds no test sample. A command that exits nonzero still contributes when its measurement completed. Linux reads `/proc` and accounts for reaped children once. macOS uses `ps`, which has no reaped-child counter, so a child that starts and exits between polls can be missed. Both samplers poll about every 250 ms, which can also miss a short RSS spike. This is a known limit of macOS leasing. (Checked in `src/dispatch/launch.ts`, `src/runner/sample.ts`, `src/runner/sample-darwin.ts` and `src/runner/sample-import.ts`.)
 
+For diagnostics, each attempt keeps its sampling metadata beside the attempt log: `<attempt>.prefix.json` lists the executed command prefix, and `<attempt>.sample.<index>.json` holds a complete measurement for that zero-based command index. These files are internal run artifacts; Maestro imports validated measurements into `command_samples` in the checkout's `.maestro/maestro.db`. The hidden `maestro _sample` command is an internal wrapper helper, not a command to run manually. (Checked in `src/dispatch/launch.ts`, `src/dispatch/prepare.ts`, `src/runner/sample-import.ts`, `src/cli/main.ts` and `src/store/migrations.ts`.)
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
