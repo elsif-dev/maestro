@@ -826,7 +826,7 @@ test("dispatch --detach prints run_id; wait, status, costs, stop work on it", as
   assert.equal(s.json[0].run_id, id);
   assert.equal("result" in s.json[0], false);
   const all = await maestro(p, ["status"]);
-  assert.equal(all.json.length, 1);
+  assert.equal(all.json.runs.length, 1);
   const active = await maestro(p, ["status", "--active"]);
   assert.deepEqual(active.json, []);
 

@@ -131,7 +131,6 @@ export type LeaseSummaryRow = {
   enqueued_at: number;
   granted_at: number | null;
   holder_pid: number;
-  wait_until: number | null;
   position?: number;
   command_key?: string;
 };
@@ -146,7 +145,7 @@ export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
     const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lease'").get();
     if (!table) throw new Error(`maestro: lease database ${path} has no lease table; restore a supported lease database before retrying.`);
     const columns = new Set((db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name));
-    const selected = ["id", "run_id", "attempt_n", "checkout", "commands", "width", "rss_bytes", "state", "priority", "kind", "enqueued_at", "granted_at", "holder_pid", "holder_start", "boot_id", "wait_until"];
+    const selected = ["id", "run_id", "attempt_n", "checkout", "commands", "width", "rss_bytes", "state", "priority", "kind", "enqueued_at", "granted_at", "holder_pid", "holder_start", "boot_id"];
     for (const name of ["id", "run_id", "attempt_n", "checkout", "commands", "width", "rss_bytes", "state", "priority", "enqueued_at", "holder_pid", "holder_start", "boot_id"]) {
       if (!columns.has(name)) throw new Error(`maestro: lease database ${path} is missing required lease column ${name}.`);
     }
@@ -169,7 +168,7 @@ export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
         width: Number(row.width), rss_bytes: Number(row.rss_bytes), state,
         priority: Number(row.priority), kind: String(row.kind ?? "prefix"),
         enqueued_at: Number(row.enqueued_at), granted_at: row.granted_at == null ? null : Number(row.granted_at),
-        holder_pid: Number(row.holder_pid), wait_until: row.wait_until == null ? null : Number(row.wait_until),
+        holder_pid: Number(row.holder_pid),
       };
       if (row.command_key != null) item.command_key = String(row.command_key);
       if (row.state === "granted") holders.push(item);

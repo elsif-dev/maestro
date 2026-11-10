@@ -454,7 +454,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => stop(getCtx(), a.ids, a.reason)));
 
   server.registerTool("status", {
-    description: "Where runs stand, without waiting. With no ids, all runs (or only the active ones).",
+    description: "Where runs stand, without waiting. Unfiltered status returns {runs, machine} with machine-wide leases and load; ids or active filtering returns a StatusRow array.",
     inputSchema: z.object({ ids: z.array(z.string()).optional(), active: z.boolean().optional() }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof status>[1] = {};

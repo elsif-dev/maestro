@@ -13,7 +13,7 @@ export const USAGE = `usage: maestro <command> [options]
   wait <run>... [--for SEC]
   resume <run> (--brief FILE | --brief-text TEXT | --brief -) [--timeout MIN] [--mux none|cmux|herdr] [--detach]
   stop <run>... [--reason R]
-  status [<run>...] [--active]
+  status [<run>...] [--active] (unfiltered: {runs, machine}; filtered: run array)
   costs [--since DATE] [--tag k=v]... [--by tier|model|tag:K] [--json]
   tune [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]...
   balance-agents [--dry-run] [--json] [--set runtime=weight]... [--clear runtime]... (deprecated alias)
