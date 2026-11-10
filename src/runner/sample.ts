@@ -19,7 +19,9 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
   const provisional = new Map<string, { cpu: number; ancestors: Set<string> }>();
   const read = () => {
     if (!root) { complete = false; return; }
-    const snapshot = input.reader.read(root);
+    let snapshot: ReturnType<TreeReader["read"]>;
+    try { snapshot = input.reader.read(root); }
+    catch { complete = false; return; }
     if ("error" in snapshot) { complete = false; return; }
     let rss = 0;
     const nextLive = new Map<string, TreeNode>();
@@ -55,8 +57,9 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
   };
   const child = spawn("sh", ["-c", input.command], { cwd: input.cwd, env: cleanSampleEnv(input.env), stdio: ["ignore", "inherit", "inherit"] });
   if (!child.pid) throw new Error("failed to spawn command");
-  root = root ?? input.reader.identity?.(child.pid) ?? undefined;
-  if (!root) throw new Error("cannot identify spawned command");
+  try { root = root ?? input.reader.identity?.(child.pid) ?? undefined; }
+  catch { root = undefined; }
+  if (!root) complete = false;
   read();
   let closed = false;
   let childExited = false;

@@ -71,6 +71,53 @@ test("F3 S3 darwin ps snapshot", async () => {
   assert.deepEqual(actualArgs, ["-axo", "pid=,ppid=,time=,rss=,lstart="]);
 });
 
+test("Darwin reader resolves process identity with the snapshot start token", async () => {
+  const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
+  const output = "10 1 00:00.05 100 Mon Nov 10 00:00:00 2026\n";
+  const reader = createDarwinReader({ run: () => ({ stdout: output, status: 0 }) });
+  assert.deepEqual(reader.identity?.(10), { pid: 10, start: "Mon Nov 10 00:00:00 2026" });
+  assert.equal(reader.identity?.(11), null);
+
+  const failed = createDarwinReader({ run: () => ({ stdout: "", status: 1 }) });
+  assert.equal(failed.identity?.(10), null);
+});
+
+test("Darwin reader returns an error when ps execution throws", async () => {
+  const { createDarwinReader } = await import("../../src/runner/sample-darwin.ts");
+  const reader = createDarwinReader({ run: () => { throw new Error("ps failed"); } });
+  const result = reader.read({ pid: 10, start: "start" });
+  assert.ok("error" in result);
+});
+
+test("sample command waits for child when its identity cannot be resolved", async () => {
+  const result = await sampleCommand({
+    command: "sleep 0.02; exit 3", cwd: "/tmp", env: {},
+    reader: { read: () => ({ error: "unreadable" }), identity: () => null },
+    clock: clock([0, 1]),
+  });
+  assert.equal(result.complete, false);
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.exitSignal, undefined);
+});
+
+test("sample command handles a reader throwing during polling", async () => {
+  let reads = 0;
+  const result = await sampleCommand({
+    command: "sleep 0.04; exit 3", cwd: "/tmp", env: {},
+    reader: {
+      identity: () => ({ pid: 1, start: "start" }),
+      read: () => {
+        if (++reads > 1) throw new Error("reader failed");
+        return { nodes: [] };
+      },
+    },
+    clock: clock([0, 1]), intervalMs: 2,
+  });
+  assert.ok(reads > 1);
+  assert.equal(result.complete, false);
+  assert.equal(result.exitCode, 3);
+});
+
 test("F3 S4 incomplete reads and failed command", async () => {
   const { sampleCommand } = await import("../../src/runner/sample.ts");
   const result = await sampleCommand({ command: "exit 7", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },

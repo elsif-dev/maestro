@@ -973,7 +973,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           throw new UsageError("usage: maestro _sample --kind setup|prepare|test --index N --artifact PATH --run ID --attempt N --checkout PATH -- COMMAND");
         }
         const reader = process.platform === "darwin"
-          ? createDarwinReader({ run: (args) => { const stdout = execFileSync("ps", args, { encoding: "utf8" }); return { stdout, status: 0 }; } })
+          ? createDarwinReader({ run: (args) => {
+            try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
+            catch (error) {
+              const failure = error as { stdout?: string; status?: number };
+              return { stdout: failure.stdout ?? "", status: failure.status ?? 1 };
+            }
+          } })
           : createLinuxReader();
         const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
         const startedAt = Date.now();
