@@ -36,6 +36,7 @@ import { featureApprove, featureCheck, featureNew, featureResolve, featureSignof
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
+import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { Opener } from "../serve/opener.ts";
 
@@ -259,6 +260,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Resume eligible worktree controllers for this session; repeat with next when done is false.",
     inputSchema: z.object({ cursor: z.string().optional() }),
   }, (a) => guarded(() => { const ctx = getCtx(); return kickoff(buildDeps(ctx), ctx, { cursor: a.cursor }); }));
+
+  server.registerTool("session_restart", {
+    description: "Restart idle Herdr controller sessions in place; repeat with next until done.",
+    inputSchema: z.object({ branches: z.array(z.string()).optional(), cursor: z.string().optional() }),
+  }, (a) => guarded(() => { const ctx = getCtx(); return restart(buildDeps(ctx), ctx, { branches: a.branches, cursor: a.cursor }); }));
 
   server.registerTool("session_wrapup", {
     description: "Prepare, finalize, or summarize a session; repeat with next when done is false.",

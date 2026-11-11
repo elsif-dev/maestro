@@ -38,6 +38,7 @@ export const USAGE = `usage: maestro <command> [options]
   queue resume [--foreground] [--json]
   queue wait --pr N [--for S] [--json]
   session kickoff [--cursor C] [--json]
+  session restart [--branch BRANCH]... [--cursor C] [--json]
   session wrapup --phase prepare [--json] | --phase finalize --session ID --prepare SEQ [--outcome W=safe|idle|timeout|unreachable[:status]]... [--outcomes-file F] [--cursor C] [--json] | --phase summary --session ID [--cursor C] [--json]
   merge_queue_wait {pr} is the owner tool for durable outcomes.
   bug-report context [--run ID]...
@@ -127,7 +128,7 @@ const SPECS: Record<string, Spec> = {
     state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
     foreground: { type: "boolean" }, for: { type: "string" },
   },
-  session: { phase: { type: "string" }, session: { type: "string" }, prepare: { type: "string" }, outcome: { type: "string", multiple: true }, "outcomes-file": { type: "string" }, cursor: { type: "string" }, json: { type: "boolean" } },
+  session: { phase: { type: "string" }, session: { type: "string" }, prepare: { type: "string" }, outcome: { type: "string", multiple: true }, "outcomes-file": { type: "string" }, branch: { type: "string", multiple: true }, cursor: { type: "string" }, json: { type: "boolean" } },
   "bug-report": {
     run: { type: "string", multiple: true }, input: { type: "string" }, title: { type: "string" },
     summary: { type: "string" }, happened: { type: "string" }, repro: { type: "string" },
@@ -142,6 +143,7 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   _lease: { pid: { type: "string" } },
+  _sample: { kind: { type: "string" }, index: { type: "string" }, artifact: { type: "string" }, run: { type: "string" }, attempt: { type: "string" }, checkout: { type: "string" } },
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
@@ -167,6 +169,12 @@ export function parseCommand(cmd: string, argv: string[]): Parsed {
   if (!spec) throw new UsageError(`unknown command ${cmd}`);
   try {
     const { values, positionals } = parseArgs({ args: argv, options: spec, allowPositionals: true, strict: true });
+    if (cmd === "session" && positionals[0] === "restart") {
+      const branches = (values.branch as string[] | undefined) ?? [];
+      if (new Set(branches).size !== branches.length) throw new UsageError("duplicate --branch");
+      if (values.phase !== undefined || values.session !== undefined || values.prepare !== undefined || values.outcome !== undefined || values["outcomes-file"] !== undefined)
+        throw new UsageError("session restart accepts only --branch, --cursor and --json");
+    }
     return { values, positionals };
   } catch (e) {
     throw new UsageError(e instanceof Error ? e.message : String(e));

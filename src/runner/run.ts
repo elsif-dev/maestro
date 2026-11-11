@@ -9,10 +9,13 @@ import { muxFor } from "../mux/select.ts";
 import { missingClaudeStubs, queueStubsPath, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
-import { bootId, procStart, signalGroup } from "./procs.ts";
+import { bootId, procStart, readMounts, signalGroup } from "./procs.ts";
 import { leaseDbPath } from "../config/home.ts";
 import { adopt, release, type LeaseDeps } from "../lease/db.ts";
+import { fileURLToPath } from "node:url";
+import { importAttemptSamples } from "./sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
+import { isPrepareWrapper } from "../dispatch/prepare.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
@@ -57,6 +60,7 @@ export type RunOpts = {
   view?: NodeJS.WritableStream;
   /** Used only to build the attempt's own mux from `attempt.mux` for agent registration; defaults to `process.env`. */
   env?: Record<string, string>;
+  self?: [string, string];
 };
 
 /** `process.env` with its `string | undefined` values narrowed to defined ones. */
@@ -183,6 +187,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const run = store.getRun(runId);
   const attempt = store.getAttempt(runId, n);
   if (!run || !attempt) throw new Error(`No such attempt: ${runId}/${n}`);
+  importAttemptSamples(store, run, attempt);
 
   const writeExit = (code: number): void => {
     store.casAttempt(runId, n, { exit_code: undefined }, { exit_code: code, ended_at: now() });
@@ -191,6 +196,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
 
   const attemptEnv = attempt.env as Record<string, string>;
   const env = { ...(o.env ?? definedEnv()), ...attemptEnv };
+  const sampleNames = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  const wrapped = isPrepareWrapper(attempt.argv);
+  const spawnEnv: Record<string, string> = { ...attemptEnv };
+  if (wrapped) {
+    const self = o.self ?? [process.execPath, fileURLToPath(new URL(`../cli/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url))] as [string, string];
+    Object.assign(spawnEnv, { MAESTRO_SAMPLE_NODE: self[0], MAESTRO_SAMPLE_MAIN: self[1], MAESTRO_SAMPLE_RUN: runId,
+      MAESTRO_SAMPLE_ATTEMPT: String(n), MAESTRO_SAMPLE_CHECKOUT: run.checkout });
+  } else for (const name of sampleNames) delete spawnEnv[name];
   const leaseId = attemptEnv.MAESTRO_LEASE_ID;
   const leaseProof = attemptEnv.MAESTRO_LEASE_PROOF;
   const hasLease = leaseId !== undefined || leaseProof !== undefined;
@@ -198,9 +211,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     env, homedir, now,
     procStart,
     bootId,
-    readMounts: () => {
-      try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; }
-    },
+    readMounts,
     hostProbe: realHostProbe(),
   };
 
@@ -278,7 +289,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   try {
     child = spawn(attempt.argv[0]!, attempt.argv.slice(1), {
       cwd: run.cwd,
-      env: attempt.env,
+      env: spawnEnv,
       detached: true,
       stdio: [stdinData ? "pipe" : "ignore", logFd, logFd] as const,
     });
@@ -337,6 +348,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       if (finished) return;
       try {
         const cur = store.getAttempt(runId, n);
+        importAttemptSamples(store, run, attempt);
         if (cur?.stop_requested_at !== undefined) terminate();
         else if (run.deadline_at !== undefined && now() >= run.deadline_at) requestStop("timeout");
         syncAgentState(cur?.pane_ref, () => (store.getRun(runId)?.status === "input_required" ? "blocked" : "working"));
@@ -414,6 +426,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     });
 
     child.on("exit", (code, sig) => {
+      importAttemptSamples(store, run, attempt);
       releaseLease();
       // The leader is gone; sweep stragglers in its group before the pgid can be reused.
       if (child.pid !== undefined) {

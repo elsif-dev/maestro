@@ -23,7 +23,7 @@ export type AdmitRequest = {
 };
 
 const VERSION = 1;
-const NETWORK_FS = new Set(["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone"]);
+const NETWORK_FS = new Set(["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "smbfs", "afpfs", "webdav", "osxfuse", "macfuse", "fusefs", "ftp"]);
 const BUSY_TEXT = (path: string) => `maestro: lease database ${path} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.`;
 const schema = `CREATE TABLE lease (
  id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, attempt_n INTEGER NOT NULL, checkout TEXT NOT NULL,
@@ -109,7 +109,7 @@ function run<T>(path: string, deps: LeaseDeps, action: (db: DatabaseSync) => T):
 }
 function boot(path: string, deps: LeaseDeps): string {
   const id = deps.bootId();
-  if (id === null) throw new Error(`maestro: cannot read the system boot id while opening lease database ${path}; restore access to /proc/sys/kernel/random/boot_id and retry.`);
+  if (id === null) throw new Error(`maestro: cannot read the system boot id while opening lease database ${path}; restore access to /proc/sys/kernel/random/boot_id on Linux or sysctl kern.boottime on macOS and retry.`);
   return id;
 }
 function rows(db: DatabaseSync, projection = "*") { return db.prepare(`SELECT ${projection} FROM lease ORDER BY priority DESC, enqueued_at ASC, id ASC`).all() as Array<Record<string, unknown>>; }

@@ -168,6 +168,37 @@ Final reports include `lease_wait_s` separately from `duration_s`. The former is
 
 Heavy host prefixes (setup, test and role `prepare`) for `qa` or `reviewer` runs dispatched by the merge-queue worker receive priority over routine lease waiters. Resumed runs inherit their parent's priority. There is no public priority flag. Priority requests do not age, so sustained merge-queue traffic can starve routine waiters. This ordering is implemented in `src/mcp/worker.ts`, `src/dispatch/launch.ts`, `src/dispatch/resume.ts` and `src/lease/db.ts`.
 
+#### Shared lease database
+
+Maestro processes that resolve to the same database path share one lease database, across every checkout and project on the machine. By default, that means every Maestro process run by one Unix user. There is no daemon: each process opens the SQLite file (WAL mode) when it needs a lease.
+
+- **Location:** `$MAESTRO_HOME/.maestro/leases.db`, where `MAESTRO_HOME` defaults to `$HOME`. The file is created on first use, along with its parent directory. On a new machine with no overrides, it is `~/.maestro/leases.db`.
+- **Permissions:** Maestro creates the directory with mode `0700` and `leases.db` with mode `0600`. On every open, it removes group and other bits from the directory and resets `leases.db`, `leases.db-wal` and `leases.db-shm` to `0600`.
+- **Scope:** The database is per Unix user because its path comes from that user's `MAESTRO_HOME` or `HOME`. Processes owned by different users do not see each other's leases and do not wait on each other. Processes of the same user with different `MAESTRO_HOME` values also use separate databases. To make two shells or services running as the same user share admission, give them the same `MAESTRO_HOME`. A shared `MAESTRO_HOME` cannot join different users, because the `0700` directory and `0600` files block them.
+- **Local filesystem only:** Maestro reads `/proc/mounts` on Linux and `mount` output on macOS. It refuses `nfs`, `nfs4`, `cifs`, `smb3`, `fuse.sshfs`, `fuse.rclone`, `smbfs`, `afpfs`, `webdav`, `osxfuse`, `macfuse`, `fusefs` and `ftp`. It also refuses when the filesystem type cannot be determined because the mount table is unreadable or no mount covers the path. On macOS, boot identity comes from `sysctl kern.boottime` and process start time from `ps`.
+- **Format version, fail-closed:** The file stores a single integer format version (SQLite `user_version`); the current version is `1`. If a newer Maestro has written a higher version, an older Maestro refuses to use the file with `has format version N, newer than supported version 1; upgrade Maestro before retrying.` A file whose version is `0` but which already contains lease tables is treated as incomplete and is also refused. In both cases Maestro neither migrates nor deletes the file. Upgrade Maestro, or move the file aside so a fresh one is created.
+- **Busy database:** Each lease operation retries for up to 5 seconds while another process holds the write lock, then fails with `remained busy beyond the 5s retry budget`.
+
+#### Admission threshold
+
+Maestro grants a lease only when `max(load1, Σ granted widths) + request width ≤ threshold`, and free memory covers the request's estimated memory. `load1` is the 1-minute load average. The threshold defaults to `0.9 × cores`. Because `load1` lags real load, a new grant counts at full width at once through the granted widths, while a released command's CPU use takes about a minute to leave `load1`. Several grants made at almost the same moment can therefore overshoot briefly. If the core count cannot be read, requests queue rather than being granted. If free memory cannot be read, a request is granted only when no other lease is held.
+
+To override the threshold, set `MAESTRO_LEASE_CAPACITY` to a positive integer, which replaces `0.9 × cores`:
+
+```sh
+export MAESTRO_LEASE_CAPACITY=12   # e.g. in ~/.profile, so every Maestro process sees it
+```
+
+The variable is read from the environment of each Maestro process (CLI, MCP server and workers), not from `.maestro/config.yml`. Set it where every Maestro process for that user inherits it, such as your shell profile, and restart running MCP servers so they pick it up. A value that is not a positive integer is a configuration error. See `src/config/home.ts`, `src/lease/db.ts` and `src/lease/admission.ts`.
+
+#### Per-command sizing
+
+Maestro keeps command measurements in the checkout's `.maestro/maestro.db`, keyed by checkout, command kind (`setup`, `prepare` or `test`) and normalized command text. They are separate from the per-user lease database. A command with fewer than three complete samples uses CPU ratio `1.0` (lease width `1`) and `1 GiB` RSS. With three or more samples, sizing uses the median of the latest ten. Since prefix commands run one after another, the prefix uses the largest per-command CPU ratio and RSS estimate; its CPU width is `max(1, ceil(ratio))`. Median wall time is retained for reporting and does not affect sizing. (Checked in `src/lease/size.ts` and `src/lease/gate.ts`.)
+
+A reused test log adds no test sample. A command that exits nonzero still contributes when its measurement completed. Linux reads `/proc` and accounts for reaped children once. macOS uses `ps`, which has no reaped-child counter, so a child that starts and exits between polls can be missed. Both samplers poll about every 250 ms, which can also miss a short RSS spike. This is a known limit of macOS leasing. (Checked in `src/dispatch/launch.ts`, `src/runner/sample.ts`, `src/runner/sample-darwin.ts` and `src/runner/sample-import.ts`.)
+
+For diagnostics, each attempt keeps its sampling metadata beside the attempt log: `<attempt>.prefix.json` lists the executed command prefix, and `<attempt>.sample.<index>.json` holds a complete measurement for that zero-based command index. These files are internal run artifacts; Maestro imports validated measurements into `command_samples` in the checkout's `.maestro/maestro.db`. The hidden `maestro _sample` command is an internal wrapper helper, not a command to run manually. (Checked in `src/dispatch/launch.ts`, `src/dispatch/prepare.ts`, `src/runner/sample-import.ts`, `src/cli/main.ts` and `src/store/migrations.ts`.)
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:
@@ -242,7 +273,7 @@ Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`
 
 ### Session kickoff and wrapup
 
-The `/maestro:kickoff` and `/maestro:wrapup` skills reopen eligible worktree controllers at session start and coordinate their shutdown and a session summary at session end. Kickoff resumes only named, recorded worktrees whose controller is confirmed absent; live, unknown or ineligible worktrees are skipped. It uses the existing worktree start/reopen flow described above. If queued merge-queue work exists, kickoff resumes its driver; see [Merge queue](#merge-queue).
+The `/maestro:kickoff` and `/maestro:wrapup` skills reopen eligible worktree controllers at session start and coordinate their shutdown and a session summary at session end. `/maestro:restart` reconnects eligible live controllers after a rebuild; see [Restart live controllers after a rebuild](#restart-live-controllers-after-a-rebuild). Kickoff resumes only named, recorded worktrees whose controller is confirmed absent; live, unknown or ineligible worktrees are skipped. It uses the existing worktree start/reopen flow described above. If queued merge-queue work exists, kickoff resumes its driver; see [Merge queue](#merge-queue).
 
 Wrapup has three phases. Run `maestro session wrapup --phase prepare` (or `session_wrapup` with `phase: "prepare"`) to get the session id, eligible worktrees, pane identities and active run ids. Preparation returns `prepareSeq`; pass that exact value to finalize as `--prepare SEQ` with the same `--session ID`. A newer prepare invalidates an older sequence. Before finalizing each live controller, the skill asks it to reply `SAFE: <one-line status>`. Record each prepared live worktree as `safe`, `idle` (idle notice without a reply), `timeout` (no reply before the wait expires), or `unreachable` (controller cannot be resolved). The optional status follows a colon, for example `--outcome <worktree>=safe:<status>`; repeat `--outcome` for each live worktree. Every prepared live worktree must have exactly one outcome. Prepared absent worktrees need no outcome and are finalized with the reason `no controller`.
 
@@ -251,6 +282,21 @@ Finalize handles live and absent worktrees one at a time: it stops and verifies 
 Use `maestro session wrapup --phase summary --session ID` after finalize. Kickoff, finalize and summary share one repository-wide lease; a concurrent call returns `{ busy: true }` and does no work. Finalize and summary are safe to rerun after an error or timeout: a step ledger tracks progress, and retries reconcile completed effects by the WIP commit trailer, digest's hidden marker or summary document path instead of repeating them. These commands are bounded: when a result has `done: false`, call the same operation again with its `next` value as `--cursor` until `done` is true. The skills follow this `{done, next}` cursor loop. Prepare is a single call that records the worktree snapshot. The tracker and PR client are optional, so kickoff/finalize and the summary still work without a GitHub remote; tracker-derived and PR-derived summary sections are omitted with a note when unavailable. Issue and bug searches cap at 50 each, and merged PR collection caps at 100 across two pages; a `truncated` flag in the summary identifies a cap that was reached.
 
 Summary documents are written under `.maestro/docs/sessions/`. For touched open issues, the summary phase posts a wrapup digest comment carrying a hidden session marker; it skips closed issues and avoids duplicate comments. These comments require both the tracker and PR client to be configured.
+
+### Restart live controllers after a rebuild
+
+After rebuilding Maestro, a live controller's old MCP server refuses calls with `Maestro was rebuilt since this MCP server started`. Restart reconnects that controller to the current build and resumes its Claude conversation. Run restart from the main checkout so it can find the project's worktrees:
+
+```sh
+maestro session restart
+maestro session restart --branch feat/my-change
+```
+
+The equivalent MCP tool is `session_restart`, with `{}` to select every worktree or `{ branches: ["feat/my-change"] }` to select named branches. The CLI accepts repeated `--branch` flags. Both interfaces accept a cursor (`--cursor C` in the CLI, `cursor` in MCP) to continue a page. If a result has `done: false`, pass its `next` value as the next cursor until it is done. A concurrent session operation can return `{ busy: true }`; retry after the other operation releases the repository lease.
+
+Restart only proceeds when Herdr and Claude both report the controller idle. Herdr reports a ready controller as either `idle` or `done`; Maestro treats both states as idle. Claude's matching session file must still report `idle`. It skips with the reason `busy`, `waiting on question`, `unknown activity`, `unknown controller`, `absent controller`, `absent session id`, `branch not found`, `worktree not found` or `unsupported multiplexer <name>`. Each page reports `restarted`, `skipped` and `failed` controllers separately. If a replacement fails after the old controller exits, the failure may include a `manual recovery` command; use that command from the worktree to resume the recorded conversation.
+
+For each controller, Maestro gets the Claude process ID from its Herdr pane and checks the matching `sessions/<pid>.json` file under `~/.claude/` (or the directory set by `CLAUDE_CONFIG_DIR`). It verifies that the session belongs to that process and worktree before using its session ID. Herdr splits a replacement pane in the same tab, exits the old Claude process, then runs `claude --resume <id>` in the new pane with the worktree's port environment. The pane ID changes; the workspace and layout slot stay in place. The resumed controller reconnects to Maestro, and dispatched worker runs keep running so the controller can reattach to them with `wait`. This operation supports Herdr only; `cmux` and `none` report unsupported. See `src/session/restart.ts`, `src/session/claude-session.ts` and `src/mux/herdr.ts` for these checks and pane steps.
 
 #### Verifying the queue
 

@@ -138,6 +138,19 @@ test("S13: kickoff and wrapup skills implement the three-phase cursor and SAFE p
   assert.match(tools, /registerTool\("session_wrapup"/);
 });
 
+test("S5: restart skill and setup docs explain paging, idle policy, reasons, and supported mux", () => {
+  assert.ok(existsSync(new URL("restart/SKILL.md", root)), "restart skill exists");
+  const skill = read("restart/SKILL.md");
+  for (const text of ["maestro session restart", "--branch", "--cursor", "busy", "waiting", "unknown", "cmux", "none", "next"])
+    assert.ok(skill.includes(text), `restart skill is missing ${text}`);
+  const setup = readFileSync(new URL("../docs/setup.md", import.meta.url), "utf8");
+  assert.match(setup, /maestro session restart/);
+  assert.match(setup, /Herdr-only|Herdr only/i);
+  assert.match(setup, /replacement pane/i);
+  assert.match(setup, /absent session id/i);
+  assert.match(setup, /worker.*(?:preserv|untouched)|(?:preserv|untouched).*worker/i);
+});
+
 test("pr-merge skill prefers the queue when it is needed", () => {
   const body = read("pr-merge/SKILL.md");
   assert.match(body, /merge_queue_enqueue/);

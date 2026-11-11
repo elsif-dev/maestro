@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,7 +39,7 @@ import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
 import { leaseDbPath } from "../config/home.ts";
-import { bootId, procStart } from "../runner/procs.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
@@ -70,8 +70,12 @@ import { subscriptions } from "../routing/rotate.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
+import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { OutcomeInput } from "../session/wrapup.ts";
+import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
+import { createLinuxReader } from "../runner/sample-linux.ts";
+import { createDarwinReader } from "../runner/sample-darwin.ts";
 
 export { buildCtx };
 
@@ -270,8 +274,11 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     switch (cmd) {
       case "session": {
         const sub = pos[0];
-        if (pos.length !== 1 || (sub !== "kickoff" && sub !== "wrapup")) throw new UsageError("usage: maestro session kickoff|wrapup");
+        if (pos.length !== 1 || (sub !== "kickoff" && sub !== "wrapup" && sub !== "restart")) throw new UsageError("usage: maestro session kickoff|restart|wrapup");
         const phase = v.phase;
+        const branches = (v.branch as string[] | undefined) ?? [];
+        if (new Set(branches).size !== branches.length) throw new UsageError("duplicate --branch");
+        if (sub === "restart" && (phase !== undefined || v.session !== undefined || v.prepare !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session restart accepts only --branch, --cursor and --json");
         if (sub === "kickoff" && (phase !== undefined || v.session !== undefined || v.prepare !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session kickoff accepts only --cursor and --json");
         if (sub === "wrapup" && phase !== "prepare" && phase !== "finalize" && phase !== "summary") throw new UsageError("session wrapup needs --phase prepare|finalize|summary");
         const sessionId = v.session === undefined ? undefined : parseNumber("session", v.session);
@@ -315,6 +322,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const deps = buildDeps(ctx);
         const cursor = typeof v.cursor === "string" ? v.cursor : undefined;
         const result = sub === "kickoff" ? await kickoff(deps, ctx, { cursor })
+          : sub === "restart" ? await restart(deps, ctx, { ...(branches.length ? { branches } : {}), cursor })
           : phase === "prepare" ? await wrapupPrepare(deps, ctx)
           : phase === "finalize" ? await wrapupFinalize(deps, ctx, { sessionId: sessionId!, prepareSeq: prepareSeq!, outcomes, cursor })
           : await wrapupSummary(deps, ctx, { sessionId: sessionId!, cursor });
@@ -322,6 +330,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else {
           const label = `session ${sub}${sub === "wrapup" ? ` ${phase}` : ""}`;
           if ("busy" in result) io.stdout.write(`${label}: busy\n`);
+          else if ("restarted" in result) {
+            for (const item of result.restarted) io.stdout.write(`restarted ${item.branch} (${item.path}): resumed session ${item.sessionId}\n`);
+            for (const item of result.skipped) io.stdout.write(`skipped ${item.branch}${item.path ? ` (${item.path})` : ""}: ${item.reason}\n`);
+            for (const item of result.failed) io.stdout.write(`failed ${item.branch}${item.path ? ` (${item.path})` : ""}: ${item.reason}\n`);
+            if (result.next) io.stdout.write(`next cursor: ${result.next}\n`);
+            io.stdout.write(`${label}: restarted=${result.restarted.length} skipped=${result.skipped.length} failed=${result.failed.length} done=${result.done}\n`);
+          }
           else if ("done" in result) io.stdout.write(`${label}: done=${result.done}${result.next ? ` next=${result.next}` : ""}\n`);
           else io.stdout.write(`${label}: session=${result.sessionId} prepare=${result.prepareSeq} worktrees=${result.worktrees.length}\n`);
         }
@@ -953,7 +968,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const dbPath = leaseDbPath(io.env, homedir);
         const deps: LeaseDeps = {
           env: io.env, homedir, now: Date.now, procStart, bootId,
-          readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+          readMounts,
           hostProbe: realHostProbe(),
         };
         if (operation === "release") {
@@ -963,6 +978,33 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
         return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
+      }
+      case "_sample": {
+        const kind = v.kind, index = Number(v.index), attempt = Number(v.attempt);
+        if (pos.length < 1 || typeof v.artifact !== "string" || typeof v.run !== "string" || typeof v.checkout !== "string" ||
+            (kind !== "setup" && kind !== "prepare" && kind !== "test") || !Number.isInteger(index) || index < 0 || !Number.isInteger(attempt) || attempt < 1) {
+          throw new UsageError("usage: maestro _sample --kind setup|prepare|test --index N --artifact PATH --run ID --attempt N --checkout PATH -- COMMAND");
+        }
+        const reader = process.platform === "darwin"
+          ? createDarwinReader({ run: (args) => {
+            try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
+            catch (error) {
+              const failure = error as { stdout?: string; status?: number };
+              return { stdout: failure.stdout ?? "", status: failure.status ?? 1 };
+            }
+          } })
+          : createLinuxReader();
+        const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
+        const startedAt = Date.now();
+        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+        Object.assign(artifact, {
+          version: 1, run_id: v.run, attempt_n: attempt, checkout: v.checkout, kind, command_index: index, started_at: startedAt, ended_at: Date.now(),
+          wall_ms: artifact.wallMs, cpu_ms: artifact.cpuMs, cpu_ratio: artifact.cpuRatio,
+          peak_rss_bytes: artifact.peakRssBytes, exit_code: artifact.exitCode ?? null, exit_signal: artifact.exitSignal ?? null,
+          method: process.platform === "darwin" ? "darwin-ps" : "linux-proc",
+        });
+        await writeSampleArtifact(v.artifact, artifact);
+        return artifact.exitCode ?? (artifact.exitSignal ? 128 + ((osConstants.signals as Record<string, number>)[artifact.exitSignal] ?? 0) : OK);
       }
       case "_lease-wait": {
         if (pos.length !== 1) throw new UsageError("usage: maestro _lease-wait <run>");

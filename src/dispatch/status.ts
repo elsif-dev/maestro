@@ -11,7 +11,8 @@ import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import { classify, readLeaseSummary, type LeaseDeps, type LeaseSummary } from "../lease/db.ts";
 import { effectiveThreshold, readSnapshot } from "../lease/admission.ts";
-import { bootId, procStart } from "../runner/procs.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
+import { importAttemptSamples } from "../runner/sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
 
 export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
@@ -23,8 +24,8 @@ export type MachineSummary = LeaseSummary & {
 
 function leaseDeps(ctx: Ctx): LeaseDeps {
   return (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
-    env: ctx.env, homedir, now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
+    readMounts,
     hostProbe: realHostProbe(),
   };
 }
@@ -82,6 +83,7 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
   const result = runs.flatMap((run) => {
     const attempts = store.attempts(run.id);
     if (!attempts.length) return [];
+    for (const attempt of attempts) importAttemptSamples(store, run, attempt);
     const report = run.concluded_at !== undefined && run.report !== undefined
       ? (run.report as Report)
       : buildReport(run, attempts, parse, cfg.mainCheckout, ctx.now());
