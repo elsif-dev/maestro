@@ -1,5 +1,5 @@
 # Architecture: Opt-out baseline cohort and load-failure tag
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Opt-out baseline cohort and load-failure tag (#193)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **User-visible:** yes — F8 changes whether a dispatched host prefix waits for a lease, and adds cohort and load-attribution fields to terminal reports that F9 will later display.
