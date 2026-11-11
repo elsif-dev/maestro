@@ -1,5 +1,5 @@
 # QA Plan: Opt-out baseline cohort and load-failure tag
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Opt-out baseline cohort and load-failure tag (#193)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 
