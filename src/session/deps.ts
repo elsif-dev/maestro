@@ -8,6 +8,8 @@ import { trackerFor } from "../tracker/select.ts";
 import { TrackerError, type IssueTracker } from "../tracker/tracker.ts";
 import { startWork } from "../worktree/manage.ts";
 import { git, WorktreeError } from "../worktree/worktree.ts";
+import { claudeConfigDir } from "../config/home.ts";
+import { readClaudeSession, type ClaudeSession } from "./claude-session.ts";
 
 export type SessionDeps = {
   mux: Multiplexer;
@@ -21,6 +23,8 @@ export type SessionDeps = {
   startWork: typeof startWork;
   git: typeof git;
   clock: { now(): number; sleep(ms: number): Promise<void> };
+  claudeConfigDir?: string;
+  readClaudeSession?: (o: { configDir: string; pid: number; cwd?: string }) => Promise<ClaudeSession | undefined>;
 };
 
 export function buildDeps(ctx: Ctx): SessionDeps {
@@ -44,5 +48,7 @@ export function buildDeps(ctx: Ctx): SessionDeps {
     queueDriver: { status: () => queueStatus(ctx), resume: () => ensureQueueDriver(ctx), stop: () => queueStop(ctx) },
     startWork,
     git, clock: { now: ctx.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) },
+    claudeConfigDir: claudeConfigDir(ctx.env),
+    readClaudeSession: ({ configDir, pid }) => readClaudeSession(configDir, pid),
   };
 }

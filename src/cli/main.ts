@@ -70,6 +70,7 @@ import { subscriptions } from "../routing/rotate.ts";
 import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
+import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { OutcomeInput } from "../session/wrapup.ts";
 import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
@@ -273,8 +274,11 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
     switch (cmd) {
       case "session": {
         const sub = pos[0];
-        if (pos.length !== 1 || (sub !== "kickoff" && sub !== "wrapup")) throw new UsageError("usage: maestro session kickoff|wrapup");
+        if (pos.length !== 1 || (sub !== "kickoff" && sub !== "wrapup" && sub !== "restart")) throw new UsageError("usage: maestro session kickoff|restart|wrapup");
         const phase = v.phase;
+        const branches = (v.branch as string[] | undefined) ?? [];
+        if (new Set(branches).size !== branches.length) throw new UsageError("duplicate --branch");
+        if (sub === "restart" && (phase !== undefined || v.session !== undefined || v.prepare !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session restart accepts only --branch, --cursor and --json");
         if (sub === "kickoff" && (phase !== undefined || v.session !== undefined || v.prepare !== undefined || v.outcome !== undefined || v["outcomes-file"] !== undefined)) throw new UsageError("session kickoff accepts only --cursor and --json");
         if (sub === "wrapup" && phase !== "prepare" && phase !== "finalize" && phase !== "summary") throw new UsageError("session wrapup needs --phase prepare|finalize|summary");
         const sessionId = v.session === undefined ? undefined : parseNumber("session", v.session);
@@ -318,6 +322,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const deps = buildDeps(ctx);
         const cursor = typeof v.cursor === "string" ? v.cursor : undefined;
         const result = sub === "kickoff" ? await kickoff(deps, ctx, { cursor })
+          : sub === "restart" ? await restart(deps, ctx, { ...(branches.length ? { branches } : {}), cursor })
           : phase === "prepare" ? await wrapupPrepare(deps, ctx)
           : phase === "finalize" ? await wrapupFinalize(deps, ctx, { sessionId: sessionId!, prepareSeq: prepareSeq!, outcomes, cursor })
           : await wrapupSummary(deps, ctx, { sessionId: sessionId!, cursor });
@@ -325,6 +330,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         else {
           const label = `session ${sub}${sub === "wrapup" ? ` ${phase}` : ""}`;
           if ("busy" in result) io.stdout.write(`${label}: busy\n`);
+          else if ("restarted" in result) {
+            for (const item of result.restarted) io.stdout.write(`restarted ${item.branch} (${item.path}): resumed session ${item.sessionId}\n`);
+            for (const item of result.skipped) io.stdout.write(`skipped ${item.branch}${item.path ? ` (${item.path})` : ""}: ${item.reason}\n`);
+            for (const item of result.failed) io.stdout.write(`failed ${item.branch}${item.path ? ` (${item.path})` : ""}: ${item.reason}\n`);
+            if (result.next) io.stdout.write(`next cursor: ${result.next}\n`);
+            io.stdout.write(`${label}: restarted=${result.restarted.length} skipped=${result.skipped.length} failed=${result.failed.length} done=${result.done}\n`);
+          }
           else if ("done" in result) io.stdout.write(`${label}: done=${result.done}${result.next ? ` next=${result.next}` : ""}\n`);
           else io.stdout.write(`${label}: session=${result.sessionId} prepare=${result.prepareSeq} worktrees=${result.worktrees.length}\n`);
         }
