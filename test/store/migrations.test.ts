@@ -254,7 +254,7 @@ test("F1 lease-wait migration rebuild preserves runs and initializes lease colum
   const migration = migrations[leaseWaitIndex]!;
   // The migration under test is appended after the prior schema.
   assert.equal(migration.id, "2026-11-07-run-lease-wait");
-  migrate(db, migrations);
+  migrate(db, migrations.slice(0, leaseWaitIndex + 1));
   const row = db.prepare("SELECT deadline_at, lease_wait_ms, lease_deadline_remaining_ms, lease_wait_started_at, lease_wait_until FROM runs WHERE id='lease-old'").get() as Record<string, unknown>;
   assert.deepEqual({ ...row }, { deadline_at: 987654, lease_wait_ms: 0, lease_deadline_remaining_ms: null, lease_wait_started_at: null, lease_wait_until: null });
   db.close();
@@ -273,7 +273,7 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
       ('lease-run',1,'luna','codex','m','[]','{}','[]','none',20,'log'),
       ('lease-run',2,'luna','codex','m','[]','{}','[]','none',30,'log')`).run();
 
-    migrate(db, migrations);
+    migrate(db, migrations.slice(0, leaseWaitIndex + 1));
 
     assert.deepEqual((db.prepare("SELECT n FROM attempts WHERE run_id='lease-run' ORDER BY n").all() as { n: number }[]).map((row) => row.n), [1, 2]);
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
@@ -281,10 +281,11 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migration id is 2026-11-10-run-lease-priority", () => {
+test("last migrations are run-lease-priority then command-samples", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-10-run-lease-priority");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-07-run-lease-wait");
+  assert.equal(last?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-run-lease-priority");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-07-run-lease-wait");
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -312,8 +313,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

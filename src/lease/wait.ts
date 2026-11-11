@@ -8,8 +8,10 @@ import { concludeRun } from "../dispatch/conclude.ts";
 import { finishWorktree } from "../worktree/finish.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Attempt } from "../store/store.ts";
-import { procStart, bootId } from "../runner/procs.ts";
+import { procStart, bootId, readMounts } from "../runner/procs.ts";
 import { conditionalRelease, poll, readPrefixRow, release, type Holder, type LeaseDeps } from "./db.ts";
+import { realHostProbe } from "../routing/probe.ts";
+import { leaseAttemptEnv } from "./attempt-env.ts";
 
 export const HOLDER_TRANSFER_WAIT_MS = 5_000;
 export const ADOPT_WAIT_MS = 5_000;
@@ -20,8 +22,8 @@ type WaitOpts = { sleep?: (ms: number) => Promise<void> };
 function deps(ctx: WaitCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    readMounts,
+    hostProbe: realHostProbe(),
   };
 }
 function dbPath(ctx: WaitCtx): string { return leaseDbPath(ctx.env, homedir); }
@@ -117,7 +119,7 @@ export async function leaseWait(ctxArg: Ctx, runId: string, opts: WaitOpts = {})
       }
       const confirmed = readPrefixRow(path, d, runId, attempt.n);
       if (!confirmed) return;
-      const env = { ...currentAttempt.env, MAESTRO_LEASE_ID: String(confirmed.id), MAESTRO_LEASE_PROOF: confirmed.proof };
+      const env = leaseAttemptEnv(currentAttempt.env, confirmed, ctx.self);
       ctx.store.casAttempt(runId, attempt.n, {}, { env });
       const hostedAttempt = ctx.store.getAttempt(runId, attempt.n)!;
       if (await stopGranted(ctx, runId, attempt.n, path, d)) return;

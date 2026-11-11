@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Queued lease status and recovery</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:52rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}</style><main><h1>Waiting for CPU or memory headroom</h1><p>Load pressure, reserved width, insufficient memory, or a conservative unknown-probe fallback can keep the request queued. F2 adds no status fields; this is F1's existing state.</p><h2><code>maestro status run-b7</code></h2><pre>{
+  "run_id": "run-b7",
+  "status": "waiting_lease",
+  "lease_wait_s": 12.4,
+  "lease_position": 1,
+  "lease_waiter": "live"
+}</pre><h2><code>maestro wait run-b7 --for 5</code></h2><pre>{ "reports": [], "pending": ["run-b7"], "questions": [], "tasks": [] }</pre><p>A later poll promotes the run when the existing admission checks pass. Waiting alone does not start the run deadline.</p></main></html>

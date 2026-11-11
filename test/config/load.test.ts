@@ -572,6 +572,30 @@ test("F1 S9: CLI exits 2 on invalid lease capacity before opening a lease databa
   assert.equal(existsSync(join(leaseHome, ".maestro", "leases.db")), false);
 });
 
+test("F2 S7 rejects invalid lease capacity values before opening the lease store", async () => {
+  for (const value of ["0", "-1", "1.5"]) {
+    assert.throws(
+      () => withEnv({ MAESTRO_LEASE_CAPACITY: value }, () => loadConfig(repoWith(BASE))),
+      (e) => e instanceof ConfigError && e.messages.includes(`MAESTRO_LEASE_CAPACITY must be a positive integer; got "${value}"`),
+      value,
+    );
+  }
+
+  const p = makeProject();
+  const leaseHome = tempDir("f2-s7-lease-home-");
+  let stderr = "";
+  const stream = (write: (s: string) => void) => new Writable({ write(chunk, _encoding, done) { write(chunk.toString()); done(); } });
+  const code = await main(["status"], {
+    cwd: p.root,
+    env: { ...p.ctx().env, MAESTRO_LEASE_CAPACITY: "0", MAESTRO_HOME: leaseHome },
+    stdout: stream(() => {}),
+    stderr: stream((s) => { stderr += s; }),
+  });
+  assert.equal(code, 2);
+  assert.match(stderr, /MAESTRO_LEASE_CAPACITY must be a positive integer; got "0"/);
+  assert.equal(existsSync(join(leaseHome, ".maestro", "leases.db")), false);
+});
+
 test("lease database path uses the first non-empty configured home", () => {
   const path = (env: Record<string, string | undefined>) => leaseDbPath(env, () => "/homedir");
   assert.equal(path({ MAESTRO_HOME: "/maestro", HOME: "/home" }), "/maestro/.maestro/leases.db");

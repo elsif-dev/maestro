@@ -18,6 +18,7 @@ function deps(env: Record<string, string>, over: Partial<LeaseDeps> = {}): Lease
     bootId: () => "F1-boot-id",
     readMounts: () => "rootfs / ext4 rw 0 0\n",
     fits: (live, request, cap) => cap === undefined || live.reduce((sum, l) => sum + l.width, 0) + request.width <= cap,
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
     ...over,
   };
 }
@@ -92,6 +93,38 @@ test("F1 S14 stop waiting_lease run", async () => {
     assert.equal(run.status, "stopped");
     assert.notEqual(run.concluded_at, undefined);
     assert.equal((run as unknown as { lease_wait_until?: number }).lease_wait_until, undefined);
+  } finally {
+    waiter.kill("SIGKILL");
+  }
+});
+
+test("F2 S22 stopping queued B leaves granted A untouched", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
+  const d = deps(ctx.env);
+  const waiter = spawn("sleep", ["30"]);
+  try {
+    await new Promise<void>((resolve) => waiter.once("spawn", resolve));
+    const holder = admit(dbPath, d, {
+      runId: "f2-s22-A", attemptN: 1, checkout: p.root,
+      commands: [{ kind: "setup", command: "sleep 120" }], width: 1, rssBytes: 0, priority: 0,
+      holder: { pid: process.pid, start: procStart(process.pid)!, bootId: "F1-boot-id" }, proof: "f2-s22-A-proof", waitUntil: null,
+    }, 1);
+    assert.equal(holder.ok, "granted");
+
+    const t0 = ctx.now();
+    queuedRun(p, "f2-s22-B", t0 - 1_000);
+    const queued = admit(dbPath, d, {
+      runId: "f2-s22-B", attemptN: 1, checkout: p.root,
+      commands: [{ kind: "setup", command: "sleep 120" }], width: 1, rssBytes: 0, priority: 0,
+      holder: { pid: waiter.pid!, start: procStart(waiter.pid!)!, bootId: "F1-boot-id" }, proof: "f2-s22-B-proof", waitUntil: t0 + 60_000,
+    }, 1);
+    assert.equal(queued.ok, "queued");
+
+    assert.deepEqual(await stop(ctx, ["f2-s22-B"]), { stopped: ["f2-s22-B"], unknown: [], already_ended: [] });
+    assert.equal(readPrefixRow(dbPath, d, "f2-s22-B", 1), undefined);
+    assert.equal(readPrefixRow(dbPath, d, "f2-s22-A", 1)?.state, "granted");
   } finally {
     waiter.kill("SIGKILL");
   }

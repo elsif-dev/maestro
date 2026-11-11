@@ -131,6 +131,37 @@ Final reports include `lease_wait_s` separately from `duration_s`. The former is
 
 Heavy host prefixes (setup, test and role `prepare`) for `qa` or `reviewer` runs dispatched by the merge-queue worker receive priority over routine lease waiters. Resumed runs inherit their parent's priority. There is no public priority flag. Priority requests do not age, so sustained merge-queue traffic can starve routine waiters. This ordering is implemented in `src/mcp/worker.ts`, `src/dispatch/launch.ts`, `src/dispatch/resume.ts` and `src/lease/db.ts`.
 
+#### Shared lease database
+
+Maestro processes that resolve to the same database path share one lease database, across every checkout and project on the machine. By default, that means every Maestro process run by one Unix user. There is no daemon: each process opens the SQLite file (WAL mode) when it needs a lease.
+
+- **Location:** `$MAESTRO_HOME/.maestro/leases.db`, where `MAESTRO_HOME` defaults to `$HOME`. The file is created on first use, along with its parent directory. On a new machine with no overrides, it is `~/.maestro/leases.db`.
+- **Permissions:** Maestro creates the directory with mode `0700` and `leases.db` with mode `0600`. On every open, it removes group and other bits from the directory and resets `leases.db`, `leases.db-wal` and `leases.db-shm` to `0600`.
+- **Scope:** The database is per Unix user because its path comes from that user's `MAESTRO_HOME` or `HOME`. Processes owned by different users do not see each other's leases and do not wait on each other. Processes of the same user with different `MAESTRO_HOME` values also use separate databases. To make two shells or services running as the same user share admission, give them the same `MAESTRO_HOME`. A shared `MAESTRO_HOME` cannot join different users, because the `0700` directory and `0600` files block them.
+- **Local filesystem only:** Maestro reads `/proc/mounts` on Linux and `mount` output on macOS. It refuses `nfs`, `nfs4`, `cifs`, `smb3`, `fuse.sshfs`, `fuse.rclone`, `smbfs`, `afpfs`, `webdav`, `osxfuse`, `macfuse`, `fusefs` and `ftp`. It also refuses when the filesystem type cannot be determined because the mount table is unreadable or no mount covers the path. On macOS, boot identity comes from `sysctl kern.boottime` and process start time from `ps`.
+- **Format version, fail-closed:** The file stores a single integer format version (SQLite `user_version`); the current version is `1`. If a newer Maestro has written a higher version, an older Maestro refuses to use the file with `has format version N, newer than supported version 1; upgrade Maestro before retrying.` A file whose version is `0` but which already contains lease tables is treated as incomplete and is also refused. In both cases Maestro neither migrates nor deletes the file. Upgrade Maestro, or move the file aside so a fresh one is created.
+- **Busy database:** Each lease operation retries for up to 5 seconds while another process holds the write lock, then fails with `remained busy beyond the 5s retry budget`.
+
+#### Admission threshold
+
+Maestro grants a lease only when `max(load1, Σ granted widths) + request width ≤ threshold`, and free memory covers the request's estimated memory. `load1` is the 1-minute load average. The threshold defaults to `0.9 × cores`. Because `load1` lags real load, a new grant counts at full width at once through the granted widths, while a released command's CPU use takes about a minute to leave `load1`. Several grants made at almost the same moment can therefore overshoot briefly. If the core count cannot be read, requests queue rather than being granted. If free memory cannot be read, a request is granted only when no other lease is held.
+
+To override the threshold, set `MAESTRO_LEASE_CAPACITY` to a positive integer, which replaces `0.9 × cores`:
+
+```sh
+export MAESTRO_LEASE_CAPACITY=12   # e.g. in ~/.profile, so every Maestro process sees it
+```
+
+The variable is read from the environment of each Maestro process (CLI, MCP server and workers), not from `.maestro/config.yml`. Set it where every Maestro process for that user inherits it, such as your shell profile, and restart running MCP servers so they pick it up. A value that is not a positive integer is a configuration error. See `src/config/home.ts`, `src/lease/db.ts` and `src/lease/admission.ts`.
+
+#### Per-command sizing
+
+Maestro keeps command measurements in the checkout's `.maestro/maestro.db`, keyed by checkout, command kind (`setup`, `prepare` or `test`) and normalized command text. They are separate from the per-user lease database. A command with fewer than three complete samples uses CPU ratio `1.0` (lease width `1`) and `1 GiB` RSS. With three or more samples, sizing uses the median of the latest ten. Since prefix commands run one after another, the prefix uses the largest per-command CPU ratio and RSS estimate; its CPU width is `max(1, ceil(ratio))`. Median wall time is retained for reporting and does not affect sizing. (Checked in `src/lease/size.ts` and `src/lease/gate.ts`.)
+
+A reused test log adds no test sample. A command that exits nonzero still contributes when its measurement completed. Linux reads `/proc` and accounts for reaped children once. macOS uses `ps`, which has no reaped-child counter, so a child that starts and exits between polls can be missed. Both samplers poll about every 250 ms, which can also miss a short RSS spike. This is a known limit of macOS leasing. (Checked in `src/dispatch/launch.ts`, `src/runner/sample.ts`, `src/runner/sample-darwin.ts` and `src/runner/sample-import.ts`.)
+
+For diagnostics, each attempt keeps its sampling metadata beside the attempt log: `<attempt>.prefix.json` lists the executed command prefix, and `<attempt>.sample.<index>.json` holds a complete measurement for that zero-based command index. These files are internal run artifacts; Maestro imports validated measurements into `command_samples` in the checkout's `.maestro/maestro.db`. The hidden `maestro _sample` command is an internal wrapper helper, not a command to run manually. (Checked in `src/dispatch/launch.ts`, `src/dispatch/prepare.ts`, `src/runner/sample-import.ts`, `src/cli/main.ts` and `src/store/migrations.ts`.)
+
 ## Pull requests
 
 `maestro pr create` records the PR for the current worktree. After checks are green (or there are no checks), `maestro pr merge` evaluates every merge gate and merges that PR only if all gates pass. Use `--dry-run` to print the gate results without merging, or `--json` to print the result object:

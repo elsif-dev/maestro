@@ -1,18 +1,20 @@
-import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import type { Report } from "../dispatch/report.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Attempt, Run } from "../store/store.ts";
-import { procStart, bootId } from "../runner/procs.ts";
+import { procStart, bootId, readMounts } from "../runner/procs.ts";
 import { finishWorktree } from "../worktree/finish.ts";
 import { runsDir } from "../dispatch/launch.ts";
 import { testLogPath } from "../dispatch/prepare.ts";
+import { leaseAttemptEnv } from "./attempt-env.ts";
 import { admit, compareAndSetHolder, conditionalRelease, newProof, openLease, readPrefixRow, type Holder, type LeaseDeps } from "./db.ts";
-import { DEFAULT_LEASE_RSS_BYTES, sizePrefix } from "./size.ts";
+import { sizePrefix } from "./size.ts";
 import { concludeHostFailure, hostAttempt, type Ctx } from "../dispatch/launch.ts";
 import { waitForAdopt } from "./wait.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 type LeaseCtx = Ctx & {
   leaseDeps?: LeaseDeps;
@@ -22,8 +24,8 @@ type LeaseCtx = Ctx & {
 function deps(ctx: LeaseCtx): LeaseDeps {
   return ctx.leaseDeps ?? {
     env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, item) => sum + item.width, 0) + request.width <= cap,
+    readMounts,
+    hostProbe: realHostProbe(),
   };
 }
 
@@ -105,6 +107,7 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   const run = ctx.store.getRun(runId);
   const attempt = run && ctx.store.attempts(runId).at(-1);
   if (!run || run.status !== "waiting_lease" || run.concluded_at !== undefined || !attempt || attempt.launched_at !== undefined || attempt.stop_requested_at !== undefined) return;
+  const size = sizePrefix(commandsFor(ctx, run, attempt), run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command));
   const d = deps(ctx), db = path(ctx);
   openLease(db, d);
   const old = readPrefixRow(db, d, run.id, attempt.n);
@@ -114,11 +117,10 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   }
   const meStart = d.procStart(process.pid), bid = d.bootId();
   if (meStart === null || bid === null) return;
-  const size = sizePrefix(commandsFor(ctx, run, attempt));
   let admission: ReturnType<typeof admit>;
   try {
-    admission = admit(db, d, { runId, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: size.width,
-      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
+    admission = admit(db, d, { runId, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: Math.max(1, Math.ceil(size.cpuRatio)),
+      rssBytes: size.rssBytes, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (((errorCode(error) ?? 0) & 0xff) === 19) return; // UNIQUE means another recovery admitted the prefix.
     throw error;
@@ -140,6 +142,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
     try { await hostAttempt(ctx, run, attempt); } catch (error) { await concludeHostFailure(ctx, run); throw error; }
     return { queued: false };
   }
+  const size = sizePrefix(commands, run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command));
   const d = deps(ctx), db = path(ctx);
   if (preflightBusy) {
     await concludeAdmissionFailure(ctx, run, attempt, "lease busy");
@@ -159,12 +162,11 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
   // queued re-admission's waiter only grants when deadline_at IS NULL. Keep the wait already accrued.
   ctx.store.casRun(run.id, {}, { status: "waiting_lease", deadline_at: null as unknown as undefined, lease_wait_started_at: now,
     lease_wait_ms: ctx.store.getRun(run.id)?.lease_wait_ms ?? 0, lease_wait_until: null });
-  const size = sizePrefix(commands);
   const proof = newProof();
   let admission: ReturnType<typeof admit>;
   try {
-    admission = admit(db, d, { runId: run.id, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: size.width,
-      rssBytes: DEFAULT_LEASE_RSS_BYTES, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
+    admission = admit(db, d, { runId: run.id, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: Math.max(1, Math.ceil(size.cpuRatio)),
+      rssBytes: size.rssBytes, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
       waitUntil: ctx.cfg.lease_max_wait_s === undefined ? null : now + ctx.cfg.lease_max_wait_s * 1000 }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("remained busy")) throw error;
@@ -183,8 +185,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
     if (!ok) return { queued: false, report: ctx.store.getRun(run.id)?.report as Report };
     return { queued: true, position: admission.position };
   }
-  const env = { ...attempt.env, MAESTRO_LEASE_ID: String(row.id), MAESTRO_LEASE_PROOF: row.proof,
-    MAESTRO_LEASE_NODE: ctx.self[0]!, MAESTRO_LEASE_MAIN: ctx.self[1]! };
+  const env = leaseAttemptEnv(attempt.env, row, ctx.self);
   ctx.store.casAttempt(run.id, attempt.n, {}, { env });
   const grantAt = ctx.now();
   ctx.store.casRun(run.id, { status: "waiting_lease" }, { status: "pending", deadline_at: grantAt + run.timeout_s * 1000, lease_wait_started_at: null, lease_wait_until: null });

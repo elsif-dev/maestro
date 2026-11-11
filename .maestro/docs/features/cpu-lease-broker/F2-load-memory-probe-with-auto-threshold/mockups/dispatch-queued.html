@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Automatic lease admission</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:52rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}h1,h2{line-height:1.25}</style><main><h1>Host-prefix dispatch · automatic threshold</h1><p>With no override, the effective threshold is 0.9 × available cores. A request with CPU and memory headroom is granted immediately; the existing detached response does not gain fields.</p><h2>Granted immediately</h2><pre>{ "run_id": "run-b7" }</pre><h2>Load, reservations, or memory deny admission</h2><p>The same dispatch stays queued and uses F1's existing response:</p><pre>{
+  "run_id": "run-b7",
+  "status": "waiting_lease",
+  "lease_position": 1
+}</pre><p>No separate probe output is added. See status and wait while queued.</p></main></html>

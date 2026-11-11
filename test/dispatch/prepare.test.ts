@@ -4,10 +4,21 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts";
-import { completedTestLog, prepareLogPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
+import { completedTestLog, prepareLogPath, sampleArtifactPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
+import { importAttemptSamples } from "../../src/runner/sample-import.ts";
 import { commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
+
+function withIdleLeaseProbe<T extends { env: Record<string, string> }>(ctx: T): T {
+  return Object.assign(ctx, { leaseDeps: {
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: () => Date.now(),
+    procStart: (pid: number) => pid === process.pid ? "test-process-start" : procStart(pid), bootId: () => bootId(), readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  } });
+}
 
 function runWrapped(argv: string[], cwd: string, input?: string): { status: number | null; stdout: string } {
   const r = spawnSync(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, MAESTRO_RUN_TOKEN: "secret" }, input: input ?? "", encoding: "utf8" });
@@ -105,9 +116,28 @@ test("F1 S13 lease bracket: a failing adopt stops before any setup, prepare, or 
   assert.equal(r.status, 127);
   assert.equal(existsSync(join(dir, "prepared")), false);
   assert.equal(existsSync(join(dir, "worker-ran")), false);
-  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 127\): lease adopt\n$/);
+  // #213: the message carries adopt's real status, so a rejected adopt reads apart from a missing command.
+  assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 1\): lease adopt\n$/);
   assert.deepEqual(readFileSync(leaseLog, "utf8").trim().split("\n"), readFileSync(leaseLog, "utf8").trim().split("\n").filter((l) => l.includes("adopt")));
 });
+
+for (const [label, testCommand] of [["prepare", undefined], ["test", "echo test"]] as const) {
+  test(`#213 ${label} script: an adopt whose command is missing reports exit 127, a rejected one its own status`, () => {
+    const dir = tempDir("lease-prep-");
+    const log = join(dir, "r.1.jsonl");
+    const stub = leaseStub(dir);
+    const argv = withPrepare(["touch", "worker-ran"], ["touch prepared"], log, testCommand);
+    const base = { MAESTRO_LEASE_ID: "lease-1", MAESTRO_LEASE_PROOF: "proof-1", LEASE_LOG: join(dir, "lease.log") };
+    const missing = runLeased(argv, dir, { ...base, MAESTRO_LEASE_NODE: join(dir, "no-such-node") });
+    assert.equal(missing.status, 127);
+    assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 127\): lease adopt\n$/);
+    const rejected = runLeased(argv, dir, { ...base, MAESTRO_LEASE_NODE: stub, ADOPT_EXIT: "3" });
+    assert.equal(rejected.status, 127);
+    assert.match(readFileSync(prepareLogPath(log), "utf8"), /maestro prepare failed \(exit 3\): lease adopt\n$/);
+    assert.equal(existsSync(join(dir, "prepared")), false);
+    assert.equal(existsSync(join(dir, "worker-ran")), false);
+  });
+}
 
 test("F1 S17: one lease bracket covers setup, role prepare, and the host test, released once before exec", () => {
   const dir = tempDir("lease-prep-");
@@ -169,6 +199,121 @@ test("host test runs after prepare, records output and exit code, and still exec
   assert.equal(readFileSync(testLogPath(log), "utf8"), '$ cat marker; echo "token:${MAESTRO_RUN_TOKEN-unset}"; echo test-output; exit 7\nprepared\ntoken:unset\ntest-output\nmaestro test exit 7\n');
 });
 
+test("F3 S10 no-capacity sampling", () => {
+  const dir = tempDir("f3-no-capacity-");
+  const log = join(dir, "r.1.jsonl");
+  const sampler = join(dir, "sample-stub.sh");
+  writeFileSync(sampler, "#!/bin/sh\necho \"$*\" >>\"$SAMPLE_LOG\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec sh -c \"$*\"\n");
+  chmodSync(sampler, 0o755);
+  const argv = withPrepare(["true"], [], log, "echo test-ran");
+  const result = runLeased(argv, dir, { MAESTRO_SAMPLE_NODE: sampler, MAESTRO_SAMPLE_MAIN: "", MAESTRO_SAMPLE_RUN: "r1", MAESTRO_SAMPLE_ATTEMPT: "1", MAESTRO_SAMPLE_CHECKOUT: dir, SAMPLE_LOG: join(dir, "sample.log") });
+  assert.equal(result.status, 0);
+  assert.equal(existsSync(join(dir, "sample.log")), true);
+  assert.equal(existsSync(leaseDbPath({ HOME: dir }, () => dir)), false);
+});
+
+test("F3 S10 reused test log appends no sample", () => {
+  const p = treeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = ctx.cfg.roles["ts-writer"]!;
+  const run = { id: "f3-reused-test", role: role.name, requested_tier: tier.name, label: "", tags: { test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  p.store.insertRun(run);
+  const first = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(first);
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 1\n# fail 0\nmaestro test exit 0\n");
+
+  const reused = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(reused);
+  assert.equal(readFileSync(testLogPath(reused.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
+  const prefixPath = reused.log_path.replace(/\.jsonl$/, ".prefix.json");
+  assert.equal(existsSync(prefixPath), false, "an attempt with only a reused test has no host prefix");
+});
+
+test("F3 S10 reused test preserves setup and prepare samples, without a test sample", () => {
+  const p = treeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  ctx.cfg.workflow.setup_command = "true";
+  const tier = ctx.cfg.tiers[0]!;
+  const role = { ...ctx.cfg.roles["ts-writer"]!, prepare: ["true"] };
+  const run = { id: "f3-reused-prefix", role: role.name, requested_tier: tier.name, label: "", tags: { setup: "true", test: "true" }, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  p.store.insertRun(run);
+  const first = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(first);
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 1\n# fail 0\nmaestro test exit 0\n");
+
+  const reused = buildAttempt(ctx, run, 2, { tier, model: tier.models[0]! }, role, "brief");
+  p.store.insertAttempt(reused);
+  const prefixPath = reused.log_path.replace(/\.jsonl$/, ".prefix.json");
+  const prefix = JSON.parse(readFileSync(prefixPath, "utf8")) as { kind: string; command: string }[];
+  assert.deepEqual(prefix, [{ kind: "setup", command: "true" }, { kind: "prepare", command: "true" }]);
+  assert.equal(readFileSync(testLogPath(reused.log_path), "utf8"), readFileSync(testLogPath(first.log_path), "utf8"));
+
+  const wrapped = withPrepare(["true"], prefix.map((entry) => entry.command), reused.log_path, undefined, ["setup", "prepare"]);
+  const result = runLeased(wrapped, run.cwd, {
+    MAESTRO_SAMPLE_NODE: process.execPath, MAESTRO_SAMPLE_MAIN: join(process.cwd(), "src/cli/bin.ts"),
+    MAESTRO_SAMPLE_RUN: run.id, MAESTRO_SAMPLE_ATTEMPT: "2", MAESTRO_SAMPLE_CHECKOUT: run.checkout,
+  });
+  assert.equal(result.status, 0);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 0)), true);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 1)), true);
+  assert.equal(existsSync(sampleArtifactPath(reused.log_path, 2)), false);
+
+  importAttemptSamples(p.store, p.store.getRun(run.id)!, p.store.getAttempt(run.id, 2)!);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "setup", "true").filter((row) => row.runId === run.id).length, 1);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "prepare", "true").filter((row) => row.runId === run.id).length, 1);
+  assert.equal(p.store.commandSamples.recent(run.checkout, "test", "npm run test:quiet").filter((row) => row.runId === run.id).length, 0);
+});
+
+test("F3 S11 wrapper compatibility", () => {
+  const dir = tempDir("f3-wrapper-");
+  const log = join(dir, "r.1.jsonl");
+  const names = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  const sampler = join(dir, "sampler.sh");
+  writeFileSync(sampler, `#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nunset ${names.join(" ")}\nexec sh -c "$*"\n`);
+  chmodSync(sampler, 0o755);
+  const inspect = `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > command-env`;
+  const argv = withPrepare(["sh", "-c", `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > worker-env`], [inspect], log, "exit 7");
+  const result = runLeased(argv, dir, { MAESTRO_SAMPLE_NODE: sampler, MAESTRO_SAMPLE_MAIN: "", MAESTRO_SAMPLE_RUN: "r", MAESTRO_SAMPLE_ATTEMPT: "1", MAESTRO_SAMPLE_CHECKOUT: dir });
+  assert.equal(result.status, 0);
+  assert.equal(readFileSync(join(dir, "command-env"), "utf8"), names.map(() => "unset").join("/"));
+  assert.equal(readFileSync(testLogPath(log), "utf8"), "$ exit 7\nmaestro test exit 7\n");
+  assert.equal(readFileSync(join(dir, "worker-env"), "utf8"), names.map(() => "unset").join("/"));
+});
+
+test("F3 S11 bare worker has no sample env", async () => {
+  const { runAttempt } = await import("../../src/runner/run.ts");
+  const { openStore } = await import("../../src/store/sqlite.ts");
+  const dir = tempDir("f3-bare-worker-");
+  const store = openStore(join(dir, "maestro.db"));
+  const names = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  store.insertRun({ id: "r", role: "x", requested_tier: "x", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, created_at: 1, status: "running" });
+  const bin = join(dir, "worker.sh");
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > '${join(dir, "env")}'\n`);
+  chmodSync(bin, 0o755);
+  store.insertAttempt({ run_id: "r", n: 1, tier: "x", runtime: "x", model: "x", argv: [bin], env: Object.fromEntries(names.map((n) => [n, "secret"])), mux: "none", launched_at: 1, log_path: join(dir, "r.1.jsonl") });
+  await runAttempt({ store, runId: "r", n: 1, now: Date.now });
+  assert.equal(readFileSync(join(dir, "env"), "utf8"), names.map(() => "unset").join("/"));
+});
+
+test("bare shell worker has no sample env", async () => {
+  const { runAttempt } = await import("../../src/runner/run.ts");
+  const { openStore } = await import("../../src/store/sqlite.ts");
+  const dir = tempDir("bare-shell-worker-");
+  const store = openStore(join(dir, "maestro.db"));
+  const names = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
+  store.insertRun({ id: "r", role: "x", requested_tier: "x", label: "", tags: {}, brief_path: "b", checkout: dir, cwd: dir, timeout_s: 60, created_at: 1, status: "running" });
+  const output = join(dir, "env");
+  const script = `printf '%s' "${names.map((n) => `\$\{${n}-unset\}`).join("/")}" > '${output}'`;
+  store.insertAttempt({ run_id: "r", n: 1, tier: "x", runtime: "x", model: "x", argv: ["/bin/sh", "-c", script], env: Object.fromEntries(names.map((n) => [n, "secret"])), mux: "none", launched_at: 1, log_path: join(dir, "r.1.jsonl") });
+  await runAttempt({ store, runId: "r", n: 1, now: Date.now });
+  assert.equal(readFileSync(output, "utf8"), names.map(() => "unset").join("/"));
+});
+
 test("a failing prepare command prevents the host test and worker", () => {
   const dir = tempDir("test-command-");
   const log = join(dir, "r.1.jsonl");
@@ -202,7 +347,7 @@ test("setup tagged attempts run workflow setup before role prepare, including re
   for (const n of [1, 2]) {
     const a = buildAttempt(ctx, run, n, { tier, model: tier.models[0]! }, role, "brief");
     const unprepared = buildAttempt(ctx, { ...run, tags: {} }, n + 2, { tier, model: tier.models[0]! }, { ...role, prepare: undefined }, "brief");
-    assert.deepEqual(a.argv, withPrepare(unprepared.argv, ["npm ci", "mix compile"], a.log_path));
+    assert.deepEqual(a.argv, withPrepare(unprepared.argv, ["npm ci", "mix compile"], a.log_path, undefined, ["setup", "prepare"]));
   }
   ctx.cfg.workflow.setup_command = undefined;
   const withoutCommand = buildAttempt(ctx, run, 5, { tier, model: tier.models[0]! }, role, "brief");
@@ -229,7 +374,7 @@ test("test tagged attempts run host tests after preparation and add the attempt 
 
 test("dispatch persists only its trusted setup flag and rejects setup for read roles", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, setup: true, tags: { setup: "false" } }) as { run_id: string };
   assert.equal(p.store.getRun(good.run_id)?.tags.setup, "true");
   const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { setup: "true" } }) as { run_id: string };
@@ -239,7 +384,7 @@ test("dispatch persists only its trusted setup flag and rejects setup for read r
 
 test("dispatch persists only its trusted test flag and rejects test for read roles", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const good = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, test: true, tags: { test: "false" } }) as { run_id: string };
   assert.equal(p.store.getRun(good.run_id)?.tags.test, "true");
   const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { test: "true" } }) as { run_id: string };
@@ -249,7 +394,7 @@ test("dispatch persists only its trusted test flag and rejects test for read rol
 
 test("dispatch warns only when setup was requested without a configured command", async () => {
   const p = makeProject();
-  const ctx = p.ctx();
+  const ctx = withIdleLeaseProbe(p.ctx());
   const opts = { role: "ts-writer", brief: "check", cwd: p.root, detach: true };
   const missing = await dispatch(ctx, { ...opts, setup: true });
   assert.deepEqual(missing, { run_id: missing.run_id, warning: "setup requested but workflow.setup_command is not set; dependencies were not refreshed" });

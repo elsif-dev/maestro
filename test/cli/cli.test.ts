@@ -21,6 +21,9 @@ import { openPage } from '../../src/serve/open.ts';
 import { netProbe } from '../../src/ports/probe.ts';
 import { withCoordination } from "../../src/worktree/coordination.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { admit, openLease, type LeaseDeps } from "../../src/lease/db.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
@@ -724,6 +727,43 @@ test("dispatch --test persists the trusted test tag", async () => {
   const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "check", "--detach", "--test", "--tag", "test=false"]);
   assert.equal(out.code, 0, out.stderr);
   assert.equal(p.store.getRun(out.json.run_id)?.tags.test, "true");
+});
+
+test("detached dispatch queued for a host prefix exits successfully", async () => {
+  const p = makeProject(`${CONFIG}\nworkflow:\n  test_command: "true"\n`);
+  const env = p.ctx().env;
+  const currentBoot = bootId();
+  const currentStart = procStart(process.pid);
+  assert.ok(currentBoot);
+  assert.ok(currentStart);
+  const deps: LeaseDeps = {
+    env,
+    homedir: () => env.HOME!,
+    now: Date.now,
+    procStart,
+    bootId: () => currentBoot,
+    readMounts: () => "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  };
+  const dbPath = leaseDbPath(env, () => env.HOME!);
+  openLease(dbPath, deps);
+  const holder = admit(dbPath, deps, {
+    runId: "cli-test-holder", attemptN: 1, checkout: p.root,
+    commands: [{ kind: "test", command: "true" }], width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: process.pid, start: currentStart, bootId: currentBoot }, proof: "cli-test-holder-proof", waitUntil: null,
+  }, 1);
+  assert.equal(holder.ok, "granted");
+
+  const out = await maestro(p, ["dispatch", "ts-writer", "--brief-text", "check", "--detach", "--test"], {
+    env: { MAESTRO_LEASE_CAPACITY: "1" },
+  });
+  try {
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.json.status, "waiting_lease");
+    assert.equal(out.json.lease_position, 1);
+  } finally {
+    if (typeof out.json?.run_id === "string") await maestro(p, ["stop", out.json.run_id]);
+  }
 });
 
 test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {

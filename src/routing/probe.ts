@@ -1,9 +1,80 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { availableParallelism, freemem, loadavg } from "node:os";
 import { delimiter, join } from "node:path";
 
 export interface Probe {
   onPath(bin: string): boolean;
   healthy(url: string, timeoutMs: number): Promise<boolean>;
+}
+
+export interface HostProbe {
+  load1(): number | null;
+  freeMemBytes(): number | null;
+  cores(): number;
+}
+
+type HostProbeIo = {
+  readProc: (path: string) => string | null;
+  loadavg: () => number[];
+  freemem: () => number;
+  availableParallelism: () => number;
+  platform: NodeJS.Platform;
+};
+
+/** Reads host load, available memory, and usable parallelism through injectable IO. */
+export function realHostProbe(io: Partial<HostProbeIo> = {}): HostProbe {
+  const readProc = io.readProc ?? ((path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  });
+  const getLoadavg = io.loadavg ?? loadavg;
+  const getFreemem = io.freemem ?? freemem;
+  const getAvailableParallelism = io.availableParallelism ?? availableParallelism;
+  const platform = io.platform ?? process.platform;
+
+  return {
+    load1() {
+      const contents = readProc("/proc/loadavg");
+      if (contents !== null) {
+        const field = contents.trim().split(/\s+/)[0];
+        if (!field) return null;
+        const value = Number(field);
+        return Number.isFinite(value) && value >= 0 ? value : null;
+      }
+      try {
+        const value = getLoadavg()[0];
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || (platform === "win32" && value === 0)) return null;
+        return value;
+      } catch {
+        return null;
+      }
+    },
+
+    freeMemBytes() {
+      const contents = readProc("/proc/meminfo");
+      if (contents !== null) {
+        const line = contents.split(/\r?\n/).find((item) => /^MemAvailable:/.test(item));
+        if (!line) return null;
+        const match = /^MemAvailable:\s*(\S+)\s+kB\s*$/.exec(line);
+        if (!match) return null;
+        const value = Number(match[1]) * 1024;
+        return Number.isFinite(value) && value >= 0 ? value : null;
+      }
+      try {
+        const value = getFreemem();
+        return Number.isFinite(value) && value >= 0 ? value : null;
+      } catch {
+        return null;
+      }
+    },
+
+    cores() {
+      return getAvailableParallelism();
+    },
+  };
 }
 
 /** Probe backed by the PATH in `env` and real HTTP. `timeoutMs` bounds the whole check, body included. */

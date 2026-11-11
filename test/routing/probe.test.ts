@@ -59,3 +59,75 @@ test("healthy: a server trickling one byte per 500 ms times out within 2.2 s", a
   assert.ok(Date.now() - start < 2200, `took ${Date.now() - start} ms`);
   await s.close();
 });
+
+test("F2 S15 realHostProbe parses proc load, available memory, and injected cores", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const probe = realHostProbe({
+    readProc: (path) => path === "/proc/loadavg" ? "2.75 1.20 0.80 1/100 42" : "MemTotal: 16384 kB\nMemAvailable: 4096 kB\n",
+    loadavg: () => [99],
+    freemem: () => 99,
+    availableParallelism: () => 6,
+    platform: "linux",
+  });
+
+  assert.equal(probe.load1(), 2.75);
+  assert.equal(probe.freeMemBytes(), 4096 * 1024);
+  assert.equal(probe.cores(), 6);
+});
+
+test("F2 S16 realHostProbe uses only meaningful os fallbacks for missing proc files", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const probe = realHostProbe({
+    readProc: () => null,
+    loadavg: () => [0, 0, 0],
+    freemem: () => 0,
+    availableParallelism: () => 4,
+    platform: "linux",
+  });
+  assert.equal(probe.load1(), 0);
+  assert.equal(probe.freeMemBytes(), 0);
+
+  const invalid = realHostProbe({
+    readProc: () => null,
+    loadavg: () => [Number.POSITIVE_INFINITY, 0, 0],
+    freemem: () => -1,
+    availableParallelism: () => 4,
+    platform: "linux",
+  });
+  assert.equal(invalid.load1(), null);
+  assert.equal(invalid.freeMemBytes(), null);
+});
+
+test("F2 S17 realHostProbe treats readable malformed proc data as unknown without fallback", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const cases = [
+    { load: "", mem: "", expectedLoad: null, expectedMem: null },
+    { load: "busy 1 2 3", mem: "MemAvailable: many kB", expectedLoad: null, expectedMem: null },
+    { load: "NaN 1 2 3", mem: "MemAvailable: Infinity kB", expectedLoad: null, expectedMem: null },
+    { load: "-0.1 1 2 3", mem: "MemAvailable: -1 kB", expectedLoad: null, expectedMem: null },
+  ];
+
+  for (const item of cases) {
+    const probe = realHostProbe({
+      readProc: (path) => path === "/proc/loadavg" ? item.load : item.mem,
+      loadavg: () => [7],
+      freemem: () => 700,
+      availableParallelism: () => 2,
+      platform: "linux",
+    });
+    assert.equal(probe.load1(), item.expectedLoad);
+    assert.equal(probe.freeMemBytes(), item.expectedMem);
+  }
+});
+
+test("F2 S18 realHostProbe treats Windows zero load averages as unknown", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const probe = realHostProbe({
+    readProc: () => null,
+    loadavg: () => [0, 0, 0],
+    freemem: () => 1024,
+    availableParallelism: () => 8,
+    platform: "win32",
+  });
+  assert.equal(probe.load1(), null);
+});

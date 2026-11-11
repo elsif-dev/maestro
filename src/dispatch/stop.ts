@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { stopAttempt, signalGroup, procStart } from "../runner/procs.ts";
+import { stopAttempt, signalGroup, procStart, bootId, readMounts } from "../runner/procs.ts";
 import { leaseDbPath } from "../config/home.ts";
 import { deleteByRun, readPrefixRow, type LeaseDeps } from "../lease/db.ts";
 import { finishWorktree } from "../worktree/finish.ts";
@@ -8,17 +8,16 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { buildReport } from "./report.ts";
 import type { Ctx } from "./launch.ts";
+import { realHostProbe } from "../routing/probe.ts";
 
 /** The stop reason stored for a user stop; never equal to an internal reason. */
 export const userStopReason = (reason?: string): string => (reason ? `stop: ${reason}` : "stop");
 
 function leaseDeps(ctx: Ctx): LeaseDeps {
   return (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
-    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId: () => {
-      try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null; } catch { return null; }
-    },
-    readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-    fits: (live, request, cap) => cap === undefined || live.reduce((sum, row) => sum + row.width, 0) + request.width <= cap,
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
+    readMounts,
+    hostProbe: realHostProbe(),
   };
 }
 

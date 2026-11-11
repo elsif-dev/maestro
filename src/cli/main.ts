@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
+import { constants as osConstants, homedir } from "node:os";
 import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,7 +39,7 @@ import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
 import { leaseDbPath } from "../config/home.ts";
-import { bootId, procStart } from "../runner/procs.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
 import type { Store } from "../store/store.ts";
@@ -47,6 +47,7 @@ import { requireTracker } from "../tracker/select.ts";
 import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
+import { realHostProbe } from "../routing/probe.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
@@ -72,6 +73,9 @@ import { kickoff } from "../session/kickoff.ts";
 import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { OutcomeInput } from "../session/wrapup.ts";
+import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
+import { createLinuxReader } from "../runner/sample-linux.ts";
+import { createDarwinReader } from "../runner/sample-darwin.ts";
 
 export { buildCtx };
 
@@ -827,7 +831,7 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if ("result" in out) leaseWaitDiagnostic(io, out);
         json(io, out);
-        return "status" in out ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
+        return "status" in out && out.status !== "waiting_lease" ? reportCode(out) : "questions" in out ? QUESTIONS : OK;
       }
       case "wait": {
         if (pos.length < 1) throw new UsageError("usage: maestro wait <run>... [--for SEC]");
@@ -964,8 +968,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         const dbPath = leaseDbPath(io.env, homedir);
         const deps: LeaseDeps = {
           env: io.env, homedir, now: Date.now, procStart, bootId,
-          readMounts: () => { try { return readFileSync("/proc/mounts", "utf8"); } catch { return null; } },
-          fits: () => true,
+          readMounts,
+          hostProbe: realHostProbe(),
         };
         if (operation === "release") {
           if (pos.length !== 1 || v.pid !== undefined) throw new UsageError("usage: maestro _lease release");
@@ -974,6 +978,33 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
         }
         if (pos.length !== 1 || typeof v.pid !== "string" || !/^\d+$/.test(v.pid)) throw new UsageError("usage: maestro _lease adopt --pid PID");
         return adoptLease(dbPath, deps, Number(id), proof, Number(v.pid)).updated ? OK : ERROR;
+      }
+      case "_sample": {
+        const kind = v.kind, index = Number(v.index), attempt = Number(v.attempt);
+        if (pos.length < 1 || typeof v.artifact !== "string" || typeof v.run !== "string" || typeof v.checkout !== "string" ||
+            (kind !== "setup" && kind !== "prepare" && kind !== "test") || !Number.isInteger(index) || index < 0 || !Number.isInteger(attempt) || attempt < 1) {
+          throw new UsageError("usage: maestro _sample --kind setup|prepare|test --index N --artifact PATH --run ID --attempt N --checkout PATH -- COMMAND");
+        }
+        const reader = process.platform === "darwin"
+          ? createDarwinReader({ run: (args) => {
+            try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
+            catch (error) {
+              const failure = error as { stdout?: string; status?: number };
+              return { stdout: failure.stdout ?? "", status: failure.status ?? 1 };
+            }
+          } })
+          : createLinuxReader();
+        const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
+        const startedAt = Date.now();
+        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+        Object.assign(artifact, {
+          version: 1, run_id: v.run, attempt_n: attempt, checkout: v.checkout, kind, command_index: index, started_at: startedAt, ended_at: Date.now(),
+          wall_ms: artifact.wallMs, cpu_ms: artifact.cpuMs, cpu_ratio: artifact.cpuRatio,
+          peak_rss_bytes: artifact.peakRssBytes, exit_code: artifact.exitCode ?? null, exit_signal: artifact.exitSignal ?? null,
+          method: process.platform === "darwin" ? "darwin-ps" : "linux-proc",
+        });
+        await writeSampleArtifact(v.artifact, artifact);
+        return artifact.exitCode ?? (artifact.exitSignal ? 128 + ((osConstants.signals as Record<string, number>)[artifact.exitSignal] ?? 0) : OK);
       }
       case "_lease-wait": {
         if (pos.length !== 1) throw new UsageError("usage: maestro _lease-wait <run>");
