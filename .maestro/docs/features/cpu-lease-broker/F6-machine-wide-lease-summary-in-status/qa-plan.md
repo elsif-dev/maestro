@@ -1,5 +1,5 @@
 # QA Plan: Machine-wide lease summary in `status`
-**Status:** Approved
+**Status:** Draft
 **Feature:** F6 Machine-wide lease summary in `status` (#191)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@15216bf
 
@@ -30,7 +30,7 @@
 
 | Scenario | URL | Steps | Login | Data |
 |---|---|---|---|---|
-| S9 | none (CLI) | Run the setup command. In `/tmp/maestro-f6-signoff/checkout-a`, run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro dispatch docs --setup --detach --brief-text 'lease signoff'` once; pass if it returns a run id and holds the only capacity slot during its 120-second setup sleep. In `/tmp/maestro-f6-signoff/checkout-b`, run that exact command twice; pass if both return run ids and wait. From either checkout, run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro status`; pass if output is `{runs, machine}`, shows the checkout-a holder and both checkout-b waiters in the queue with contiguous positions, and includes load, memory, threshold and source. Run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro status <id>` for a returned id; pass if output remains an array with no `machine`. Kill the holder's `sleep` process with `kill -9` (or stop the holder), then rerun unfiltered status; pass if its row is `released`, or is gone after a waiter's poll reclaims it. Stop all three runs during the 120-second sleep; pass if no model worker starts. | none | Two throwaway checkouts, shared private home, three `sleep` setup runs; no model CLI |
+| S9 | none (CLI) | From the worktree root, run `bash scripts/signoff/f6-lease-setup.sh`. In `/tmp/maestro-f6-signoff/checkout-a`, run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro dispatch docs --setup --detach --brief-text 'lease signoff'` once; pass if it returns a run id and holds the only capacity slot during its 120-second setup sleep. In `/tmp/maestro-f6-signoff/checkout-b`, run that exact command twice; pass if both return run ids and wait. From either checkout, run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro status`; pass if output is `{runs, machine}`, shows the checkout-a holder and both checkout-b waiters in the queue with contiguous positions, and includes load, memory, threshold and source. Run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home MAESTRO_LEASE_CAPACITY=1 maestro status <id>` for a returned id; pass if output remains an array with no `machine`. Kill the holder's `sleep` process with `kill -9` (or stop the holder), then rerun unfiltered status; pass if its row is `released`, or is gone after a waiter's poll reclaims it. Stop all three runs during the 120-second sleep; pass if no model worker starts. | none | Two throwaway checkouts, shared private home, three `sleep` setup runs; no model CLI |
 
 ### Seed data and fixtures
 
@@ -50,8 +50,8 @@ No web service or port is used. S9 is CLI-only (`URL: none (CLI)`); no `maestro 
 
 ### Stubs and reset
 
-Automated tests stub `HostProbe` and process identity and use temp databases. For S9, stop every seeded run, then remove only `/tmp/maestro-f6-signoff`. Do not use the real user home or start a model CLI.
+Automated tests stub `HostProbe` and process identity and use temp databases. For S9, stop every seeded run, then reset only the throwaway sign-off data with `bash scripts/signoff/f6-lease-setup.sh --reset`. Do not use the real user home or start a model CLI.
 
 ### Setup command
 
-`node --input-type=module -e 'import { mkdirSync, writeFileSync } from "node:fs"; const root = "/tmp/maestro-f6-signoff"; for (const name of ["home", "checkout-a", "checkout-b"]) mkdirSync(`${root}/${name}/.maestro`, { recursive: true, mode: 0o700 }); for (const name of ["checkout-a", "checkout-b"]) { writeFileSync(`${root}/${name}/.maestro/config.yml`, "workflow:\n  setup_command: sleep 120\n"); writeFileSync(`${root}/${name}/README.md`, "Maestro F6 sign-off checkout\n"); } console.log(root);'`
+`bash scripts/signoff/f6-lease-setup.sh` (reset with `bash scripts/signoff/f6-lease-setup.sh --reset`)

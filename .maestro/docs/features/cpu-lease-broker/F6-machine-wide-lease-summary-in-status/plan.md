@@ -1,6 +1,6 @@
 # Machine-wide lease summary in `status` build plan
 
-**Status:** Approved
+**Status:** Draft
 **Feature:** F6 Machine-wide lease summary in `status` (#191)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@15216bf
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/architecture.md@c73b52d
@@ -9,7 +9,7 @@
 
 ## Global constraints
 
-- Work test first. Task 1, alone in wave 1, writes failing tests for every automated QA scenario S1–S8 before production or documentation changes. Name each new test `F6 S<n> …`; S8 has separate CLI and MCP assertions. Record the observed failure for each scenario and keep the assertions while implementing. S9 is manual and uses the QA plan's inline setup command; no committed setup asset is needed because that command is self-contained and repeatable against a throwaway directory.
+- Work test first. Task 1, alone in wave 1, writes failing tests for every automated QA scenario S1–S8 before production or documentation changes. Name each new test `F6 S<n> …`; S8 has separate CLI and MCP assertions. Record the observed failure for each scenario and keep the assertions while implementing. S9 is manual; Task 5 supplies a committed setup script because QA run `20261110T213233-qa-738a5e` found that the QA plan's inline setup creates plain directories without git commits or complete role configuration, so `dispatch docs` cannot run there.
 - Follow AGENTS.md: Node `>=24.16`, ESM, erasable TypeScript, `.ts` relative imports, no new dependencies, and no new migration. `src/lease/` does not read `process.env`; use injected `env`, clock, `HostProbe`, boot id, and process-start readers. Do not edit `src/store/migrations.ts`, change the lease schema, add a broker daemon, or call a real model CLI or mux in tests. F5 owns the lease database v2 migration and `explicit_receipt` table; F6 reads only active `lease` rows.
 - Preserve the approved response contract. Only unfiltered CLI/MCP status returns `{ runs, machine }`; ids and `--active` still return `StatusRow[]`. The machine summary spans checkouts sharing `MAESTRO_HOME`, uses F4 order `priority DESC, enqueued_at ASC, id ASC`, and displays dead database rows as `released` without reclaiming them. Queue positions are contiguous among live queued rows. Probe readings remain `null` when unknown; the threshold uses F2's configured override or `0.9 * cores` with source. Never expose internal row id, `owner_key`, `proof`, `holder_start`, or `boot_id`.
 - The new database reader uses `new DatabaseSync(path, { readOnly: true })`, without `immutable=1`. Status never changes lease rows or the main `leases.db` content, never creates `leases.db` or its directory when absent, and never takes a write lock or runs reclaim/promote. SQLite may create or touch `-wal`/`-shm` sidecars when reading an existing WAL database. Do not use the write-capable `connection()`, `run()`, or `classify()` per row on the status path. Reuse shared version support and select only columns present, so v1 without `command_key` is readable; after F5 integration, v2 controller explicit rows can have null `run_id`/`attempt_n` and expose non-null `command_key`. An unreadable or unsupported database adds `machine.error` while preserving `runs` and independently sampled `load`.
@@ -19,7 +19,7 @@
 
 ## Waves
 
-Wave 1 contains only Task 1. Its new S1–S8 assertions should be red against the current code, while existing tests remain green; report any assertion that already passes rather than forcing a failure. Wave 2 contains Task 2, the read-only lease reader. Wave 3 contains Task 3, which integrates the summary into shared status and the CLI/MCP surfaces, and Task 4, which documents the new contract in a disjoint file. Task 3 depends on Task 2; Task 4 depends on Task 1 and can run beside Task 3. After both tasks finish, the controller reviews their combined diff and performs the full-suite gate. S9 remains the manual sign-off scenario defined in the approved QA plan; it does not need another plan task.
+Wave 1 contains only Task 1. Its new S1–S8 assertions should be red against the current code, while existing tests remain green; report any assertion that already passes rather than forcing a failure. Wave 2 contains Task 2, the read-only lease reader. Wave 3 contains Task 3, which integrates the summary into shared status and the CLI/MCP surfaces, and Task 4, which documents the new contract in a disjoint file. Task 3 depends on Task 2; Task 4 depends on Task 1 and can run beside Task 3. After both tasks finish, the controller reviews their combined diff and performs the full-suite gate. Wave 4 contains Task 5, which replaces the QA plan's unusable inline S9 setup with a committed, idempotent script and validates both throwaway checkouts without starting runs. S9's actual contention sequence remains a manual sign-off step.
 
 ### Task 1. Write failing automated scenario tests
 
@@ -76,4 +76,17 @@ Serialize the shared result through CLI and MCP without separate projections. Up
 
 Update `docs/setup.md` with a compact unfiltered `{ runs, machine }` example, a filtered-array example, cross-checkout scope, F4 queue ordering and released rows, field units, null probe readings and threshold source, and the `machine.error` recovery text from approved UX. State that `owner_key`, `proof`, `holder_start`, `boot_id`, and the internal row id are not exposed; `command_key` appears only for a non-null value. Retain the existing per-run waiting section. Search checked-in plugin/skill sources for callers that parse unfiltered status as an array; update any such consumer in the same task and add each actual path to its handoff's Files list. Do not edit historical `docs/superpowers/` specifications. The current search found no checked-in parser requiring a change.
 
-No standalone S9 asset is added: the QA plan already has the inline setup command and reset steps. Review the documentation against the approved UX and QA plan, then let the controller run the combined wave-3 full-suite gate.
+Review the documentation against the approved UX and QA plan, then let the controller run the combined wave-3 full-suite gate. Task 5 supplies the S9 setup asset and its safer reset procedure.
+
+### Task 5. Committed S9 sign-off setup script
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 4
+**Depends on:** Task 3
+**Files:** scripts/signoff/f6-lease-setup.sh
+**Covers:** S9
+
+Model `scripts/signoff/f2-lease-setup.sh`, with an idempotent normal invocation and `--reset`. Use only `/tmp/maestro-f6-signoff` as the root; refuse a symlink, an unmarked existing root, an unsafe resolved root, or any path outside that exact tree. Create a private shared `home` with mode `0700`, plus `checkout-a` and `checkout-b` as git repositories, each with an initial commit using a script-local git identity so no global git configuration is required. Give each checkout `.maestro/config.yml` with `version: 1`, `multiplexer: none`, a cheap `signoff` tier, a `docs` role on that tier, a `merge-queue` role, and `workflow.setup_command: sleep 120`. Keep the two checkouts separate but point both at the same `MAESTRO_HOME`. The script prints the root, both checkout paths, and the environment to export (`MAESTRO_HOME=/tmp/maestro-f6-signoff/home` and a consistent `MAESTRO_LEASE_CAPACITY` for the later contention steps). It only prepares fixtures; it never dispatches, starts, or stops a run.
+
+Prove setup is repeatable by running the script twice, then running `--reset` and invoking it again. After setup, from **each** checkout, run `MAESTRO_HOME=/tmp/maestro-f6-signoff/home node <worktree>/src/cli/bin.ts status` and require a successful `{runs, machine}` JSON result. Also run `config check` there if needed to diagnose a failure; do not treat plain directory creation as readiness. Clean up only the marked throwaway root after the check. Update the S9 handoff to use this script instead of the QA plan's inline command; the manual S9 steps still create the holder and waiters later.
