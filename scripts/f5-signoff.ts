@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/tools.ts";
 import type { LeaseDeps } from "../src/lease/db.ts";
@@ -33,11 +33,12 @@ function link(server: { connect: (transport: unknown) => Promise<void> }) {
 
 async function main(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "maestro-f5-signoff-"));
+  const dbPath = join(root, "home", ".maestro", "leases.db");
+  assert.ok(resolve(dbPath).startsWith(resolve(root) + sep), "sign-off lease DB must be inside its temporary root");
   const home = join(root, "home");
   const checkout = join(root, "checkout");
   mkdirSync(join(home, ".maestro"), { recursive: true, mode: 0o700 });
   mkdirSync(checkout, { recursive: true });
-  const dbPath = join(home, ".maestro", "leases.db");
   let now = 1_000;
   const starts = new Map<number, string | null>([[701, "701"], [702, "702"]]);
   const leaseDeps: LeaseDeps = {

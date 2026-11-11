@@ -38,7 +38,7 @@ export const LEASE_IS_QUEUED = "lease is queued; call lease_cancel";
 export const LEASE_THRESHOLD_UNKNOWN = "lease threshold unknown";
 export const LEASE_WIDER_THAN_CAPACITY = "lease wider than capacity";
 
-const VERSION = 2;
+const VERSION = 1;
 const NETWORK_FS = new Set(["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "smbfs", "afpfs", "webdav", "osxfuse", "macfuse", "fusefs", "ftp"]);
 const BUSY_TEXT = (path: string) => `maestro: lease database ${path} remained busy beyond the 5s retry budget; inspect for another active Maestro process, then retry dispatch.`;
 const schema = `CREATE TABLE lease (
@@ -95,12 +95,31 @@ function prepare(path: string, deps: LeaseDeps): void {
 }
 function checkVersion(db: DatabaseSync, path: string): number {
   const found = Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
-  if (found > VERSION) throw new Error(`maestro: lease database ${path} has format version ${found}, newer than supported version 2; upgrade Maestro before retrying.`);
+  const newer = () => new Error(`maestro: lease database ${path} has format version ${found}, newer than supported version 1; upgrade Maestro before retrying.`);
+  if (found > 2) throw newer();
+  if (found === 2) {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
+    const names = new Set(tables.map((table) => table.name));
+    const expected = ["id", "kind", "owner_key", "run_id", "attempt_n", "checkout", "command_key", "commands", "width", "rss_bytes", "state", "priority", "enqueued_at", "granted_at", "holder_pid", "holder_start", "boot_id", "proof", "wait_until"];
+    const columns = names.has("lease") ? (db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name) : [];
+    const receiptColumns = names.has("explicit_receipt") ? (db.prepare("PRAGMA table_info(explicit_receipt)").all() as Array<{ name: string }>).map((column) => column.name) : [];
+    if (!names.has("lease") || !names.has("explicit_receipt") || names.has("lease_meta") ||
+      columns.length !== expected.length || columns.some((column, index) => column !== expected[index]) ||
+      receiptColumns.join(",") !== "lease_id,owner_key,terminal_state,ended_at") throw newer();
+  }
   if (found === 0) {
     const exists = Number((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n) > 0;
     if (exists) throw new Error(`maestro: lease database ${path} has an incomplete version-0 format; preserve or move the file, then restore a supported lease database before retrying.`);
   }
   return found;
+}
+function tableExists(db: DatabaseSync, name: string): boolean {
+  return Number((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name=?").get(name) as { n: number }).n) > 0;
+}
+function minorVersion(db: DatabaseSync): number {
+  if (!tableExists(db, "lease_meta")) return 1;
+  const row = db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number } | undefined;
+  return row?.value ?? 1;
 }
 function connection(path: string, deps: LeaseDeps): DatabaseSync {
   prepare(path, deps);
@@ -109,12 +128,16 @@ function connection(path: string, deps: LeaseDeps): DatabaseSync {
     const version = checkVersion(db, path);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
-    if (version === 0) { db.exec(schema); db.exec("PRAGMA user_version = 2"); }
-    else if (version === 1) {
+    if (version === 0) {
+      db.exec(schema);
+      db.exec("CREATE TABLE lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO lease_meta (key, value) VALUES ('minor', 2); PRAGMA user_version = 1");
+    } else if (version === 1 && minorVersion(db) < 2) {
       db.exec("ALTER TABLE lease RENAME TO lease_v1");
       db.exec(schema);
       db.exec("INSERT INTO lease (id, kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) SELECT id, 'prefix', NULL, run_id, attempt_n, checkout, NULL, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until FROM lease_v1");
-      db.exec("DROP TABLE lease_v1; PRAGMA user_version = 2");
+      db.exec("DROP TABLE lease_v1; CREATE TABLE IF NOT EXISTS lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO lease_meta (key, value) VALUES ('minor', 2) ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value); PRAGMA user_version = 1");
+    } else if (version === 2) {
+      db.exec("CREATE TABLE IF NOT EXISTS lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO lease_meta (key, value) VALUES ('minor', 2) ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value); PRAGMA user_version = 1");
     }
     return db;
   } catch (error) { db.close(); throw error; }
