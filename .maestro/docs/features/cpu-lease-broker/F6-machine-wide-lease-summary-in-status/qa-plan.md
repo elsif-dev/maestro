@@ -1,5 +1,5 @@
 # QA Plan: Machine-wide lease summary in `status`
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Machine-wide lease summary in `status` (#191)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@15216bf
 
