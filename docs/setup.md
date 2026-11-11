@@ -242,7 +242,7 @@ Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`
 
 ### Session kickoff and wrapup
 
-The `/maestro:kickoff` and `/maestro:wrapup` skills reopen eligible worktree controllers at session start and coordinate their shutdown and a session summary at session end. Kickoff resumes only named, recorded worktrees whose controller is confirmed absent; live, unknown or ineligible worktrees are skipped. It uses the existing worktree start/reopen flow described above. If queued merge-queue work exists, kickoff resumes its driver; see [Merge queue](#merge-queue).
+The `/maestro:kickoff` and `/maestro:wrapup` skills reopen eligible worktree controllers at session start and coordinate their shutdown and a session summary at session end. `/maestro:restart` reconnects eligible live controllers after a rebuild; see [Restart live controllers after a rebuild](#restart-live-controllers-after-a-rebuild). Kickoff resumes only named, recorded worktrees whose controller is confirmed absent; live, unknown or ineligible worktrees are skipped. It uses the existing worktree start/reopen flow described above. If queued merge-queue work exists, kickoff resumes its driver; see [Merge queue](#merge-queue).
 
 Wrapup has three phases. Run `maestro session wrapup --phase prepare` (or `session_wrapup` with `phase: "prepare"`) to get the session id, eligible worktrees, pane identities and active run ids. Preparation returns `prepareSeq`; pass that exact value to finalize as `--prepare SEQ` with the same `--session ID`. A newer prepare invalidates an older sequence. Before finalizing each live controller, the skill asks it to reply `SAFE: <one-line status>`. Record each prepared live worktree as `safe`, `idle` (idle notice without a reply), `timeout` (no reply before the wait expires), or `unreachable` (controller cannot be resolved). The optional status follows a colon, for example `--outcome <worktree>=safe:<status>`; repeat `--outcome` for each live worktree. Every prepared live worktree must have exactly one outcome. Prepared absent worktrees need no outcome and are finalized with the reason `no controller`.
 
@@ -251,6 +251,21 @@ Finalize handles live and absent worktrees one at a time: it stops and verifies 
 Use `maestro session wrapup --phase summary --session ID` after finalize. Kickoff, finalize and summary share one repository-wide lease; a concurrent call returns `{ busy: true }` and does no work. Finalize and summary are safe to rerun after an error or timeout: a step ledger tracks progress, and retries reconcile completed effects by the WIP commit trailer, digest's hidden marker or summary document path instead of repeating them. These commands are bounded: when a result has `done: false`, call the same operation again with its `next` value as `--cursor` until `done` is true. The skills follow this `{done, next}` cursor loop. Prepare is a single call that records the worktree snapshot. The tracker and PR client are optional, so kickoff/finalize and the summary still work without a GitHub remote; tracker-derived and PR-derived summary sections are omitted with a note when unavailable. Issue and bug searches cap at 50 each, and merged PR collection caps at 100 across two pages; a `truncated` flag in the summary identifies a cap that was reached.
 
 Summary documents are written under `.maestro/docs/sessions/`. For touched open issues, the summary phase posts a wrapup digest comment carrying a hidden session marker; it skips closed issues and avoids duplicate comments. These comments require both the tracker and PR client to be configured.
+
+### Restart live controllers after a rebuild
+
+After rebuilding Maestro, a live controller's old MCP server refuses calls with `Maestro was rebuilt since this MCP server started`. Restart reconnects that controller to the current build and resumes its Claude conversation. Run restart from the main checkout so it can find the project's worktrees:
+
+```sh
+maestro session restart
+maestro session restart --branch feat/my-change
+```
+
+The equivalent MCP tool is `session_restart`, with `{}` to select every worktree or `{ branches: ["feat/my-change"] }` to select named branches. The CLI accepts repeated `--branch` flags. Both interfaces accept a cursor (`--cursor C` in the CLI, `cursor` in MCP) to continue a page. If a result has `done: false`, pass its `next` value as the next cursor until it is done. A concurrent session operation can return `{ busy: true }`; retry after the other operation releases the repository lease.
+
+Restart only proceeds when Herdr and Claude both report the controller idle. Herdr reports a ready controller as either `idle` or `done`; Maestro treats both states as idle. Claude's matching session file must still report `idle`. It skips with the reason `busy`, `waiting on question`, `unknown activity`, `unknown controller`, `absent controller`, `absent session id`, `branch not found`, `worktree not found` or `unsupported multiplexer <name>`. Each page reports `restarted`, `skipped` and `failed` controllers separately. If a replacement fails after the old controller exits, the failure may include a `manual recovery` command; use that command from the worktree to resume the recorded conversation.
+
+For each controller, Maestro gets the Claude process ID from its Herdr pane and checks the matching `sessions/<pid>.json` file under `~/.claude/` (or the directory set by `CLAUDE_CONFIG_DIR`). It verifies that the session belongs to that process and worktree before using its session ID. Herdr splits a replacement pane in the same tab, exits the old Claude process, then runs `claude --resume <id>` in the new pane with the worktree's port environment. The pane ID changes; the workspace and layout slot stay in place. The resumed controller reconnects to Maestro, and dispatched worker runs keep running so the controller can reattach to them with `wait`. This operation supports Herdr only; `cmux` and `none` report unsupported. See `src/session/restart.ts`, `src/session/claude-session.ts` and `src/mux/herdr.ts` for these checks and pane steps.
 
 #### Verifying the queue
 
