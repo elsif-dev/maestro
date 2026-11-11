@@ -6,6 +6,13 @@ export class MuxUnavailable extends Error {
   }
 }
 
+export class ControllerReplacementAborted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ControllerReplacementAborted";
+  }
+}
+
 import type { Runtime } from "../config/schema.ts";
 
 export type AgentEvent = { source: Runtime; event: string };
@@ -17,6 +24,8 @@ export type MuxName =
   | "herdr";
 
 export type ControllerState = { state: "live"; ref: unknown } | { state: "absent" } | { state: "unknown" };
+export type ControllerAgentState = "idle" | "working" | "blocked" | "unknown";
+export type PaneProcessInfo = { pid: number; procStart?: string; agentSessionId?: string };
 
 export type HostOpts = {
   runId: string;
@@ -58,5 +67,8 @@ export interface Multiplexer {
   openTab?(o: { cwd: string; label: string; command: string; env: Record<string, string>; workspace?: unknown }): Promise<unknown>;
   /** Starts an interactive controller and returns its pane ref; errors are reported to the caller. */
   startController?(ref: unknown, o: { cwd: string; argv: string[]; env: Record<string, string>; label?: string }): Promise<unknown>;
+  controllerState?(ref: unknown): Promise<ControllerAgentState>;
+  paneProcessInfo?(ref: unknown): Promise<PaneProcessInfo | undefined>;
+  replaceController?(ref: unknown, o: { cwd: string; sessionId: string; env: Record<string, string>; beforeExit?: () => Promise<string | undefined> }): Promise<{ pane: unknown }>;
   closeWorktree?(ref: unknown): Promise<"closed" | "gone">;
 }

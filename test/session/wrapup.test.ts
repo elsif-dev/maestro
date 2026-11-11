@@ -176,6 +176,7 @@ test("prepare snapshots multiple worktrees, bumps prepare sequence, and writes n
   assert.equal(result.worktrees[0].issue, "#1");
   assert.deepEqual(result.worktrees[0].activeRunIds, ["run-a"]);
   assert.equal(ctx.store.sessionLock.held, false);
+  assert.deepEqual(Object.keys(result).sort(), ["prepareSeq", "sessionId", "worktrees"]);
 });
 
 test("finalize rejects stale prepare sequence and outcome maps with missing or extra keys", async () => {
