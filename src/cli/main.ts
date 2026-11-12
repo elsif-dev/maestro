@@ -38,7 +38,8 @@ import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
-import { leaseDbPath } from "../config/home.ts";
+import { claudeConfigDir, leaseDbPath } from "../config/home.ts";
+import { claudeSessionIdFor } from "../session/claude-session.ts";
 import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
@@ -305,7 +306,8 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
           : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
       };
       const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
-      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid } satisfies ControllerLeaseDeps;
+      const sessionId = claudeSessionIdFor(claudeConfigDir(io.env), process.ppid, io.env);
+      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
         opener: systemOpener(io.env, process.platform),
         hasDisplay: hasDisplay(io.env, process.platform),

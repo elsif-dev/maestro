@@ -64,11 +64,20 @@ async function occupyAndQueue(f: Awaited<ReturnType<typeof fixture>>, id: string
   return { blockerId, blockerProof, proof, id: queued.id };
 }
 
+// The child runner adopts the grant, runs the instant fake worker and releases the prefix
+// row within a few ms, so a "granted to the child" snapshot is easy to miss under load
+// (#226). Adoption is proven either by that snapshot or, once the row is gone, by the
+// runner having spawned the worker, which it only does after a successful adopt.
 async function waitForChildAdoption(f: Awaited<ReturnType<typeof fixture>>, id: string) {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     const row = f.lease.readPrefixRow(f.dbPath, f.deps as never, id, 1);
     if (row?.state === "granted" && row.holderPid !== process.pid) return;
+    if (!row) {
+      const attempt = f.p.store.getAttempt(id, 1);
+      assert.notEqual(attempt?.stop_reason, "lease lost", "the runner failed to adopt the lease");
+      if (attempt?.pid !== undefined) return;
+    }
     await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
   assert.fail("worker did not adopt the lease within five real seconds");

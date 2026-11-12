@@ -17,7 +17,7 @@
  * Both registrations expose `lease_acquire` ({command: string}), `lease_poll`/`lease_cancel`/
  * `lease_release` ({lease_id: number}, a positive safe integer), with the four descriptions
  * below copied verbatim from architecture.md's Interfaces table. The controller derives its
- * owner key randomly per server instance and its holder from `parentPid`/`leaseDeps.procStart`/
+ * owner key from its Claude session (see lease-owner.test.ts, #225) and its holder from `parentPid`/`leaseDeps.procStart`/
  * `leaseDeps.bootId`, captured once. The worker derives its owner key from the token-bound run
  * and its holder from that run's stored live attempt pid/pid_start in `Store`, re-resolved on
  * every call. Neither `owner_key` nor `proof` ever appears in a tool response.

@@ -408,7 +408,8 @@ function explicitAction(dbPath: string, deps: LeaseDeps, id: number, ownerKey: s
     const row = ownedRow(db, id, ownerKey);
     if (!row) {
       const terminal = ownedReceipt(db, id, ownerKey);
-      if (terminal && ((action === "cancel" && terminal === "cancelled") || (action === "release" && terminal === "released"))) return { ok: "receipt", id, state: terminal };
+      // The caller's own receipt, or a lease that already ended without it (expired or reclaimed), is reported as is.
+      if (terminal && (terminal === (action === "cancel" ? "cancelled" : "released") || terminal === "expired" || terminal === "reclaimed")) return { ok: "receipt", id, state: terminal };
       return { ok: "unavailable" };
     }
     if (action === "cancel" && row.state === "granted") return { ok: "error", reason: LEASE_ALREADY_GRANTED };
@@ -430,5 +431,21 @@ export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string, 
     for (const row of owned) db.prepare("DELETE FROM lease WHERE id=?").run(Number(row.id));
     promote(db, deps, cap);
     return { removed: owned.length };
+  });
+}
+/**
+ * Gives `ownerKey` the controller's explicit leases in `checkout` and makes `holder` their holder. Leases held by
+ * this same Claude process under an earlier controller key (its session id changed, e.g. after /clear) are rekeyed;
+ * leases of `ownerKey` held by an exited process (before `session restart`) move to the resumed one. Runs before
+ * any reclaim. Worker leases (`run_id` set) are never touched.
+ */
+export function adoptExplicit(dbPath: string, deps: LeaseDeps, ownerKey: string, checkout: string, holder: Holder): { adopted: number } {
+  if (!existsSync(dbPath)) return { adopted: 0 };
+  return run(dbPath, deps, (db) => {
+    const rekeyed = db.prepare("UPDATE OR IGNORE lease SET owner_key=? WHERE kind='explicit' AND run_id IS NULL AND checkout=? AND owner_key<>? AND holder_pid=? AND holder_start=? AND boot_id=?")
+      .run(ownerKey, checkout, ownerKey, holder.pid, holder.start, holder.bootId).changes;
+    const moved = db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
+      .run(holder.pid, holder.start, holder.bootId, ownerKey, holder.pid, holder.start, holder.bootId).changes;
+    return { adopted: Number(rekeyed) + Number(moved) };
   });
 }
