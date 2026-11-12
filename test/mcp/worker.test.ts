@@ -12,7 +12,7 @@ import { answer, askQuestion, openQuestions, readInbox, send as sendMessage } fr
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import type { Run } from "../../src/store/store.ts";
-import { CONFIG, commitInit, makeProject, until, type Project } from "../helpers/project.ts";
+import { CONFIG, commitInit, makeProject, seedFullCohort, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
@@ -638,6 +638,7 @@ test("F4 S1 queue-worker dispatch persists priority for allowed children", async
   execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "owner", wt]);
   execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
   const wtReal = realpathSync(wt);
+  seedFullCohort({ root: wtReal, store: p.store }, "test", "true");
   const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
   p.store.insertRun(run("queue-run", { role: "merge-queue", tags: {
     queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
