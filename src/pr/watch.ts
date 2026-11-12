@@ -9,22 +9,31 @@ import { headOf } from "../worktree/worktree.ts";
 import { resolveRepo } from "./repo.ts";
 import { readPr, worktreeOf, writePr } from "./state.ts";
 
-/** The verdict a watch run reached, read from its log; undefined when it has none (yet). */
-function verdictOf(store: Store, runId: string | undefined): string | undefined {
-  const attempt = runId === undefined ? undefined : store.getAttempt(runId, 1);
-  if (!attempt) return undefined;
+/**
+ * Whether a push after the controller's watch `runId` is a CI fix round: its log's verdict is
+ * `red`, or it has no verdict and is still running (an unseen verdict may be red, so skipping the
+ * wait cannot dodge the cap). Any other verdict, an ended watch without one, or no recorded watch
+ * (legacy state) is not.
+ */
+function fixRoundAfter(store: Store, runId: string | undefined): boolean {
+  const run = runId === undefined ? undefined : store.getRun(runId);
+  if (!run) return false;
+  const attempt = store.getAttempt(run.id, 1);
+  let verdict: string | undefined;
   try {
-    const parsed = watch.parse(readFileSync(attempt.log_path, "utf8"));
-    return (JSON.parse(parsed.result) as { verdict?: string }).verdict;
+    if (attempt) verdict = (JSON.parse(watch.parse(readFileSync(attempt.log_path, "utf8")).result) as { verdict?: string }).verdict;
   } catch {
-    return undefined;
+    verdict = undefined;
   }
+  if (verdict !== undefined) return verdict === "red";
+  return run.status === "pending" || run.status === "running" || run.status === "waiting_lease";
 }
 
 /**
  * Starts a `_pr-poll` watch run over the worktree's current PR. A fix round counts only when
- * HEAD moved since the controller's previous watch and that watch ended `red`: pushes after a
- * green or no_checks watch (merging main, answering a review bounce) are not CI fix rounds.
+ * HEAD moved since the controller's previous watch and that watch ended `red` or has no verdict
+ * yet (see `fixRoundAfter`): pushes after a green or no_checks watch (merging main, answering a
+ * review bounce) are not CI fix rounds.
  * `rounds: false` (the merge-queue worker) neither checks nor touches the controller's counter.
  */
 export async function startWatch(
@@ -38,7 +47,7 @@ export async function startWatch(
 
   const head = headOf(worktree, env);
   const counted = o.rounds !== false;
-  const fixPush = pr.watched_head !== undefined && pr.watched_head !== head && verdictOf(store, pr.watched_run) === "red";
+  const fixPush = pr.watched_head !== undefined && pr.watched_head !== head && fixRoundAfter(store, pr.watched_run);
   const round = counted && fixPush ? pr.rounds + 1 : pr.rounds;
   if (counted && round > cfg.pr.max_rounds) throw new UsageError(`cap reached: ${cfg.pr.max_rounds} fix rounds`);
 

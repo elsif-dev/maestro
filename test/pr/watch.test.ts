@@ -206,6 +206,27 @@ test("a red watch followed by a non-red one does not carry the red into the next
   await wait(ctx, [merged.run_id]);
 });
 
+test("a push while the previous watch is still running counts, so skipping the wait cannot dodge the cap", async () => {
+  const { p, ctx } = fixture(3);
+  const first = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 1000 });
+  await until(() => p.ctx().store.getAttempt(first.run_id, 1)?.pid);
+
+  newCommit(p.root);
+  const second = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(second.round, 1, "an unconcluded previous watch is treated as a possible red");
+  await stop(ctx, [first.run_id]);
+  await wait(ctx, [first.run_id, second.run_id]);
+});
+
+test("legacy PR state without watched_run does not count a moved head", async () => {
+  const { p, ctx, head } = fixture(3);
+  writePr(ctx.store, p.root, { ...readPr(ctx.store, p.root)!, watched_head: head });
+  newCommit(p.root);
+  const out = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(out.round, 0);
+  await wait(ctx, [out.run_id]);
+});
+
 test("a merge-queue watch neither checks nor consumes the controller's fix-round cap (#217)", async () => {
   const { p, ctx } = fixture(1);
   const prior = readPr(ctx.store, p.root)!;
