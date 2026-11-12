@@ -414,7 +414,7 @@ test("F10 S3 the worker hook resolves the run store and lease database from the 
   const root = realpathSync(p.root);
   commitInit(root);
   const wt = join(tempDir("maestro-wt-"), "wt");
-  execFileSync("git", ["-C", root, "worktree", "add", "-q", wt, "-b", "side"]);
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", wt, "-b", "lease-hook-side"]);
   const home = tempDir("maestro-home-");
   const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
   p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });

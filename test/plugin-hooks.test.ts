@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { ROLE_PREAMBLE } from "../src/inbox/framing.ts";
+import { tempDir } from "./helpers/tmp.ts";
 
 const hooksPath = new URL("../plugin/hooks/hooks.json", import.meta.url);
 
@@ -41,7 +41,7 @@ test("F10 S12 plugin lease hook exits 0 when _lease-hook is unknown (stale CLI)"
   const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>> };
   const command = hooks.hooks.PreToolUse?.find((candidate) => candidate.matcher === "Bash")?.hooks[0]?.command;
   assert.equal(command, "maestro _lease-hook || true");
-  const root = mkdtempSync(join(tmpdir(), "maestro-stale-hook-"));
+  const root = tempDir("maestro-stale-hook-");
   try {
     const bin = join(root, "bin");
     const home = join(root, "home");
