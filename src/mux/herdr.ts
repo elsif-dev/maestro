@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { LivePane } from "../store/panes.ts";
 import type { Store } from "../store/store.ts";
 import { classify, TIMEOUT_EXIT } from "./herdr-errors.ts";
@@ -127,6 +127,21 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
     } catch { return undefined; }
   }
 
+  /**
+   * The pane's Claude process. Kickoff and reboot-restored panes run a shell that starts
+   * `claude` as a child, and Claude keys its session file by its own PID, so prefer the
+   * foreground `claude` process that leads the foreground process group over the shell PID.
+   */
+  function claudePid(info: { shell_pid: number; foreground_process_group_id?: unknown; foreground_processes?: unknown }): number {
+    const rows = Array.isArray(info.foreground_processes) ? info.foreground_processes as Array<{ pid?: unknown; name?: unknown; argv?: unknown }> : [];
+    const claude = rows.filter(row => Number.isSafeInteger(row?.pid) && (row.pid as number) > 0 &&
+      (row.name === "claude" || (Array.isArray(row.argv) && typeof row.argv[0] === "string" && basename(row.argv[0]) === "claude")))
+      .map(row => row.pid as number);
+    if (claude.includes(info.shell_pid)) return info.shell_pid;
+    // Only the foreground group leader is the pane's conversation; a Claude elsewhere in the group is not.
+    return claude.find(pid => pid === info.foreground_process_group_id) ?? info.shell_pid;
+  }
+
   async function processInfo(ref: HerdrRef): Promise<PaneProcessInfo | undefined> {
     const current = await paneGet(ref);
     if (!current) return undefined;
@@ -136,9 +151,10 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       if (!Number.isSafeInteger(info?.shell_pid) || info.shell_pid < 1 || info.pane_id !== ref.pane) return undefined;
       const pane = current;
       const session = pane.agent_session;
-      const start = processStart(info.shell_pid);
+      const pid = claudePid(info);
+      const start = processStart(pid);
       return {
-        pid: info.shell_pid,
+        pid,
         ...(start === undefined ? {} : { procStart: start }),
         ...(session?.agent === "claude" && session.kind === "id" && typeof session.value === "string" ? { agentSessionId: session.value } : {}),
       };
