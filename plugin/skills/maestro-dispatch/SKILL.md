@@ -27,6 +27,8 @@ For a review, use `tags: {reviews: "<run_id>"}` so Maestro can prefer a differen
 
 Always `dispatch`, then `wait`. `dispatch` returns `{run_id}` immediately.
 
+Before running a heavy command yourself, call `lease_acquire` with its command string. If it returns `queued`, do not run the command; poll `lease_poll` with that id about every 30 seconds or between other useful work, or call `lease_cancel` if you no longer need it. Run the command once only after `granted`, then call `lease_release` as soon as it ends, even if it failed. Never hold one lease while waiting for another. If an acquire response is lost, repeat the same command acquire to recover the same active id; retry a lost release response with the same id.
+
 ```
 dispatch {role, brief, tier?, label?, tags?, timeout_min?, cwd?, worktree?}  ->  {run_id}
 wait     {ids: [run_id, ...], for?}                               ->  {reports, pending, questions}

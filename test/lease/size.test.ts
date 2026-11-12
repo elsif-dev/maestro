@@ -1,6 +1,46 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sizePrefix, DEFAULT_LEASE_CPU_RATIO, DEFAULT_LEASE_RSS_BYTES } from "../../src/lease/size.ts";
+import { DEFAULT_LEASE_CPU_RATIO, DEFAULT_LEASE_RSS_BYTES, sizeExplicit, sizePrefix, type HistoryReader } from "../../src/lease/size.ts";
+
+const noHistory: HistoryReader = () => [];
+
+test("F5 S8 sizeExplicit normalizes the command and persists exactly one explicit entry", () => {
+  const sized = sizeExplicit("  npm   run   build  ", "/checkout/a", noHistory);
+  assert.deepEqual(sized.commands, [{ kind: "explicit", command: "npm run build" }]);
+  assert.equal(sized.width, 1);
+  assert.equal(sized.rssBytes, DEFAULT_LEASE_RSS_BYTES);
+});
+
+test("F5 S8 sizeExplicit rejects an empty normalized command", () => {
+  assert.throws(() => sizeExplicit("   ", "/checkout/a", noHistory), /empty command/i);
+  assert.throws(() => sizeExplicit("", "/checkout/a", noHistory), /empty command/i);
+});
+
+test("F5 S9 sizeExplicit uses per-checkout history and F3 defaults", () => {
+  const calls: unknown[] = [];
+  const history: HistoryReader = identity => {
+    calls.push(identity);
+    return identity.checkout === "/checkout/a" && identity.command === "npm run build"
+      ? [1, 2, 3].map((cpuRatio, id) => ({ id, wallMs: 1, cpuRatio, peakRssBytes: cpuRatio * 1024 }))
+      : [];
+  };
+  const sized = sizeExplicit("npm run build", "/checkout/a", history);
+  assert.equal(sized.width, 2);
+  assert.equal(sized.rssBytes, 2048);
+  const otherCheckout = sizeExplicit("npm run build", "/checkout/b", history);
+  assert.equal(otherCheckout.width, Math.max(1, Math.ceil(DEFAULT_LEASE_CPU_RATIO)));
+  assert.equal(otherCheckout.rssBytes, DEFAULT_LEASE_RSS_BYTES);
+  assert.deepEqual(calls[0], { checkout: "/checkout/a", kind: "explicit", command: "npm run build" });
+});
+
+test("F5 S9 explicit history read failures surface", () => {
+  assert.throws(() => sizeExplicit("x", "/checkout", () => { throw new Error("store read failed"); }), /store read failed/);
+});
+
+test("F5 S8 sizePrefix's command kind type still rejects an explicit command", () => {
+  // @ts-expect-error "explicit" is not a prefix command kind; sizeExplicit owns that path.
+  sizePrefix([{ kind: "explicit", command: "x" }], "/checkout", noHistory);
+});
 
 test("F3 S5 defaults and last-ten median", () => {
   assert.equal(DEFAULT_LEASE_CPU_RATIO, 1);
@@ -18,7 +58,7 @@ test("F3 S5 defaults and last-ten median", () => {
 
 test("F3 S6 prefix maxima", () => {
   const calls: string[] = [];
-  const result = sizePrefix([{ kind: "setup", command: "echo hi" }, { kind: "test", command: "echo hi" }], "/checkout", (id) => {
+  const result = sizePrefix([{ kind: "setup", command: "echo hi" }, { kind: "test", command: "echo hi" }], "/checkout", id => {
     calls.push(id.kind);
     return Array.from({ length: 3 }, (_, i) => ({ id: i, wallMs: 100 + i, cpuRatio: id.kind === "setup" ? 0.8 : 2.2, peakRssBytes: id.kind === "setup" ? 50 : 80 }));
   });

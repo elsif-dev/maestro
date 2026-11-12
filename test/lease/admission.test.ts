@@ -92,6 +92,13 @@ test("F2 S14 pure admission uses only the supplied fake snapshot", () => {
   assert.equal(admits(fakeSnapshot, 24, [], { width: 1, rssBytes: 1 }), true);
 });
 
+test("F5 S9 ordinary known load/memory pressure queues rather than rejecting", () => {
+  // At the threshold with no room for one more width, a known-pressure request queues; it is
+  // never confused with the explicit "lease wider than capacity" rejection of too-wide requests.
+  assert.equal(admissionChoice({ load1: () => 24, freeMemBytes: () => ample, cores: () => 24 }, 24, [], { width: 1, rssBytes: 0 }), "queue");
+  assert.equal(admissionChoice({ load1: () => 0, freeMemBytes: () => 0, cores: () => 24 }, 24, [], { width: 1, rssBytes: 1024 }), "queue");
+});
+
 test("F2 S24 override does not bypass load, reservations, or memory", () => {
   const candidate = { width: 1, rssBytes: 1024 };
   assert.equal(admissionChoice({ load1: () => 1, freeMemBytes: () => ample, cores: () => 24 }, 1, [], candidate), "queue");

@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { makeRepo, repoWith, BASE } from "./config/helpers.ts";
 import { makeProject } from "./helpers/project.ts";
+import { leaseDbPath } from "../src/config/home.ts";
 import { isRunServeChild, isStaleRunServeChild, parsePsServeLine, sweepStaleRunDirs } from "./global-setup.ts";
+
+test("test worker lease storage is isolated from the user's Maestro home", () => {
+  const realMaestroHome = join(homedir(), ".maestro");
+  assert.ok(process.env.MAESTRO_HOME);
+  assert.notEqual(process.env.MAESTRO_HOME, realMaestroHome);
+  assert.ok(!process.env.MAESTRO_HOME.startsWith(realMaestroHome + sep));
+  assert.notEqual(leaseDbPath(process.env, homedir), join(realMaestroHome, "leases.db"));
+});
 
 test("ps rows preserve roots with spaces and their owner uid", () => {
   const row = " 1234 1000 /usr/bin/node /checkout/src/cli/main.ts _proxy /tmp/claude-1000/maestro-test-run-a/project with spaces 28123 http://localhost:3000/ demo";
