@@ -459,6 +459,11 @@ export const migrations: Migration[] = [
       CREATE INDEX command_samples_identity ON command_samples (checkout, kind, command, id DESC);
     `,
   },
+  {
+    id: "2026-11-12-explicit-lease-pause",
+    sql: `ALTER TABLE runs ADD COLUMN lease_pause_accounted_until INTEGER;
+      ALTER TABLE runs ADD COLUMN lease_pause_attempt_n INTEGER;`,
+  },
 ];
 
 /**
