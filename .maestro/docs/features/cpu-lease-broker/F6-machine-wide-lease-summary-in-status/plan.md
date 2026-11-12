@@ -1,6 +1,6 @@
 # Machine-wide lease summary in `status` build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Machine-wide lease summary in `status` (#191)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@15216bf
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/architecture.md@c73b52d
