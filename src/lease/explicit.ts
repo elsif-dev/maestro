@@ -102,6 +102,7 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
         proof: newProof(),
         waitUntil: deps.maxWaitS === undefined ? null : now + deps.maxWaitS * 1000,
       }, deps.cap);
+      if (result.ok === "refused") throw serviceError(result.reason);
       if (result.ok === "rejected") throw serviceError(result.reason);
       return outcome(result, deps);
     },

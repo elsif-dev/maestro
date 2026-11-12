@@ -4,7 +4,7 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -441,6 +441,27 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         const sorted = rows.map((row) => row.wallMs).sort((a, b) => a - b);
         const middle = Math.floor(sorted.length / 2);
         return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
+      },
+    },
+    bypassEvents: {
+      append(event) {
+        db.prepare(`INSERT OR IGNORE INTO bypass_events
+          (at, runtime, outcome, checkout, command, run_id, session_id, tool_use_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(event.at, event.runtime, event.outcome, event.checkout, event.command,
+            event.runId ?? null, event.sessionId ?? null, event.toolUseId ?? null);
+      },
+      counts(filter: BypassEventFilter): Record<BypassOutcome, number> {
+        const clauses = ["runtime = 'claude'"];
+        const values: Cell[] = [];
+        if (filter.since !== undefined) { clauses.push("at >= ?"); values.push(filter.since); }
+        if (filter.until !== undefined) { clauses.push("at < ?"); values.push(filter.until); }
+        if (filter.checkout !== undefined) { clauses.push("checkout = ?"); values.push(filter.checkout); }
+        if (filter.sessionId !== undefined) { clauses.push("session_id = ?"); values.push(filter.sessionId); }
+        const rows = db.prepare(`SELECT outcome, COUNT(*) AS count FROM bypass_events WHERE ${clauses.join(" AND ")} GROUP BY outcome`).all(...values) as Array<{ outcome: BypassOutcome; count: number }>;
+        const counts: Record<BypassOutcome, number> = { denied: 0, granted: 0, passed: 0, refused: 0 };
+        for (const row of rows) counts[row.outcome] = row.count;
+        return counts;
       },
     },
     insertRun: (r) => insert("runs", RUN_COLS, toCells(r, RUN_JSON, false)),

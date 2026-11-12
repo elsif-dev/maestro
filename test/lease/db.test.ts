@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { admit, adopt, openLease, poll, readPrefixRow, release, type LeaseDeps } from "../../src/lease/db.ts";
 import { parseDarwinMounts } from "../../src/runner/procs.ts";
+import { openStore } from "../../src/store/sqlite.ts";
 import { fakeClock } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -460,6 +461,28 @@ test("F5 S7 adds minor-2 lease shape at user_version 1, preserving v1 prefix beh
   const before = readFileSync(newer);
   assert.throws(() => openLease(newer, deps), /has format version 3, newer than supported version 1/);
   assert.deepEqual(readFileSync(newer), before);
+});
+
+test("F10 S11 opening the checkout database's bypass_events migration does not change a separate leases.db's major/minor version", () => {
+  const { dbPath, deps, root } = setup();
+  openLease(dbPath, deps);
+  const before = new DatabaseSync(dbPath);
+  try {
+    assert.equal((before.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    assert.equal((before.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+  } finally { before.close(); }
+
+  // Opening and migrating a checkout database (src/store/sqlite.ts), which applies F10's
+  // bypass_events migration, is an entirely separate file and code path from leases.db
+  // (src/lease/db.ts); this asserts that migration leaves the latter's version untouched.
+  const checkoutStore = openStore(join(root, "maestro.db"));
+  checkoutStore.close();
+
+  const after = new DatabaseSync(dbPath);
+  try {
+    assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    assert.equal((after.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+  } finally { after.close(); }
 });
 
 test("F1 S10 busy retry retries the whole operation through its five-second budget", () => {

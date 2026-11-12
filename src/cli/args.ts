@@ -38,6 +38,7 @@ export const USAGE = `usage: maestro <command> [options]
   queue resume [--foreground] [--json]
   queue wait --pr N [--for S] [--json]
   session kickoff [--cursor C] [--json]
+  lease exec [--tool-use-id ID] -- <command...>
   session restart [--branch BRANCH]... [--cursor C] [--json]
   session wrapup --phase prepare [--json] | --phase finalize --session ID --prepare SEQ [--outcome W=safe|idle|timeout|unreachable[:status]]... [--outcomes-file F] [--cursor C] [--json] | --phase summary --session ID [--cursor C] [--json]
   merge_queue_wait {pr} is the owner tool for durable outcomes.
@@ -143,6 +144,7 @@ const SPECS: Record<string, Spec> = {
   },
   _run: {},
   _lease: { pid: { type: "string" } },
+  lease: { "tool-use-id": { type: "string" } },
   _sample: { kind: { type: "string" }, index: { type: "string" }, artifact: { type: "string" }, run: { type: "string" }, attempt: { type: "string" }, checkout: { type: "string" }, "load-threshold": { type: "string" }, "load-trail": { type: "string" } },
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },

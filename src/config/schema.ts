@@ -64,7 +64,7 @@ export type Config = {
   agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
-  workflow: { test_command: string; setup_command?: string; signoff_url?: string };
+  workflow: { test_command: string; setup_command?: string; signoff_url?: string; lease_hook: "deny" | "grant" };
   codexHome?: string;
   mainCheckout: string;
   dir: string;
@@ -217,6 +217,7 @@ const Workflow = z.strictObject({
   test_command: z.string().trim().min(1, "must be a non-empty string").default("npm test"),
   setup_command: z.string().trim().min(1, "must be a non-empty string").optional(),
   signoff_url: z.string().refine((url) => url.startsWith("http://") || url.startsWith("https://"), "must start with http:// or https://").optional(),
+  lease_hook: z.enum(["deny", "grant"], { error: "must be deny or grant" }).default("deny"),
 });
 
 const unique = (arr: string[]) => new Set(arr).size === arr.length;
@@ -267,7 +268,7 @@ export const ConfigSchema = z
     agents: z.array(Name).optional(),
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
-    workflow: Workflow.default({ test_command: "npm test" }),
+    workflow: Workflow.default({ test_command: "npm test", lease_hook: "deny" }),
   })
   .superRefine((c, ctx) => {
     const [lo, hi] = c.ports.range;

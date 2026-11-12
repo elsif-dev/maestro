@@ -137,6 +137,10 @@ test("brief file: stdin tells the worker to read it", () => {
   assert.equal(codex.command({ ...base, briefFile: "/r/b.md" }).stdin, "You are a writer.\n\nRead your brief from /r/b.md.");
 });
 
+test("F10 S12 Codex settings do not register the Claude-only lease hook", () => {
+  assert.ok(!codex.command(base).argv.join(" ").includes("_lease-hook"));
+});
+
 /**
  * Exact expected argv for an access level. The docs case uses the `docsonly`
  * permission profile rather than plain `-s workspace-write`: that is a

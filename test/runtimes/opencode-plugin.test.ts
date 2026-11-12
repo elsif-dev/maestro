@@ -23,6 +23,10 @@ test("root sessions, invalid events and spawn errors are silent", () => {
   assert.equal(calls, 1);
 });
 
+test("F10 S12 OpenCode plugin registration does not install the Claude-only lease hook", () => {
+  assert.equal(registerInboxNudge.toString().includes("_lease-hook"), false);
+});
+
 test("JSON argv preserves spaces in the executable and script paths", () => {
   const calls: Array<[string, string[]]> = [];
   handleAgentEvent({ type: "session.created", data: { parentID: "p", agent: "general" } },

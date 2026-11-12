@@ -40,6 +40,8 @@ export type CommandSpec = {
   agentEvent?: string[];
   /** Fixed argv prefix for this attempt's `_inbox-pending` command. */
   inboxNudge?: string[];
+  /** Fixed argv prefix for this attempt's Claude Bash lease hook. */
+  leaseHook?: string[];
   /** Absolute path for this attempt's runtime agent definition. */
   agentFile?: string;
   /** Fixed argv prefix for the docs PreToolUse guard. */

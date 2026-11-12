@@ -281,19 +281,96 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migrations append explicit-lease-pause after cohorts and load-failure", () => {
+// Snapshot of every migration id that must exist, unchanged, before F10's own migration. Comparing
+// against this literal list (rather than re-deriving it from `migrations`) catches an edit that
+// reorders, renames, or removes one of them, not just an append in the wrong place.
+const PRE_F10_IDS = [
+  "2026-10-16-initial",
+  "2026-10-16-attempts-nullable-launched-at",
+  "2026-10-16-panes",
+  "2026-10-16-panes-unique-claim",
+  "2026-10-16-inbox",
+  "2026-10-16-runs-worktree",
+  "2026-10-16-port-assignments",
+  "2026-10-16-task-trees",
+  "2026-10-20-runs-tier-reason",
+  "2026-10-21-attempts-tree",
+  "2026-10-21-merge-queue",
+  "2026-10-21-deliveries-reminded",
+  "2026-10-21-ux-annotations",
+  "2026-10-26-budget",
+  "2026-10-23-headless-merge-queue",
+  "2026-10-26-inbox-controller-scope",
+  "2026-10-28-ux-annotations-done",
+  "2026-11-02-merge-queue-stall",
+  "2026-11-02-session-markers",
+  "2026-11-07-run-lease-wait",
+  "2026-11-10-run-lease-priority",
+  "2026-11-10-command-samples",
+  "2026-11-11-cohorts",
+  "2026-11-11-load-failure",
+  "2026-11-12-explicit-lease-pause",
+];
+const PRE_F10_LEGACY_ORDER = [
+  "2026-10-16-initial",
+  "2026-10-16-attempts-nullable-launched-at",
+  "2026-10-16-panes",
+  "2026-10-16-panes-unique-claim",
+  "2026-10-16-inbox",
+  "2026-10-16-runs-worktree",
+  "2026-10-16-port-assignments",
+  "2026-10-16-task-trees",
+  "2026-10-20-runs-tier-reason",
+];
+
+test("F10 S11 bypass events migration is appended after command samples, and the older id list and LEGACY_ORDER are unchanged", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-12-explicit-lease-pause");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-11-load-failure");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-11-cohorts");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-10-run-lease-priority");
+  assert.equal(last?.id, "2026-11-12-bypass-events");
+  assert.ok(last?.sql.includes("bypass_events_dedupe"));
+  assert.deepEqual(migrations.slice(0, -1).map((m) => m.id), PRE_F10_IDS);
+  assert.deepEqual([...LEGACY_ORDER], PRE_F10_LEGACY_ORDER);
 });
 
-test("F7 S11 explicit lease pause migration is appended after existing migrations", () => {
+test("F10 S11 opening an existing pre-F10 checkout database creates bypass_events plus both indexes", () => {
+  const loadFailureIndex = migrations.findIndex((m) => m.id === "2026-11-12-explicit-lease-pause");
+  assert.notEqual(loadFailureIndex, -1);
+  const preF10 = migrations.slice(0, loadFailureIndex + 1);
+  assert.deepEqual(preF10.map((m) => m.id), PRE_F10_IDS);
+
+  const p = tmpDb();
+  const seed = new DatabaseSync(p);
+  migrate(seed, preF10);
+  assert.ok(!hasTable(seed, "bypass_events"), "the pre-F10 database has no bypass_events table yet");
+  seed.close();
+
+  const store = openStore(p);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  try {
+    assert.ok(hasTable(raw, "bypass_events"));
+    const names = (raw.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index') AND tbl_name = 'bypass_events'").all() as Array<{ name: string }>).map((r) => r.name);
+    assert.ok(names.includes("bypass_events"));
+    assert.ok(names.includes("bypass_events_window"));
+    assert.ok(names.includes("bypass_events_dedupe"));
+    assert.deepEqual(appliedIds(raw).sort(), migrations.map((m) => m.id).sort());
+  } finally { raw.close(); }
+});
+
+test("last migrations append explicit-lease-pause after cohorts and load-failure, bypass-events after that", () => {
+  const last = migrations[migrations.length - 1];
+  assert.equal(last?.id, "2026-11-12-bypass-events");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-12-explicit-lease-pause");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-11-load-failure");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-10-run-lease-priority");
+});
+
+test("F7 S11 explicit lease pause migration is appended after existing migrations, before F10's bypass-events", () => {
   const index = migrations.findIndex((migration) => migration.id === "2026-11-12-explicit-lease-pause");
   assert.notEqual(index, -1);
-  assert.equal(index, migrations.length - 1);
+  assert.equal(index, migrations.length - 2);
   assert.ok(migrations.findIndex((migration) => migration.id === "2026-11-10-command-samples") < index);
 });
 
@@ -322,8 +399,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration remains before session markers and later migrations", () => {
-  assert.equal(migrations[migrations.length - 8]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 7]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 9]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 8]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

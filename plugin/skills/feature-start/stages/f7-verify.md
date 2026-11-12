@@ -8,7 +8,7 @@ Dispatch `qa` in `mode: verify`; omit `tier`. Brief it with feature folder, appr
 
 ## Check
 
-Run the project's `workflow.test_command`, `maestro feature check <ref>` and `maestro feature signoff <ref>`. Confirm readiness is Verified before opening sign-off. `signoff_open`, user verdicts, `feature stage`, the `/signoff` page and the `pr_merge` signoff gate refuse user sign-off until then.
+Run workflow.test_command through the configured lease path: use lease_acquire / lease_poll until granted, then run once and lease_release, or issue the Claude Bash call in the foreground and follow its deny/grant hook behavior. A Bash command ending in & is denied under both strategies unless a held lease already covers it. Run maestro feature check and maestro feature signoff directly; they are not configured heavy commands. Confirm readiness is Verified before opening sign-off. `signoff_open`, user verdicts, `feature stage`, the `/signoff` page and the `pr_merge` signoff gate refuse user sign-off until then.
 
 ## Gate
 

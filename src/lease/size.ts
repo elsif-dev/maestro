@@ -11,7 +11,7 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
 }
 
-function normalize(command: string): string {
+export function normalizeCommand(command: string): string {
   return command.trim().replace(/\s+/g, " ");
 }
 
@@ -32,7 +32,7 @@ export function sizeExplicit(command: string, checkout: string, read: HistoryRea
   rssBytes: number;
   commands: [{ kind: "explicit"; command: string }];
 } {
-  const normalized = normalize(command);
+  const normalized = normalizeCommand(command);
   if (normalized.length === 0) throw new Error("empty command");
   return { ...sizeRecent(recentHistory(read({ checkout, kind: "explicit", command: normalized }))), commands: [{ kind: "explicit", command: normalized }] };
 }
@@ -42,7 +42,7 @@ export function sizePrefix(commands: Command[], checkout: string, read: HistoryR
   rssBytes: number;
   commands: Command[];
 } {
-  const normalized = commands.map(({ kind, command }) => ({ kind, command: normalize(command) }));
+  const normalized = commands.map(({ kind, command }) => ({ kind, command: normalizeCommand(command) }));
   if (normalized.length === 0) return { cpuRatio: DEFAULT_LEASE_CPU_RATIO, rssBytes: DEFAULT_LEASE_RSS_BYTES, commands: normalized };
 
   let cpuRatio = 0;

@@ -73,6 +73,16 @@ test("inboxNudge adds PostToolUse and Stop hooks alongside SubagentStart", () =>
   assert.equal(settings.hooks.Stop[0].hooks[0].command, shellQuoteArgv([...nudge, "--event", "Stop"]));
 });
 
+test("F10 S12 Claude registers the Bash lease hook and retains existing hooks", () => {
+  const leaseHook = ["/usr/bin/node", "/tmp/bin.ts", "_lease-hook"];
+  const settings = settingsOf(claude.command({ ...base, agentEvent: ["/usr/bin/node", "/tmp/bin.ts", "_agent-event", "r1"], inboxNudge: ["/usr/bin/node", "/tmp/bin.ts", "_inbox-pending"], leaseHook } as CommandSpec & { leaseHook: string[] }).argv);
+  const entry = settings.hooks.PreToolUse[0];
+  assert.equal(entry.matcher, "Bash");
+  assert.equal(entry.hooks[0].timeout, 5);
+  assert.equal(entry.hooks[0].command, shellQuoteArgv(leaseHook));
+  assert.ok(settings.hooks.SubagentStart && settings.hooks.PostToolUse && settings.hooks.Stop);
+});
+
 test("without inboxNudge there are no PostToolUse or Stop hooks", () => {
   const settings = settingsOf(claude.command({ ...base, agentEvent: ["/bin/echo", "_agent-event", "r/1"] }).argv);
   assert.ok(settings.hooks.SubagentStart);

@@ -152,6 +152,19 @@ export type CommandSampleInput = Omit<CommandSample, "id" | "cohort"> & {
   /** Pre-F8 and explicit-lease (#190) samples default to brokered, matching the migration default. */
   cohort?: Cohort;
 };
+export type BypassRuntime = "claude" | "codex" | "opencode" | "grok";
+export type BypassOutcome = "denied" | "granted" | "passed" | "refused";
+export type BypassEventInput = {
+  at: number;
+  runtime: BypassRuntime;
+  outcome: BypassOutcome;
+  checkout: string;
+  command: string;
+  runId?: string | null;
+  sessionId?: number | null;
+  toolUseId?: string | null;
+};
+export type BypassEventFilter = { since?: number; until?: number; checkout?: string; sessionId?: number };
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
 
@@ -204,6 +217,10 @@ export interface Store {
     append(sample: CommandSampleInput): CommandSample;
     recent(checkout: string, kind: CommandSampleKind, normalizedCommand: string, limit?: number): CommandSample[];
     medianWall(checkout: string, kind: CommandSampleKind, normalizedCommand: string): number | undefined;
+  };
+  bypassEvents: {
+    append(event: BypassEventInput): void;
+    counts(filter: BypassEventFilter): Record<BypassOutcome, number>;
   };
   cohorts: {
     /** Picks the decision identity (first underfilled in `commands` order), advances/resets its cursor, and sets the run cohort. Call inside the run-creation transaction. */

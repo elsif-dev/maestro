@@ -278,3 +278,7 @@ test("no inboxNudge means no MAESTRO_INBOX_NUDGE env", () => {
   const c = opencode.command(base);
   assert.equal(c.env.MAESTRO_INBOX_NUDGE, undefined);
 });
+
+test("F10 S12 OpenCode settings do not register the Claude-only lease hook", () => {
+  assert.ok(!opencode.command(base).argv.join(" ").includes("_lease-hook"));
+});
