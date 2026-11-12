@@ -80,7 +80,7 @@ export async function prCreate(
     base: baseCommit,
     rounds: created ? 0 : prior?.rounds ?? 0,
     reruns: created ? {} : prior?.reruns ?? {},
-    ...(created ? {} : { watched_head: prior?.watched_head, rerun_at: prior?.rerun_at }),
+    ...(created ? {} : { watched_head: prior?.watched_head, watched_run: prior?.watched_run, rerun_at: prior?.rerun_at }),
   });
 
   return { number: pull.number, url: pull.url, created, head };

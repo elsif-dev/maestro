@@ -145,7 +145,7 @@ const SPECS: Record<string, Spec> = {
   _run: {},
   _lease: { pid: { type: "string" } },
   lease: { "tool-use-id": { type: "string" } },
-  _sample: { kind: { type: "string" }, index: { type: "string" }, artifact: { type: "string" }, run: { type: "string" }, attempt: { type: "string" }, checkout: { type: "string" } },
+  _sample: { kind: { type: "string" }, index: { type: "string" }, artifact: { type: "string" }, run: { type: "string" }, attempt: { type: "string" }, checkout: { type: "string" }, "load-threshold": { type: "string" }, "load-trail": { type: "string" } },
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},

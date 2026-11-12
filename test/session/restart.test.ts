@@ -109,13 +109,52 @@ test("restart verifies pane PID, cwd, interactive kind, and process start before
   const { restart } = await restartModule();
   const result = await restart(deps, ctx);
   assert.equal(result.restarted[0]?.sessionId, "verified");
-  for (const mismatch of [
-    { pid: 102 }, { cwd: "/elsewhere" }, { kind: "shell" }, { procStart: "different" },
-  ]) {
+  for (const [mismatch, reason] of [
+    [{ pid: 102 }, "process changed"], [{ cwd: "/elsewhere" }, "session cwd mismatch"], [{ kind: "shell" }, "session not interactive"],
+    [{ procStart: "different" }, "process changed"], [{ sessionId: "" }, "absent session id"],
+  ] as const) {
     writeFileSync(join(configDir, "sessions", "101.json"), JSON.stringify({ pid: 101, sessionId: "wrong", cwd: worktree("feat/a"), kind: "interactive", procStart: "start", status: "idle", ...mismatch }));
     const next = await restart(deps, ctx);
-    assert.match(next.skipped[0]?.reason ?? "", /absent session id/i);
+    assert.equal(next.skipped[0]?.reason, reason, JSON.stringify(mismatch));
   }
+});
+
+test("restart reports a distinct reason for each failing identity check (#221)", async () => {
+  const { restart } = await restartModule();
+  {
+    const { ctx, deps } = fixture(["feat/a"]);
+    deps.mux.paneProcessInfo = async () => undefined;
+    assert.equal((await restart(deps, ctx)).skipped[0]?.reason, "no pane process");
+  }
+  {
+    const { ctx, deps } = fixture(["feat/a"]);
+    deps.mux.paneProcessInfo = async () => ({ pid: 999, procStart: "start" });
+    assert.equal((await restart(deps, ctx)).skipped[0]?.reason, "no session file");
+  }
+  {
+    const { ctx, deps } = fixture(["feat/a"]);
+    deps.mux.paneProcessInfo = async () => ({ pid: 101, procStart: "start", agentSessionId: "someone-else" });
+    assert.equal((await restart(deps, ctx)).skipped[0]?.reason, "session id mismatch");
+  }
+  {
+    const { ctx, deps, calls } = fixture(["feat/a"]);
+    let reads = 0;
+    deps.mux.paneProcessInfo = async () => (++reads >= 2 ? { pid: 101, procStart: "restarted" } : { pid: 101, procStart: "start" });
+    const result = await restart(deps, ctx);
+    assert.equal(result.skipped[0]?.reason, "process changed");
+    assert.equal(calls.some((call) => call.startsWith("replace:")), false);
+  }
+});
+
+test("restart uses the Claude child PID that the pane reports for a shell-hosted controller (#221)", async () => {
+  const { ctx, deps, configDir } = fixture(["feat/a"]);
+  // Kickoff and reboot-restored panes: the shell (pid 900) has no session file; its Claude child (pid 101) does.
+  writeFileSync(join(configDir, "sessions", "101.json"), JSON.stringify({ pid: 101, sessionId: "child-session", cwd: worktree("feat/a"), kind: "interactive", procStart: "start", status: "idle" }));
+  deps.mux.paneProcessInfo = async () => ({ pid: 101, procStart: "start", agentSessionId: "child-session" });
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx);
+  assert.deepEqual(result.skipped, []);
+  assert.equal(result.restarted[0]?.sessionId, "child-session");
 });
 
 test("restart skips when the session becomes waiting in the final pre-exit check", async () => {
@@ -145,7 +184,7 @@ test("restart skips a session with procStart when live process start is unavaila
   deps.mux.paneProcessInfo = async () => ({ pid: 101 });
   const { restart } = await restartModule();
   const result = await restart(deps, ctx);
-  assert.match(result.skipped[0]?.reason ?? "", /absent session id/i);
+  assert.equal(result.skipped[0]?.reason, "process changed");
   assert.equal(calls.some((call) => call.startsWith("replace:")), false);
 });
 

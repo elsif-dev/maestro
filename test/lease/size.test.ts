@@ -75,3 +75,12 @@ test("F3 S7 ceil at the boundary", () => {
     assert.equal(sized.rssBytes, 3);
   }
 });
+
+test("F8 S7 combined cohorts retain newest-ten sizing and fallback constants", () => {
+  const rows = Array.from({ length: 11 }, (_, id) => ({ id, wallMs: 10_000 - id, cpuRatio: id, peakRssBytes: id * 100, cohort: id % 2 ? "baseline" : "brokered" }));
+  const sized = sizePrefix([{ kind: "test", command: "x" }], "/c", () => rows);
+  assert.deepEqual([sized.cpuRatio, sized.rssBytes], [5.5, 550]);
+  assert.deepEqual(sizePrefix([{ kind: "test", command: "x" }], "/c", () => []), {
+    cpuRatio: DEFAULT_LEASE_CPU_RATIO, rssBytes: DEFAULT_LEASE_RSS_BYTES, commands: [{ kind: "test", command: "x" }],
+  });
+});

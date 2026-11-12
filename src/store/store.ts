@@ -3,6 +3,15 @@ import type { ErrorKind } from "../runtimes/runtime.ts";
 import type { PaneRegistry } from "./panes.ts";
 import type { WorktreeState } from "../worktree/state.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
+import type { FinalStatus } from "../dispatch/report.ts";
+import type { LoadVerdict } from "../lease/load-verdict.ts";
+
+export type Cohort = "baseline" | "brokered";
+export type CohortHistorySample = { endedAt: number; cohort: Cohort };
+export type TerminalIdentityRun = { runId: string; cohort: Cohort; createdAt: number; concludedAt: number; status: FinalStatus;
+  leaseWaitMs: number; loadAttributable: boolean | null; loadReason: string | null };
+export type CohortHistory = { asOf: number; windowStart: number; samples: CohortHistorySample[];
+  terminalRuns: TerminalIdentityRun[]; taggedFailures: TerminalIdentityRun[] };
 
 export type RunStatus =
   | "pending"
@@ -36,6 +45,10 @@ export type Run = {
   lease_priority?: number;
   created_at: number;
   status: RunStatus;
+  cohort?: Cohort;
+  cohort_identity?: string | null;
+  had_host_prefix?: boolean;
+  prefix_identities?: string | null;
   parent_run_id?: string;
   concluded_at?: number;
   /** JSON; later tasks narrow this to their Report type. */
@@ -76,6 +89,14 @@ export type Attempt = {
   exit_code?: number;
   stop_requested_at?: number;
   stop_reason?: string;
+  load_threshold?: number;
+  failure_at?: number;
+  failure_load1?: number;
+  failure_threshold?: number;
+  failure_reading_valid?: boolean;
+  load_attributable?: boolean;
+  load_reason?: LoadVerdict["reason"];
+  load_matching_reading?: string;
   session_id?: string;
   error_kind?: ErrorKind;
   fallback_reason?: string;
@@ -123,8 +144,12 @@ export type CommandSample = {
   exitCode: number | null;
   exitSignal: string | null;
   method: CommandSampleMethod;
+  cohort: Cohort;
 };
-export type CommandSampleInput = Omit<CommandSample, "id">;
+export type CommandSampleInput = Omit<CommandSample, "id" | "cohort"> & {
+  /** Pre-F8 and explicit-lease (#190) samples default to brokered, matching the migration default. */
+  cohort?: Cohort;
+};
 export type BypassRuntime = "claude" | "codex" | "opencode" | "grok";
 export type BypassOutcome = "denied" | "granted" | "passed" | "refused";
 export type BypassEventInput = {
@@ -194,6 +219,12 @@ export interface Store {
   bypassEvents: {
     append(event: BypassEventInput): void;
     counts(filter: BypassEventFilter): Record<BypassOutcome, number>;
+  };
+  cohorts: {
+    /** Picks the decision identity (first underfilled in `commands` order), advances/resets its cursor, and sets the run cohort. Call inside the run-creation transaction. */
+    selectAndInsertRun(run: Run, commands: { kind: CommandSampleKind; command: string }[], asOf: number): void;
+    /** Complete samples and terminal runs for an identity in the inclusive 14-day window ending at asOf. */
+    history(identity: { checkout: string; kind: CommandSampleKind; command: string }, asOf: number): CohortHistory;
   };
   budget: {
     snapshots(): BudgetSnapshot[];

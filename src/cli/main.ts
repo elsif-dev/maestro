@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { constants as osConstants, homedir } from "node:os";
-import { appendFileSync, readFileSync, realpathSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -38,7 +38,8 @@ import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
-import { leaseDbPath } from "../config/home.ts";
+import { claudeConfigDir, leaseDbPath } from "../config/home.ts";
+import { claudeSessionIdFor } from "../session/claude-session.ts";
 import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { leaseWait } from "../lease/wait.ts";
 import { openStore } from "../store/sqlite.ts";
@@ -83,8 +84,24 @@ import { createDarwinReader } from "../runner/sample-darwin.ts";
 import { runLeaseExec, defaultLeaseExecRuntime } from "../lease/exec.ts";
 import { configuredCommands } from "../lease/match.ts";
 import { appendBypassEvent } from "../lease/coverage.ts";
+import type { LoadObservation } from "../lease/load-verdict.ts";
 
 export { buildCtx };
+
+function appendLoadObservation(path: string, observation: LoadObservation): void {
+  mkdirSync(dirname(path), { recursive: true });
+  let entries: LoadObservation[] = [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (Array.isArray(parsed)) entries = parsed as LoadObservation[];
+  } catch { /* Missing or malformed trails start a new array. */ }
+  entries.push(observation);
+  const tmp = `${path}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(entries), { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (error) { try { unlinkSync(tmp); } catch {} throw error; }
+}
 
 export type IO = {
   stdout: NodeJS.WritableStream;
@@ -314,7 +331,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
       };
       const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
-      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid } satisfies ControllerLeaseDeps;
+      const sessionId = claudeSessionIdFor(claudeConfigDir(io.env), process.ppid, io.env);
+      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
         opener: systemOpener(io.env, process.platform),
         hasDisplay: hasDisplay(io.env, process.platform),
@@ -1031,6 +1049,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "_sample": {
         const kind = v.kind, index = Number(v.index), attempt = Number(v.attempt);
+        const loadThreshold = v["load-threshold"] === undefined ? undefined : Number(v["load-threshold"]);
+        if (v["load-threshold"] !== undefined && (!Number.isFinite(loadThreshold) || loadThreshold! <= 0)) throw new UsageError("--load-threshold must be a finite positive number");
         if (pos.length < 1 || typeof v.artifact !== "string" || typeof v.run !== "string" || typeof v.checkout !== "string" ||
             (kind !== "setup" && kind !== "prepare" && kind !== "test") || !Number.isInteger(index) || index < 0 || !Number.isInteger(attempt) || attempt < 1) {
           throw new UsageError("usage: maestro _sample --kind setup|prepare|test --index N --artifact PATH --run ID --attempt N --checkout PATH -- COMMAND");
@@ -1046,7 +1066,9 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           : createLinuxReader();
         const command = pos.length === 1 ? pos[0]! : pos.map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
         const startedAt = Date.now();
-        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } });
+        const loadPath = v["load-trail"];
+        const artifact = await sampleCommand({ command, cwd: io.cwd, env: io.env, reader, clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) },
+          ...(loadThreshold !== undefined && typeof loadPath === "string" ? { loadTrail: { probe: realHostProbe(), threshold: loadThreshold, epochNow: () => Date.now(), onObservation: (observation) => appendLoadObservation(loadPath, observation) } } : {}) });
         Object.assign(artifact, {
           version: 1, run_id: v.run, attempt_n: attempt, checkout: v.checkout, kind, command_index: index, started_at: startedAt, ended_at: Date.now(),
           wall_ms: artifact.wallMs, cpu_ms: artifact.cpuMs, cpu_ratio: artifact.cpuRatio,

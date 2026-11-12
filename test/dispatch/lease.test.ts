@@ -5,7 +5,7 @@ import { dispatch } from "../../src/dispatch/launch.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { askQuestion, InboxError } from "../../src/inbox/inbox.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
-import { fakeClock, makeProject } from "../helpers/project.ts";
+import { fakeClock, makeProject, seedFullCohort } from "../helpers/project.ts";
 
 const runIdOf = (value: unknown): string => (value as { run_id: string }).run_id;
 const boot = () => "test-boot-id";
@@ -31,6 +31,7 @@ test("F1 S6 admission before host and queued run remains unlaunched", async () =
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -81,6 +82,7 @@ test("F1 S10 busy admission", async () => {
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, ctx.now);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -114,6 +116,7 @@ test("F4 S2 caller tag does not elevate admission", async () => {
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -172,6 +175,7 @@ test("F2 S8 dispatch rejects a width wider than the automatic threshold", async 
   const clock = fakeClock();
   const ctx = p.ctx({ now: clock.now });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now, { hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 1 } });
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -197,6 +201,7 @@ test("F2 S13 probe failures keep dispatch alive and unknown cores queue", async 
   const ctx = p.ctx({ now: clock.now });
   ctx.env.MAESTRO_LEASE_CAPACITY = "";
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now, {
     hostProbe: {
       load1: () => { throw new Error("load unavailable"); },
@@ -220,7 +225,7 @@ test("F2 S13 probe failures keep dispatch alive and unknown cores queue", async 
   Object.assign(ctx, { leaseDeps: nanDeps });
   const nan = await dispatch({ ...ctx, spawnWaiter } as typeof ctx, { role: "ts-writer", brief: "nan probe", cwd: p.root, detach: true });
   const nanId = runIdOf(nan);
-  assert.deepEqual(nan, { run_id: nanId, status: "waiting_lease", lease_position: 2 });
+  assert.deepEqual(nan, { run_id: nanId, status: "waiting_lease", lease_position: 2, cohort: "brokered", cohort_identity: null });
   assert.equal((nan as { status?: string }).status, "waiting_lease");
   assert.notEqual((nan as { result?: string }).result, "lease wider than capacity");
   assert.equal(readPrefixRow(dbPath, nanDeps as never, nanId, 1)?.state, "queued");
@@ -235,6 +240,7 @@ test("F2 S22 low override preserves the F1 queued dispatch response", async () =
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -248,7 +254,7 @@ test("F2 S22 low override preserves the F1 queued dispatch response", async () =
   const second = await dispatch(dispatchCtx, { role: "ts-writer", brief: "second", cwd: p.root, detach: true });
   const secondId = runIdOf(second);
 
-  assert.deepEqual(second, { run_id: secondId, status: "waiting_lease", lease_position: 1 });
+  assert.deepEqual(second, { run_id: secondId, status: "waiting_lease", lease_position: 1, cohort: "brokered", cohort_identity: null });
   assert.equal(readPrefixRow(dbPath, deps as never, secondId, 1)?.state, "queued");
 });
 
@@ -261,6 +267,7 @@ test("F2 S24 override still respects load and reserved width", async () => {
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(p, "prepare", "sleep 120");
   const deps = leaseDeps(ctx.env, clock.now);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);
@@ -281,6 +288,7 @@ test("F2 S24 override still respects load and reserved width", async () => {
   loadedCtx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(loadedCtx.cfg, { leaseCapacity: 1 });
   loadedCtx.cfg.roles["ts-writer"]!.prepare = ["sleep 120"];
+  seedFullCohort(loadedProject, "prepare", "sleep 120");
   const loadDeps = leaseDeps(loadedCtx.env, clock.now, { hostProbe: { load1: () => 1, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 } });
   Object.assign(loadedCtx, { leaseDeps: loadDeps });
   const loadedDbPath = leaseDbPath(loadedCtx.env, () => loadedCtx.env.HOME!);

@@ -1,0 +1,49 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Terminal load-failure verdicts</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:58rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}code{font-family:ui-monospace,monospace}</style><main><h1>Terminal load-failure verdict</h1><p>Eligible terminal timeout or startup failures include the stored failure time. An attributable verdict includes the reading that exceeded its stored threshold.</p><h2>Eligible · above threshold</h2><pre>{
+  "run_id": "run-c1",
+  "status": "timeout",
+  "cohort": "brokered",
+  "load_failure": {
+    "attributable": true,
+    "reason": "above_threshold",
+    "failureAt": 1794331200000,
+    "matchingReading": {
+      "at": 1794331185000,
+      "load1": 8.2,
+      "threshold": 7.2
+    }
+  }
+}</pre><h2>Eligible · false verdicts</h2><pre>{
+  "run_id": "run-c2",
+  "status": "never_started",
+  "load_failure": {
+    "attributable": false,
+    "reason": "below_threshold",
+    "failureAt": 1794331200000
+  }
+}
+{
+  "run_id": "run-c3",
+  "status": "error",
+  "load_failure": {
+    "attributable": false,
+    "reason": "no_eligible_reading",
+    "failureAt": 1794331200000
+  }
+}
+{
+  "run_id": "run-c4",
+  "status": "timeout",
+  "load_failure": {
+    "attributable": false,
+    "reason": "invalid_reading",
+    "failureAt": 1794331200000
+  }
+}</pre><h2>Ineligible terminal outcome</h2><pre>{
+  "run_id": "run-c5",
+  "status": "error",
+  "load_failure": {
+    "attributable": false,
+    "reason": "ineligible_outcome",
+    "failureAt": null
+  }
+}</pre><p>Examples of ineligible outcomes include a nonzero test exit, user stop, and lease-admission error. Equality with threshold is not above threshold. Verdicts are stored once and do not change on later reads.</p></main></html>

@@ -35,7 +35,7 @@ export type AcquireResult =
   | { lease_id: number; state: "granted" }
   | { lease_id: number; state: "queued"; lease_position: number; lease_wait_s: number };
 export type PollResult = AcquireResult | { lease_id: number; state: "cancelled" | "released" | "expired" | "reclaimed" };
-export type TerminalResult = { lease_id: number; state: "cancelled" | "released" };
+export type TerminalResult = { lease_id: number; state: "cancelled" | "released" | "expired" | "reclaimed" };
 
 function serviceError(message: string): Error {
   const error = new Error(message);
@@ -117,13 +117,13 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
       const owner = deps.resolveOwner();
       const result = cancelExplicit(deps.dbPath, deps.leaseDeps, leaseId, owner.ownerKey, deps.cap);
       if (result.ok === "error" || result.ok === "unavailable") actionError(result);
-      return { lease_id: result.id, state: result.ok === "receipt" ? "cancelled" : result.ok };
+      return { lease_id: result.id, state: result.ok === "receipt" ? result.state : result.ok };
     },
     release(leaseId) {
       const owner = deps.resolveOwner();
       const result = releaseExplicit(deps.dbPath, deps.leaseDeps, leaseId, owner.ownerKey, deps.cap);
       if (result.ok === "error" || result.ok === "unavailable") actionError(result);
-      return { lease_id: result.id, state: result.ok === "receipt" ? "released" : result.ok };
+      return { lease_id: result.id, state: result.ok === "receipt" ? result.state : result.ok };
     },
   };
 }

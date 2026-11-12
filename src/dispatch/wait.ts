@@ -19,6 +19,8 @@ import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
 import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
+import { failureReading, resolveAttemptLoadVerdict } from "./load-finalize.ts";
+import { realHostProbe } from "../routing/probe.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
 } from "./report.ts";
@@ -204,6 +206,8 @@ function waiter(ctx: Ctx) {
     const ok = store.tx(() => {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
+      const finalized = resolveAttemptLoadVerdict(ctx, run, atts[atts.length - 1]!);
+      atts[atts.length - 1] = finalized;
       const report = buildReport(run, atts, parseOnce, cfg.mainCheckout, ctx.now());
       return concludeRun(store, run.id, { status: report.status, report }, ctx.now());
     });
@@ -275,8 +279,10 @@ function waiter(ctx: Ctx) {
       : Math.min(a.launched_at! + STARTUP_LIMIT_MS, run.deadline_at + STARTUP_GRACE_MS);
     if (!(ctx.now() > startedBy) && (await alive(a))) return false;
     // A runner that starts after this sees the stop request and ends at once.
+    const at = ctx.now();
     return store.casAttempt(run.id, a.n, { pid: undefined, stop_requested_at: undefined, exit_code: undefined }, {
-      stop_requested_at: ctx.now(),
+      ...failureReading((ctx as Ctx & { hostProbe?: { load1(): number | null } }).hostProbe ?? realHostProbe(), a.load_threshold, at),
+      stop_requested_at: at,
       stop_reason: NEVER_STARTED,
     });
   };
