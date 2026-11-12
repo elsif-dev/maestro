@@ -5,7 +5,7 @@
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@15216bf
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/architecture.md@c73b52d
 **UX:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/ux.md@d44975b
-**QA plan:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/qa-plan.md@f4cc3ce
+**QA plan:** .maestro/docs/features/cpu-lease-broker/F6-machine-wide-lease-summary-in-status/qa-plan.md@51be24e
 
 ## Global constraints
 
