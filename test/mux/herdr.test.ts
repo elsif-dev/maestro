@@ -95,6 +95,58 @@ test("controller reads parse real Herdr state, Claude session ID, and process st
   assert.equal(claudeConfigDir({}), undefined);
 });
 
+test("process info resolves the Claude child of a kickoff or reboot-restored pane shell (#221)", async (t) => {
+  const stats: string[] = [];
+  const x = setup({}, undefined, { readProcStat: (path) => { stats.push(path); return `${path.split("/")[2]} (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 start-${path.split("/")[2]}`; } });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  const shell = x.fake.state().panes[0]!.pid!;
+  x.fake.setForeground(old.pane, 4242, [
+    { pid: 4242, name: "claude", argv: ["/home/u/.local/bin/claude", "--resume", "fake-session-id"] },
+    { pid: 4300, name: "node-MainThread", argv: ["node", "/usr/bin/maestro", "mcp"] },
+  ]);
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle").status, 0);
+  assert.deepEqual(await x.mux.paneProcessInfo!(old), { pid: 4242, procStart: "start-4242", agentSessionId: "fake-session-id" });
+  assert.notEqual(shell, 4242);
+  assert.ok(stats.includes("/proc/4242/stat"));
+});
+
+test("process info keeps the pane process when Claude is the pane's direct process", async (t) => {
+  const x = setup({}, undefined, { readProcStat: () => "1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 direct" });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  const shell = x.fake.state().panes[0]!.pid!;
+  x.fake.setForeground(old.pane, shell, [{ pid: shell, name: "claude", argv: ["claude", "fix it"] }]);
+  assert.equal((await x.mux.paneProcessInfo!(old))?.pid, shell);
+});
+
+test("process info ignores a Claude process that does not lead the pane's foreground group", async (t) => {
+  const x = setup({}, undefined, { readProcStat: () => "1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 s" });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  const shell = x.fake.state().panes[0]!.pid!;
+  x.fake.setForeground(old.pane, 5000, [
+    { pid: 5000, name: "sh", argv: ["sh", "wrapper.sh"] },
+    { pid: 5001, name: "claude", argv: ["claude", "-p", "other"] },
+  ]);
+  assert.equal((await x.mux.paneProcessInfo!(old))?.pid, shell);
+});
+
+test("replacement of a shell-hosted Claude child waits for the child, not the shell, to exit (#221)", async (t) => {
+  const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 2_000, readProcStat: (path) => `1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 ${path}` });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  x.fake.setForeground(old.pane, 4242, [{ pid: 4242, name: "claude", argv: ["claude", "--resume", "resume-child"] }]);
+  assert.equal(x.call("pane", "report-agent", old.pane, "--source", "herdr:claude", "--agent", "claude", "--state", "idle").status, 0);
+  const replacement = await x.mux.replaceController!(old, { cwd: x.dir, sessionId: "fake-session-id", env: {} });
+  assert.equal(replacement.pane.tab, old.tab);
+  assert.equal(x.fake.state().panes.some(p => p.id === old.pane), false);
+});
+
 test("unknown Herdr agent status stays unknown", async () => {
   const x = setup();
   const ref = await host(x, "unknown-state") as HerdrRef;

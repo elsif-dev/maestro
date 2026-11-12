@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Released rows beside live leases</title><style> :root{color-scheme:dark} *{box-sizing:border-box} body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif} main{max-width:58rem;margin:2rem auto;padding:0 1rem} h1{font-size:1.65rem;line-height:1.2} h2{font-size:1.1rem;margin-top:1.8rem} p{max-width:72ch;color:#d3d3d3} pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem;color:#f5f5f5} code{font-family:ui-monospace,monospace} .note{border-left:3px solid #8ab4f8;padding-left:.8rem}</style></head>
+<body><main><h1>Released rows beside live leases</h1><p>A status read reports dead database rows as released in their original group. It does not reclaim rows or count them as active.</p><h2>Unfiltered result</h2><pre><code>{
+  "runs": [
+    {
+      "run_id": "run-a14",
+      "status": "running",
+      "checkout": "/work/maestro"
+    }
+  ],
+  "machine": {
+    "holders": [
+      {
+        "run_id": "run-dead-holder",
+        "attempt_n": 1,
+        "checkout": "/work/maestro",
+        "commands": [
+          {
+            "kind": "setup",
+            "command": "npm test"
+          }
+        ],
+        "width": 4,
+        "rss_bytes": 2147483648,
+        "holder_pid": 1122,
+        "state": "released",
+        "kind": "prefix",
+        "priority": 0,
+        "enqueued_at": 1794333000000,
+        "granted_at": 1794333001000
+      },
+      {
+        "run_id": "run-h1",
+        "attempt_n": 1,
+        "checkout": "/work/maestro",
+        "commands": [
+          {
+            "kind": "setup",
+            "command": "npm test"
+          }
+        ],
+        "width": 4,
+        "rss_bytes": 2147483648,
+        "holder_pid": 2481,
+        "state": "granted",
+        "kind": "prefix",
+        "priority": 0,
+        "enqueued_at": 1794333000000,
+        "granted_at": 1794333001000
+      }
+    ],
+    "queue": [
+      {
+        "run_id": "run-dead-waiter",
+        "attempt_n": 1,
+        "checkout": "/work/other-project",
+        "commands": [
+          {
+            "kind": "prepare",
+            "command": "npm run prepare"
+          }
+        ],
+        "width": 3,
+        "rss_bytes": 1073741824,
+        "holder_pid": 2481,
+        "state": "released",
+        "kind": "prefix",
+        "priority": 99,
+        "enqueued_at": 1794333000500,
+        "granted_at": null
+      },
+      {
+        "run_id": "run-q-live",
+        "attempt_n": 1,
+        "checkout": "/work/other-project",
+        "commands": [
+          {
+            "kind": "prepare",
+            "command": "npm run prepare"
+          }
+        ],
+        "width": 3,
+        "rss_bytes": 1073741824,
+        "holder_pid": 2481,
+        "state": "queued",
+        "kind": "prefix",
+        "priority": 2,
+        "enqueued_at": 1794333002000,
+        "granted_at": null,
+        "position": 1
+      }
+    ],
+    "load": {
+      "load1": 8.2,
+      "freeMemBytes": 8589934592,
+      "cores": 16,
+      "threshold": 14.4,
+      "thresholdSource": "auto"
+    }
+  }
+}</code></pre><p>The released waiter has no <code>position</code>. Live positions remain 1-based and contiguous. The next admission or waiter poll owns cleanup.</p></main></body>
+</html>

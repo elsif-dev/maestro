@@ -779,6 +779,20 @@ test("detached dispatch queued for a host prefix exits successfully", async () =
   }
 });
 
+test("F6 S8 CLI status exposes the machine envelope and filtered arrays", async () => {
+  const p = makeProject();
+  const home = join(p.root, "f6-machine-home");
+  const unfiltered = await maestro(p, ["status"], { env: { MAESTRO_HOME: home } });
+  assert.equal(unfiltered.code, 0, unfiltered.stderr);
+  assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs"]);
+  assert.deepEqual(unfiltered.json.runs, []);
+  assert.deepEqual(unfiltered.json.machine.holders, []);
+  assert.deepEqual(unfiltered.json.machine.queue, []);
+  const filtered = await maestro(p, ["status", "--active"], { env: { MAESTRO_HOME: home } });
+  assert.equal(filtered.code, 0, filtered.stderr);
+  assert.ok(Array.isArray(filtered.json));
+});
+
 test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");
@@ -850,7 +864,7 @@ test("dispatch --detach prints run_id; wait, status, costs, stop work on it", as
   assert.equal(s.json[0].run_id, id);
   assert.equal("result" in s.json[0], false);
   const all = await maestro(p, ["status"]);
-  assert.equal(all.json.length, 1);
+  assert.equal(all.json.runs.length, 1);
   const active = await maestro(p, ["status", "--active"]);
   assert.deepEqual(active.json, []);
 

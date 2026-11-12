@@ -167,11 +167,77 @@ function boot(path: string, deps: LeaseDeps): string {
   if (id === null) throw new Error(`maestro: cannot read the system boot id while opening lease database ${path}; restore access to /proc/sys/kernel/random/boot_id on Linux or sysctl kern.boottime on macOS and retry.`);
   return id;
 }
-function rows(db: DatabaseSync) { return db.prepare("SELECT * FROM lease ORDER BY priority DESC, enqueued_at ASC, id ASC").all() as Array<Record<string, unknown>>; }
+function rows(db: DatabaseSync, projection = "*") { return db.prepare(`SELECT ${projection} FROM lease ORDER BY priority DESC, enqueued_at ASC, id ASC`).all() as Array<Record<string, unknown>>; }
 function alive(row: Record<string, unknown>, deps: LeaseDeps, bootId: string): boolean {
   const pid = Number(row.holder_pid);
   const start = deps.procStart(pid);
   return start !== null && start === String(row.holder_start) && row.boot_id === bootId;
+}
+export type LeaseSummaryRow = {
+  run_id: string | null;
+  attempt_n: number | null;
+  checkout: string;
+  commands: unknown[];
+  width: number;
+  rss_bytes: number;
+  state: "granted" | "queued" | "released";
+  priority: number;
+  kind: string;
+  enqueued_at: number;
+  granted_at: number | null;
+  holder_pid: number;
+  position?: number;
+  command_key?: string;
+};
+export type LeaseSummary = { holders: LeaseSummaryRow[]; queue: LeaseSummaryRow[] };
+
+/** Read a machine-wide lease snapshot without initializing or mutating the lease store. */
+export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
+  if (!existsSync(path)) return { holders: [], queue: [] };
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    checkVersion(db, path);
+    const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lease'").get();
+    if (!table) throw new Error(`maestro: lease database ${path} has no lease table; restore a supported lease database before retrying.`);
+    const columns = new Set((db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name));
+    const selected = ["id", "run_id", "attempt_n", "checkout", "commands", "width", "rss_bytes", "state", "priority", "kind", "enqueued_at", "granted_at", "holder_pid", "holder_start", "boot_id"];
+    for (const name of ["id", "run_id", "attempt_n", "checkout", "commands", "width", "rss_bytes", "state", "priority", "enqueued_at", "holder_pid", "holder_start", "boot_id"]) {
+      if (!columns.has(name)) throw new Error(`maestro: lease database ${path} is missing required lease column ${name}.`);
+    }
+    const projection = selected.filter((name) => columns.has(name));
+    if (columns.has("command_key")) projection.push("command_key");
+    db.exec("BEGIN");
+    const raw = rows(db, projection.join(", "));
+    const currentBoot = boot(path, deps);
+    const holders: LeaseSummaryRow[] = [];
+    const queue: LeaseSummaryRow[] = [];
+    let position = 0;
+    for (const row of raw) {
+      const live = alive(row, deps, currentBoot);
+      const state = live ? row.state as "granted" | "queued" : "released";
+      const item: LeaseSummaryRow = {
+        run_id: row.run_id === null ? null : String(row.run_id),
+        attempt_n: row.attempt_n === null ? null : Number(row.attempt_n),
+        checkout: String(row.checkout),
+        commands: JSON.parse(String(row.commands)) as unknown[],
+        width: Number(row.width), rss_bytes: Number(row.rss_bytes), state,
+        priority: Number(row.priority), kind: String(row.kind ?? "prefix"),
+        enqueued_at: Number(row.enqueued_at), granted_at: row.granted_at == null ? null : Number(row.granted_at),
+        holder_pid: Number(row.holder_pid),
+      };
+      if (row.command_key != null) item.command_key = String(row.command_key);
+      if (row.state === "granted") holders.push(item);
+      else if (row.state === "queued") {
+        if (live) item.position = ++position;
+        queue.push(item);
+      } else throw new Error(`maestro: lease database ${path} has invalid lease state.`);
+    }
+    db.exec("COMMIT");
+    return { holders, queue };
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch { /* no active read transaction */ }
+    throw error;
+  } finally { db.close(); }
 }
 function reclaim(db: DatabaseSync, deps: LeaseDeps, currentBoot: string): void {
   for (const row of rows(db)) if (!alive(row, deps, currentBoot)) {

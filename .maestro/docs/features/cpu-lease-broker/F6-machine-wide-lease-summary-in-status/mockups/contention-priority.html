@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>One holder, three queued leases</title><style> :root{color-scheme:dark} *{box-sizing:border-box} body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif} main{max-width:58rem;margin:2rem auto;padding:0 1rem} h1{font-size:1.65rem;line-height:1.2} h2{font-size:1.1rem;margin-top:1.8rem} p{max-width:72ch;color:#d3d3d3} pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem;color:#f5f5f5} code{font-family:ui-monospace,monospace} .note{border-left:3px solid #8ab4f8;padding-left:.8rem}</style></head>
+<body><main><h1>One holder, three queued leases</h1><p>Machine-wide rows include other checkouts. Live queued positions are contiguous and ordered by priority descending, then enqueue epoch milliseconds, then lease row id (an internal tie-breaker, not included in the returned row).</p><p class="note"><code>rss_bytes</code> and <code>freeMemBytes</code> are bytes. <code>enqueued_at</code> and <code>granted_at</code> are Unix epoch milliseconds. <code>load1</code> and <code>threshold</code> are load values.</p><h2>Unfiltered result</h2><pre><code>{
+  "runs": [
+    {
+      "run_id": "run-a14",
+      "status": "running",
+      "checkout": "/work/maestro"
+    }
+  ],
+  "machine": {
+    "holders": [
+      {
+        "run_id": "run-h1",
+        "attempt_n": 1,
+        "checkout": "/work/maestro",
+        "commands": [
+          {
+            "kind": "setup",
+            "command": "npm test"
+          }
+        ],
+        "width": 4,
+        "rss_bytes": 2147483648,
+        "holder_pid": 2481,
+        "state": "granted",
+        "kind": "prefix",
+        "priority": 0,
+        "enqueued_at": 1794333000000,
+        "granted_at": 1794333001000
+      }
+    ],
+    "queue": [
+      {
+        "run_id": null,
+        "attempt_n": null,
+        "checkout": "/work/worker-controller",
+        "commands": [
+          {
+            "kind": "explicit",
+            "command": "npm run integration"
+          }
+        ],
+        "command_key": "npm run integration",
+        "width": 3,
+        "rss_bytes": 1073741824,
+        "holder_pid": 2481,
+        "state": "queued",
+        "kind": "explicit",
+        "priority": 10,
+        "enqueued_at": 1794333002000,
+        "granted_at": null,
+        "position": 1
+      },
+      {
+        "run_id": "run-q-high",
+        "attempt_n": 1,
+        "checkout": "/work/other-project",
+        "commands": [
+          {
+            "kind": "prepare",
+            "command": "npm run prepare"
+          }
+        ],
+        "width": 3,
+        "rss_bytes": 1073741824,
+        "holder_pid": 2481,
+        "state": "queued",
+        "kind": "prefix",
+        "priority": 10,
+        "enqueued_at": 1794333002000,
+        "granted_at": null,
+        "position": 2
+      },
+      {
+        "run_id": "run-q-low",
+        "attempt_n": 1,
+        "checkout": "/work/other-project",
+        "commands": [
+          {
+            "kind": "prepare",
+            "command": "npm run prepare"
+          }
+        ],
+        "width": 3,
+        "rss_bytes": 1073741824,
+        "holder_pid": 2481,
+        "state": "queued",
+        "kind": "prefix",
+        "priority": 2,
+        "enqueued_at": 1794333001000,
+        "granted_at": null,
+        "position": 3
+      }
+    ],
+    "load": {
+      "load1": 8.2,
+      "freeMemBytes": 8589934592,
+      "cores": 16,
+      "threshold": 14.4,
+      "thresholdSource": "auto"
+    }
+  }
+}</code></pre><p>The first queue row is a controller-owned explicit lease: <code>kind</code> is <code>explicit</code>, <code>run_id</code> and <code>attempt_n</code> are null, and its non-null <code>command_key</code> identifies the explicit command. Prefix rows omit <code>command_key</code>. Private identity and liveness fields <code>owner_key</code>, <code>proof</code>, <code>holder_start</code>, and <code>boot_id</code> are never returned.</p><p>These values are observational and can become stale while admission or release proceeds.</p></main></body>
+</html>

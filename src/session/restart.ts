@@ -33,10 +33,17 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function sessionMatches(session: ClaudeSession | undefined, info: PaneProcessInfo, target: Target): session is ClaudeSession & { sessionId: string } {
-  return !!session && typeof session.sessionId === "string" && session.sessionId.length > 0 &&
-    session.pid === info.pid && session.cwd === target.path && session.kind === "interactive" &&
-    !(session.procStart !== undefined && (info.procStart === undefined || session.procStart !== info.procStart));
+type Identified = { session: ClaudeSession & { sessionId: string }; reason?: undefined } | { session?: undefined; reason: string };
+
+/** Name the first identity check the pane process and its session file fail, so operators can tell them apart. */
+function identityFailure(session: ClaudeSession | undefined, info: PaneProcessInfo, target: Target): string | undefined {
+  if (!session) return "no session file";
+  if (session.pid !== info.pid || (session.procStart !== undefined && session.procStart !== info.procStart)) return "process changed";
+  if (session.cwd !== target.path) return "session cwd mismatch";
+  if (session.kind !== "interactive") return "session not interactive";
+  if (typeof session.sessionId !== "string" || session.sessionId.length === 0) return "absent session id";
+  if (info.agentSessionId !== undefined && info.agentSessionId !== session.sessionId) return "session id mismatch";
+  return undefined;
 }
 
 function activity(herdr: string, session: ClaudeSession | undefined): string | undefined {
@@ -46,13 +53,23 @@ function activity(herdr: string, session: ClaudeSession | undefined): string | u
   return undefined;
 }
 
-async function getSession(deps: SessionDeps, ctx: Ctx, info: PaneProcessInfo, target: Target): Promise<(ClaudeSession & { sessionId: string }) | undefined> {
+async function identify(deps: SessionDeps, ctx: Ctx, info: PaneProcessInfo | undefined, target: Target): Promise<Identified> {
+  if (!info || !Number.isSafeInteger(info.pid) || info.pid <= 0) return { reason: "no pane process" };
   const configDir = deps.claudeConfigDir ?? resolveClaudeConfigDir(ctx.env);
-  if (!configDir) return undefined;
   const read = deps.readClaudeSession;
-  if (!read) return undefined;
-  const session = await read({ configDir, pid: info.pid, cwd: target.path });
-  return sessionMatches(session, info, target) ? session : undefined;
+  const session = configDir && read ? await read({ configDir, pid: info.pid, cwd: target.path }) : undefined;
+  const failure = identityFailure(session, info, target);
+  return failure ? { reason: failure } : { session: session as ClaudeSession & { sessionId: string } };
+}
+
+/** Recheck that the pane still runs the same Claude process and conversation as the first read. */
+async function recheck(deps: SessionDeps, ctx: Ctx, ref: unknown, info: PaneProcessInfo, sessionId: string, target: Target): Promise<Identified> {
+  const current = await deps.mux.paneProcessInfo!(ref);
+  if (!current || !Number.isSafeInteger(current.pid) || current.pid <= 0) return { reason: "no pane process" };
+  if (current.pid !== info.pid || (info.procStart !== undefined && current.procStart !== info.procStart)) return { reason: "process changed" };
+  const found = await identify(deps, ctx, current, target);
+  if (found.session && found.session.sessionId !== sessionId) return { reason: "session id mismatch" };
+  return found;
 }
 
 async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<{ restarted?: Restarted; skipped?: Skipped; failed?: Failed }> {
@@ -73,21 +90,18 @@ async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<
 
   try {
     const info = await mux.paneProcessInfo(ref);
-    if (!info || !Number.isSafeInteger(info.pid) || info.pid <= 0) return skipped("absent session id");
-    const session = await getSession(deps, ctx, info, target);
-    if (!session || (info.agentSessionId !== undefined && info.agentSessionId !== session.sessionId)) return skipped("absent session id");
+    const first = await identify(deps, ctx, info, target);
+    if (!first.session) return skipped(first.reason);
+    const session = first.session;
     const state = await mux.controllerState(ref);
     const why = activity(state, session);
     if (why) return skipped(why);
 
     // Recheck process identity and both activity sources immediately before replacement.
-    const currentInfo = await mux.paneProcessInfo(ref);
-    if (!currentInfo || currentInfo.pid !== info.pid || (info.procStart !== undefined && currentInfo.procStart !== info.procStart)) return skipped("absent session id");
-    const currentSession = await getSession(deps, ctx, currentInfo, target);
-    if (!currentSession || currentSession.sessionId !== session.sessionId ||
-      (currentInfo.agentSessionId !== undefined && currentInfo.agentSessionId !== currentSession.sessionId)) return skipped("absent session id");
+    const current = await recheck(deps, ctx, ref, info!, session.sessionId, target);
+    if (!current.session) return skipped(current.reason);
     const currentState = await mux.controllerState(ref);
-    const changed = activity(currentState, currentSession);
+    const changed = activity(currentState, current.session);
     if (changed) return skipped(changed);
 
     const ports = ctx.store.ports?.list(target.branch) ?? [];
@@ -95,12 +109,9 @@ async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<
     const pane = await mux.replaceController(ref, {
       cwd: target.path, sessionId: session.sessionId, env: portEnv,
       beforeExit: async () => {
-        const finalInfo = await mux.paneProcessInfo!(ref);
-        if (!finalInfo || finalInfo.pid !== info.pid || (info.procStart !== undefined && finalInfo.procStart !== info.procStart)) return "absent session id";
-        const finalSession = await getSession(deps, ctx, finalInfo, target);
-        if (!finalSession || finalSession.sessionId !== session.sessionId ||
-          (finalInfo.agentSessionId !== undefined && finalInfo.agentSessionId !== finalSession.sessionId)) return "absent session id";
-        return activity(await mux.controllerState!(ref), finalSession);
+        const final = await recheck(deps, ctx, ref, info!, session.sessionId, target);
+        if (!final.session) return final.reason;
+        return activity(await mux.controllerState!(ref), final.session);
       },
     });
     return { restarted: { ...target, sessionId: session.sessionId, pane: pane.pane } };

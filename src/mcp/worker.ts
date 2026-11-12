@@ -514,7 +514,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const { runId, run } = lockedQueueRun(d, ctx);
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
-    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree, tags: { [QUEUE_CHILD_TAG]: runId } };
+    const opts: Parameters<typeof startWatch>[1] = { cwd: entry.worktree, tags: { [QUEUE_CHILD_TAG]: runId }, rounds: false };
     if (a.until !== undefined) opts.until = a.until;
     return startWatch(ctx, opts);
   }));

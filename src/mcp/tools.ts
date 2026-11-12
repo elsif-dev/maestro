@@ -227,7 +227,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
 
   server.registerTool("pr_watch", {
-    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch; refuses past the configured max_rounds. With until: \"merged\", keeps polling through green and no_checks verdicts until the PR actually merges (or closes, red, head_moved, error, or the timeout).",
+    description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch and that watch ended red; refuses past the configured max_rounds. With until: \"merged\", keeps polling through green and no_checks verdicts until the PR actually merges (or closes, red, head_moved, error, or the timeout).",
     inputSchema: z.object({
       interval_s: z.number().positive().optional(),
       appear_s: z.number().positive().optional(),
@@ -497,7 +497,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => stop(getCtx(), a.ids, a.reason)));
 
   server.registerTool("status", {
-    description: "Where runs stand, without waiting. With no ids, all runs (or only the active ones).",
+    description: "Where runs stand, without waiting. Unfiltered status returns {runs, machine} with machine-wide leases and load; ids or active filtering returns a StatusRow array.",
     inputSchema: z.object({ ids: z.array(z.string()).optional(), active: z.boolean().optional() }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof status>[1] = {};

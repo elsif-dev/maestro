@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { status } from "../../src/dispatch/status.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
 import { recordPath } from "../../src/serve/lifecycle.ts";
 import { procStart } from "../../src/runner/procs.ts";
-import { makeProject, type Project } from "../helpers/project.ts";
+import { fakeClock, makeProject, type Project } from "../helpers/project.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
 
-// `src/config/home.ts` and `src/lease/db.ts` land in later tasks; import them lazily so a
-// missing module fails only the F1 test below, not the pre-existing test in this file.
+// The lease helpers are injectable so status tests never read the real host state.
 type LeaseDeps = {
   env: Record<string, string>; homedir: () => string; now: () => number;
   procStart: (pid: number) => string | null; bootId: () => string | null; readMounts: () => string | null;
@@ -136,4 +137,221 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   assert.equal("lease_waiter" in errored, false);
   assert.equal(typeof errored.lease_error, "string");
   assert.ok(errored.lease_error!.includes(dbPath));
+});
+
+type F6Summary = {
+  runs: unknown[];
+  machine: {
+    holders: Record<string, unknown>[];
+    queue: Record<string, unknown>[];
+    load: { load1: number | null; freeMemBytes: number | null; cores: number | null; threshold: number | null; thresholdSource: string };
+    error?: string;
+  };
+};
+
+function f6Summary(value: unknown): F6Summary {
+  assert.deepEqual(Object.keys(value as object).sort(), ["machine", "runs"], "unfiltered status must return the machine envelope");
+  return value as F6Summary;
+}
+
+function f6Ctx(p: Project, options: { probe?: LeaseDeps["hostProbe"]; procStart?: LeaseDeps["procStart"]; bootId?: LeaseDeps["bootId"]; now?: () => number } = {}) {
+  const clock = fakeClock(1_800_000_000_000);
+  const env = { ...p.ctx().env, MAESTRO_HOME: join(p.root, "machine-home") };
+  const leaseDeps = deps(env, {
+    now: options.now ?? clock.now,
+    procStart: options.procStart ?? (() => "start-live"),
+    bootId: options.bootId ?? (() => "boot-live"),
+    hostProbe: options.probe ?? { load1: () => 2, freeMemBytes: () => 4_000_000_000, cores: () => 8 },
+  });
+  return { ctx: { ...p.ctx(), env, now: clock.now, leaseDeps } as Ctx, env, clock };
+}
+
+function f6LeaseDb(path: string, rows: Array<Record<string, unknown>> = []): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE lease (
+    id INTEGER PRIMARY KEY, run_id TEXT, attempt_n INTEGER, checkout TEXT NOT NULL, commands TEXT NOT NULL,
+    width INTEGER NOT NULL, rss_bytes INTEGER NOT NULL, state TEXT NOT NULL, priority INTEGER NOT NULL,
+    kind TEXT NOT NULL, enqueued_at INTEGER NOT NULL, granted_at INTEGER, holder_pid INTEGER NOT NULL,
+    holder_start TEXT NOT NULL, boot_id TEXT NOT NULL, proof TEXT NOT NULL, wait_until INTEGER, command_key TEXT,
+    owner_key TEXT
+  ) STRICT; PRAGMA user_version = 1`);
+  const insert = db.prepare(`INSERT INTO lease VALUES
+    ($id,$run_id,$attempt_n,$checkout,$commands,$width,$rss_bytes,$state,$priority,$kind,$enqueued_at,$granted_at,$holder_pid,$holder_start,$boot_id,$proof,$wait_until,$command_key,$owner_key)`);
+  for (const row of rows) insert.run(row);
+  db.close();
+}
+
+function f6DbPath(ctx: Ctx): string { return leaseDbPath(ctx.env, () => ctx.env.HOME!); }
+
+function f6Lease(id: number, state: string, options: Record<string, unknown> = {}) {
+  return {
+    $id: id, $run_id: `run-${id}`, $attempt_n: 1, $checkout: `/checkout/${id}`, $commands: "[]", $width: 1,
+    $rss_bytes: 0, $state: state, $priority: 0, $kind: "prefix", $enqueued_at: id, $granted_at: null,
+    $holder_pid: 101, $holder_start: "start-live", $boot_id: "boot-live", $proof: `proof-${id}`,
+    $wait_until: null, $command_key: null, $owner_key: `owner-${id}`,
+    ...Object.fromEntries(Object.entries(options).map(([key, value]) => [`$${key}`, value])),
+  };
+}
+
+test("F6 S1 unfiltered and empty ids status return the machine summary envelope", () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    const path = f6DbPath(ctx);
+    f6LeaseDb(path);
+    for (const result of [status(ctx, {}), status(ctx, { ids: [], active: false })]) {
+      const summary = result as unknown as F6Summary;
+      assert.deepEqual(Object.keys(summary).sort(), ["machine", "runs"]);
+      assert.deepEqual(summary.runs, []);
+      assert.deepEqual(summary.machine.holders, []);
+      assert.deepEqual(summary.machine.queue, []);
+      assert.equal(typeof summary.machine.load.load1, "number");
+      assert.equal(typeof summary.machine.load.freeMemBytes, "number");
+      assert.equal(summary.machine.load.thresholdSource, "auto");
+    }
+  } finally { p.store.close(); }
+});
+
+test("F6 S2 id and active filters keep arrays and unknown-id behavior", () => {
+  const p = makeProject();
+  let probeCalls = 0;
+  const { ctx } = f6Ctx(p, { probe: {
+    load1: () => { probeCalls++; return 1; },
+    freeMemBytes: () => { probeCalls++; return 1; },
+    cores: () => { probeCalls++; return 1; },
+  } });
+  try {
+    const now = ctx.now();
+    queuedRun(p, "filtered-one", now, now - 1_000);
+    queuedRun(p, "filtered-two", now, now - 2_000);
+    assert.equal(status(ctx, { ids: ["filtered-one"] }).length, 1);
+    assert.equal(status(ctx, { ids: ["filtered-one", "filtered-two"] }).length, 2);
+    assert.equal(status(ctx, { active: true }).length, 2);
+    assert.throws(() => status(ctx, { ids: ["missing"] }), /unknown run missing/);
+    assert.ok(Array.isArray(status(ctx, { active: true })));
+    assert.equal(probeCalls, 0, "filtered status must not sample machine load");
+  } finally { p.store.close(); }
+});
+
+test("F6 S3 machine summary orders F4 queue and redacts explicit lease internals", async () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    const path = f6DbPath(ctx);
+    f6LeaseDb(path, [
+      f6Lease(1, "granted", { run_id: "holder", granted_at: 1 }),
+      f6Lease(2, "queued", { run_id: "routine", enqueued_at: 4 }),
+      f6Lease(3, "queued", { run_id: "priority", priority: 1, enqueued_at: 3 }),
+      f6Lease(4, "queued", { run_id: "tie-a", priority: 1, enqueued_at: 5 }),
+      f6Lease(5, "queued", { run_id: "tie-b", priority: 1, enqueued_at: 5 }),
+      f6Lease(6, "queued", { run_id: null, attempt_n: null, kind: "explicit", priority: 1, command_key: "workflow.test_command", enqueued_at: 6, owner_key: "private-controller-owner" }),
+    ]);
+    const summary = f6Summary(status(ctx, {}));
+    assert.deepEqual(summary.machine.holders.map(row => row.run_id), ["holder"]);
+    assert.deepEqual(summary.machine.queue.map(row => row.run_id), ["priority", "tie-a", "tie-b", null, "routine"]);
+    assert.deepEqual(summary.machine.queue.map(row => row.position), [1, 2, 3, 4, 5]);
+    const explicit = summary.machine.queue[3]!;
+    assert.equal(explicit.kind, "explicit");
+    assert.equal(explicit.command_key, "workflow.test_command");
+    assert.equal(explicit.run_id, null);
+    assert.equal(explicit.attempt_n, null);
+    const serialized = JSON.stringify(summary.machine);
+    for (const field of ["owner_key", "proof", "holder_start", "boot_id", "wait_until"]) assert.equal(serialized.includes(field), false);
+    assert.equal(serialized.includes('"id"'), false);
+  } finally { p.store.close(); }
+});
+
+test("F6 S4 dead leases are released in place without changing lease rows or the main file", () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p, { procStart: pid => pid === 101 ? "start-live" : null });
+  try {
+    const path = f6DbPath(ctx);
+    f6LeaseDb(path, [
+      f6Lease(1, "granted"),
+      f6Lease(2, "queued", { holder_pid: 999_999_900 }),
+      f6Lease(3, "queued", { enqueued_at: 3 }),
+      f6Lease(4, "granted", { run_id: "dead-holder", holder_pid: 999_999_901 }),
+    ]);
+    const beforeBytes = readFileSync(path);
+    const beforeMtime = statSync(path).mtimeMs;
+    const beforeDb = new DatabaseSync(path, { readOnly: true });
+    const beforeRows = beforeDb.prepare("SELECT * FROM lease ORDER BY id").all();
+    beforeDb.close();
+    const summary = f6Summary(status(ctx, {}));
+    const liveHolder = summary.machine.holders.find(row => row.run_id === "run-1")!;
+    const deadHolder = summary.machine.holders.find(row => row.run_id === "dead-holder")!;
+    assert.equal(liveHolder.state, "granted");
+    assert.equal(deadHolder.state, "released");
+    assert.equal("position" in deadHolder, false);
+    assert.deepEqual(summary.machine.queue.map(row => row.state), ["released", "queued"]);
+    assert.equal("position" in summary.machine.queue[0]!, false);
+    assert.equal(summary.machine.queue[1]!.position, 1);
+    const afterDb = new DatabaseSync(path, { readOnly: true });
+    assert.deepEqual(afterDb.prepare("SELECT * FROM lease ORDER BY id").all(), beforeRows);
+    afterDb.close();
+    assert.deepEqual(readFileSync(path), beforeBytes);
+    assert.equal(statSync(path).mtimeMs, beforeMtime);
+  } finally { p.store.close(); }
+});
+
+test("F6 S5 missing lease database returns empty groups without creating its home", () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    const path = f6DbPath(ctx);
+    const home = dirname(path);
+    const summary = f6Summary(status(ctx, {}));
+    assert.deepEqual(summary.machine.holders, []);
+    assert.deepEqual(summary.machine.queue, []);
+    assert.equal(summary.machine.error, undefined);
+    assert.equal(existsSync(ctx.env.MAESTRO_HOME!), false);
+    assert.equal(existsSync(home), false);
+    assert.equal(existsSync(join(home, "leases.db")), false);
+    for (const suffix of ["-wal", "-shm"]) assert.equal(existsSync(join(home, `leases.db${suffix}`)), false);
+  } finally { p.store.close(); }
+});
+
+test("F6 S6 null probe readings and threshold provenance stay explicit", () => {
+  const p = makeProject();
+  const cases = [
+    { probe: { load1: () => null, freeMemBytes: () => { throw new Error("unavailable"); }, cores: () => 0 }, env: {}, expected: { load1: null, freeMemBytes: null, cores: null, threshold: null, thresholdSource: "unavailable" } },
+    { probe: { load1: () => 0, freeMemBytes: () => 0, cores: () => 8 }, env: {}, expected: { load1: 0, freeMemBytes: 0, cores: 8, threshold: 7.2, thresholdSource: "auto" } },
+    { probe: { load1: () => null, freeMemBytes: () => null, cores: () => 0 }, env: { MAESTRO_LEASE_CAPACITY: "3" }, expected: { load1: null, freeMemBytes: null, cores: null, threshold: 3, thresholdSource: "override" } },
+  ];
+  try {
+    for (const entry of cases) {
+      const { ctx: base } = f6Ctx(p, { probe: entry.probe });
+      const ctx = entry.env.MAESTRO_LEASE_CAPACITY
+        ? { ...base, cfg: { ...base.cfg, leaseCapacity: 3 } }
+        : base;
+      const summary = f6Summary(status(ctx, {}));
+      assert.deepEqual(summary.machine.load, entry.expected);
+    }
+  } finally { p.store.close(); }
+});
+
+test("F6 S7 unreadable and newer lease databases preserve runs and load", () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    queuedRun(p, "survives-db-error", ctx.now(), ctx.now() - 1_000);
+    const path = f6DbPath(ctx);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "corrupt database");
+    const corrupt = f6Summary(status(ctx, {}));
+    assert.match(corrupt.machine.error ?? "", new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.deepEqual(corrupt.machine.holders, []);
+    assert.equal(corrupt.runs.length, 1);
+    assert.ok(corrupt.machine.load);
+    unlinkSync(path);
+    f6LeaseDb(path);
+    const newer = new DatabaseSync(path);
+    newer.exec("PRAGMA user_version = 99");
+    newer.close();
+    const unsupported = f6Summary(status(ctx, {}));
+    assert.match(unsupported.machine.error ?? "", /version 99/);
+    assert.ok(unsupported.machine.load);
+    assert.equal(unsupported.runs.length, 1);
+  } finally { p.store.close(); }
 });

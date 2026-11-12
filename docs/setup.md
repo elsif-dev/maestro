@@ -125,6 +125,45 @@ Use `maestro dispatch --test` (or MCP `dispatch {test: true}`) to run `workflow.
 
 When a host-side heavy command needs to wait for capacity, the run has status `waiting_lease`. A detached CLI or MCP `dispatch` returns its `run_id`, `status: "waiting_lease"` and 1-based `lease_position`; immediately admitted dispatch responses are unchanged. `maestro status <run>` (or MCP `status`) reports `lease_wait_s` while waiting, plus `lease_position` and `lease_waiter` (`live` or `dead`) when available. If the lease state cannot be read, it reports `lease_error` instead of those queue fields. `maestro wait <run> --for <seconds>` leaves a queued run in `pending` when the interval expires. To cancel it, use `maestro stop <run>`; the run concludes as stopped and its queue entry is removed.
 
+Unfiltered `maestro status` and MCP `status` (without ids or `active: true`) return an object containing the existing run rows and a machine-wide lease snapshot. An explicit empty id list is also unfiltered. A missing lease database is healthy and is not created by the read; `runs` may be empty:
+
+```json
+{
+  "runs": [],
+  "machine": {
+    "holders": [],
+    "queue": [],
+    "load": {
+      "load1": 0.42,
+      "freeMemBytes": 17179869184,
+      "cores": 16,
+      "threshold": 14.4,
+      "thresholdSource": "auto"
+    }
+  }
+}
+```
+
+`machine.holders` and `machine.queue` cover leases across every checkout sharing the same Maestro home. Live queued rows have contiguous 1-based `position` values and follow priority descending, enqueue time ascending, then an internal row-id tie-breaker. The internal row id is not returned. Dead database rows remain in their original group with `state: "released"`; released queue rows have no position. Status does not reclaim or delete them; admission or a waiter poll performs cleanup.
+
+Lease rows retain fields such as `run_id`, `attempt_n`, `checkout`, `commands`, `width`, `rss_bytes`, `holder_pid`, `state`, `kind`, `priority`, `enqueued_at`, `granted_at`, and `position` when applicable. `rss_bytes` and `machine.load.freeMemBytes` are bytes; `enqueued_at` and `granted_at` are Unix epoch milliseconds; `load1` and `threshold` are numeric load values; `position` is 1-based. Queued rows have `granted_at: null`. An explicit controller lease may have `run_id: null` and `attempt_n: null`. `command_key` is included only when its stored value is non-null. `holder_pid` is recorded identity; `state` indicates whether the row is live. The private `owner_key`, `proof`, `holder_start`, `boot_id`, and internal row id are not exposed.
+
+Probe readings that are unavailable remain `null`, never zero. `thresholdSource` is `override` for configured `MAESTRO_LEASE_CAPACITY`, `auto` for the `0.9 × cores` threshold, or `unavailable` when cores are unknown and no override is configured. An override is reported even if cores are unknown. These values describe the caller's loaded configuration and one probe sample; they are observational and do not promise a lease grant.
+
+If an existing lease database cannot be opened, validated, or read, status still succeeds with the run rows and independently sampled `machine.load`, empty lease groups, and a `machine.error` string that includes the database path. Do not interpret empty groups alongside this error as proof that the machine has no leases. Inspect the named path, restore read access or a supported database, then run status again. Status does not change lease rows or the main `leases.db` content, and does not clean up rows. SQLite may create or touch `-wal` and `-shm` sidecars while reading an existing WAL database.
+
+Filtered status preserves the existing array response and does not request a machine summary. For example, `maestro status <run>` and `maestro status --active` return:
+
+```json
+[
+  { "run_id": "run-a14", "status": "running", "checkout": "/work/maestro" }
+]
+```
+
+Scripts that consume unfiltered status as an array must migrate to `result.runs`; machine-wide data is available at `result.machine`. Scripts that filter by ids or `--active` can continue to consume the array.
+
+Implemented in `src/dispatch/status.ts`, `src/lease/db.ts`, `src/cli/main.ts` and `src/mcp/tools.ts`.
+
 Set the optional positive integer `lease_max_wait_s` at the top level of `.maestro/config.yml`, or override it in `.maestro/config.local.yml`, to conclude a queued run after that many seconds. When the limit is reached, the run concludes with status `error` and result `lease wait exceeded`.
 
 Final reports include `lease_wait_s` separately from `duration_s`. The former is accumulated time waiting for a lease; the latter excludes that time. See `src/dispatch/launch.ts`, `src/dispatch/status.ts`, `src/dispatch/wait.ts`, `src/dispatch/stop.ts`, `src/dispatch/report.ts` and `src/config/schema.ts`.
@@ -263,7 +302,17 @@ maestro session restart --branch feat/my-change
 
 The equivalent MCP tool is `session_restart`, with `{}` to select every worktree or `{ branches: ["feat/my-change"] }` to select named branches. The CLI accepts repeated `--branch` flags. Both interfaces accept a cursor (`--cursor C` in the CLI, `cursor` in MCP) to continue a page. If a result has `done: false`, pass its `next` value as the next cursor until it is done. A concurrent session operation can return `{ busy: true }`; retry after the other operation releases the repository lease.
 
-Restart only proceeds when Herdr and Claude both report the controller idle. Herdr reports a ready controller as either `idle` or `done`; Maestro treats both states as idle. Claude's matching session file must still report `idle`. It skips with the reason `busy`, `waiting on question`, `unknown activity`, `unknown controller`, `absent controller`, `absent session id`, `branch not found`, `worktree not found` or `unsupported multiplexer <name>`. Each page reports `restarted`, `skipped` and `failed` controllers separately. If a replacement fails after the old controller exits, the failure may include a `manual recovery` command; use that command from the worktree to resume the recorded conversation.
+Restart only proceeds when Herdr and Claude both report the controller idle. Herdr reports a ready controller as either `idle` or `done`; Maestro treats both states as idle. Claude's matching session file must still report `idle`. It finds the controller's Claude process in the pane: the pane process itself, or the `claude` process its shell runs in the foreground, as in panes opened by kickoff or restored after a reboot. It then reads that process's `~/.claude/sessions/<pid>.json`. It skips with the reason `busy`, `waiting on question`, `unknown activity`, `unknown controller`, `absent controller`, `branch not found`, `worktree not found` or `unsupported multiplexer <name>`, or with one of these identity reasons:
+
+- `no pane process`: Herdr reports no process for the pane.
+- `no session file`: the Claude process has no session file.
+- `process changed`: the session file belongs to another process, or the process restarted after the first check.
+- `session cwd mismatch`: the session runs in another directory.
+- `session not interactive`: the session is not an interactive Claude session.
+- `absent session id`: the session file has no session id.
+- `session id mismatch`: Herdr's session id for the pane differs from the session file's, or the session changed after the first check.
+
+Each page reports `restarted`, `skipped` and `failed` controllers separately. If a replacement fails after the old controller exits, the failure may include a `manual recovery` command; use that command from the worktree to resume the recorded conversation.
 
 For each controller, Maestro gets the Claude process ID from its Herdr pane and checks the matching `sessions/<pid>.json` file under `~/.claude/` (or the directory set by `CLAUDE_CONFIG_DIR`). It verifies that the session belongs to that process and worktree before using its session ID. Herdr splits a replacement pane in the same tab, exits the old Claude process, then runs `claude --resume <id>` in the new pane with the worktree's port environment. The pane ID changes; the workspace and layout slot stay in place. The resumed controller reconnects to Maestro, and dispatched worker runs keep running so the controller can reattach to them with `wait`. This operation supports Herdr only; `cmux` and `none` report unsupported. See `src/session/restart.ts`, `src/session/claude-session.ts` and `src/mux/herdr.ts` for these checks and pane steps.
 
