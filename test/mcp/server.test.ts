@@ -667,8 +667,8 @@ test("F6 S8 MCP status matches CLI envelope contract and filtered arrays", async
 
 test("F7 S12 MCP status projects explicit wait fields with a fake clock and injected lease deps", async () => {
   const p = makeProject();
-  const clockNow = 1_800_000_000_000;
-  const clock = { now: () => clockNow, advance: (_ms: number) => {} };
+  let clockNow = 1_800_000_000_000;
+  const clock = { now: () => clockNow, advance: (ms: number) => { clockNow += ms; } };
   const env = { ...p.ctx().env, MAESTRO_HOME: join(p.root, "f7-mcp-home") };
   const deps = {
     env, homedir: () => env.HOME!, now: clock.now, procStart: () => "f7-holder-start", bootId: () => "f7-boot",
@@ -699,6 +699,7 @@ test("F7 S12 MCP status projects explicit wait fields with a fake clock and inje
     holder: { pid: 101, start: "f7-holder-start", bootId: "f7-boot" }, proof: "f7-mcp-proof", waitUntil: null,
   }, 1);
   assert.equal(queued.ok, "queued");
+  clock.advance(10_000);
 
   const server = createServer(() => ctx, p.root, env);
   const [client, serverTransport] = InMemoryTransport.createLinkedPair();

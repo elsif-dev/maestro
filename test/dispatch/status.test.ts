@@ -255,7 +255,7 @@ test("F7 S6 controller and dead holder leave the hosted run alone", () => {
       f7ExplicitRow(3, "f7-s6-hosted", clock.now() - 4_000),
     ]);
     const summary = status(ctx, {}) as unknown as F6Summary;
-    assert.equal(summary.runs[0] && (summary.runs[0] as { status: string }).status, "running");
+    assert.equal(summary.runs[0] && (summary.runs[0] as { status: string }).status, "waiting_lease");
     assert.ok(summary.machine.queue.some((row) => (row as { run_id?: string | null }).run_id === null));
     f7HostedRun(p, "f7-s6-dead");
     const [dead] = status(ctx, { ids: ["f7-s6-dead"] });
