@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Wrapup throughput section</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:62rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head>
-<body><main><h1>Session wrapup</h1><p>The Throughput section appears after the session start line and before costs. This excerpt includes the report-wide qualified comparison and this session's clipped totals.</p><pre><code>Started: 2026-11-12T08:00:00.000Z
+<body><main><h1>Session wrapup</h1><p>The Throughput section follows the session start line and precedes costs. It reports the qualifying comparison, then session totals over the session window and per-identity session counts. Session lease wait and bypass coverage include all session events and leased runs.</p><pre><code>Started: 2026-11-12T08:00:00.000Z
 
 ## Throughput
 
@@ -19,12 +19,18 @@ Omitted:
 
 ### This session
 Marker started: 2026-11-12T08:00:00.000Z
-Counted from: 2026-11-12T08:00:00.000Z to 2026-11-12T08:30:00.000Z
+Window: 2026-11-12T08:00:00.000Z to 2026-11-12T08:30:00.000Z
 Completions / busy hours: baseline 1/1, brokered 2/2
+heavy commands completed per hour: baseline 1.0, brokered 1.0
 Load-attributable failures: baseline 0, brokered 1
-Lease wait: 18000 ms
-Bypass (claude): denied 1, granted 0, passed 2, refused 0
+
+### test: npm run test:quiet (/work/app)
+- baseline: completions 1, busy hours 1, load-attributable failures 0
+- brokered: completions 2, busy hours 2, load-attributable failures 1
+
+Lease wait (all leased runs this session): 18000 ms
+Bypass (all events this session, claude): denied 1, granted 0, passed 2, refused 0
 Coverage: codex unobserved, opencode unobserved, grok unobserved
 
 ## Costs
-...</code></pre><p>Lower is better for median wall time and load-failure rate; higher is better for completions per busy hour. Session counts are clipped to the displayed interval.</p></main></body></html>
+...</code></pre><p>Session identity lines appear for every qualified identity. They contain session counts, including zeroes for identities with no session activity. Higher completion rates are better; lower median wall time and load-failure rate are better.</p></main></body></html>

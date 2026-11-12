@@ -1,16 +1,30 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Wrapup without session activity</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:62rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head>
-<body><main><h1>Wrapup: no session activity</h1><p>This excerpt follows the architecture's no-open-session state. It does not turn missing session or bypass observations into zero counts. The other runtimes remain explicitly unobserved.</p><pre><code>## Throughput
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Wrapup with no heavy session activity</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:62rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head>
+<body><main><h1>Wrapup: no heavy commands in this session</h1><p>A qualifying identity remains visible even when it had no activity in this session. Its session metrics are zero. The successful bypass read shows Claude zero counts; other runtimes are unobserved, not zero.</p><pre><code>## Throughput
 
 Unit: heavy commands completed per hour
 Hours: UTC
 Window: 2026-10-29T08:30:00.000Z to 2026-11-12T08:30:00.000Z
 
-Aggregate: baseline n/a, brokered n/a (unknown)
+Aggregate: baseline 1.2, brokered 1.5 (brokered_gte_baseline)
+
+### test: npm run test:quiet (/work/app)
+- baseline: samples 8, median wall 42000 ms, load-failure 2/8, completions per busy hour 6/5 = 1.2
+- brokered: samples 7, median wall 35000 ms, load-failure 0/7, completions per busy hour 6/4 = 1.5
 
 Omitted:
 
 ### This session
-No open session.
+Marker started: 2026-11-12T08:00:00.000Z
+Window: 2026-11-12T08:00:00.000Z to 2026-11-12T08:30:00.000Z
+Completions / busy hours: baseline 0/0, brokered 0/0
+heavy commands completed per hour: baseline n/a, brokered n/a
+Load-attributable failures: baseline 0, brokered 0
 
-Coverage: codex unobserved, opencode unobserved, grok unobserved</code></pre><p>When a session exists but no heavy command occurs in its clip, the defined session values are zero completions, zero busy hours, and <code>n/a</code> rates. A report-loading error instead appears as <code>Throughput unavailable: &lt;message&gt;</code> under this heading.</p></main></body></html>
+### test: npm run test:quiet (/work/app)
+- baseline: completions 0, busy hours 0, load-attributable failures 0
+- brokered: completions 0, busy hours 0, load-attributable failures 0
+
+Lease wait (all leased runs this session): 0 ms
+Bypass (all events this session, claude): denied 0, granted 0, passed 0, refused 0
+Coverage: codex unobserved, opencode unobserved, grok unobserved</code></pre></main></body></html>
