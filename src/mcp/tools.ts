@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
@@ -41,10 +41,11 @@ import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { Opener } from "../serve/opener.ts";
 import { createExplicitLeaseService, type ExplicitServiceDeps } from "../lease/explicit.ts";
-import { cleanupOwner, type LeaseDeps } from "../lease/db.ts";
+import { adoptExplicit, type Holder, type LeaseDeps } from "../lease/db.ts";
+import { controllerOwnerKey } from "../lease/controller-owner.ts";
 import type { HistoryReader } from "../lease/size.ts";
 
-export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number };
+export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number; sessionId?: string };
 
 const leaseDescriptions = {
   lease_acquire: "Acquire capacity before running this heavy command yourself. Returns `granted` or `queued`; queued requests do not block this call. If queued, do not run the command; poll with `lease_poll` or cancel if you no longer need it. Run the command once only after grant, then call `lease_release` as soon as it ends. If the response was lost, repeat acquire with the same command to recover the same active id. Never hold one lease while waiting for another.",
@@ -103,20 +104,28 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  */
 export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
-  let leaseOwner: string | undefined;
   if (lease) {
-    leaseOwner = randomBytes(32).toString("hex");
     const checkout = controllerCheckout(cwd);
     const parentPid = lease.parentPid;
+    // The owner key is bound to the Claude session (or, without one, the Claude process), never to this
+    // server process, so an MCP reconnect or `session restart` keeps the session's leases (#225).
+    let owner: { key: string; holder: Holder; adopted: boolean } | undefined;
     const resolveOwner = () => {
-      const start = lease.leaseDeps.procStart(parentPid);
-      const boot = lease.leaseDeps.bootId();
-      if (start === null || boot === null) throw new Error("controller holder identity unavailable");
-      return { ownerKey: leaseOwner!, checkout, runId: null, attemptN: null, holder: { pid: parentPid, start, bootId: boot } };
+      if (!owner) {
+        const start = lease.leaseDeps.procStart(parentPid);
+        const boot = lease.leaseDeps.bootId();
+        if (start === null || boot === null) throw new Error("controller holder identity unavailable");
+        const holder = { pid: parentPid, start, bootId: boot };
+        owner = { key: controllerOwnerKey(lease.dbPath, lease.sessionId ? { sessionId: lease.sessionId } : { holder }, checkout), holder, adopted: false };
+      }
+      if (!owner.adopted) { adoptExplicit(lease.dbPath, lease.leaseDeps, owner.key, checkout, owner.holder); owner.adopted = true; }
+      return { ownerKey: owner.key, checkout, runId: null, attemptN: null, holder: owner.holder };
     };
+    // Take over the session's leases at startup, before another process reclaims them from an exited holder.
+    // With no lease database there is nothing to take over, and startup must not write to the lease home.
+    if (existsSync(lease.dbPath)) try { resolveOwner(); } catch { /* retried on the first lease tool call */ }
     const svc = createExplicitLeaseService({ ...lease, resolveOwner });
     registerLeaseTools(server, svc);
-    server.server.onclose = () => { try { cleanupOwner(lease.dbPath, lease.leaseDeps, leaseOwner!, lease.cap); } catch { /* best-effort shutdown cleanup */ } };
   }
   if (stale) {
     const registerTool = server.registerTool.bind(server);
