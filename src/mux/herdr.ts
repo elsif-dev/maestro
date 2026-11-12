@@ -130,7 +130,7 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
   /**
    * The pane's Claude process. Kickoff and reboot-restored panes run a shell that starts
    * `claude` as a child, and Claude keys its session file by its own PID, so prefer the
-   * foreground `claude` process (the group leader when several) over the shell PID.
+   * foreground `claude` process that leads the foreground process group over the shell PID.
    */
   function claudePid(info: { shell_pid: number; foreground_process_group_id?: unknown; foreground_processes?: unknown }): number {
     const rows = Array.isArray(info.foreground_processes) ? info.foreground_processes as Array<{ pid?: unknown; name?: unknown; argv?: unknown }> : [];
@@ -138,9 +138,8 @@ export function herdrMux(o: { env: Record<string, string>; store: Store; runsDir
       (row.name === "claude" || (Array.isArray(row.argv) && typeof row.argv[0] === "string" && basename(row.argv[0]) === "claude")))
       .map(row => row.pid as number);
     if (claude.includes(info.shell_pid)) return info.shell_pid;
-    const leader = claude.find(pid => pid === info.foreground_process_group_id);
-    if (leader !== undefined) return leader;
-    return claude.length === 1 ? claude[0]! : info.shell_pid;
+    // Only the foreground group leader is the pane's conversation; a Claude elsewhere in the group is not.
+    return claude.find(pid => pid === info.foreground_process_group_id) ?? info.shell_pid;
   }
 
   async function processInfo(ref: HerdrRef): Promise<PaneProcessInfo | undefined> {

@@ -122,6 +122,19 @@ test("process info keeps the pane process when Claude is the pane's direct proce
   assert.equal((await x.mux.paneProcessInfo!(old))?.pid, shell);
 });
 
+test("process info ignores a Claude process that does not lead the pane's foreground group", async (t) => {
+  const x = setup({}, undefined, { readProcStat: () => "1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 s" });
+  const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
+  const old = await x.mux.startController!(workspace, { cwd: x.dir, argv: SLEEP, env: {}, label: "controller" }) as HerdrRef;
+  t.after(() => { for (const p of x.fake.state().panes) if (p.pid) try { process.kill(p.pid); } catch { /* gone */ } });
+  const shell = x.fake.state().panes[0]!.pid!;
+  x.fake.setForeground(old.pane, 5000, [
+    { pid: 5000, name: "sh", argv: ["sh", "wrapper.sh"] },
+    { pid: 5001, name: "claude", argv: ["claude", "-p", "other"] },
+  ]);
+  assert.equal((await x.mux.paneProcessInfo!(old))?.pid, shell);
+});
+
 test("replacement of a shell-hosted Claude child waits for the child, not the shell, to exit (#221)", async (t) => {
   const x = setup({}, undefined, { sleep: async () => {}, restartWaitMs: 2_000, readProcStat: (path) => `1 (x) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 ${path}` });
   const workspace = await x.mux.openWorkspace!({ cwd: x.dir, label: "controller" }) as any;
