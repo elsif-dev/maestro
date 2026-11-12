@@ -645,6 +645,26 @@ test("dispatch -> wait -> costs -> status over stdio", async () => {
   }
 });
 
+test("F6 S8 MCP status matches CLI envelope contract and filtered arrays", async () => {
+  const p = makeProject();
+  const home = join(p.root, "f6-machine-home");
+  p.ctx().env.MAESTRO_HOME = home;
+  const c = new Client(p);
+  try {
+    await c.init();
+    const unfiltered = await c.call("status", {});
+    assert.deepEqual(Object.keys(unfiltered.structuredContent).sort(), ["machine", "runs"]);
+    assert.ok(unfiltered.structuredContent.machine);
+    assert.deepEqual(unfiltered.structuredContent.runs, []);
+    assert.deepEqual(unfiltered.structuredContent.machine.holders, []);
+    assert.deepEqual(unfiltered.structuredContent.machine.queue, []);
+    const byId = await c.call("status", { ids: ["missing"] });
+    assert.equal(byId.isError, true);
+    const active = await c.call("status", { active: true });
+    assert.ok(Array.isArray(active.structuredContent.items));
+  } finally { await c.close(); p.store.close(); }
+});
+
 test("wait sends a progress notification every 10 s when the client gave a progress token", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });

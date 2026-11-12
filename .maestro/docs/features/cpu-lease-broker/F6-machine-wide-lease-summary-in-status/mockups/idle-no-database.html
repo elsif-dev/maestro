@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Idle machine, no lease database</title><style> :root{color-scheme:dark} *{box-sizing:border-box} body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif} main{max-width:58rem;margin:2rem auto;padding:0 1rem} h1{font-size:1.65rem;line-height:1.2} h2{font-size:1.1rem;margin-top:1.8rem} p{max-width:72ch;color:#d3d3d3} pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem;color:#f5f5f5} code{font-family:ui-monospace,monospace} .note{border-left:3px solid #8ab4f8;padding-left:.8rem}</style></head>
+<body><main><h1>Idle machine, no lease database</h1><p>Unfiltered <code>maestro status</code> returns an object. A missing database is healthy and is not created by this read.</p><h2>CLI and MCP result</h2><pre><code>{
+  "runs": [],
+  "machine": {
+    "holders": [],
+    "queue": [],
+    "load": {
+      "load1": 0.42,
+      "freeMemBytes": 17179869184,
+      "cores": 16,
+      "threshold": 14.4,
+      "thresholdSource": "auto"
+    }
+  }
+}</code></pre></main></body>
+</html>

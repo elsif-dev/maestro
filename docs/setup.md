@@ -125,6 +125,45 @@ Use `maestro dispatch --test` (or MCP `dispatch {test: true}`) to run `workflow.
 
 When a host-side heavy command needs to wait for capacity, the run has status `waiting_lease`. A detached CLI or MCP `dispatch` returns its `run_id`, `status: "waiting_lease"` and 1-based `lease_position`; immediately admitted dispatch responses are unchanged. `maestro status <run>` (or MCP `status`) reports `lease_wait_s` while waiting, plus `lease_position` and `lease_waiter` (`live` or `dead`) when available. If the lease state cannot be read, it reports `lease_error` instead of those queue fields. `maestro wait <run> --for <seconds>` leaves a queued run in `pending` when the interval expires. To cancel it, use `maestro stop <run>`; the run concludes as stopped and its queue entry is removed.
 
+Unfiltered `maestro status` and MCP `status` (without ids or `active: true`) return an object containing the existing run rows and a machine-wide lease snapshot. An explicit empty id list is also unfiltered. A missing lease database is healthy and is not created by the read; `runs` may be empty:
+
+```json
+{
+  "runs": [],
+  "machine": {
+    "holders": [],
+    "queue": [],
+    "load": {
+      "load1": 0.42,
+      "freeMemBytes": 17179869184,
+      "cores": 16,
+      "threshold": 14.4,
+      "thresholdSource": "auto"
+    }
+  }
+}
+```
+
+`machine.holders` and `machine.queue` cover leases across every checkout sharing the same Maestro home. Live queued rows have contiguous 1-based `position` values and follow priority descending, enqueue time ascending, then an internal row-id tie-breaker. The internal row id is not returned. Dead database rows remain in their original group with `state: "released"`; released queue rows have no position. Status does not reclaim or delete them; admission or a waiter poll performs cleanup.
+
+Lease rows retain fields such as `run_id`, `attempt_n`, `checkout`, `commands`, `width`, `rss_bytes`, `holder_pid`, `state`, `kind`, `priority`, `enqueued_at`, `granted_at`, and `position` when applicable. `rss_bytes` and `machine.load.freeMemBytes` are bytes; `enqueued_at` and `granted_at` are Unix epoch milliseconds; `load1` and `threshold` are numeric load values; `position` is 1-based. Queued rows have `granted_at: null`. An explicit controller lease may have `run_id: null` and `attempt_n: null`. `command_key` is included only when its stored value is non-null. `holder_pid` is recorded identity; `state` indicates whether the row is live. The private `owner_key`, `proof`, `holder_start`, `boot_id`, and internal row id are not exposed.
+
+Probe readings that are unavailable remain `null`, never zero. `thresholdSource` is `override` for configured `MAESTRO_LEASE_CAPACITY`, `auto` for the `0.9 × cores` threshold, or `unavailable` when cores are unknown and no override is configured. An override is reported even if cores are unknown. These values describe the caller's loaded configuration and one probe sample; they are observational and do not promise a lease grant.
+
+If an existing lease database cannot be opened, validated, or read, status still succeeds with the run rows and independently sampled `machine.load`, empty lease groups, and a `machine.error` string that includes the database path. Do not interpret empty groups alongside this error as proof that the machine has no leases. Inspect the named path, restore read access or a supported database, then run status again. Status does not change lease rows or the main `leases.db` content, and does not clean up rows. SQLite may create or touch `-wal` and `-shm` sidecars while reading an existing WAL database.
+
+Filtered status preserves the existing array response and does not request a machine summary. For example, `maestro status <run>` and `maestro status --active` return:
+
+```json
+[
+  { "run_id": "run-a14", "status": "running", "checkout": "/work/maestro" }
+]
+```
+
+Scripts that consume unfiltered status as an array must migrate to `result.runs`; machine-wide data is available at `result.machine`. Scripts that filter by ids or `--active` can continue to consume the array.
+
+Implemented in `src/dispatch/status.ts`, `src/lease/db.ts`, `src/cli/main.ts` and `src/mcp/tools.ts`.
+
 Set the optional positive integer `lease_max_wait_s` at the top level of `.maestro/config.yml`, or override it in `.maestro/config.local.yml`, to conclude a queued run after that many seconds. When the limit is reached, the run concludes with status `error` and result `lease wait exceeded`.
 
 Final reports include `lease_wait_s` separately from `duration_s`. The former is accumulated time waiting for a lease; the latter excludes that time. See `src/dispatch/launch.ts`, `src/dispatch/status.ts`, `src/dispatch/wait.ts`, `src/dispatch/stop.ts`, `src/dispatch/report.ts` and `src/config/schema.ts`.
