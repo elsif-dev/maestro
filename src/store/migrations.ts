@@ -459,6 +459,24 @@ export const migrations: Migration[] = [
       CREATE INDEX command_samples_identity ON command_samples (checkout, kind, command, id DESC);
     `,
   },
+  {
+    id: "2026-11-11-cohorts",
+    sql: `
+      ALTER TABLE runs ADD COLUMN cohort TEXT NOT NULL DEFAULT 'brokered' CHECK (cohort IN ('baseline', 'brokered'));
+      ALTER TABLE runs ADD COLUMN cohort_identity TEXT;
+      ALTER TABLE runs ADD COLUMN had_host_prefix INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE runs ADD COLUMN prefix_identities TEXT;
+      ALTER TABLE command_samples ADD COLUMN cohort TEXT NOT NULL DEFAULT 'brokered' CHECK (cohort IN ('baseline', 'brokered'));
+      CREATE TABLE cohort_cursors (
+        checkout TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('setup', 'prepare', 'test')),
+        command TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('filling', 'full')),
+        turn INTEGER NOT NULL,
+        PRIMARY KEY (checkout, kind, command)
+      );
+    `,
+  },
 ];
 
 /**

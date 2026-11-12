@@ -3,6 +3,14 @@ import type { ErrorKind } from "../runtimes/runtime.ts";
 import type { PaneRegistry } from "./panes.ts";
 import type { WorktreeState } from "../worktree/state.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
+import type { FinalStatus } from "../dispatch/report.ts";
+
+export type Cohort = "baseline" | "brokered";
+export type CohortHistorySample = { endedAt: number; cohort: Cohort };
+export type TerminalIdentityRun = { runId: string; cohort: Cohort; createdAt: number; concludedAt: number; status: FinalStatus;
+  leaseWaitMs: number; loadAttributable: boolean | null; loadReason: string | null };
+export type CohortHistory = { asOf: number; windowStart: number; samples: CohortHistorySample[];
+  terminalRuns: TerminalIdentityRun[]; taggedFailures: TerminalIdentityRun[] };
 
 export type RunStatus =
   | "pending"
@@ -36,6 +44,10 @@ export type Run = {
   lease_priority?: number;
   created_at: number;
   status: RunStatus;
+  cohort?: Cohort;
+  cohort_identity?: string | null;
+  had_host_prefix?: boolean;
+  prefix_identities?: string | null;
   parent_run_id?: string;
   concluded_at?: number;
   /** JSON; later tasks narrow this to their Report type. */
@@ -123,6 +135,7 @@ export type CommandSample = {
   exitCode: number | null;
   exitSignal: string | null;
   method: CommandSampleMethod;
+  cohort: Cohort;
 };
 export type CommandSampleInput = Omit<CommandSample, "id">;
 
@@ -177,6 +190,12 @@ export interface Store {
     append(sample: CommandSampleInput): CommandSample;
     recent(checkout: string, kind: CommandSampleKind, normalizedCommand: string, limit?: number): CommandSample[];
     medianWall(checkout: string, kind: CommandSampleKind, normalizedCommand: string): number | undefined;
+  };
+  cohorts: {
+    /** Picks the decision identity (first underfilled in `commands` order), advances/resets its cursor, and sets the run cohort. Call inside the run-creation transaction. */
+    selectAndInsertRun(run: Run, commands: { kind: CommandSampleKind; command: string }[], asOf: number): void;
+    /** Complete samples and terminal runs for an identity in the inclusive 14-day window ending at asOf. */
+    history(identity: { checkout: string; kind: CommandSampleKind; command: string }, asOf: number): CohortHistory;
   };
   budget: {
     snapshots(): BudgetSnapshot[];

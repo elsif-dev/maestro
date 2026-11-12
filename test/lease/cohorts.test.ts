@@ -7,8 +7,8 @@ const command = "npm run test:quiet";
 const WINDOW = 14 * 24 * 60 * 60 * 1000;
 
 function addSample(p: ReturnType<typeof makeProject>, runId: string, cohort: "baseline" | "brokered", endedAt: number,
-  kind: "setup" | "prepare" | "test" = "test", sampleCommand = command): void {
-  p.store.commandSamples.append({ checkout: p.root, kind, command: sampleCommand, runId, attemptN: 1, commandIndex: 0, startedAt: endedAt - 1, endedAt,
+  kind: "setup" | "prepare" | "test" = "test", sampleCommand = command, commandIndex = 0): void {
+  p.store.commandSamples.append({ checkout: p.root, kind, command: sampleCommand, runId, attemptN: 1, commandIndex, startedAt: endedAt - 1, endedAt,
     wallMs: 1, cpuMs: 1, cpuRatio: 1, peakRssBytes: 10, exitCode: 0, exitSignal: null, method: "linux-proc", cohort } as any);
 }
 
@@ -77,8 +77,8 @@ test("F8 S2 expired evidence reopens filling and only persisted samples fill the
   const finalBaseline = select(p, "f8-final-baseline", prefix, clock.now());
   assert.equal(finalBaseline.cohort, "baseline");
   addSample(p, "f8-final-baseline", "baseline", clock.now());
-  assert.equal(cursor(p)?.state, "full");
   assert.equal(select(p, "f8-brokered-only", prefix, clock.now()).cohort, "brokered");
+  assert.equal(cursor(p)?.state, "full");
   // Expire every complete sample by advancing beyond the inclusive window; fill resets to baseline.
   clock.advance(WINDOW + 2);
   const reopened = select(p, "f8-reopened", prefix, clock.now());
@@ -112,11 +112,12 @@ test("F8 S8 mixed prefix selects first underfilled identity and records incident
     const run = select(p, runId, prefix, clock.now());
     selected.push(run.cohort_identity);
     // Both commands execute in the run and inherit its one cohort; the second gets incidental samples.
-    addSample(p, runId, run.cohort, clock.now(), "setup", setup.command);
-    addSample(p, runId, run.cohort, clock.now(), "test", command);
+    addSample(p, runId, run.cohort, clock.now(), "setup", setup.command, 0);
+    addSample(p, runId, run.cohort, clock.now(), "test", command, 1);
     clock.advance(1);
   }
-  assert.ok(selected.every(identity => identity.startsWith("setup: ")), "the first underfilled identity in execution order remains the decision identity");
+  assert.ok(selected.slice(0, 9).every(identity => identity.startsWith("setup: ")), "the first underfilled identity in execution order remains the decision identity until setup fills");
+  assert.equal(selected[9], null, "when both identities have five baseline samples, selection is brokered with no decision identity");
   for (const identity of [setup, testIdentity]) {
     const history = api.history(identity, clock.now());
     assert.equal(history.samples.length, 10);

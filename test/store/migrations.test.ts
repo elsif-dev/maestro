@@ -281,11 +281,12 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migrations are run-lease-priority then command-samples", () => {
+test("last migrations append cohorts after command-samples", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-run-lease-priority");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-07-run-lease-wait");
+  assert.equal(last?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-10-run-lease-priority");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-07-run-lease-wait");
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -312,9 +313,9 @@ test("session marker migration applies and round-trips markers, prepare snapshot
   } finally { store.close(); }
 });
 
-test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-02-session-markers");
+test("merge queue stall migration remains before session markers and later migrations", () => {
+  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));
@@ -370,7 +371,7 @@ test("F8 S5 cohort migration appends defaults for legacy runs and samples", () =
       VALUES ('/c','test','npm test','old',1,0,1,2,1,1,1,10,0,NULL,'linux-proc')`).run();
     migrate(db, migrations);
     const old = db.prepare("SELECT cohort, cohort_identity, had_host_prefix, prefix_identities FROM runs WHERE id='old'").get() as Record<string, unknown>;
-    assert.deepEqual(old, { cohort: "brokered", cohort_identity: null, had_host_prefix: 0, prefix_identities: null });
+    assert.deepEqual({ ...old }, { cohort: "brokered", cohort_identity: null, had_host_prefix: 0, prefix_identities: null });
     assert.equal((db.prepare("SELECT cohort FROM command_samples WHERE run_id='old'").get() as { cohort: string }).cohort, "brokered");
     for (const c of ["cohort", "cohort_identity", "had_host_prefix", "prefix_identities"]) assert.ok(hasColumn(db, "runs", c));
     assert.ok(hasColumn(db, "command_samples", "cohort"));
