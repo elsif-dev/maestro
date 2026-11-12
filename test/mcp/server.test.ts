@@ -665,6 +665,71 @@ test("F6 S8 MCP status matches CLI envelope contract and filtered arrays", async
   } finally { await c.close(); p.store.close(); }
 });
 
+test("F7 S12 MCP status projects explicit wait fields with a fake clock and injected lease deps", async () => {
+  const p = makeProject();
+  const clockNow = 1_800_000_000_000;
+  const clock = { now: () => clockNow, advance: (_ms: number) => {} };
+  const env = { ...p.ctx().env, MAESTRO_HOME: join(p.root, "f7-mcp-home") };
+  const deps = {
+    env, homedir: () => env.HOME!, now: clock.now, procStart: () => "f7-holder-start", bootId: () => "f7-boot",
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 4_000_000_000, cores: () => 8 },
+  };
+  const ctx = p.ctx({ now: clock.now });
+  Object.assign(ctx, { env, leaseDeps: deps });
+  const brief_path = join(p.runsDir, "f7-s12-mcp.brief.md");
+  writeFileSync(brief_path, "brief");
+  p.store.insertRun({ id: "f7-s12-mcp", role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: clockNow + 60_000, created_at: clockNow, status: "running" });
+  p.store.insertAttempt({ run_id: "f7-s12-mcp", n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+    argv: [], env: {}, mux: "none", launched_at: clockNow - 10_000, pid: 101, log_path: join(p.runsDir, "f7-s12-mcp.1.jsonl") } as never);
+  const { leaseDbPath } = await import("../../src/config/home.ts");
+  const lease = await import("../../src/lease/db.ts");
+  const dbPath = leaseDbPath(env, () => env.HOME!);
+  lease.openLease(dbPath, deps as never);
+  const blocker = lease.admitExplicit(dbPath, deps as never, {
+    ownerKey: "f7-mcp-blocker", checkout: p.root, command: "block", commands: [{ kind: "explicit", command: "block" }],
+    width: 1, rssBytes: 0, priority: 0, runId: null, attemptN: null,
+    holder: { pid: 101, start: "f7-holder-start", bootId: "f7-boot" }, proof: "f7-mcp-blocker-proof", waitUntil: null,
+  }, 1);
+  assert.equal(blocker.ok, "granted");
+  const queued = lease.admitExplicit(dbPath, deps as never, {
+    ownerKey: "f7-mcp-owner", checkout: p.root, command: "heavy", commands: [{ kind: "explicit", command: "heavy" }],
+    width: 1, rssBytes: 0, priority: 0, runId: "f7-s12-mcp", attemptN: 1,
+    holder: { pid: 101, start: "f7-holder-start", bootId: "f7-boot" }, proof: "f7-mcp-proof", waitUntil: null,
+  }, 1);
+  assert.equal(queued.ok, "queued");
+
+  const server = createServer(() => ctx, p.root, env);
+  const [client, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.start();
+  try {
+    let serial = 0;
+    const pending = new Map<number, (message: any) => void>();
+    client.onmessage = (message) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+    const request = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+      const id = ++serial;
+      pending.set(id, resolve);
+      void client.send({ jsonrpc: "2.0", id, method, params });
+    });
+    assert.ok((await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } })).result);
+    await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const filtered = await request("tools/call", { name: "status", arguments: { ids: ["f7-s12-mcp"] } });
+    assert.equal(filtered.result.structuredContent.items[0].status, "waiting_lease");
+    assert.equal(filtered.result.structuredContent.items[0].lease_wait_s, 10);
+    assert.equal(filtered.result.structuredContent.items[0].lease_position, queued.ok === "queued" ? queued.position : -1);
+    assert.equal(filtered.result.structuredContent.items[0].lease_waiter, "live");
+    assert.ok(Array.isArray(filtered.result.structuredContent.items));
+    const unfiltered = await request("tools/call", { name: "status", arguments: {} });
+    assert.deepEqual(Object.keys(unfiltered.result.structuredContent).sort(), ["machine", "runs"]);
+    assert.ok(unfiltered.result.structuredContent.machine.queue.length >= 1);
+  } finally {
+    await client.close();
+    p.store.close();
+  }
+});
+
 test("wait sends a progress notification every 10 s when the client gave a progress token", async () => {
   const p = makeProject();
   p.bin("opencode", { stdout: fixture("opencode", "success"), sleep: "forever" });

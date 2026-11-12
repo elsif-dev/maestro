@@ -288,6 +288,13 @@ test("last migrations are run-lease-priority then command-samples", () => {
   assert.equal(migrations[migrations.length - 3]?.id, "2026-11-07-run-lease-wait");
 });
 
+test("F7 S11 explicit lease pause migration is appended after existing migrations", () => {
+  const index = migrations.findIndex((migration) => migration.id === "2026-11-12-explicit-lease-pause");
+  assert.notEqual(index, -1);
+  assert.equal(index, migrations.length - 1);
+  assert.ok(migrations.findIndex((migration) => migration.id === "2026-11-10-command-samples") < index);
+});
+
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
   const p = tmpDb();
   const store = openStore(p);
