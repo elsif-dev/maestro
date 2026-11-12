@@ -30,7 +30,7 @@ function deps(ctx: LeaseCtx): LeaseDeps {
 }
 
 function path(ctx: LeaseCtx): string { return leaseDbPath(ctx.env, homedir); }
-function commandsFor(ctx: LeaseCtx, run: Run, attempt: Attempt): { kind: "setup" | "prepare" | "test"; command: string }[] {
+export function commandsFor(ctx: LeaseCtx, run: Run, attempt: Attempt): { kind: "setup" | "prepare" | "test"; command: string }[] {
   const role = ctx.cfg.roles[run.role];
   return [
     ...(run.tags.setup === "true" && ctx.cfg.workflow.setup_command ? [{ kind: "setup" as const, command: ctx.cfg.workflow.setup_command }] : []),
@@ -106,7 +106,7 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   const ctx = ctxArg as LeaseCtx;
   const run = ctx.store.getRun(runId);
   const attempt = run && ctx.store.attempts(runId).at(-1);
-  if (!run || run.status !== "waiting_lease" || run.concluded_at !== undefined || !attempt || attempt.launched_at !== undefined || attempt.stop_requested_at !== undefined) return;
+  if (!run || run.cohort === "baseline" || run.status !== "waiting_lease" || run.concluded_at !== undefined || !attempt || attempt.launched_at !== undefined || attempt.stop_requested_at !== undefined) return;
   const size = sizePrefix(commandsFor(ctx, run, attempt), run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind as "setup" | "prepare" | "test", identity.command));
   const d = deps(ctx), db = path(ctx);
   openLease(db, d);
@@ -138,6 +138,10 @@ function errorCode(error: unknown): number | undefined {
 export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, preflightBusy = false): Promise<{ queued: false; report?: Report } | { queued: true; position: number }> {
   const ctx = ctxArg as LeaseCtx;
   const commands = commandsFor(ctx, run, attempt);
+  if (run.cohort === "baseline") {
+    try { await hostAttempt(ctx, run, attempt); } catch (error) { await concludeHostFailure(ctx, run); throw error; }
+    return { queued: false };
+  }
   if (commands.length === 0) {
     try { await hostAttempt(ctx, run, attempt); } catch (error) { await concludeHostFailure(ctx, run); throw error; }
     return { queued: false };

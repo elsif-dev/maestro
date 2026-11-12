@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dispatch cohort output</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:54rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}code{font-family:ui-monospace,monospace}</style><main><h1>Host-prefix dispatch · cohort is explicit</h1><p>Baseline runs skip lease admission and start the host prefix without entering <code>waiting_lease</code>. The decision identity explains which command's sample fill selected this run.</p><h2>Baseline dispatch</h2><pre>{
+  "run_id": "run-b8",
+  "status": "running",
+  "cohort": "baseline",
+  "cohort_identity": "test: npm run test:quiet"
+}</pre><h2>Brokered dispatch queued by F1</h2><pre>{
+  "run_id": "run-b9",
+  "status": "waiting_lease",
+  "lease_position": 1,
+  "cohort": "brokered",
+  "cohort_identity": "test: npm run test:quiet"
+}</pre><p>The two cohort labels are the reporting arm names used by F9. Baseline does not report a lease position or lease wait.</p></main></html>

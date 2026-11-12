@@ -12,6 +12,7 @@ import { procStart, bootId, readMounts } from "../runner/procs.ts";
 import { conditionalRelease, poll, readPrefixRow, release, type Holder, type LeaseDeps } from "./db.ts";
 import { realHostProbe } from "../routing/probe.ts";
 import { leaseAttemptEnv } from "./attempt-env.ts";
+import { resolveAttemptLoadVerdict } from "../dispatch/load-finalize.ts";
 
 export const HOLDER_TRANSFER_WAIT_MS = 5_000;
 export const ADOPT_WAIT_MS = 5_000;
@@ -48,6 +49,7 @@ async function terminal(ctx: WaitCtx, runId: string, reason: "lease wait exceede
     const parsed = runtimeFor(a.runtime).parse(contents);
     return a.exit_code === 0 && contents.length === 0 ? { ...parsed, isError: false } : parsed;
   };
+  if (attempts.length) attempts[attempts.length - 1] = resolveAttemptLoadVerdict(ctx, latest, attempts.at(-1)!);
   const report = buildReport(latest, attempts, parse, ctx.cfg.mainCheckout, at);
   concludeRun(ctx.store, runId, { status: report.status, report }, at);
   await finishWorktree(ctx, runId);
@@ -169,6 +171,7 @@ export async function waitForAdopt(ctxArg: Ctx, runId: string, attemptN: number,
               const value = runtimeFor(a.runtime).parse(contents);
               return a.exit_code === 0 && contents.length === 0 ? { ...value, isError: false } : value;
             };
+            if (current.length) current[current.length - 1] = resolveAttemptLoadVerdict(ctx, run, current.at(-1)!);
             const report = buildReport(run, current, parsed, ctx.cfg.mainCheckout, ctx.now());
             concludeRun(ctx.store, runId, { status: report.status, report }, ctx.now());
             await finishWorktree(ctx, runId);

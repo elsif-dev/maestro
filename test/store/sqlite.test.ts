@@ -32,7 +32,8 @@ test("run and attempt round-trip JSON columns", () => {
   const s = openStore(tmpDb());
   const r = run("r1", { report: { summary: "ok", n: [1, 2] }, parent_run_id: "r0" });
   s.insertRun(r);
-  assert.deepEqual(s.getRun("r1"), { ...r, lease_priority: 0 });
+  assert.deepEqual(s.getRun("r1"), { ...r, cohort: "brokered", cohort_identity: null, had_host_prefix: false,
+    prefix_identities: null, lease_priority: 0 });
   assert.equal(s.getRun("nope"), undefined);
   const a = attempt("r1", 1, {
     pane_ref: { ws: "x", id: 3 }, tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 },
@@ -106,7 +107,8 @@ test("tier_reason round-trips on a run", () => {
   const s = openStore(tmpDb());
   const r = run("r1", { tier_reason: "pool heavy: sol least used (0 vs sonnet 1 in 24h)" });
   s.insertRun(r);
-  assert.deepEqual(s.getRun("r1"), { ...r, lease_priority: 0 });
+  assert.deepEqual(s.getRun("r1"), { ...r, cohort: "brokered", cohort_identity: null, had_host_prefix: false,
+    prefix_identities: null, lease_priority: 0 });
 });
 
 test("worktree round-trips as JSON and casRun compares its serialized value", () => {

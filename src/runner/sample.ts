@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import type { LoadObservation } from "../lease/load-verdict.ts";
 
 export type ProcessIdentity = { pid: number; start: string };
 export type TreeNode = { identity: ProcessIdentity; ppid: number; utime: number; stime: number; cutime: number; cstime: number; rssBytes: number };
@@ -9,7 +10,20 @@ export type TreeReader = { read(root: ProcessIdentity, previouslySeen?: ProcessI
 export type SampleArtifact = { version: 1; command: string; wallMs: number; cpuMs?: number; cpuRatio?: number; peakRssBytes?: number; complete: boolean; exitCode?: number; exitSignal?: string; method?: string; [key: string]: unknown };
 type Clock = { now(): number; sleep(ms: number): Promise<void> };
 
-export async function sampleCommand(input: { command: string; cwd: string; env: Record<string, string>; root?: ProcessIdentity; reader: TreeReader; clock: Clock; intervalMs?: number }): Promise<SampleArtifact> {
+export async function sampleCommand(input: { command: string; cwd: string; env: Record<string, string>; root?: ProcessIdentity; reader: TreeReader; clock: Clock; intervalMs?: number; loadTrail?: { probe: { load1(): number | null }; threshold: number; epochNow: () => number; onObservation: (observation: LoadObservation) => void } }): Promise<SampleArtifact> {
+  let lastLoadAt = Number.NEGATIVE_INFINITY;
+  const recordLoad = () => {
+    const loadTrail = input.loadTrail;
+    if (!loadTrail) return;
+    let value: number | null = null;
+    let valid = false;
+    try { value = loadTrail.probe.load1(); valid = typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isFinite(loadTrail.threshold) && loadTrail.threshold > 0; }
+    catch { /* A failed probe is still an observation. */ }
+    const at = loadTrail.epochNow();
+    lastLoadAt = at;
+    loadTrail.onObservation(valid ? { at, valid: true, load1: value!, threshold: loadTrail.threshold } : { at, valid: false });
+  };
+  recordLoad();
   const start = input.clock.now();
   let root = input.root;
   let complete = true;
@@ -70,6 +84,7 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
       await Promise.race([input.clock.sleep(input.intervalMs ?? 250), exitSignal]);
       if (closed || childExited) break;
       read();
+      if (input.loadTrail && input.loadTrail.epochNow() - lastLoadAt >= 1_000) recordLoad();
     }
   })();
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
@@ -78,6 +93,7 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
   }).finally(() => { closed = true; });
   await polling;
   read();
+  recordLoad();
   const wallMs = Math.max(1, input.clock.now() - start);
   if (!Number.isFinite(cpuMs) || cpuMs < 0) complete = false;
   return { version: 1, command: input.command, wallMs, ...(complete ? { cpuMs, cpuRatio: cpuMs / wallMs, peakRssBytes } : {}), complete, exitCode: result.code ?? undefined, exitSignal: result.signal ?? undefined };

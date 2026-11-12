@@ -10,7 +10,9 @@ import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { isBusy } from "../store/sqlite.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
-import type { Probe } from "../routing/probe.ts";
+import { realHostProbe, type HostProbe, type Probe } from "../routing/probe.ts";
+import { effectiveThreshold } from "../lease/admission.ts";
+import { failureReading, resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
@@ -29,7 +31,7 @@ import type { WorktreeState } from "../worktree/state.ts";
 import { createBudgetRefresher, type BudgetRefresher } from "../budget/refresh.ts";
 import { budgetSourceFor } from "../budget/registry.ts";
 import { subscriptions } from "../routing/rotate.ts";
-import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
+import { checkLease, commandsFor, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
 
 export const ROUTINE_LEASE_PRIORITY = 0;
 export const MERGE_QUEUE_LEASE_PRIORITY = 1;
@@ -56,6 +58,7 @@ export type Ctx = {
   self: string[];
   spawnWaiter?: (options: { argv: string[]; cwd: string; env: Record<string, string>; detached: true; stderr: number }) => Promise<{ pid: number }>;
   budgetRefresh?: BudgetRefresher;
+  hostProbe?: Pick<HostProbe, "load1" | "cores">;
 };
 
 export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
@@ -301,6 +304,11 @@ export function buildAttempt(
   const binFile = binFileFor(ctx.self);
   const inboxNudge = [ctx.self[0]!, binFile, "_inbox-pending", "--run", run.id];
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  const ctxProbe = (ctx as Ctx & { leaseDeps?: { hostProbe?: HostProbe } }).leaseDeps?.hostProbe;
+  let cores: number | null;
+  try { const value = (ctx.hostProbe ?? ctxProbe ?? realHostProbe()).cores(); cores = Number.isFinite(value) && value > 0 ? value : null; }
+  catch { cores = null; }
+  const loadThreshold = effectiveThreshold(ctx.cfg.leaseCapacity, cores);
   const testCommand = run.tags[TEST_TAG] === "true" ? ctx.cfg.workflow.test_command : undefined;
   const snapshot = worktreeTree(run.cwd, ctx.env);
   // A fallback attempt on the same tree reuses an earlier attempt's finished host test
@@ -359,6 +367,7 @@ export function buildAttempt(
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
+    ...(loadThreshold !== undefined ? { load_threshold: loadThreshold } : {}),
   };
   const prefixCommands = [
     ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [{ kind: "setup", command: ctx.cfg.workflow.setup_command }] : []),
@@ -498,11 +507,13 @@ export const PANE_REF_DEADLINE_MS = 60_000;
 
 function recordHostFailure(ctx: Ctx, run: Run, a: Attempt, e: unknown): void {
   const at = ctx.now();
+  const reading = a.started_at === undefined ? failureReading(ctx.hostProbe ?? realHostProbe(), a.load_threshold, at) : {};
   ctx.store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
     stop_requested_at: at,
     stop_reason: `host failed: ${e instanceof Error ? e.message : String(e)}`,
     exit_code: 127,
     ended_at: at,
+    ...reading,
   });
 }
 
@@ -521,6 +532,8 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
   store.tx(() => {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
     const atts = store.attempts(run.id);
+    const attempt = atts.at(-1);
+    if (attempt) atts[atts.length - 1] = resolveAttemptLoadVerdict(ctx, run, attempt);
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
     concludeRun(store, run.id, { status: report.status, report }, ctx.now());
   });
@@ -598,7 +611,6 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   const runTags = { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
     ...(o.setup ? { [SETUP_TAG]: "true" } : {}), ...(o.test ? { [TEST_TAG]: "true" } : {}),
     ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees), [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) };
-  const needsLease = hasHostPrefix(ctx, { role: role.name, tags: runTags });
   const run: Run = {
     id,
     role: role.name,
@@ -612,10 +624,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     cwd: runCwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
-    deadline_at: needsLease ? undefined : now + timeout_s * 1000,
-    ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
+    deadline_at: now + timeout_s * 1000,
     created_at: now,
-    status: needsLease ? "waiting_lease" : "pending",
+    status: "pending",
     lease_priority: o.leasePriority ?? ROUTINE_LEASE_PRIORITY,
   };
   let first: Attempt;
@@ -627,7 +638,27 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
     const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
     writeFileSync(run.brief_path, brief);
-    leasePreflightBusy = checkLease(ctx, run, a);
+    const commands = commandsFor(ctx, run, a);
+    if (commands.length > 0) {
+      store.cohorts.selectAndInsertRun(run, commands, ctx.now());
+      run.had_host_prefix = true;
+      run.prefix_identities = JSON.stringify(commands.map(({ kind, command }) => `${kind}: ${command.trim().replace(/\s+/g, " ")}`));
+    } else {
+      run.cohort = "brokered";
+      run.cohort_identity = null;
+      run.had_host_prefix = false;
+      run.prefix_identities = JSON.stringify([]);
+    }
+    const baseline = run.cohort === "baseline";
+    const at = now;
+    run.status = commands.length > 0 && !baseline ? "waiting_lease" : "pending";
+    run.deadline_at = commands.length === 0 || baseline ? at + timeout_s * 1000 : undefined;
+    if (commands.length > 0 && !baseline) {
+      run.lease_wait_ms = 0;
+      run.lease_wait_started_at = at;
+      run.lease_wait_until = null;
+    }
+    leasePreflightBusy = baseline ? false : checkLease(ctx, run, a);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
@@ -638,7 +669,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   try {
     const admission = await leaseThenHost(ctx, run, first, leasePreflightBusy);
     if (admission.queued) {
-      if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(warning ? { warning } : {}) };
+      if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(run.had_host_prefix ? { cohort: run.cohort, cohort_identity: run.cohort_identity ?? null } : {}), ...(warning ? { warning } : {}) };
     } else {
       const fresh = store.getRun(id);
       const report = fresh?.report as Report | undefined;
@@ -649,7 +680,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
-  if (o.detach) return { run_id: id, ...(warning ? { warning } : {}) };
+  if (o.detach) return { run_id: id, ...(run.had_host_prefix ? { cohort: run.cohort, cohort_identity: run.cohort_identity ?? null } : {}), ...(warning ? { warning } : {}) };
   const result = await wait(ctx, [id], undefined, { tasks: false });
   return { ...(result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions }), ...(warning ? { warning } : {}) };
 }

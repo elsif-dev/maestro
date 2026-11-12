@@ -15,7 +15,9 @@ import { adopt, release, type LeaseDeps } from "../lease/db.ts";
 import { fileURLToPath } from "node:url";
 import { importAttemptSamples } from "./sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
-import { isPrepareWrapper } from "../dispatch/prepare.ts";
+import type { HostProbe } from "../routing/probe.ts";
+import { failureReading } from "../dispatch/load-finalize.ts";
+import { isPrepareWrapper, loadTrailPath } from "../dispatch/prepare.ts";
 
 const POLL_MS = 250;
 const KILL_AFTER_MS = 1000;
@@ -61,6 +63,7 @@ export type RunOpts = {
   /** Used only to build the attempt's own mux from `attempt.mux` for agent registration; defaults to `process.env`. */
   env?: Record<string, string>;
   self?: [string, string];
+  hostProbe?: HostProbe;
 };
 
 /** `process.env` with its `string | undefined` values narrowed to defined ones. */
@@ -199,10 +202,15 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const sampleNames = ["MAESTRO_SAMPLE_NODE", "MAESTRO_SAMPLE_MAIN", "MAESTRO_SAMPLE_RUN", "MAESTRO_SAMPLE_ATTEMPT", "MAESTRO_SAMPLE_CHECKOUT"];
   const wrapped = isPrepareWrapper(attempt.argv);
   const spawnEnv: Record<string, string> = { ...attemptEnv };
+  const hostProbe = o.hostProbe ?? realHostProbe();
   if (wrapped) {
     const self = o.self ?? [process.execPath, fileURLToPath(new URL(`../cli/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url))] as [string, string];
     Object.assign(spawnEnv, { MAESTRO_SAMPLE_NODE: self[0], MAESTRO_SAMPLE_MAIN: self[1], MAESTRO_SAMPLE_RUN: runId,
       MAESTRO_SAMPLE_ATTEMPT: String(n), MAESTRO_SAMPLE_CHECKOUT: run.checkout });
+    if (attempt.load_threshold !== undefined) Object.assign(spawnEnv, {
+      MAESTRO_SAMPLE_LOAD_THRESHOLD: String(attempt.load_threshold),
+      MAESTRO_SAMPLE_LOAD_TRAIL: loadTrailPath(attempt.log_path),
+    });
   } else for (const name of sampleNames) delete spawnEnv[name];
   const leaseId = attemptEnv.MAESTRO_LEASE_ID;
   const leaseProof = attemptEnv.MAESTRO_LEASE_PROOF;
@@ -212,7 +220,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     procStart,
     bootId,
     readMounts,
-    hostProbe: realHostProbe(),
+    hostProbe,
   };
 
   // A stop (or never-started) recorded before this runner ever spawned means it has
@@ -340,7 +348,11 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     };
 
     const requestStop = (reason: string): void => {
-      store.casAttempt(runId, n, { stop_requested_at: undefined }, { stop_requested_at: now(), stop_reason: reason });
+      const at = now();
+      store.casAttempt(runId, n, { stop_requested_at: undefined }, {
+        stop_requested_at: at, stop_reason: reason,
+        ...(reason === "timeout" ? failureReading(hostProbe, attempt.load_threshold, at) : {}),
+      });
       terminate();
     };
 

@@ -114,3 +114,18 @@ test("F3 S9 retry and reject", () => {
   importSamples(outsideFixture);
   assert.equal(rowCount(outsideFixture), 0, "artifact outside attempt runs dir was imported");
 });
+
+test("F8 S6 cohort import trusts the run row over artifact claims", () => {
+  for (const cohort of ["baseline", "brokered"] as const) {
+    const f = fixture();
+    (f.run as Run & { cohort: string }).cohort = cohort;
+    writePrefix(f);
+    writeFileSync(f.samplePath(0), JSON.stringify(artifact(f, { cohort: cohort === "baseline" ? "brokered" : undefined })));
+    importSamples(f);
+    const db = new DatabaseSync(f.dbPath);
+    try {
+      const row = db.prepare("SELECT cohort FROM command_samples WHERE run_id = ?").get(f.run.id) as { cohort?: string } | undefined;
+      assert.equal(row?.cohort, cohort);
+    } finally { db.close(); }
+  }
+});
