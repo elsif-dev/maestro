@@ -1,5 +1,5 @@
 # QA Plan: Claude Code bypass hook and doc updates
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Claude Code bypass hook and doc updates (#195)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@1611527
 
