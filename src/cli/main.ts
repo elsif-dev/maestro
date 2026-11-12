@@ -48,6 +48,10 @@ import { requireDraftSupport, requireMethod } from "../tracker/links.ts";
 import { KINDS, TrackerError, TrackerUnavailable, type Link, type Priority, type Severity, type TicketDraft, type TicketKind } from "../tracker/tracker.ts";
 import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { realHostProbe } from "../routing/probe.ts";
+import type { WorkerLeaseDeps } from "../mcp/worker.ts";
+import type { ControllerLeaseDeps } from "../mcp/tools.ts";
+import type { HistoryReader } from "../lease/size.ts";
+import { resolveToken } from "../inbox/tokens.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { startWork } from "../worktree/manage.ts";
@@ -258,17 +262,38 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env, ctx });
+        const sizeReader: HistoryReader = identity => identity.kind === "explicit"
+          ? (["setup", "prepare", "test"] as const).flatMap(kind => ctx!.store.commandSamples.recent(identity.checkout, kind, identity.command))
+          : ctx!.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+        const leaseDeps: LeaseDeps = { env: io.env, homedir, now: ctx.now, procStart, bootId, readMounts, hostProbe: realHostProbe() };
+        const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s, sizeReader } satisfies WorkerLeaseDeps;
+        let workerLease: WorkerLeaseDeps | undefined;
+        try {
+          const runId = resolveToken(ctx.store, io.env.MAESTRO_RUN_TOKEN).runId;
+          const attempt = ctx.store.attempts(runId).at(-1);
+          if (ctx.store.getRun(runId)?.status === "running" && attempt?.exit_code === undefined && attempt?.pid !== undefined && attempt?.pid_start !== undefined) workerLease = lease;
+        } catch { /* invalid tokens are handled by each worker tool */ }
+        await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env, ctx, ...(workerLease ? { lease: workerLease } : {}) });
         return OK;
       }
       // One Ctx (and store) for the whole server lifetime: a fresh one per tool call would leak a DB handle every call.
       let configError: ConfigError | undefined;
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
+      const liveCtx = ctx;
+      const sizeReader: HistoryReader = identity => {
+        if (configError) throw configError;
+        if (!liveCtx) throw new Error("MCP configuration is unavailable");
+        return identity.kind === "explicit"
+          ? (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command))
+          : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+      };
+      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
+      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
         opener: systemOpener(io.env, process.platform),
         hasDisplay: hasDisplay(io.env, process.platform),
-      }, staleBuildCheck({}));
+      }, staleBuildCheck({}), lease);
       return OK;
     }
     switch (cmd) {

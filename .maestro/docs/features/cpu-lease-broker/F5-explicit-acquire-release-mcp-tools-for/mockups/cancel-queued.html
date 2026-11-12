@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Cancel queued work</title><style>
+:root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }
+body { max-width: 58rem; margin: 2rem auto; padding: 0 1rem; background: Canvas; color: CanvasText; }
+section { border: 1px solid GrayText; border-radius: .6rem; padding: 1rem 1.2rem; margin: 1rem 0; }
+pre { overflow-x: auto; padding: 1rem; border-radius: .4rem; background: color-mix(in srgb, CanvasText 8%, Canvas); color: CanvasText; }
+.next { border-inline-start: .25rem solid LinkText; padding-inline-start: .8rem; }
+code { font-family: ui-monospace, monospace; }
+</style></head><body><main><h1>Cancel queued work</h1><section><h2>Queued acquire</h2><h3>Tool call</h3><pre>lease_acquire({"command":"npm run lint"})</pre><h3>Result</h3><pre>{"lease_id":63,"state":"queued","lease_position":3,"lease_wait_s":0.0}</pre><p class="next"><strong>Next:</strong> Work is no longer needed, so cancel instead of continuing to poll.</p></section><section><h2>Cancel</h2><h3>Tool call</h3><pre>lease_cancel({"lease_id":63})</pre><h3>Result</h3><pre>{"lease_id":63,"state":"cancelled"}</pre><p class="next"><strong>Next:</strong> Do not run this command under this request.</p></section><section><h2>Poll terminal receipt</h2><h3>Tool call</h3><pre>lease_poll({"lease_id":63})</pre><h3>Result</h3><pre>{"lease_id":63,"state":"cancelled"}</pre><p class="next"><strong>Next:</strong> Treat cancelled as terminal; acquire again only if the work becomes necessary.</p></section></main></body></html>
