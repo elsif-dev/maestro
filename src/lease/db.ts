@@ -29,7 +29,7 @@ export type ExplicitAdmitRequest = {
   runId: string | null; attemptN: number | null;
   holder: Holder; proof: string; waitUntil: number | null;
 };
-export type ExplicitOutcome = { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } | { ok: "rejected"; reason: "lease wider than capacity" | "lease threshold unknown" };
+export type ExplicitOutcome = { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } | { ok: "rejected"; reason: "lease wider than capacity" | "lease threshold unknown" } | { ok: "refused"; reason: "at capacity" | "lease wider than capacity" | "lease threshold unknown" };
 export type ExplicitPollResult = { ok: "granted"; id: number } | { ok: "queued"; id: number; position: number } | { ok: "receipt"; id: number; state: "cancelled" | "released" | "expired" | "reclaimed" } | { ok: "unavailable" };
 export type ExplicitActionResult = { ok: "cancelled" | "released"; id: number } | { ok: "receipt"; id: number; state: "cancelled" | "released" | "expired" | "reclaimed" } | { ok: "error"; reason: string } | { ok: "unavailable" };
 export const LEASE_UNAVAILABLE = "lease unavailable to this owner";
@@ -354,7 +354,7 @@ export function classify(dbPath: string, deps: LeaseDeps, runId: string, attempt
   } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
 }
 
-export function admitExplicit(dbPath: string, deps: LeaseDeps, request: ExplicitAdmitRequest, cap: number | undefined): ExplicitOutcome {
+export function admitExplicit(dbPath: string, deps: LeaseDeps, request: ExplicitAdmitRequest, cap: number | undefined, mode: "queue" | "immediate" = "queue"): ExplicitOutcome {
   if (!request.proof) throw new Error("lease proof must be a non-empty string");
   const currentBoot = boot(dbPath, deps);
   return run(dbPath, deps, (db) => {
@@ -362,15 +362,19 @@ export function admitExplicit(dbPath: string, deps: LeaseDeps, request: Explicit
     pruneAndExpire(db, deps);
     promote(db, deps, cap);
     const normalized = request.command.trim().replace(/\s+/g, " ");
-    const identity = db.prepare("SELECT id FROM lease WHERE kind='explicit' AND owner_key=? AND checkout=? AND command_key=?").get(request.ownerKey, request.checkout, normalized) as { id: number } | undefined;
-    if (identity) return explicitOutcome(db, Number(identity.id));
+    const identity = db.prepare("SELECT id, state FROM lease WHERE kind='explicit' AND owner_key=? AND checkout=? AND command_key=?").get(request.ownerKey, request.checkout, normalized) as { id: number; state: "queued" | "granted" } | undefined;
+    if (identity) {
+      if (mode === "immediate" && identity.state !== "granted") return { ok: "refused", reason: "at capacity" };
+      return explicitOutcome(db, Number(identity.id));
+    }
     const threshold = effectiveThreshold(cap, readSnapshot(deps.hostProbe).cores);
-    if (threshold === undefined) return { ok: "rejected", reason: LEASE_THRESHOLD_UNKNOWN };
-    if (request.width > threshold) return { ok: "rejected", reason: LEASE_WIDER_THAN_CAPACITY };
+    if (threshold === undefined) return mode === "immediate" ? { ok: "refused", reason: LEASE_THRESHOLD_UNKNOWN } : { ok: "rejected", reason: LEASE_THRESHOLD_UNKNOWN };
+    if (request.width > threshold) return mode === "immediate" ? { ok: "refused", reason: LEASE_WIDER_THAN_CAPACITY } : { ok: "rejected", reason: LEASE_WIDER_THAN_CAPACITY };
     const current = rows(db);
     const granted = current.filter((r) => r.state === "granted").map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
     const choice = admissionChoice(deps.hostProbe, cap, granted, request);
     const canGrant = choice === "grant" && !current.some((r) => r.state === "queued");
+    if (mode === "immediate" && !canGrant) return { ok: "refused", reason: "at capacity" };
     const inserted = db.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       request.ownerKey, request.runId, request.attemptN, request.checkout, normalized, JSON.stringify([{ kind: "explicit", command: normalized }]), request.width, request.rssBytes,
       canGrant ? "granted" : "queued", request.priority, deps.now(), canGrant ? deps.now() : null, request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,

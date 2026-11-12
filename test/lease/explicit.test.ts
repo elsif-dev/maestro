@@ -45,7 +45,10 @@ function fixture() {
   mkdirSync(join(home, ".maestro"), { recursive: true, mode: 0o700 });
   const dbPath = join(home, ".maestro", "leases.db");
   const clock = fakeClock(1_000);
-  const starts = new Map<number, string>([[301, "start-301"], [302, "start-302"], [303, "start-303"]]);
+  const starts = new Map<number, string>([
+    [301, "start-301"], [302, "start-302"], [303, "start-303"],
+    ...Array.from({ length: 9 }, (_, index) => [402 + index, `start-${402 + index}`] as const),
+  ]);
   const leaseDeps: LeaseDeps = {
     env: { HOME: home },
     homedir: () => home,
