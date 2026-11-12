@@ -247,7 +247,9 @@ test("F7 S10 runner flushes the open explicit pause before writing the exit", as
     if (runId === id && set.exit_code !== undefined) waitAtExit = f.p.store.getRun(id)?.lease_wait_ms ?? 0;
     return originalCasAttempt(runId, n, where as never, set as never);
   }) as typeof f.p.store.casAttempt;
+  const advanceDuringWait = setTimeout(() => clock.advance(100), 20);
   assert.equal(await runAttempt({ store: f.p.store, runId: id, n: 1, now: clock.now, env: f.ctx.env, leaseDeps: f.d } as never), 0);
+  clearTimeout(advanceDuringWait);
   assert.ok(waitAtExit > 0, "finish flush must precede the persisted attempt exit");
   assert.ok((f.p.store.getRun(id)?.lease_wait_ms ?? 0) >= waitAtExit);
 });

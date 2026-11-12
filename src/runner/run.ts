@@ -11,7 +11,8 @@ import { runtimeFor, usageLine } from "../runtimes/index.ts";
 import type { Store } from "../store/store.ts";
 import { bootId, procStart, readMounts, signalGroup } from "./procs.ts";
 import { leaseDbPath } from "../config/home.ts";
-import { adopt, release, type LeaseDeps } from "../lease/db.ts";
+import { adopt, readLeaseSummary, release, type LeaseDeps } from "../lease/db.ts";
+import { accountExplicitPause, explicitPauseView } from "../lease/pause.ts";
 import { fileURLToPath } from "node:url";
 import { importAttemptSamples } from "./sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
@@ -64,6 +65,7 @@ export type RunOpts = {
   env?: Record<string, string>;
   self?: [string, string];
   hostProbe?: HostProbe;
+  leaseDeps?: LeaseDeps;
 };
 
 /** `process.env` with its `string | undefined` values narrowed to defined ones. */
@@ -215,13 +217,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   const leaseId = attemptEnv.MAESTRO_LEASE_ID;
   const leaseProof = attemptEnv.MAESTRO_LEASE_PROOF;
   const hasLease = leaseId !== undefined || leaseProof !== undefined;
-  const leaseDeps: LeaseDeps = {
+  const productionLeaseDeps: LeaseDeps = {
     env, homedir, now,
     procStart,
     bootId,
     readMounts,
     hostProbe,
   };
+  const leaseDeps = o.leaseDeps ?? productionLeaseDeps;
 
   // A stop (or never-started) recorded before this runner ever spawned means it has
   // nothing to do: starting the worker just to send it TERM a moment later is pointless.
@@ -362,7 +365,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
         const cur = store.getAttempt(runId, n);
         importAttemptSamples(store, run, attempt);
         if (cur?.stop_requested_at !== undefined) terminate();
-        else if (run.deadline_at !== undefined && now() >= run.deadline_at) requestStop("timeout");
+        else {
+          try {
+            const summary = readLeaseSummary(leaseDbPath(env, homedir), leaseDeps);
+            accountExplicitPause(store, runId, n, explicitPauseView(summary, runId, n), now());
+          } catch { /* a lease snapshot failure must not suppress the stored deadline */ }
+          const deadline = store.getRun(runId)?.deadline_at;
+          if (deadline !== undefined && now() >= deadline) requestStop("timeout");
+        }
         syncAgentState(cur?.pane_ref, () => (store.getRun(runId)?.status === "input_required" ? "blocked" : "working"));
         view.pump();
       } catch { /* a transient store error must not stop the supervisor */ }
@@ -406,6 +416,10 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       for (const [s, h] of handlers) process.off(s, h);
       uninstallCrashHandlers();
       closeSync(logFd);
+      try {
+        const summary = readLeaseSummary(leaseDbPath(env, homedir), leaseDeps);
+        accountExplicitPause(store, runId, n, explicitPauseView(summary, runId, n), now(), { finish: true });
+      } catch { /* finishing the attempt must proceed if pause accounting is unavailable */ }
       const settle = (): void => {
         if (stubsMissing.length && !activeClaudeAttempts(store, run.cwd, runId)) removeEmptyClaudeStubs(run.cwd, stubsMissing);
         for (const [wt, missing] of Object.entries(queueStubs)) {
