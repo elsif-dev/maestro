@@ -477,6 +477,19 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: "2026-11-11-load-failure",
+    sql: `
+      ALTER TABLE attempts ADD COLUMN load_threshold REAL;
+      ALTER TABLE attempts ADD COLUMN failure_at INTEGER;
+      ALTER TABLE attempts ADD COLUMN failure_load1 REAL;
+      ALTER TABLE attempts ADD COLUMN failure_threshold REAL;
+      ALTER TABLE attempts ADD COLUMN failure_reading_valid INTEGER;
+      ALTER TABLE attempts ADD COLUMN load_attributable INTEGER;
+      ALTER TABLE attempts ADD COLUMN load_reason TEXT;
+      ALTER TABLE attempts ADD COLUMN load_matching_reading TEXT;
+    `,
+  },
 ];
 
 /**

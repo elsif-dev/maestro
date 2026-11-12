@@ -283,10 +283,10 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
 
 test("last migrations append cohorts after command-samples", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-11-cohorts");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-10-run-lease-priority");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-07-run-lease-wait");
+  assert.equal(last?.id, "2026-11-11-load-failure");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-10-run-lease-priority");
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -314,8 +314,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration remains before session markers and later migrations", () => {
-  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 7]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

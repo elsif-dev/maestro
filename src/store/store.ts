@@ -4,6 +4,7 @@ import type { PaneRegistry } from "./panes.ts";
 import type { WorktreeState } from "../worktree/state.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
 import type { FinalStatus } from "../dispatch/report.ts";
+import type { LoadVerdict } from "../lease/load-verdict.ts";
 
 export type Cohort = "baseline" | "brokered";
 export type CohortHistorySample = { endedAt: number; cohort: Cohort };
@@ -88,6 +89,14 @@ export type Attempt = {
   exit_code?: number;
   stop_requested_at?: number;
   stop_reason?: string;
+  load_threshold?: number;
+  failure_at?: number;
+  failure_load1?: number;
+  failure_threshold?: number;
+  failure_reading_valid?: boolean;
+  load_attributable?: boolean;
+  load_reason?: LoadVerdict["reason"];
+  load_matching_reading?: string;
   session_id?: string;
   error_kind?: ErrorKind;
   fallback_reason?: string;

@@ -7,6 +7,7 @@ import { concludeRun } from "./conclude.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { buildReport } from "./report.ts";
+import { resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import type { Ctx } from "./launch.ts";
 import { realHostProbe } from "../routing/probe.ts";
 
@@ -69,6 +70,7 @@ export async function stop(ctx: Ctx, ids: string[], reason?: string): Promise<{ 
         store.casAttempt(id, a.n, { exit_code: undefined }, { exit_code: 137, ended_at: now });
         store.casRun(id, {}, { lease_wait_ms: (store.getRun(id)?.lease_wait_ms ?? 0) + waitMs, lease_wait_until: null });
         const attempts = store.attempts(id);
+        if (attempts.length) attempts[attempts.length - 1] = resolveAttemptLoadVerdict(ctx, store.getRun(id)!, attempts.at(-1)!);
         const report = buildReport(store.getRun(id)!, attempts, attempt => runtimeFor(attempt.runtime).parse(existsSync(attempt.log_path) ? readFileSync(attempt.log_path, "utf8") : ""), ctx.cfg.mainCheckout, now);
         concludeRun(store, id, { status: report.status, report }, now);
         await finishWorktree(ctx, id);

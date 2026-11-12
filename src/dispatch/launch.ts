@@ -10,7 +10,9 @@ import type { Multiplexer, MuxName } from "../mux/mux.ts";
 import { isBusy } from "../store/sqlite.ts";
 import { notifyStarted } from "../mux/agent-notify.ts";
 import { muxFor } from "../mux/select.ts";
-import type { Probe } from "../routing/probe.ts";
+import { realHostProbe, type HostProbe, type Probe } from "../routing/probe.ts";
+import { effectiveThreshold } from "../lease/admission.ts";
+import { failureReading, resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import type { PortProbe } from "../ports/probe.ts";
 import { pick, USAGE_WINDOW_MS } from "../routing/pick.ts";
 import { RoutingError } from "../routing/resolve.ts";
@@ -56,6 +58,7 @@ export type Ctx = {
   self: string[];
   spawnWaiter?: (options: { argv: string[]; cwd: string; env: Record<string, string>; detached: true; stderr: number }) => Promise<{ pid: number }>;
   budgetRefresh?: BudgetRefresher;
+  hostProbe?: Pick<HostProbe, "load1" | "cores">;
 };
 
 export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
@@ -301,6 +304,11 @@ export function buildAttempt(
   const binFile = binFileFor(ctx.self);
   const inboxNudge = [ctx.self[0]!, binFile, "_inbox-pending", "--run", run.id];
   const log_path = join(dir, `${run.id}.${n}.jsonl`);
+  const ctxProbe = (ctx as Ctx & { leaseDeps?: { hostProbe?: HostProbe } }).leaseDeps?.hostProbe;
+  let cores: number | null;
+  try { const value = (ctx.hostProbe ?? ctxProbe ?? realHostProbe()).cores(); cores = Number.isFinite(value) && value > 0 ? value : null; }
+  catch { cores = null; }
+  const loadThreshold = effectiveThreshold(ctx.cfg.leaseCapacity, cores);
   const testCommand = run.tags[TEST_TAG] === "true" ? ctx.cfg.workflow.test_command : undefined;
   const snapshot = worktreeTree(run.cwd, ctx.env);
   // A fallback attempt on the same tree reuses an earlier attempt's finished host test
@@ -359,6 +367,7 @@ export function buildAttempt(
     env: { ...workerEnv({ ...ctx.env, MAESTRO_RUN_TOKEN: token, MAESTRO_AGENT_EVENT: JSON.stringify(agentEvent) }, ctx.cfg.env_passthrough, run.id), ...cmd.env },
     mux: muxName ?? ctx.mux.name,
     log_path,
+    ...(loadThreshold !== undefined ? { load_threshold: loadThreshold } : {}),
   };
   const prefixCommands = [
     ...(run.tags[SETUP_TAG] === "true" && ctx.cfg.workflow.setup_command ? [{ kind: "setup", command: ctx.cfg.workflow.setup_command }] : []),
@@ -498,11 +507,13 @@ export const PANE_REF_DEADLINE_MS = 60_000;
 
 function recordHostFailure(ctx: Ctx, run: Run, a: Attempt, e: unknown): void {
   const at = ctx.now();
+  const reading = a.started_at === undefined ? failureReading(ctx.hostProbe ?? realHostProbe(), a.load_threshold, at) : {};
   ctx.store.casAttempt(run.id, a.n, { stop_requested_at: undefined, exit_code: undefined }, {
     stop_requested_at: at,
     stop_reason: `host failed: ${e instanceof Error ? e.message : String(e)}`,
     exit_code: 127,
     ended_at: at,
+    ...reading,
   });
 }
 
@@ -521,6 +532,8 @@ export async function concludeHostFailure(ctx: Ctx, run: Run): Promise<void> {
   store.tx(() => {
     if (store.getRun(run.id)?.concluded_at !== undefined) return;
     const atts = store.attempts(run.id);
+    const attempt = atts.at(-1);
+    if (attempt) atts[atts.length - 1] = resolveAttemptLoadVerdict(ctx, run, attempt);
     const report = buildReport(run, atts, parseAttempt, cfg.mainCheckout, ctx.now());
     concludeRun(store, run.id, { status: report.status, report }, ctx.now());
   });

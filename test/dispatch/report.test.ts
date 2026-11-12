@@ -93,6 +93,23 @@ test("F8 S13 verdict stays byte-identical across live status, repeated status, a
   p.store.close();
 });
 
+test("F8 S13 never_started status finalizes the same verdict as wait", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const run = { id: "f8-never-started-status", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b",
+    checkout: p.root, cwd: p.root, timeout_s: 1, created_at: 1, status: "running" as const };
+  p.store.insertRun(run);
+  p.store.insertAttempt({ run_id: run.id, n: 1, tier: "sonnet", runtime: "codex", model: "m", argv: [], env: {}, mux: "none",
+    launched_at: 1, stop_reason: "never started", stop_requested_at: 10, failure_at: 10, failure_reading_valid: true,
+    failure_load1: 3, load_threshold: 2, log_path: `${p.runsDir}/never-started-status.jsonl` } as any);
+
+  const statusReport = status(ctx, { ids: [run.id] })[0] as any;
+  const waitReport = (await wait(ctx, [run.id], 0, { tasks: false })).reports[0] as any;
+  assert.equal(typeof statusReport.load_failure, "object");
+  assert.deepEqual(Buffer.from(JSON.stringify(waitReport.load_failure)), Buffer.from(JSON.stringify(statusReport.load_failure)));
+  p.store.close();
+});
+
 test("F8 S13 stop and lease-waiter conclusions preserve their finalized verdict", async () => {
   const p = makeProject(`${CONFIG}workflow:\n  setup_command: "true"\n`);
   const ctx = p.ctx();

@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync,
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commitInit, CONFIG, fixture, makeProject, until, type Project } from "../helpers/project.ts";
+import { commitInit, CONFIG, fixture, makeProject, seedFullCohort, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeMcpWorker } from "../helpers/fake-mcp-worker.ts";
@@ -743,6 +743,7 @@ test("dispatch --test persists the trusted test tag", async () => {
 
 test("detached dispatch queued for a host prefix exits successfully", async () => {
   const p = makeProject(`${CONFIG}\nworkflow:\n  test_command: "true"\n`);
+  seedFullCohort(p, "test", "true");
   const env = p.ctx().env;
   const currentBoot = bootId();
   const currentStart = procStart(process.pid);

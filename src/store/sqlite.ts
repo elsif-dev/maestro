@@ -32,6 +32,8 @@ const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
   "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
+  "load_threshold", "failure_at", "failure_load1", "failure_threshold", "failure_reading_valid",
+  "load_attributable", "load_reason", "load_matching_reading",
   ...Object.values(TOKEN_COLS), "cost_usd", "log_path", "tree", "head",
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
@@ -75,6 +77,8 @@ function fromRow(row: Row, json: Set<string>): Row {
 
 function attemptFromRow(row: Row): Attempt {
   const a = fromRow(row, ATTEMPT_JSON);
+  if (row.failure_reading_valid !== null && row.failure_reading_valid !== undefined) a.failure_reading_valid = Boolean(row.failure_reading_valid);
+  if (row.load_attributable !== null && row.load_attributable !== undefined) a.load_attributable = Boolean(row.load_attributable);
   if (row.tok_input != null) {
     a.tokens = {
       input: row.tok_input, output: row.tok_output,
@@ -389,7 +393,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           WHERE checkout = ? AND kind = ? AND command = ? AND ended_at >= ? AND ended_at <= ? ORDER BY ended_at, id`)
           .all(identity.checkout, identity.kind, command, windowStart, asOf) as Row[]).map((row) => ({ endedAt: row.ended_at as number, cohort: row.cohort as Cohort }));
         const rendered = `${identity.kind}: ${command}`;
-        const terminalRuns = (db.prepare(`SELECT id, cohort, created_at, concluded_at, status, lease_wait_ms
+        const terminalRuns = (db.prepare(`SELECT id, cohort, created_at, concluded_at, status, lease_wait_ms,
+            (SELECT load_attributable FROM attempts WHERE run_id = runs.id ORDER BY n DESC LIMIT 1) AS load_attributable,
+            (SELECT load_reason FROM attempts WHERE run_id = runs.id ORDER BY n DESC LIMIT 1) AS load_reason
           FROM runs WHERE checkout = ? AND concluded_at >= ? AND concluded_at <= ? AND prefix_identities IS NOT NULL
           AND EXISTS (SELECT 1 FROM json_each(runs.prefix_identities) AS identity
             WHERE identity.value = ? OR (json_extract(identity.value, '$.kind') = ? AND json_extract(identity.value, '$.command') = ?))
@@ -397,9 +403,11 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           .all(identity.checkout, windowStart, asOf, rendered, identity.kind, command) as Row[]).map((row) => ({
             runId: row.id as string, cohort: row.cohort as Cohort, createdAt: row.created_at as number,
             concludedAt: row.concluded_at as number, status: row.status as CohortHistory["terminalRuns"][number]["status"],
-            leaseWaitMs: (row.lease_wait_ms as number | null) ?? 0, loadAttributable: null, loadReason: null,
+            leaseWaitMs: (row.lease_wait_ms as number | null) ?? 0,
+            loadAttributable: row.load_attributable == null ? null : Boolean(row.load_attributable),
+            loadReason: row.load_reason as string | null,
           }));
-        return { asOf, windowStart, samples, terminalRuns, taggedFailures: [] };
+        return { asOf, windowStart, samples, terminalRuns, taggedFailures: terminalRuns.filter(row => row.loadAttributable === true) };
       },
     },
     commandSamples: {

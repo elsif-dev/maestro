@@ -12,6 +12,8 @@ export const testLogPath = (logPath: string): string => logPath.replace(/\.jsonl
 
 /** Where a command's complete sampling artifact goes, beside its attempt log. */
 export const sampleArtifactPath = (logPath: string, index: number): string => logPath.replace(/\.jsonl$/, "") + `.sample.${index}.json`;
+/** Attempt-wide load trail shared by every sampled command. */
+export const loadTrailPath = (logPath: string): string => logPath.replace(/\.jsonl$/, "") + ".load.json";
 
 // $1 is the prepare log, $2 the command count, then the commands, then the worker argv.
 // Each command runs on the host (the runtime's sandbox only wraps the worker's own tools)
@@ -19,6 +21,7 @@ export const sampleArtifactPath = (logPath: string, index: number): string => lo
 // exec keeps the worker in this pid and process group, so stop and timeout still reach it.
 const SCRIPT = `log=$1; n=$2; shift 2
 sample_node=\${MAESTRO_SAMPLE_NODE:-}; sample_main=\${MAESTRO_SAMPLE_MAIN:-}; sample_run=\${MAESTRO_SAMPLE_RUN:-}; sample_attempt=\${MAESTRO_SAMPLE_ATTEMPT:-}; sample_checkout=\${MAESTRO_SAMPLE_CHECKOUT:-}
+load_threshold=\${MAESTRO_SAMPLE_LOAD_THRESHOLD:-}; load_trail=\${MAESTRO_SAMPLE_LOAD_TRAIL:-}
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
@@ -31,7 +34,10 @@ while [ "$n" -gt 0 ]; do
   kind=$1; index=$2; artifact=$3; command=$4; shift 4
   printf '$ %s\\n' "$command" >>"$log"
   if [ -n "$sample_node" ]; then
-    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$log" 2>&1
+    if [ -n "$load_threshold" ]; then
+      if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$command" </dev/null >>"$log" 2>&1
+      else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$command" </dev/null >>"$log" 2>&1; fi
+    elif [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$log" 2>&1
     else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$log" 2>&1; fi
   else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$command") </dev/null >>"$log" 2>&1; fi || {
     s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$command" >>"$log"; exit "$s"; }
@@ -47,6 +53,7 @@ exec "$@"`;
 
 const TEST_SCRIPT = `prep_log=$1; n=$2; prepare_count=$2; test_log=$3; test_command=$4; test_artifact=$5; shift 5
 sample_node=\${MAESTRO_SAMPLE_NODE:-}; sample_main=\${MAESTRO_SAMPLE_MAIN:-}; sample_run=\${MAESTRO_SAMPLE_RUN:-}; sample_attempt=\${MAESTRO_SAMPLE_ATTEMPT:-}; sample_checkout=\${MAESTRO_SAMPLE_CHECKOUT:-}
+load_threshold=\${MAESTRO_SAMPLE_LOAD_THRESHOLD:-}; load_trail=\${MAESTRO_SAMPLE_LOAD_TRAIL:-}
 leased=0
 if [ -n "\${MAESTRO_LEASE_ID:-}" ]; then
   lease_cli() { if [ -n "\${MAESTRO_LEASE_MAIN:-}" ]; then "$MAESTRO_LEASE_NODE" "$MAESTRO_LEASE_MAIN" _lease "$@"; else "$MAESTRO_LEASE_NODE" _lease "$@"; fi; }
@@ -59,7 +66,10 @@ while [ "$n" -gt 0 ]; do
   kind=$1; index=$2; artifact=$3; command=$4; shift 4
   printf '$ %s\\n' "$command" >>"$prep_log"
   if [ -n "$sample_node" ]; then
-    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$prep_log" 2>&1
+    if [ -n "$load_threshold" ]; then
+      if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$command" </dev/null >>"$prep_log" 2>&1
+      else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$command" </dev/null >>"$prep_log" 2>&1; fi
+    elif [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$prep_log" 2>&1
     else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$command" </dev/null >>"$prep_log" 2>&1; fi
   else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$command") </dev/null >>"$prep_log" 2>&1; fi || {
     s=$?; printf '${PREPARE_FAILED} (exit %s): %s\\n' "$s" "$command" >>"$prep_log"; exit "$s"; }
@@ -68,7 +78,10 @@ done
 printf '$ %s\\n' "$test_command" >>"$test_log"
   if [ -n "$sample_node" ]; then
     index=$prepare_count; kind=test; artifact=$test_artifact
-    if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$test_command" </dev/null >>"$test_log" 2>&1
+    if [ -n "$load_threshold" ]; then
+      if [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$test_command" </dev/null >>"$test_log" 2>&1
+      else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" --load-threshold "$load_threshold" --load-trail "$load_trail" -- "$test_command" </dev/null >>"$test_log" 2>&1; fi
+    elif [ -n "$sample_main" ]; then "$sample_node" "$sample_main" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$test_command" </dev/null >>"$test_log" 2>&1
     else "$sample_node" _sample --kind "$kind" --index "$index" --artifact "$artifact" --run "$sample_run" --attempt "$sample_attempt" --checkout "$sample_checkout" -- "$test_command" </dev/null >>"$test_log" 2>&1; fi
   else (unset MAESTRO_RUN_TOKEN MAESTRO_LEASE_ID MAESTRO_LEASE_PROOF MAESTRO_LEASE_NODE MAESTRO_LEASE_MAIN MAESTRO_SAMPLE_NODE MAESTRO_SAMPLE_MAIN MAESTRO_SAMPLE_RUN MAESTRO_SAMPLE_ATTEMPT MAESTRO_SAMPLE_CHECKOUT; exec sh -c "$test_command") </dev/null >>"$test_log" 2>&1; fi
 s=$?; printf 'maestro test exit %s\\n' "$s" >>"$test_log"
