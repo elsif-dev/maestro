@@ -200,6 +200,14 @@ test("F10 S4 a backgrounded match under grant is denied with the background reas
   assert.equal(result.events[0]!.outcome, "denied");
 });
 
+test("F10 S4 a backgrounded match under deny uses the ordinary deny reason", () => {
+  const result = decide({ payload: basePayload("npm run test:quiet &"), strategy: "deny" });
+  assert.equal(result.kind, "deny");
+  if (result.kind !== "deny") return;
+  const parsed = JSON.parse(result.json) as { hookSpecificOutput: { permissionDecisionReason: string } };
+  assert.equal(parsed.hookSpecificOutput.permissionDecisionReason, denyReason("npm run test:quiet"));
+});
+
 test("F10 S4 a compound carrying both a foreground and a backgrounded match is denied, not rewritten", () => {
   const two = [{ kind: "test" as const, command: "npm run test:quiet" }, { kind: "setup" as const, command: "npm run setup" }];
   const result = decide({ strategy: "grant", payload: basePayload("npm run setup && npm run test:quiet &"), configured: two });
@@ -283,6 +291,15 @@ test("F10 S9 a missing leases.db (readGrants returning no rows, not throwing) is
   const result = runLeaseHook(adapterDeps({ readGrants: () => [] }));
   assert.equal(result.exitCode, 0);
   assert.match(result.stdout, /"permissionDecision":"deny"/);
+});
+
+test("F10 S4 the hook adapter uses the supplied CLI script path even when cwd differs", () => {
+  const scriptPath = "/installed/maestro/dist/cli/bin.js";
+  const result = runLeaseHook(adapterDeps({ strategy: "grant", cwd: "/unrelated/cwd", scriptPath, readGrants: () => [] }));
+  assert.equal(result.exitCode, 0);
+  const command = (JSON.parse(result.stdout) as { hookSpecificOutput: { updatedInput: { command: string } } }).hookSpecificOutput.updatedInput.command;
+  assert.ok(command.includes(shellQuoteArgv([execPath, scriptPath, "lease", "exec", "--tool-use-id", "tu1", "--", "npm run test:quiet"])), command);
+  assert.ok(!command.includes("/unrelated/cwd/src/cli/bin.ts"), command);
 });
 
 test("F10 S9 every fail-open path finishes well under 5 seconds using the injected clock, never a real sleep", () => {
