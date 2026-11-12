@@ -24,6 +24,7 @@ const RUN_COLS = [
   "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "task_tree", "tier_reason", "controller",
   "lease_wait_ms", "lease_deadline_remaining_ms", "lease_wait_started_at", "lease_wait_until", "lease_priority",
   "cohort", "cohort_identity", "had_host_prefix", "prefix_identities",
+  "lease_pause_accounted_until", "lease_pause_attempt_n",
 ];
 const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
 const TASK_COLS = ["id", "tree_id", "parent_id", "title", "body", "body_path", "state", "assignee", "created_by", "note", "note_by", "position", "created_at", "updated_at"];

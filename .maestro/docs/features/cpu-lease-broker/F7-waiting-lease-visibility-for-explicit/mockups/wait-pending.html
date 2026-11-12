@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wait remains pending during explicit lease wait</title><style>body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:58rem;margin:2rem auto;padding:0 1rem}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}p{max-width:72ch;color:#d3d3d3}</style></head><body><main><h1>Wait poll while the explicit lease is queued</h1><p>The run stays pending. The wait response does not carry a second status representation or a deadline countdown. A separate status call shows the current waiting overlay and elapsed lease wait.</p><h2>MCP/JSON wait result</h2><pre><code>{
+  "reports": [],
+  "pending": ["run-w7"],
+  "questions": [],
+  "tasks": []
+}</code></pre><p>The architecture accounts queued explicit time against the run deadline, so this lease wait alone does not make the run stuck or timed out. That deadline extension is internal; no remaining-deadline field is exposed.</p></main></body></html>

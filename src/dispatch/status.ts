@@ -10,6 +10,7 @@ import { recordPath } from "../serve/lifecycle.ts";
 import { homedir } from "node:os";
 import { leaseDbPath } from "../config/home.ts";
 import { classify, readLeaseSummary, type LeaseDeps, type LeaseSummary } from "../lease/db.ts";
+import { explicitPauseView } from "../lease/pause.ts";
 import { effectiveThreshold, readSnapshot } from "../lease/admission.ts";
 import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
@@ -31,24 +32,17 @@ function leaseDeps(ctx: Ctx): LeaseDeps {
   };
 }
 
-function machineSummary(ctx: Ctx): MachineSummary {
-  const path = leaseDbPath(ctx.env, homedir);
+function machineSummary(ctx: Ctx, snapshot: LeaseSummary, error?: string): MachineSummary {
   const deps = leaseDeps(ctx);
-  const snapshot = readSnapshot(deps.hostProbe);
-  const threshold = effectiveThreshold(ctx.cfg.leaseCapacity, snapshot.cores);
-  const load = { ...snapshot, threshold: threshold ?? null, thresholdSource: threshold === undefined ? "unavailable" as const : ctx.cfg.leaseCapacity !== undefined ? "override" as const : "auto" as const };
-  try {
-    return { ...readLeaseSummary(path, deps), load };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { holders: [], queue: [], load, error: message.includes(path) ? message : `maestro: lease database ${path}: ${message}` };
-  }
+  const loadSnapshot = readSnapshot(deps.hostProbe);
+  const threshold = effectiveThreshold(ctx.cfg.leaseCapacity, loadSnapshot.cores);
+  const load = { ...loadSnapshot, threshold: threshold ?? null, thresholdSource: threshold === undefined ? "unavailable" as const : ctx.cfg.leaseCapacity !== undefined ? "override" as const : "auto" as const };
+  return { ...snapshot, load, ...(error ? { error } : {}) };
 }
 
 function leaseState(ctx: Ctx, runId: string, attemptN: number) {
   const path = leaseDbPath(ctx.env, homedir);
-  const deps = leaseDeps(ctx);
-  const state = classify(path, deps, runId, attemptN);
+  const state = classify(path, leaseDeps(ctx), runId, attemptN);
   return "error" in state && !state.error.includes(path) ? { error: `maestro: lease database ${path}: ${state.error}` } : state;
 }
 
@@ -74,6 +68,14 @@ const parse = (a: Attempt): Parsed =>
  */
 export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): StatusRow[] | { runs: StatusRow[]; machine: MachineSummary } {
   const { store, cfg } = ctx;
+  const leasePath = leaseDbPath(ctx.env, homedir);
+  let leaseSnapshot: LeaseSummary = { holders: [], queue: [] };
+  let leaseError: string | undefined;
+  try { leaseSnapshot = readLeaseSummary(leasePath, leaseDeps(ctx)); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    leaseError = message.includes(leasePath) ? message : `maestro: lease database ${leasePath}: ${message}`;
+  }
   const runs = o.ids?.length
     ? o.ids.map((id) => {
         const r = store.getRun(id);
@@ -81,7 +83,7 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
         return r;
       })
     : store.listRuns({ active: o.active });
-  const result = runs.flatMap((run) => {
+  const result: StatusRow[] = runs.flatMap((run): StatusRow[] => {
     const attempts = store.attempts(run.id);
     if (!attempts.length) return [];
     for (const attempt of attempts) importAttemptSamples(store, run, attempt);
@@ -102,26 +104,41 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
       : run.task_tree === undefined ? undefined : store.tasks.list(run.task_tree).find(task => task.assignee === run.id);
     const task = bound && { id: bound.id, state: bound.state };
     const docs_url = docsUrl(ctx, run);
+    const last = attempts.at(-1)!;
+    const hosted = run.concluded_at === undefined && run.status !== "waiting_lease" && last.launched_at !== undefined;
+    const explicitView = hosted ? explicitPauseView(leaseSnapshot, run.id, last.n) : undefined;
+    const explicitHead = explicitView?.head;
+    const explicitPosition = explicitHead?.position;
+    const overlayWaiting = explicitPosition !== undefined && explicitPosition > 0 &&
+      (run.status === "running" || run.status === "pending");
+    const explicitLease = explicitPosition !== undefined && explicitPosition > 0
+      ? {
+          lease_wait_s: Math.round(Math.max(0, ctx.now() - explicitView!.earliestEnqueuedAt!) / 100) / 10,
+          lease_position: explicitPosition,
+          lease_waiter: "live" as const,
+        }
+      : {};
+    const explicitError = hosted && leaseError ? { lease_error: leaseError } : {};
     const queued = run.status === "waiting_lease";
     const waitStarted = run.lease_wait_started_at;
     const leaseWait = queued ? { lease_wait_s: Math.round(Math.max(0, ctx.now() - (waitStarted ?? ctx.now())) / 100) / 10 } : {};
-    const lease = queued ? leaseState(ctx, run.id, attempts.at(-1)!.n) : undefined;
+    const lease = queued ? leaseState(ctx, run.id, last.n) : undefined;
     const leaseFields = lease && "waiter" in lease && lease.waiter === "live"
       ? { lease_waiter: "live" as const, ...(lease.position > 0 ? { lease_position: lease.position } : {}) }
       : lease && "waiter" in lease && lease.waiter === "dead" ? { lease_waiter: "dead" as const }
-      : lease && "error" in lease ? { lease_error: lease.error } : {};
+      : lease && "error" in lease ? { lease_error: lease.error }
+      : { ...explicitLease, ...explicitError };
     if (run.concluded_at !== undefined) return [{ ...rest, open_questions: 0, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
     const open_questions = openQuestions(store, [run.id], ctx.now()).length;
     const freshStatus = store.getRun(run.id)!.status; // openQuestions may have just expired a question and flipped status
     // In flight: a requested or finished stop shows as its outcome, else the run's own status.
-    const last = attempts[attempts.length - 1]!;
     const ending = last.stop_requested_at !== undefined || last.exit_code !== undefined;
     // `wait` is what flips pending to running, so a live pid counts too.
-    const live: RunStatus = freshStatus === "pending" && last.pid !== undefined ? "running" : freshStatus;
+    const live: RunStatus = overlayWaiting ? "waiting_lease" : freshStatus === "pending" && last.pid !== undefined ? "running" : freshStatus;
     return [ending ? { ...rest, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }
       : { ...rest, status: live, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
   });
   return o.ids === undefined || o.ids.length === 0
-    ? o.active === true ? result : { runs: result, machine: machineSummary(ctx) }
+    ? o.active === true ? result : { runs: result, machine: machineSummary(ctx, leaseSnapshot, leaseError) }
     : result;
 }

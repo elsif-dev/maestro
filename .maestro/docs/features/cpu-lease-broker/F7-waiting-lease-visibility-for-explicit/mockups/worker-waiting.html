@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Worker run waiting for explicit lease</title><style>body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:60rem;margin:2rem auto;padding:0 1rem}h1{font-size:1.6rem}p{max-width:75ch;color:#d3d3d3}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head><body><main><h1>Worker run waiting for an explicit lease</h1><p>The worker does not start the command while the acquire result is queued. The filtered status row uses the F1 waiting fields; unfiltered status includes the same row in <code>runs</code> and the machine-wide queue snapshot.</p><h2>Filtered status (JSON array)</h2><pre><code>[{
+  "run_id": "run-w7",
+  "status": "waiting_lease",
+  "lease_wait_s": 18.2,
+  "lease_position": 2,
+  "lease_waiter": "live"
+}]</code></pre><h2>Unfiltered status (excerpt)</h2><pre><code>{
+  "runs": [{
+    "run_id": "run-w7",
+    "status": "waiting_lease",
+    "lease_wait_s": 18.2,
+    "lease_position": 2,
+    "lease_waiter": "live"
+  }],
+  "machine": {
+    "holders": [],
+    "queue": [
+      {"run_id":"other-run","attempt_n":1,"kind":"prefix","state":"queued","position":1,"enqueued_at":1794333000000},
+      {"run_id":"run-w7","attempt_n":2,"kind":"explicit","state":"queued","position":2,"enqueued_at":1794333001000,"command_key":"npm run integration"}
+    ],
+    "load": {"load1":8.2,"freeMemBytes":8589934592,"cores":16,"threshold":14.4,"thresholdSource":"auto"}
+  }
+}</code></pre><p>Position is machine-wide and follows F6 priority, enqueue time, then row id ordering. The snapshot is observational and can change after the call.</p></main></body></html>

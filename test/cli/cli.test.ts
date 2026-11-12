@@ -793,6 +793,68 @@ test("F6 S8 CLI status exposes the machine envelope and filtered arrays", async 
   assert.ok(Array.isArray(filtered.json));
 });
 
+test("F7 S12 CLI status projects a live explicit wait from a subprocess", async () => {
+  const p = makeProject();
+  const home = join(p.root, "f7-cli-home");
+  const env = { ...p.ctx().env, MAESTRO_HOME: home, MAESTRO_LEASE_CAPACITY: "1" };
+  const runId = "f7-s12-cli";
+  const brief_path = join(p.runsDir, `${runId}.brief.md`);
+  writeFileSync(brief_path, "brief");
+  const enqueuedAt = Date.now();
+  p.store.insertRun({ id: runId, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: enqueuedAt + 60_000, created_at: enqueuedAt, status: "running" });
+  p.store.insertAttempt({ run_id: runId, n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
+    mux: "none", launched_at: enqueuedAt - 1_000, pid: 101, log_path: join(p.runsDir, `${runId}.1.jsonl`) } as never);
+  const currentBoot = bootId();
+  assert.ok(currentBoot);
+  const deps: LeaseDeps = {
+    env, homedir: () => env.HOME!, now: Date.now, procStart, bootId: () => currentBoot,
+    readMounts: () => "rootfs / ext4 rw 0 0\n/dev/sda1 /tmp ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  };
+  const dbPath = leaseDbPath(env, () => env.HOME!);
+  openLease(dbPath, deps);
+  const blocker = admit(dbPath, deps, {
+    runId: "f7-cli-blocker", attemptN: 1, checkout: p.root, commands: [{ kind: "setup", command: "sleep 20" }],
+    width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: currentBoot }, proof: "f7-cli-blocker-proof", waitUntil: null,
+  }, 1);
+  assert.equal(blocker.ok, "granted");
+  const { admitExplicit } = await import("../../src/lease/db.ts");
+  const holder = spawn("sleep", ["20"]);
+  try {
+    await new Promise<void>((resolve) => holder.once("spawn", resolve));
+    const start = procStart(holder.pid!);
+    assert.ok(start);
+    const queued = admitExplicit(dbPath, deps, {
+      ownerKey: "f7-cli-owner", checkout: p.root, command: "heavy", commands: [{ kind: "explicit", command: "heavy" }],
+      width: 1, rssBytes: 0, priority: 0, runId, attemptN: 1,
+      holder: { pid: holder.pid!, start, bootId: currentBoot }, proof: "f7-cli-proof", waitUntil: null,
+    }, 1);
+    assert.equal(queued.ok, "queued");
+
+    const filtered = await maestro(p, ["status", runId], { env });
+    assert.equal(filtered.code, 0, filtered.stderr);
+    assert.ok(Array.isArray(filtered.json));
+    const row = filtered.json[0];
+    assert.equal(row.status, "waiting_lease");
+    assert.equal(row.lease_waiter, "live");
+    assert.equal(typeof row.lease_position, "number");
+    assert.equal(typeof row.lease_wait_s, "number");
+    assert.ok(row.lease_wait_s >= 0 && row.lease_wait_s < 5, "elapsed wait is bounded by subprocess wall time");
+    const active = await maestro(p, ["status", "--active"], { env });
+    assert.equal(active.code, 0, active.stderr);
+    assert.ok(Array.isArray(active.json));
+    const unfiltered = await maestro(p, ["status"], { env });
+    assert.equal(unfiltered.code, 0, unfiltered.stderr);
+    assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs"]);
+    assert.ok(unfiltered.json.machine.queue.length >= 1);
+  } finally {
+    holder.kill("SIGKILL");
+    p.store.close();
+  }
+});
+
 test("non-detached dispatch prints its question and exits with QUESTIONS", async () => {
   const p = makeProject();
   fakeMcpWorker(p.binDir, "claude");

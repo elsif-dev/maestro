@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Controller-owned explicit lease</title><style>body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:58rem;margin:2rem auto;padding:0 1rem}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}p{max-width:72ch;color:#d3d3d3}</style></head><body><main><h1>Controller row has no run overlay</h1><p>A controller-owned explicit row has null run and attempt identity. It appears in the machine queue summary but cannot match a run status row. Its owner uses lease_poll for its own state.</p><h2>Machine queue</h2><pre><code>{
+  "queue": [{
+    "run_id": null,
+    "attempt_n": null,
+    "kind": "explicit",
+    "state": "queued",
+    "position": 1,
+    "enqueued_at": 1794333000000,
+    "command_key": "npm run integration"
+  }]
+}</code></pre><h2>Run status list</h2><pre><code>[{
+  "run_id": "run-w7",
+  "status": "running"
+}]</code></pre><h2>Owner poll</h2><pre><code>{"lease_id": 804, "state": "queued", "lease_position": 1, "lease_wait_s": 7.1}</code></pre></main></body></html>

@@ -491,6 +491,11 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    id: "2026-11-12-explicit-lease-pause",
+    sql: `ALTER TABLE runs ADD COLUMN lease_pause_accounted_until INTEGER;
+      ALTER TABLE runs ADD COLUMN lease_pause_attempt_n INTEGER;`,
+  },
+  {
     id: "2026-11-12-bypass-events",
     sql: `
       CREATE TABLE bypass_events (
