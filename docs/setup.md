@@ -174,6 +174,14 @@ Queued responses and polls include machine-wide `lease_position` and elapsed `le
 
 The tools are scoped to the owning worker token or controller MCP session. Closing a controller MCP session normally best-effort clears its rows. If its server crashes, a row may remain until its captured parent process dies and a later lease operation reclaims it. A new controller session cannot use the old lease id; acquire again if the work is still needed. Terminal receipts support safe retry/poll for seven days. See `.maestro/docs/features/cpu-lease-broker/F5-explicit-acquire-release-mcp-tools-for/architecture.md` and `ux.md` for the response shapes and exact error actions. Host-side lease behavior is implemented in `src/lease/gate.ts`, `src/lease/wait.ts` and `src/config/schema.ts`.
 
+#### Claude Code heavy-command hook
+
+`workflow.lease_hook` is deny by default; set it to grant to use immediate wrapper admission. It accepts `deny` or `grant`. The worker installs a Claude `PreToolUse` hook for Bash through its `--settings` file. The controller plugin also installs a Bash hook using `maestro _lease-hook || true`; `|| true` lets Bash continue if a stale Maestro CLI does not yet support `_lease-hook`.
+
+With `deny`, an uncovered configured command is blocked and Claude is told to call `lease_acquire`, `lease_poll`, and `lease_release`. Deny blocks an uncovered configured command and points to lease_acquire, lease_poll, and lease_release. With `grant`, a foreground call is rewritten to `lease exec`, which starts after immediate admission and releases its lease when the command exits. A refusal exits 75 without queueing. A command backgrounded with `&` is denied even under grant and is not wrapped. The wrapper could exit before the background command finishes.
+
+The hook matches configured `test_command`, `setup_command`, and role `prepare` commands as exact shell words in one shell segment. Extra arguments, redirections, shell wrappers, and command substitutions can fall outside matching. If the hook cannot decide, it fails open and Claude uses its normal permission flow. Claude coverage is observed, including zero counts; Codex, OpenCode, and Grok are unobserved. Grok's existing `PreToolUse` hook guards documentation writes and does not observe shell commands.
+
 Heavy host prefixes (setup, test and role `prepare`) for `qa` or `reviewer` runs dispatched by the merge-queue worker receive priority over routine lease waiters. Resumed runs inherit their parent's priority. There is no public priority flag. Priority requests do not age, so sustained merge-queue traffic can starve routine waiters. This ordering is implemented in `src/mcp/worker.ts`, `src/dispatch/launch.ts`, `src/dispatch/resume.ts` and `src/lease/db.ts`.
 
 #### Shared lease database
@@ -356,6 +364,7 @@ Optional `workflow:` key in `.maestro/config.yml`:
 workflow:
   test_command: npm test                     # what qa verify runs; the default
   setup_command: npm ci                       # optional dependency setup before QA
+  lease_hook: deny                            # deny uncovered Claude Bash calls; grant wraps with lease exec
   signoff_url: http://127.0.0.1:${WEB_PORT}  # optional, linked from /signoff
 ```
 
