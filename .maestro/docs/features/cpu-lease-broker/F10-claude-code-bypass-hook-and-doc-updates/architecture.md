@@ -1,5 +1,5 @@
 # Claude Code bypass hook and doc updates
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Claude Code bypass hook and doc updates (#195)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@16115275c7950a72504f2e855275886e2300e0ce
 **User-visible:** yes — Claude Code agents see a Bash denial, a backgrounded-command denial under grant, or a wrapper refusal, and a foreground grant rewrites the command that runs.
