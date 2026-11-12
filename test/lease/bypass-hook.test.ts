@@ -7,7 +7,7 @@
  *   function decideLeaseHook(input: {
  *     payload: unknown; strategy: "deny" | "grant"; configured: ConfiguredCommand[];
  *     env: Record<string, string>; readGrants: HeldLeaseReader; ancestors: Array<{ pid: number; start: string }>;
- *     bootId: string | null; execPath: string; scriptPath: string;
+ *     procStart: (pid: number) => string | null; bootId: string | null; execPath: string; scriptPath: string;
  *   }): HookDecision;
  *   type HookDecision =
  *     | { kind: "silent" }
@@ -16,9 +16,11 @@
  *     | { kind: "pass"; commands: string[]; events: BypassEvent[] };
  *
  * `readGrants` is contractually pre-filtered to live, granted, checkout/command-matching rows (the way
- * `readLeaseSummary` filters), so a dead holder, a queued row, and a prefix row never appear in its result;
- * `decideLeaseHook` only has to decide ownership (worker) and ancestor liveness (worker and controller alike,
- * since the hook's parent process chain always includes the live holder for either caller).
+ * `readLeaseSummary` filters), so a dead holder, a queued row, and a prefix row never appear in its result.
+ * A worker (`MAESTRO_RUN_ID`) passes on a matching `ownerKey` of `run:<id>`, `runId`, checkout, and
+ * `command_key`, plus a live holder verified with `procStart` and boot id; worker grants do not require an
+ * ancestor walk. A controller passes only when its live holder is a walked ancestor.
+ * The lease database path is resolved with `leaseDbPath(env, homedir)`.
  *
  * `runLeaseHook` (the CLI adapter Task 8 exports alongside `decideLeaseHook`) is not specified down to its
  * exact deps shape by the architecture doc; this file calls it with the deps below as the seam Task 8 must
