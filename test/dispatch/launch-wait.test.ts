@@ -845,6 +845,49 @@ test("S44: no pid and the pane is gone is never_started at once", async () => {
   assert.equal(r.status, "never_started");
 });
 
+test("F8 host failure captures and attributes the real failure-time reading", async () => {
+  for (const reading of [10, 0]) {
+    const p = makeProject();
+    const inner = inertMux(true);
+    const mux: Multiplexer = { ...inner, async host() { throw new Error("fake host failure"); } };
+    const ctx = p.ctx({ mux, hostProbe: { load1: () => reading, cores: () => 2 } });
+    await assert.rejects(() => dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }), /run_id:/);
+    const run = p.store.listRuns({})[0]!;
+    const attempt = p.store.getAttempt(run.id, 1)!;
+    const report = (await wait(ctx, [run.id], 0, { tasks: false })).reports[0] as Report;
+    const verdict = report.load_failure!;
+    assert.equal(attempt.stop_reason?.startsWith("host failed:"), true);
+    assert.equal(typeof attempt.failure_at, "number");
+    assert.equal(verdict.failureAt, attempt.failure_at);
+    assert.equal(verdict.reason, reading > (attempt.load_threshold ?? 0) ? "above_threshold" : "below_threshold");
+    assert.equal(verdict.attributable, reading > (attempt.load_threshold ?? 0));
+    if (verdict.attributable) {
+      assert.equal(verdict.matchingReading?.at, verdict.failureAt);
+      assert.equal(verdict.matchingReading?.load1, reading);
+    }
+  }
+});
+
+test("F8 never_started captures and attributes the real startup failure reading", async () => {
+  const p = makeProject();
+  const clock = fakeClock();
+  const ctx = p.ctx({ mux: inertMux(false), now: clock.now, hostProbe: { load1: () => 10, cores: () => 2 } });
+  const id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+  assert.equal(p.store.getAttempt(id, 1)!.pid, undefined);
+  const report = (await wait(ctx, [id], 0, { tasks: false })).reports[0] as Report;
+  const verdict = report.load_failure!;
+  const attempt = p.store.getAttempt(id, 1)!;
+  assert.equal(report.status, "never_started");
+  assert.equal(attempt.stop_reason, "never started");
+  assert.equal(typeof attempt.failure_at, "number");
+  assert.equal(verdict.reason, "above_threshold");
+  assert.equal(verdict.attributable, true);
+  assert.equal(typeof verdict.failureAt, "number");
+  assert.equal(verdict.failureAt, attempt.failure_at);
+  assert.equal(verdict.matchingReading?.at, verdict.failureAt);
+  assert.equal(verdict.matchingReading?.load1, 10);
+});
+
 test("a real `_run` on mux none spawns the worker and concludes done even with an invalid config.yml on disk", async () => {
   const p = makeProject();
   const ctx = p.ctx({ self: [process.execPath, MAIN] });
