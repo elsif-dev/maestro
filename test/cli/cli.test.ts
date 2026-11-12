@@ -63,6 +63,18 @@ test("session restart CLI accepts repeated branch filters, cursor, and JSON", ()
   assert.throws(() => parseCommand("session", ["restart", "--phase", "finalize"]), /unknown|not allowed|restart/i);
 });
 
+test("_sample rejects non-positive and non-numeric load thresholds", async () => {
+  for (const threshold of ["0", "-1", "abc"]) {
+    let stderr = "";
+    const sink = new Writable({ write(chunk, _encoding, done) { stderr += String(chunk); done(); } });
+    const code = await main(["_sample", `--load-threshold=${threshold}`], {
+      cwd: process.cwd(), env: {}, stdout: sink, stderr: sink,
+    });
+    assert.equal(code, 2, `threshold ${threshold} should be a usage error`);
+    assert.match(stderr, /--load-threshold must be a finite positive number/);
+  }
+});
+
 test("session restart CLI JSON and human output retain per-controller reasons", async (t) => {
   const p = makeProject();
   commitInit(p.root);

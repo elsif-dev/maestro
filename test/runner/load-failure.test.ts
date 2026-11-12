@@ -13,7 +13,7 @@ test("F8 S10 load verdict uses a strict threshold and inclusive 60-second window
   assert.equal(resolveLoadVerdict(true, 100_000, [], null).reason, "no_eligible_reading");
   assert.equal(resolveLoadVerdict(true, 100_000, [{ at: 100_000, valid: false }], null).reason, "invalid_reading");
   assert.equal(resolveLoadVerdict(true, 100_000, [valid(39_999, 99), valid(100_001, 0)], null).reason, "no_eligible_reading");
-  assert.equal(resolveLoadVerdict(true, 100_000, [valid(99_999, 99)], null).reason, "no_eligible_reading", "late recovery readings are excluded");
+  assert.equal(resolveLoadVerdict(true, 100_000, [valid(100_001, 99)], null).reason, "no_eligible_reading", "late recovery readings are excluded");
 });
 
 test("F8 S10 failed load probes persist invalid observations using epoch time", async () => {
