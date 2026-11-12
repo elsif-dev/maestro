@@ -68,6 +68,14 @@ test("F10 S1 an already-wrapped lease exec -- invocation is not a match and is r
   if (ordinary.matched) assert.equal((ordinary as { wrapped?: boolean }).wrapped, undefined);
 });
 
+test("F10 S1 does not treat lease exec -- words in a later segment as an already-wrapped invocation", () => {
+  const result = matchHeavyCommand("echo lease && exec -- rm -rf /tmp", [
+    { kind: "test", command: "exec -- rm -rf /tmp" },
+  ]);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.deepEqual(matchedCommands(result), ["exec -- rm -rf /tmp"]);
+});
+
 test("F10 S1 && is never itself a background terminator, but a trailing single & backgrounds the whole list", () => {
   for (const command of ["npm run test:quiet &", "cd x && npm run test:quiet &", "npm run test:quiet && echo hi &"]) {
     const result = matchHeavyCommand(command, configured);
