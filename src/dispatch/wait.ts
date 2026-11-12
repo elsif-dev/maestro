@@ -21,6 +21,11 @@ import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, queueWorktreesOf, r
 import { concludeRun } from "./conclude.ts";
 import { failureReading, resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import { realHostProbe } from "../routing/probe.ts";
+import { homedir } from "node:os";
+import { leaseDbPath } from "../config/home.ts";
+import { readLeaseSummary, type LeaseDeps } from "../lease/db.ts";
+import { accountExplicitPause, explicitPauseView } from "../lease/pause.ts";
+import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import {
   buildReport, NEVER_STARTED, outcomeOf, PANE_CLOSED, unknownRun, type Report, type UnknownRunReport,
 } from "./report.ts";
@@ -30,6 +35,13 @@ const MUX_EVERY_MS = 2000;
 const STARTUP_LIMIT_MS = 60_000;
 const STARTUP_GRACE_MS = 10_000;
 const EXPORT_TIMEOUT_MS = 10_000;
+
+function leaseDeps(ctx: Ctx): LeaseDeps {
+  return (ctx as Ctx & { leaseDeps?: LeaseDeps }).leaseDeps ?? {
+    env: ctx.env, homedir: () => ctx.env.HOME ?? "", now: ctx.now, procStart, bootId,
+    readMounts, hostProbe: realHostProbe(),
+  };
+}
 
 export type WaitResult = { reports: Array<Report | UnknownRunReport>; pending: string[]; questions: OpenQuestion[]; tasks: TaskEvent[] };
 
@@ -206,9 +218,14 @@ function waiter(ctx: Ctx) {
     const ok = store.tx(() => {
       const atts = store.attempts(run.id);
       if (atts[atts.length - 1]?.n !== judged) return false;
-      const finalized = resolveAttemptLoadVerdict(ctx, run, atts[atts.length - 1]!);
+      const current = store.getRun(run.id);
+      if (!current) return false;
+      accountExplicitPause(store, run.id, judged, { rows: [] }, ctx.now(), { finish: true });
+      const fresh = store.getRun(run.id);
+      if (!fresh) return false;
+      const finalized = resolveAttemptLoadVerdict(ctx, fresh, atts[atts.length - 1]!);
       atts[atts.length - 1] = finalized;
-      const report = buildReport(run, atts, parseOnce, cfg.mainCheckout, ctx.now());
+      const report = buildReport(fresh, atts, parseOnce, cfg.mainCheckout, ctx.now());
       return concludeRun(store, run.id, { status: report.status, report }, ctx.now());
     });
     if (!ok) return undefined;
@@ -318,8 +335,17 @@ function waiter(ctx: Ctx) {
       if (a.pid === undefined) {
         return (await unstarted(run, a)) ? ended(run, store.getAttempt(id, a.n)!) : undefined;
       }
+      let hasExplicitPause = false;
+      try {
+        const summary = readLeaseSummary(leaseDbPath(ctx.env, homedir), leaseDeps(ctx));
+        const view = explicitPauseView(summary, id, a.n);
+        hasExplicitPause = view.rows.length > 0;
+        accountExplicitPause(store, id, a.n, view, ctx.now());
+      } catch { /* Lease visibility failure leaves the stored deadline authoritative. */ }
+      if (hasExplicitPause) return undefined;
       if (run.status === "pending") store.casRun(id, { status: "pending" }, { status: "running" });
-      if (run.deadline_at !== undefined && ctx.now() >= run.deadline_at) stop(a, "timeout");
+      const deadline = store.getRun(id)?.deadline_at;
+      if (deadline !== undefined && deadline !== null && ctx.now() >= deadline) stop(a, "timeout");
       else if (!(await alive(a)) && store.getAttempt(id, a.n)?.exit_code === undefined) stop(a, PANE_CLOSED);
       return undefined;
     },
