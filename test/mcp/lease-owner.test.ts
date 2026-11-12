@@ -158,3 +158,39 @@ test("#225 the secret is created with its directory when the lease home does not
   assert.match(controllerOwnerKey(dbPath, { sessionId: "session-1" }, "/repo"), /^[0-9a-f]{64}$/);
   assert.equal(statSync(join(root, "home", ".maestro")).mode & 0o777, 0o700);
 });
+
+test("#225 a new session id in the same Claude process (e.g. after /clear) keeps that process's leases", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await before.start();
+  const id = (await before.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  await before.close();
+
+  const after = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-2")));
+  await after.start();
+  assert.deepEqual((await after.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "released" });
+  await after.close();
+});
+
+test("#225 if the old holder is reclaimed before the resumed session takes over, release returns the reclaimed receipt", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await before.start();
+  const id = (await before.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  await before.close();
+  fx.starts.delete(501);
+  const bystander = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 503, "session-3")));
+  await bystander.start();
+  await bystander.call("lease_poll", { lease_id: 999 }); // any lease operation reclaims the dead holder's row
+  assert.equal(row(fx.dbPath, id), undefined);
+
+  const resumed = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 502, "session-1")));
+  await resumed.start();
+  assert.deepEqual((await resumed.call("lease_poll", { lease_id: id })).structuredContent, { lease_id: id, state: "reclaimed" });
+  assert.deepEqual((await resumed.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "reclaimed" });
+  const foreign = await bystander.call("lease_release", { lease_id: id });
+  assert.equal(foreign.content[0].text, "lease unavailable to this owner");
+  for (const server of [bystander, resumed]) await server.close();
+});

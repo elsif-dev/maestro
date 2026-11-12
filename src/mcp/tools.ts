@@ -117,7 +117,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
         const holder = { pid: parentPid, start, bootId: boot };
         owner = { key: controllerOwnerKey(lease.dbPath, lease.sessionId ? { sessionId: lease.sessionId } : { holder }, checkout), holder, adopted: false };
       }
-      if (!owner.adopted) { adoptExplicit(lease.dbPath, lease.leaseDeps, owner.key, owner.holder); owner.adopted = true; }
+      if (!owner.adopted) { adoptExplicit(lease.dbPath, lease.leaseDeps, owner.key, checkout, owner.holder); owner.adopted = true; }
       return { ownerKey: owner.key, checkout, runId: null, attemptN: null, holder: owner.holder };
     };
     // Take over the session's leases at startup, before another process reclaims them from an exited holder.
