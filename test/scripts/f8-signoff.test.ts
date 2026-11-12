@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { tempDir } from "../helpers/tmp.ts";
 
 const script = new URL("../../scripts/f8-signoff.ts", import.meta.url).pathname;
 
@@ -15,7 +16,7 @@ function run(home: string | undefined, name: string) {
 }
 
 test("F8 sign-off cases report baseline, load, and successful terminal fields", () => {
-  const root = mkdtempSync(join(tmpdir(), "maestro-f8-signoff-test-"));
+  const root = tempDir("maestro-f8-signoff-test-");
   try {
     const home = "/tmp/maestro-f8-qa/home";
     for (const [name, field, expected] of [
