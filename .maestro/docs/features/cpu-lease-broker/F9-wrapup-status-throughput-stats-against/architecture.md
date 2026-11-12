@@ -6,7 +6,7 @@
 
 Sign-off needs a throwaway main checkout and a throwaway `MAESTRO_HOME`. No model CLI, no cmux, no accounts, no external tracker, and no feature flag. Automated tests call the pure aggregator with a fixed `asOf` and fixture rows, so hour boundaries, medians, and qualification do not depend on the host clock or on `TZ`. One status test uses an injected `ctx.now` and a temporary checkout database. Manual sign-off runs unfiltered `maestro status` against a database seeded a few minutes before the command: short intervals that sit inside the current UTC hour, one identity below the sample floor, one open session marker, and one Claude bypass event of each outcome. Expect the unit string, both arm labels, the omitted reason, Claude counts, and `unobserved` for Codex, OpenCode, and Grok. Filtered `maestro status <run>` and `maestro status --active` stay arrays and have no `throughput` key. Do not run `session wrapup` end to end for this check; that phase talks to git and the tracker. The markdown section is asserted by the automated summary test on the same seed shape. Reset by deleting the throwaway checkout and `MAESTRO_HOME`. An absent `leases.db` is healthy: status still returns `machine` with empty holders and queue.
 
-There is no `ux.md` in this folder. This document is the presentation contract for the JSON object and the markdown section. A later UX pass may mock layout. It must not introduce a second throughput unit, drop an arm label, or hide an omitted identity behind a zero.
+The draft `ux.md` in this folder is the presentation companion. This revision closes its three architecture gaps: a per-identity session metric, an explicit session rate line, and no separate bypass-unavailable sentinel. Layout stays in the mockups. The contract must not introduce a second throughput unit, drop an arm label, or hide an omitted identity behind a zero.
 
 Verified in this worktree: F3 stores complete samples in `command_samples` (`started_at`, `ended_at`, `wall_ms`, cohort) keyed by checkout, kind, and normalized command, with index `command_samples_identity` on `(checkout, kind, command, id DESC)` (`src/store/migrations.ts`). `wall_ms` is sampler spawn-to-exit and already excludes lease wait (`src/lease/size.ts` median is the newest ten combined rows and is not this report). F8 stores `runs.cohort`, `runs.prefix_identities`, and `attempts.load_attributable`, and defines `BASELINE_MIN_SAMPLES = 5` and `BASELINE_WINDOW_MS` of 14 days as module-private constants in `src/store/sqlite.ts`. `cohorts.history` returns sample `{endedAt, cohort}` plus terminal runs, and does not return `wall_ms` or occupancy bounds. Dispatch writes `prefix_identities` as a JSON array of `"<kind>: <normalized command>"` (`src/dispatch/launch.ts`). Host-prefix wait starts at `created_at`: `lease_wait_started_at` is set to that same timestamp and cleared on grant after the elapsed time is added to `lease_wait_ms` (`src/lease/wait.ts`). `stop` of a still-waiting run adds the open wait to `lease_wait_ms` and leaves `lease_wait_started_at` set (`src/dispatch/stop.ts`). F7 folds later explicit pauses into the same `lease_wait_ms` sum (`src/lease/pause.ts`). `runs_active` indexes `concluded_at`. The latest attempt is the `attempts` primary key `(run_id, n)`. F10's `readBypassCoverage` returns Claude counts and `unobserved` with `counts: null` for Codex, OpenCode, and Grok (`src/lease/coverage.ts`). Unfiltered `status` is `{ runs, machine }`; filtered status is a `StatusRow[]` (`src/dispatch/status.ts`). Wrapup markdown is `buildSummary` (`src/session/summary.ts`), using `session_markers.started_at`. `Ctx.now` is the injected clock. Only `src/config/` and `src/runner/` read `process.env`. `tsconfig.json` has `erasableSyntaxOnly` and `verbatimModuleSyntax`.
 
@@ -82,9 +82,11 @@ The only throughput unit is the string `heavy commands completed per hour`. Leas
 
 Rejected: qualifying on the session window, or on F3's newest ten. Both would publish a comparison the 14-day floor was added to prevent. Also rejected: averaging per-identity rates, which lets a tiny identity outweigh a busy one. Also rejected: treating an omitted identity as zero completions and zero hours. A zero would move the aggregate and would look like a measured arm.
 
-### Keep every status read inside the 14-day window
+### Keep the comparison read inside the 14-day window
 
-`reportThroughput` loads rows for `[asOf - BASELINE_WINDOW_MS, asOf]` only. The session block uses the same rows. Its effective start is `max(marker.startedAt, windowStart)`. A session shorter than 14 days is unchanged. A session left open longer than 14 days reports the overlap, and the markdown names both the marker start and the effective start. Status never issues a query older than the window.
+The 14-day comparison loads rows for `[asOf - BASELINE_WINDOW_MS, asOf]` only. Qualification and the comparison arms never see an older row.
+
+When a session marker is in scope, session identity metrics and session lease wait use `[startedAt, asOf]`, which is the marker start through `asOf` (`ctx.now()` at report time). If `startedAt` is earlier than `windowStart`, a second read loads occupancy and terminal rows for that session interval. Those rows do not change qualification or the 14-day arms. If the session started inside the 14-day window, identity metrics reuse the comparison rows. Lease-wait rows are always loaded for `[startedAt, asOf]`, including in-flight runs and runs with no prefix. Bypass events use that same session interval. Status with no open session does not issue the session read.
 
 The run read is two statements, combined in memory, so `runs_active` can serve each one:
 
@@ -95,25 +97,29 @@ A sample ending inside the window belongs to a run that has either concluded ins
 
 The sample read is one statement: `ended_at >= windowStart AND ended_at <= asOf`, returning checkout, kind, command, cohort, run id, attempt, command index, `started_at`, `ended_at`, and `wall_ms`. `command_samples_identity` leads with checkout, kind, and command, not with `ended_at`, so this predicate is a scan of `command_samples`. The filter stays in SQL. Rows outside the window are not returned to JavaScript. The latest-attempt lookup for `load_attributable`, `started_at`, and `launched_at` uses the attempts primary key and runs only for the windowed run set.
 
-No new index is added. A follow-up migration may add `command_samples (ended_at)` if a checkout's sample table makes the scan visible. This slice does not. Bypass coverage for a session uses the existing `readBypassCoverage` filter (`session_id`, inclusive `since`, exclusive `until`). `bypass_events_window` is `(checkout, at)` and does not lead with `session_id`. The table is hook-sized. That scan stays.
+No new index is added. A follow-up migration may add `command_samples (ended_at)` if a checkout's sample table makes the scan visible. This slice does not. The comparison statements keep the 14-day bounds. The session statements use `startedAt` and `asOf` the same way, so a long-lived marker widens only the session read. Bypass coverage for a session uses the existing `readBypassCoverage` filter (`session_id`, inclusive `since: startedAt`, exclusive `until: asOf + 1`). `bypass_events_window` is `(checkout, at)` and does not lead with `session_id`. The table is hook-sized. That scan stays.
 
 `status` is an on-demand read. It is not on the path of every other MCP tool. The throughput read does not open `leases.db` and does not reclaim.
 
-Rejected: `OR` between the concluded range and `IS NULL` in one statement, which lets the planner abandon `runs_active`. Also rejected: discovering identities and then reading each identity through `command_samples_identity`. That still walks every historical row of each identity, and it misses a sample whose run row has not yet been linked. Also rejected: scanning from `startedAt` when a session is older than 14 days. That would make a forgotten session marker widen every status call.
+Rejected: `OR` between the concluded range and `IS NULL` in one statement, which lets the planner abandon `runs_active`. Also rejected: discovering identities and then reading each identity through `command_samples_identity`. That still walks every historical row of each identity, and it misses a sample whose run row has not yet been linked. Also rejected: clipping the session block to the 14-day window. Wrapup would then drop completions, busy hours, and load-attributable failures from earlier in the session, which the PRD's session bullet includes.
 
 ### Report the session beside the 14-day comparison, including F10 coverage
 
-The 14-day block is the comparison above. It is on both surfaces.
+The 14-day block is the comparison above. It is on both surfaces. Qualification stays on that window. An identity that fails the floor is omitted from the session identity list and from the session aggregate.
 
-The session block is computed from the same qualifying identities, clipped to `[effectiveStartedAt, asOf]`. Completions are `done` runs concluded in that clip. Busy hours are the identity's intervals clipped to that clip. Load-attributable failures are the tagged terminal count in that clip. An identity with no activity in the clip is left off the session identity list. Its zeros do not change the sums. The session aggregate uses the same `Σ completions / Σ busyHours` formula and the same unit. The session block does not recompute the median. Median stays on the 14-day arms.
+The session window is `[startedAt, asOf]`. `asOf` is `ctx.now()` at report time. Busy hours use the same UTC union and the same half-open interval rules, clipped to `[startedAt, asOf + 1)` instead of the 14-day window.
 
-`leaseWaitMs` is the sum, once per run and not once per identity, of the overlap between that run's lease-wait intervals and the session clip. Overlap length is `max(0, min(end, clipEnd) - max(start, clipStart))` on the half-open wait spans. Unqualified identities' runs still contribute. Their wait is a cost of the session even though their comparison is omitted. The fallback execution span does not add to `leaseWaitMs`. A run with no prefix is not in the load, so an explicit lease that never had a host prefix is outside this total.
+For every identity that already qualifies, `session.identities` has one `SessionIdentity`. Each arm is only the session figures: `completions` (`done` runs of that identity and cohort concluded in the session window), `busyHours` (that identity's intervals clipped to the session window), and `loadAttributableFailures` (tagged terminal runs of that identity and cohort concluded in the session window). A qualifying identity with no session activity is still listed, with zeros. The list is the same identities, in the same order, as the 14-day `identities` array. It is not a `ThroughputComparison`. It has no median, no sample count, and no 14-day rate. Median stays on the 14-day arms.
 
-Coverage is F10's four rows in the order Claude, Codex, OpenCode, Grok. When a session is in scope, the orchestrator calls `readBypassCoverage(store, { sessionId, since: effectiveStartedAt, until: asOf + 1 })` and passes that array through. Claude's zero counts stay zeros. The other three stay `unobserved` with `counts: null`. The pure function does not rewrite null into 0. When status has no open session, it does not call `readBypassCoverage` with an empty filter, because that would count every Claude event in the database and report a real zero. It passes a static array: Claude `observed` with `counts: null`, and the three other runtimes `unobserved` with `counts: null`. Null means "no open session", which is distinct from an observed zero. `session` is null in that case.
+The session aggregate sits beside that list. Its `completions`, `busyHours`, `completionsPerBusyHour`, and `loadAttributableFailures` sum only those qualifying identities, per cohort. `completionsPerBusyHour` is the sum of completions divided by the sum of busy hours for that cohort, null when the summed busy hours are 0. An unqualified identity's session completions, busy hours, and tagged failures do not enter the sums.
+
+`leaseWaitMs` is session-wide. It is the sum, once per run and not once per identity, of the overlap between that run's lease-wait intervals and `[startedAt, asOf]`. Overlap length is `max(0, min(end, asOf) - max(start, startedAt))` on the half-open wait spans. Every leased run in the checkout database counts: a run whose wait overlaps the session, whether or not its identities qualify, and whether or not it has a prefix. A run with no wait interval adds nothing. Baseline runs with no stored wait add nothing. The fallback execution span does not add to `leaseWaitMs`. A lease that exists only in `leases.db`, with no checkout run row, is not in this sum.
+
+Coverage is F10's four rows in the order Claude, Codex, OpenCode, Grok. When a session is in scope, the orchestrator calls `readBypassCoverage(store, { sessionId, since: startedAt, until: asOf + 1 })` and passes that array through. Those rows are every bypass event in the session, not events of qualifying identities only. There is no `unavailable` coverage value and no separate sentinel for a failed bypass read. If that read throws, or the session row read throws, `reportThroughput` returns the existing error report. Status sets `throughput.error`. Wrapup writes only `Throughput unavailable: <message>` for the Throughput section and still writes the rest of the summary. The section does not keep partial session metrics beside a bypass failure. Claude's zero counts stay zeros. The other three stay `unobserved` with `counts: null`. The pure function does not rewrite null into 0. When status has no open session, it does not call `readBypassCoverage` with an empty filter, because that would count every Claude event in the database and report a real zero. It passes a static array: Claude `observed` with `counts: null`, and the three other runtimes `unobserved` with `counts: null`. Null means "no open session", which is distinct from an observed zero and distinct from a failed read. `session` is null in that case.
 
 Wrapup always has the marker it was asked to summarize. Status uses `store.session.latest()` only when that marker's `finishedAt` is unset. A finished latest session does not attach itself to a later status call.
 
-Rejected: summing lease wait once per identity, which counts a multi-command prefix's wait more than once. Also rejected: putting session medians next to the 14-day medians. The PRD's session bullet asks for completions, busy hours, load-attributable failures, and total lease wait. Also rejected: storing a zero bypass row for an unobserved runtime.
+Rejected: reusing `ThroughputComparison` for `session.identities`. Those arms are the 14-day comparison, including median wall time, and would be read as session figures. Also rejected: restricting `leaseWaitMs` or bypass counts to qualifying identities. Wait and bypasses are properties of the session, including runs and events that do not qualify. Also rejected: summing lease wait once per identity, which counts a multi-command prefix's wait more than once. Also rejected: a coverage state or null pattern that means the bypass read failed. That failure is the whole-section `Throughput unavailable` path. Also rejected: storing a zero bypass row for an unobserved runtime.
 
 ### Attach one throughput object to unfiltered status and to the wrapup summary
 
@@ -123,9 +129,9 @@ Filtered status, including `status --active` and `status <id>`, remains a `Statu
 
 `buildSummary` gains the markdown from a pure `formatThroughputSection(report)`. `wrapupSummary` builds the report from the marker it already loaded and passes it in. The section is inserted after the `Started:` line and before `## Costs`. On a report error the section is a Throughput heading plus `Throughput unavailable: <message>`, and wrapup still writes the rest of the summary. `status` likewise returns `throughput: { unit, error }` and still returns `runs` and `machine`.
 
-The section states the unit once, at the top. It labels both arms on every qualifying identity. It prints each omitted identity with its reason. It prints the session clip, session completions, busy hours, the session rate, load-attributable failure counts, `leaseWaitMs`, Claude's four counts, and the three unobserved runtimes. It does not print a per-minute rate, a percent throughput, or an unlabelled single number.
+The section states the unit at the top. It labels both arms on every qualifying identity. It prints each omitted identity with its reason. Under the session heading it prints the session window, the qualifying-identity totals, and a rate line whose label is exactly `heavy commands completed per hour`, one number or `n/a` per cohort, matching `session.completionsPerBusyHour`. It then prints each qualifying identity's session completions, busy hours, and load-attributable failures per cohort. `leaseWaitMs` and the bypass lines follow and are labelled session-wide. It does not print a per-minute rate, a percent throughput, or an unlabelled single number. The session rate line repeats the same unit string. It does not introduce another unit.
 
-`docs/setup.md` extends the existing unfiltered status example with a `throughput` object and a short paragraph: the unit, the 14-day qualification rule, UTC hours, omitted identities, the session clip, the coverage gap, and the fact that filtered status is unchanged. The MCP `status` tool description gains the same sibling field. CLI `status` already prints the JSON returned by `status()` and needs no new flag.
+`docs/setup.md` extends the existing unfiltered status example with a `throughput` object and a short paragraph: the unit, the 14-day qualification rule, UTC hours, omitted identities, the session window, the per-identity session counts, the session-wide lease wait and bypass counts, the coverage gap, and the fact that filtered status is unchanged. The MCP `status` tool description gains the same sibling field. CLI `status` already prints the JSON returned by `status()` and needs no new flag.
 
 Rejected: nesting the report under `machine.throughput`. That object is the machine-wide lease file, and these rows are one checkout database. Also rejected: adding the object to every filtered status response. F6 kept those responses as arrays so existing callers can keep indexing them. Also rejected: a new `maestro throughput` command. The PRD asks wrapup and `status` to carry the figure.
 
@@ -194,6 +200,18 @@ type ThroughputComparison = {
   brokered: ThroughputArm;
 };
 
+type SessionCohortCounts = {
+  completions: number;
+  busyHours: number;
+  loadAttributableFailures: number;
+};
+
+type SessionIdentity = {
+  identity: ThroughputIdentity;
+  baseline: SessionCohortCounts;
+  brokered: SessionCohortCounts;
+};
+
 type ThroughputReport = {
   unit: "heavy commands completed per hour";
   hourAlignment: "utc";
@@ -211,14 +229,13 @@ type ThroughputReport = {
   session: null | {
     id: number;
     startedAt: number;
-    effectiveStartedAt: number;
     asOf: number;
     completions: { baseline: number; brokered: number };
     busyHours: { baseline: number; brokered: number };
     completionsPerBusyHour: { baseline: number | null; brokered: number | null };
     loadAttributableFailures: { baseline: number; brokered: number };
     leaseWaitMs: number;
-    identities: ThroughputComparison[];
+    identities: SessionIdentity[];
   };
   coverage: Array<{ runtime: "claude" | "codex" | "opencode" | "grok"; coverage: "observed" | "unobserved"; counts: { denied: number; granted: number; passed: number; refused: number } | null }>;
   error?: string;
@@ -239,9 +256,9 @@ function formatThroughputSection(report: ThroughputReport): string;
 
 `Store` gains one read method that accepts `windowStart` and `asOf` and returns `{ runs: ThroughputRun[]; samples: ThroughputSample[] }`. `reportThroughput` takes `{ store, now: () => number }` plus the session marker or null. `status`'s unfiltered return becomes `{ runs: StatusRow[]; machine: MachineSummary; throughput: ThroughputReport }`. Filtered `status` stays `StatusRow[]`.
 
-Invariants: one qualifying identity appears once. Each arm's `samples` equals the qualifying count for that cohort. Omitted identities are absent from both aggregates. `completionsPerBusyHour` is null only when `busyHours` is 0. `loadFailureRate` is null only when `terminalRuns` is 0. Busy hours of one arm equal the size of a set, so they are at most the number of UTC hours in the window (336 in a 14-day window that does not start on an hour boundary can touch 337; the set is bounded by the clipped hours, not by the number of runs). A run id appears at most once in one identity's terminal count. Coverage has four rows. Codex, OpenCode, and Grok have `counts: null`. The unit string is exactly `heavy commands completed per hour`.
+Invariants: one qualifying identity appears once in `identities` and, when a session is open, once in `session.identities`. The two lists contain the same identities in the same order. `SessionIdentity` arms carry only session completions, busy hours, and load-attributable failures. Session aggregate completions, busy hours, and load-attributable failures equal the sums of those arms, per cohort, and include no unqualified identity. `session.completionsPerBusyHour` is that session sum, null only when the summed busy hours are 0. `leaseWaitMs` and `coverage` are not limited to qualifying identities. Each comparison arm's `samples` equals the qualifying count for that cohort. Omitted identities are absent from both the 14-day aggregate and the session aggregate. Comparison `completionsPerBusyHour` is null only when `busyHours` is 0. `loadFailureRate` is null only when `terminalRuns` is 0. Busy hours of one arm equal the size of a set. A run id appears at most once in one identity's terminal count. Coverage has four rows and no `unavailable` state. Codex, OpenCode, and Grok have `counts: null`. The unit string is exactly `heavy commands completed per hour`.
 
-Boundaries: the report reads the checkout database only. It does not open `leases.db`, does not admit, and does not write a verdict. It does not change F3 sizing. A no-prefix run is outside identity membership. Explicit leases with no host prefix are outside `leaseWaitMs`. Other projects' databases are not opened.
+Boundaries: the report reads the checkout database only. It does not open `leases.db`, does not admit, and does not write a verdict. It does not change F3 sizing. A no-prefix run is outside identity membership. Its lease wait still counts in session `leaseWaitMs` when the run row has a wait interval. A `leases.db` row with no checkout run does not. Other projects' databases are not opened.
 
 Markdown shape, produced by `formatThroughputSection`:
 
@@ -263,23 +280,29 @@ Omitted:
 
 ### This session
 Marker started: <startedAt iso>
-Counted from: <effectiveStartedAt iso> to <asOf iso>
+Window: <startedAt iso> to <asOf iso>
 Completions / busy hours: baseline <c>/<h>, brokered <c>/<h>
+heavy commands completed per hour: baseline <rate or n/a>, brokered <rate or n/a>
 Load-attributable failures: baseline <n>, brokered <n>
-Lease wait: <leaseWaitMs> ms
-Bypass (claude): denied <n>, granted <n>, passed <n>, refused <n>
+
+### <kind>: <command> (<checkout>)
+- baseline: completions <c>, busy hours <h>, load-attributable failures <n>
+- brokered: completions <c>, busy hours <h>, load-attributable failures <n>
+
+Lease wait (all leased runs this session): <leaseWaitMs> ms
+Bypass (all events this session, claude): denied <n>, granted <n>, passed <n>, refused <n>
 Coverage: codex unobserved, opencode unobserved, grok unobserved
 ```
 
-When `session` is null, the session subsection says `No open session.` and Claude's counts are omitted rather than printed as zeros. Rates that are null print `n/a`.
+The session rate line is the markdown form of `session.completionsPerBusyHour`. The per-identity session headings repeat every qualifying identity, including one whose session counts are all zero. When `session` is null, the session subsection says `No open session.` and omits Claude counts rather than printing zeros. That is not a bypass failure. Rates that are null print `n/a`. A failed bypass read does not use this shape. It replaces the whole Throughput section with `Throughput unavailable: <message>`.
 
 ## Data flow
 
 1. Unfiltered `status` builds its run rows, which already imports complete sample files for those runs. It then calls `reportThroughput` with `asOf = ctx.now()` and with the open session marker, or null. Filtered `status` returns before this step.
-2. Wrapup loads the requested marker. It imports samples for runs in the window, then calls `reportThroughput` with that marker. A throw becomes a report whose only extra field is `error`.
-3. The store read runs the two `runs_active` statements and the one `command_samples` statement. It resolves each run's latest attempt for the load flag and `started_at`. It returns plain rows.
-4. When a session is in scope, `readBypassCoverage` loads Claude counts for that id and the clipped interval. Otherwise the orchestrator supplies the static four-row gap.
-5. `aggregateThroughput` parses prefix identities, groups samples, qualifies identities, unions clipped intervals per identity and cohort, and fills the 14-day arms, the omitted list, the aggregates, and the session block.
+2. Wrapup loads the requested marker. It imports samples for runs in the comparison window and, when the marker started earlier, for runs in the session window. It then calls `reportThroughput` with that marker. A throw, including a bypass read throw, becomes `{ unit, error }` and no partial session or coverage payload.
+3. The comparison read runs the two `runs_active` statements and the one `command_samples` statement, bounded by the 14-day window. When the session starts earlier, the same statements run again for `[startedAt, asOf]`. A lease-wait read covers every run with wait columns overlapping that session interval, with or without a prefix. Each run's latest attempt supplies the load flag and `started_at`.
+4. When a session is in scope, `readBypassCoverage` loads every Claude event for that session id from `startedAt` through `asOf`. A throw skips aggregation and uses the error report. When no session is open, the orchestrator does not query bypass events. It supplies the static four-row gap.
+5. `aggregateThroughput` parses prefix identities, groups samples, qualifies identities on the 14-day window, unions clipped intervals per identity and cohort, and fills the 14-day arms, the omitted list, and the 14-day aggregate. For an open session it fills `SessionIdentity` arms from the session window, sums those arms into the session aggregate, and adds session-wide `leaseWaitMs` and the passed-through coverage rows.
 6. `status` places the object on `throughput`. `formatThroughputSection` turns the same object into the summary section. `buildSummary` inserts that section after the started line. Both surfaces show the same numbers for the same `asOf` and the same marker.
 
 ## Failure handling
@@ -287,7 +310,8 @@ When `session` is null, the session subsection says `No open session.` and Claud
 - Malformed `prefix_identities`, an unknown kind, or a non-finite timestamp drops that entry or that interval. The rest of the report is still produced. The function does not throw on a bad row.
 - A sample whose `wall_ms` is not a finite nonnegative number is skipped for the median and still contributes its interval when the timestamps are usable.
 - `load_attributable` null stays untagged. A missing latest attempt stays untagged and counts `workerStartedAt` as null, which allows the unhosted fallback.
-- A store throw or a coverage throw becomes `throughput.error` (and the short markdown line). `runs`, `machine`, and the rest of the session summary are unchanged. Status still exits 0. Wrapup still writes the summary file.
+- A store throw becomes `throughput.error` and the markdown line `Throughput unavailable: <message>`. `runs`, `machine`, and the rest of the session summary are unchanged. Status still exits 0. Wrapup still writes the summary file.
+- A bypass read failure is the same path. It does not set a Claude `unavailable` coverage value, does not leave `counts` null to mean the read failed, and does not return session metrics alongside a coverage error. `counts: null` remains only the unobserved runtimes, and Claude's null counts remain only the no-open-session gap.
 - Division by zero busy hours, or by zero terminal runs, is null. It is not `Infinity` and not 0.
 - An empty database returns the unit, empty `identities`, empty `omitted`, null aggregates, `comparison: "unknown"`, and the coverage gap. That is a successful report.
 - Import failures keep today's importer behavior: the sample file remains for a later retry, and this report simply does not see it yet.
@@ -305,6 +329,7 @@ When `session` is null, the session subsection says `No open session.` and Claud
 - Five samples is a noisy floor. Changing it is an F8 constant change, not a display change in this slice.
 - The checkout database holds every worktree of one main checkout. The aggregate sums those identities. It does not see another repo. Operators comparing two projects read two status calls.
 - Unfiltered status now does this read on every call, including a checkout with no lease activity. The empty result is cheap once the scan returns no rows. Filtered callers do not pay it.
+- A session marker left open for longer than 14 days widens the session occupancy read and the session bypass filter back to `startedAt`. The 14-day comparison read does not widen. A forgotten marker makes that second read the costly one. Wrapup and status still report the whole session, because that is the window the PRD names.
 
 ## Test strategy
 
@@ -312,16 +337,18 @@ Pure tests in `test/lease/throughput.test.ts` import `aggregateThroughput` and t
 
 - Union: two brokered samples of one identity in the same UTC hour, on different runs, produce `busyHours === 1`. The same identity with `[23:30Z, 00:10Z)` produces 2. An interval that ends exactly on `00:00Z` produces 1. An interval that ends one millisecond after `00:00Z` produces 2.
 - Overlap with wait: a sample and a lease-wait span in the same hour count once. Two cohorts in that hour do not share it.
-- Qualification: 5 and 5 samples include the identity. 5 and 4 omit it with the exact reason string, and a large completion count on the omitted identity does not change either aggregate.
+- Qualification: 5 and 5 samples include the identity. 5 and 4 omit it with the exact reason string, and a large completion count on the omitted identity does not change the 14-day aggregate or the session aggregate.
 - Aggregate: identity A with 2 completions and 1 busy hour plus identity B with 2 completions and 3 busy hours yields `4/4 = 1`, not the mean of the two rates.
 - Median: walls `[1, 2, 3]` yield 2. Walls `[1, 2, 3, 4]` yield 2.5. A sample with lease wait on the run does not add that wait to the wall values.
 - Load-failure rate: one tagged terminal run with no sample, membership only through `prefix_identities`, counts in `terminalRuns` and `loadAttributableFailures`. A `done` run counts as a completion and not as a failure. `workerStartedAt` null adds `[created_at, concluded_at)` hours. `workerStartedAt` set on a ten-hour span with no sample adds no execution hours.
 - In flight: `concludedAt` null, `leaseWaitStartedAt = asOf - 90 minutes`, no sample, adds busy hours and adds neither a completion nor a terminal run. A sample on that run still counts toward the floor and the median.
 - Null rates: zero busy hours yields `completionsPerBusyHour: null` and a null aggregate, `comparison: "unknown"`. Zero terminal runs yields `loadFailureRate: null`.
-- Session: `startedAt` two hours before `asOf` counts only activity inside the clip. A marker older than 14 days sets `effectiveStartedAt` to `windowStart`. `leaseWaitMs` sums one multi-identity run once. Coverage rows are passed through, with Codex `counts: null`. A null session keeps Claude `counts: null` rather than zeros.
-- Formatter: the section contains the unit string, `Hours: UTC`, both arm labels, the omitted reason, and `unobserved`. It does not contain `per minute`.
+- Session identities: a qualifying identity reports session completions, busy hours, and load-attributable failures per cohort for `[startedAt, asOf]`, using the same hour union. Activity before the 14-day window still counts when `startedAt` is older. A qualifying identity with no session activity is present with zeros. An unqualified identity is absent from `session.identities` and from the session sums. `session.completionsPerBusyHour` equals the sum of those qualifying arms, not the mean of their rates.
+- Session-wide totals: `leaseWaitMs` includes one multi-identity run once, includes an unqualified run's wait, and includes a no-prefix run that has `lease_wait_ms`. A qualifying identity's completions do not have to be nonzero for that wait to count. Coverage rows are passed through unchanged, with Codex `counts: null`. A null session keeps Claude `counts: null` rather than zeros.
+- Bypass failure: a thrown coverage read produces `{ unit, error }` and the formatter line `Throughput unavailable:`. The output has no `unavailable` coverage string and no session identity block.
+- Formatter: the section contains the unit string, `Hours: UTC`, both arm labels, the omitted reason, `unobserved`, and under the session heading the line `heavy commands completed per hour:` followed by both cohorts. It does not contain `per minute`.
 
-Store tests use a temporary checkout database. A sample with `ended_at` before the window is absent from the load. A run with `concluded_at` null is present. `EXPLAIN QUERY PLAN` for the concluded range shows a search on `runs_active`. The sample statement is allowed to scan, and the test asserts the `ended_at` bounds are in the SQL text that the method runs. A row with malformed `prefix_identities` does not throw.
+Store tests use a temporary checkout database. A sample with `ended_at` before the 14-day window is absent from the comparison load and present in the session load when `startedAt` is earlier. A run with `concluded_at` null is present. `EXPLAIN QUERY PLAN` for the concluded range shows a search on `runs_active`. The sample statement is allowed to scan, and the test asserts the timestamp bounds are in the SQL text that the method runs. A row with malformed `prefix_identities` does not throw. The lease-wait read returns a run with null `prefix_identities` when its wait overlaps the session.
 
 Status tests: unfiltered `status` returns `throughput.unit` and does not drop `machine`. `status` with ids, and `status` with `active: true`, return arrays and do not include a throughput object. A throwing store method on the new reader yields `throughput.error` and still returns `runs`. Summary tests: `buildSummary` includes the section between the started line and `## Costs`, and a report with `error` still produces the costs section.
 

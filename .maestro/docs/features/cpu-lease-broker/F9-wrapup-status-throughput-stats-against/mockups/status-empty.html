@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Status with empty throughput history</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:62rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head>
+<body><main><h1>Status: no qualifying history yet</h1><p>A fresh install or empty checkout history is a successful status response. No identity has enough data to compare, so rates are unknown rather than zero. Run heavy commands in baseline and brokered cohorts; status will include an identity once both have five complete samples in the retained window.</p><pre><code>{
+  "throughput": {
+    "unit": "heavy commands completed per hour",
+    "hourAlignment": "utc",
+    "aggregate": {
+      "baseline": null,
+      "brokered": null,
+      "comparison": "unknown"
+    },
+    "identities": [],
+    "omitted": [],
+    "session": null,
+    "coverage": [
+      { "runtime": "claude", "coverage": "observed", "counts": null },
+      { "runtime": "codex", "coverage": "unobserved", "counts": null },
+      { "runtime": "opencode", "coverage": "unobserved", "counts": null },
+      { "runtime": "grok", "coverage": "unobserved", "counts": null }
+    ]
+  }
+}</code></pre></main></body></html>
