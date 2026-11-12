@@ -10,7 +10,7 @@ import { dispatch } from "../src/dispatch/launch.ts";
 import { status } from "../src/dispatch/status.ts";
 import { wait } from "../src/dispatch/wait.ts";
 import { failureReading } from "../src/dispatch/load-finalize.ts";
-import { admit } from "../src/lease/db.ts";
+import { adopt, admit } from "../src/lease/db.ts";
 import { openStore } from "../src/store/sqlite.ts";
 import type { CommandSampleKind, Run } from "../src/store/store.ts";
 import type { Multiplexer } from "../src/mux/mux.ts";
@@ -93,10 +93,18 @@ async function main(): Promise<void> {
   const env: Record<string, string> = { HOME: fixedHome, MAESTRO_HOME: fixedHome, MAESTRO_LEASE_CAPACITY: "1", PATH: process.env.PATH ?? "/usr/bin:/bin" };
   let probedLoad = 0;
   const hostProbe = { load1: () => probedLoad, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 2 };
+  const fakeWorkerPid = process.pid + 100_000;
   const mux: Multiplexer = {
     name: "none", capabilities: new Set(),
-    async host() {
+    async host(options) {
       if (name === "host-failed") throw new Error("fake sign-off host failure");
+      if (name === "null-identity") {
+        const leaseId = Number(options.env.MAESTRO_LEASE_ID);
+        const proof = options.env.MAESTRO_LEASE_PROOF;
+        if (!Number.isSafeInteger(leaseId) || !proof) throw new Error("fake worker received no lease proof");
+        const adopted = adopt(join(fixedHome, ".maestro", "leases.db"), ctx.leaseDeps, leaseId, proof, fakeWorkerPid);
+        if (!adopted.updated) throw new Error("fake worker could not adopt its lease");
+      }
       return { fake: "f8-signoff" };
     },
     async alive() { return name !== "never-started"; }, async close() { return "gone"; }, async label() {},
@@ -104,7 +112,7 @@ async function main(): Promise<void> {
   const cfg = loadConfig(checkout, env);
   const ctx = {
     cfg, store, mux, probe: upProbe, now: clock.now, env, self: [process.execPath, "never-started-runner.ts"], hostProbe,
-    leaseDeps: { env, homedir: () => fixedHome, now: clock.now, procStart: (pid: number) => pid === process.pid ? "f8-signoff" : null,
+    leaseDeps: { env, homedir: () => fixedHome, now: clock.now, procStart: (pid: number) => pid === process.pid ? "f8-signoff" : pid === fakeWorkerPid ? "f8-signoff-worker" : null,
       bootId: () => "f8-signoff", readMounts: () => "rootfs / ext4 rw 0 0\n", hostProbe },
     spawnWaiter: async () => ({ pid: process.pid }), sleep: async (ms: number) => { clock.advance(ms); }, budgetRefresh: { kick() {}, settled: async () => {} },
   } as any;
@@ -183,6 +191,7 @@ async function main(): Promise<void> {
     const observations = existsSync(observationPath) ? JSON.parse(readFileSync(observationPath, "utf8")) : undefined;
     const latestAttempt = store.getAttempt(runId, attempt.n)!;
     console.log(`fixture ${JSON.stringify({ checkout, selected_identity: store.getRun(runId)?.cohort_identity ?? null, windowStart, samples: sampleSummary,
+      ...(latestAttempt.exit_code === 0 ? { worker_output_note: "recorded fixture log; no model CLI was run" } : {}),
       ...(observations !== undefined ? { load_observations: observations } : {}),
       ...(latestAttempt.failure_at !== undefined ? { failure_reading: { at: latestAttempt.failure_at, valid: latestAttempt.failure_reading_valid ?? false,
         ...(latestAttempt.failure_load1 !== undefined ? { load1: latestAttempt.failure_load1 } : {}), threshold: latestAttempt.failure_threshold ?? latestAttempt.load_threshold ?? null } } : {}) })}`);

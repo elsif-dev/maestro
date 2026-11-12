@@ -25,6 +25,7 @@ test("F8 sign-off cases report baseline, load, and successful terminal fields", 
       ["never-started", "reason", "above_threshold"],
       ["host-failed", "reason", "above_threshold"],
       ["done", "status", "done"],
+      ["null-identity", "status", "done"],
     ]) {
       const result = run(home, name);
       assert.equal(result.status, 0, result.stderr);
@@ -39,7 +40,8 @@ test("F8 sign-off cases report baseline, load, and successful terminal fields", 
         assert.equal(typeof report.load_failure?.failureAt, "number", `${name}: ${result.stdout}`);
         assert.equal(report.load_failure?.attributable, true, `${name}: ${result.stdout}`);
       }
-      if (name === "done") assert.equal("load_failure" in report, false);
+      if (name === "done" || name === "null-identity") assert.equal("load_failure" in report, false);
+      if (name === "null-identity") assert.equal(report.cohort_identity, null, `${name}: ${result.stdout}`);
       if (name === "baseline-fill") {
         assert.equal(reports.fixture.samples[0].cohorts.baseline.complete_in_window, 4);
         assert.deepEqual(reports.lease.rows_for_run, []);
