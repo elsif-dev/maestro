@@ -1,0 +1,160 @@
+/**
+ * #225: a controller keeps ownership of its explicit leases across an MCP reconnect (same Claude
+ * process, new server) and across `session restart` (new Claude process resuming the same session id).
+ * The owner key is an HMAC of the Claude session id and checkout under a per-user secret stored next to
+ * the lease database, so other sessions still get the identical "lease unavailable to this owner".
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { createServer, type ControllerLeaseDeps } from "../../src/mcp/tools.ts";
+import { controllerOwnerKey } from "../../src/lease/controller-owner.ts";
+import type { LeaseDeps } from "../../src/lease/db.ts";
+import { fakeClock, makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+function fixture() {
+  const root = tempDir("maestro-lease-owner-");
+  const home = join(root, "home");
+  mkdirSync(join(home, ".maestro"), { recursive: true, mode: 0o700 });
+  const dbPath = join(home, ".maestro", "leases.db");
+  const clock = fakeClock(1_000);
+  const starts = new Map<number, string>([[501, "501"], [502, "502"], [503, "503"]]);
+  const leaseDeps: LeaseDeps = {
+    env: { HOME: home },
+    homedir: () => home,
+    now: clock.now,
+    procStart: (pid) => starts.get(pid) ?? null,
+    bootId: () => "boot-a",
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+  };
+  return { home, dbPath, starts, leaseDeps };
+}
+
+function lease(fx: ReturnType<typeof fixture>, parentPid: number, sessionId: string | undefined): ControllerLeaseDeps {
+  return { dbPath: fx.dbPath, leaseDeps: fx.leaseDeps, cap: 1, maxWaitS: undefined, sizeReader: () => [], parentPid, ...(sessionId !== undefined ? { sessionId } : {}) };
+}
+
+function link(server: { connect: (t: unknown) => Promise<void> }) {
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (m: any) => void>();
+  client.onmessage = (message: any) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+    const next = ++id;
+    pending.set(next, resolve);
+    void client.send({ jsonrpc: "2.0", id: next, method, params });
+  });
+  const start = async () => {
+    await server.connect(transport);
+    const r = await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } });
+    assert.ok(r.result, JSON.stringify(r));
+    await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  };
+  const call = async (name: string, args: unknown) => (await request("tools/call", { name, arguments: args })).result;
+  return { call, start, close: () => client.close() };
+}
+
+function row(dbPath: string, id: number): Record<string, unknown> | undefined {
+  const db = new DatabaseSync(dbPath);
+  try { return db.prepare("SELECT * FROM lease WHERE id = ?").get(id) as Record<string, unknown> | undefined; }
+  finally { db.close(); }
+}
+
+test("#225 after an MCP reconnect the same session can poll and release a lease acquired before it", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await before.start();
+  const granted = await before.call("lease_acquire", { command: "npm run build" });
+  assert.equal(granted.isError, undefined, JSON.stringify(granted));
+  const id = granted.structuredContent.lease_id;
+  await before.close();
+  assert.equal(row(fx.dbPath, id)?.state, "granted", "closing the MCP server must not drop the session's lease");
+
+  const after = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await after.start();
+  assert.deepEqual((await after.call("lease_poll", { lease_id: id })).structuredContent, { lease_id: id, state: "granted" });
+  assert.deepEqual((await after.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "released" });
+  await after.close();
+});
+
+test("#225 without a session id the owner is still stable across a reconnect to the same Claude process", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, undefined)));
+  await before.start();
+  const id = (await before.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  await before.close();
+
+  const after = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, undefined)));
+  await after.start();
+  assert.deepEqual((await after.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "released" });
+  await after.close();
+});
+
+test("#225 after session restart the resumed Claude process adopts and can release its pre-restart lease", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await before.start();
+  const id = (await before.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  await before.close();
+  fx.starts.delete(501); // the old Claude process has exited
+
+  const resumed = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 502, "session-1")));
+  await resumed.start();
+  assert.equal(Number(row(fx.dbPath, id)?.holder_pid), 502, "the resumed process holds the lease, so it is not reclaimed as dead");
+  assert.deepEqual((await resumed.call("lease_poll", { lease_id: id })).structuredContent, { lease_id: id, state: "granted" });
+  assert.deepEqual((await resumed.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "released" });
+  await resumed.close();
+});
+
+test("#225 another session, or the same session in another checkout, still gets the identical unavailable error", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const q = makeProject();
+  const owner = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await owner.start();
+  const id = (await owner.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+
+  const other = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 502, "session-2")));
+  await other.start();
+  const elsewhere = link(createServer(() => q.ctx(), q.root, q.ctx().env, undefined, undefined, lease(fx, 503, "session-1")));
+  await elsewhere.start();
+  for (const server of [other, elsewhere]) {
+    for (const tool of ["lease_poll", "lease_release", "lease_cancel"]) {
+      const result = await server.call(tool, { lease_id: id });
+      assert.equal(result.isError, true, tool);
+      assert.equal(result.content[0].text, "lease unavailable to this owner");
+    }
+  }
+  assert.equal(Number(row(fx.dbPath, id)?.holder_pid), 501, "another session's server must not adopt the lease");
+  for (const server of [owner, other, elsewhere]) await server.close();
+});
+
+test("#225 the owner key is an HMAC under a private per-user secret, not the session id itself", () => {
+  const fx = fixture();
+  const key = controllerOwnerKey(fx.dbPath, { sessionId: "session-1" }, "/repo");
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(key, /session-1/);
+  assert.equal(controllerOwnerKey(fx.dbPath, { sessionId: "session-1" }, "/repo"), key, "stable for the same session and checkout");
+  assert.notEqual(controllerOwnerKey(fx.dbPath, { sessionId: "session-2" }, "/repo"), key);
+  assert.notEqual(controllerOwnerKey(fx.dbPath, { sessionId: "session-1" }, "/other"), key);
+  assert.notEqual(controllerOwnerKey(fx.dbPath, { holder: { pid: 501, start: "501", bootId: "boot-a" } }, "/repo"), key);
+  const secret = join(fx.home, ".maestro", "controller-owner.secret");
+  assert.equal(statSync(secret).mode & 0o777, 0o600);
+  const other = fixture();
+  assert.notEqual(controllerOwnerKey(other.dbPath, { sessionId: "session-1" }, "/repo"), key, "a different secret yields a different key");
+});
+
+test("#225 the secret is created with its directory when the lease home does not exist yet", () => {
+  const root = tempDir("maestro-lease-owner-fresh-");
+  const dbPath = join(root, "home", ".maestro", "leases.db");
+  assert.match(controllerOwnerKey(dbPath, { sessionId: "session-1" }, "/repo"), /^[0-9a-f]{64}$/);
+  assert.equal(statSync(join(root, "home", ".maestro")).mode & 0o777, 0o700);
+});

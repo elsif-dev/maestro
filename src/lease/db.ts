@@ -432,3 +432,11 @@ export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string, 
     return { removed: owned.length };
   });
 }
+/** Moves every explicit lease of `ownerKey` to `holder`, e.g. a resumed Claude process taking over its session's leases. Runs before any reclaim, so a lease whose old holder has just exited is kept. */
+export function adoptExplicit(dbPath: string, deps: LeaseDeps, ownerKey: string, holder: Holder): { adopted: number } {
+  if (!existsSync(dbPath)) return { adopted: 0 };
+  return run(dbPath, deps, (db) => ({
+    adopted: Number(db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
+      .run(holder.pid, holder.start, holder.bootId, ownerKey, holder.pid, holder.start, holder.bootId).changes),
+  }));
+}
