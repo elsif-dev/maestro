@@ -5,7 +5,7 @@ import { dispatch } from "../../src/dispatch/launch.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { admit } from "../../src/lease/db.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
-import { CONFIG, makeProject } from "../helpers/project.ts";
+import { CONFIG, makeProject, seedFullCohort } from "../helpers/project.ts";
 import { status } from "../../src/dispatch/status.ts";
 import { wait } from "../../src/dispatch/wait.ts";
 import { stop } from "../../src/dispatch/stop.ts";
@@ -144,6 +144,7 @@ test("F8 S14 detached queued and no-prefix fallback shapes expose cohort only fo
     holder: { pid: process.pid, start: "s", bootId: bootId()! }, proof: "occupied", waitUntil: null }, 1);
   assert.equal(holder.ok, "granted");
   const queuedCtx = { ...raw, leaseDeps: deps, spawnWaiter: async () => ({ pid: process.pid }) } as any;
+  seedFullCohort(p, "setup", "true");
   const queued = await dispatch(queuedCtx, { role: "ts-writer", brief: "b", cwd: p.root, setup: true, detach: true }) as any;
   assert.equal(queued.status, "waiting_lease");
   assert.equal("cohort" in queued, true);

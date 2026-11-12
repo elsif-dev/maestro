@@ -29,7 +29,7 @@ import type { WorktreeState } from "../worktree/state.ts";
 import { createBudgetRefresher, type BudgetRefresher } from "../budget/refresh.ts";
 import { budgetSourceFor } from "../budget/registry.ts";
 import { subscriptions } from "../routing/rotate.ts";
-import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
+import { checkLease, commandsFor, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
 
 export const ROUTINE_LEASE_PRIORITY = 0;
 export const MERGE_QUEUE_LEASE_PRIORITY = 1;
@@ -598,7 +598,6 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   const runTags = { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
     ...(o.setup ? { [SETUP_TAG]: "true" } : {}), ...(o.test ? { [TEST_TAG]: "true" } : {}),
     ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees), [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) };
-  const needsLease = hasHostPrefix(ctx, { role: role.name, tags: runTags });
   const run: Run = {
     id,
     role: role.name,
@@ -612,10 +611,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     cwd: runCwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
-    deadline_at: needsLease ? undefined : now + timeout_s * 1000,
-    ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
+    deadline_at: now + timeout_s * 1000,
     created_at: now,
-    status: needsLease ? "waiting_lease" : "pending",
+    status: "pending",
     lease_priority: o.leasePriority ?? ROUTINE_LEASE_PRIORITY,
   };
   let first: Attempt;
@@ -627,7 +625,27 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
     const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
     writeFileSync(run.brief_path, brief);
-    leasePreflightBusy = checkLease(ctx, run, a);
+    const commands = commandsFor(ctx, run, a);
+    if (commands.length > 0) {
+      store.cohorts.selectAndInsertRun(run, commands, ctx.now());
+      run.had_host_prefix = true;
+      run.prefix_identities = JSON.stringify(commands.map(({ kind, command }) => `${kind}: ${command.trim().replace(/\s+/g, " ")}`));
+    } else {
+      run.cohort = "brokered";
+      run.cohort_identity = null;
+      run.had_host_prefix = false;
+      run.prefix_identities = JSON.stringify([]);
+    }
+    const baseline = run.cohort === "baseline";
+    const at = now;
+    run.status = commands.length > 0 && !baseline ? "waiting_lease" : "pending";
+    run.deadline_at = commands.length === 0 || baseline ? at + timeout_s * 1000 : undefined;
+    if (commands.length > 0 && !baseline) {
+      run.lease_wait_ms = 0;
+      run.lease_wait_started_at = at;
+      run.lease_wait_until = null;
+    }
+    leasePreflightBusy = baseline ? false : checkLease(ctx, run, a);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;
@@ -638,7 +656,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   try {
     const admission = await leaseThenHost(ctx, run, first, leasePreflightBusy);
     if (admission.queued) {
-      if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(warning ? { warning } : {}) };
+      if (o.detach) return { run_id: id, status: "waiting_lease", lease_position: admission.position, ...(run.had_host_prefix ? { cohort: run.cohort, cohort_identity: run.cohort_identity ?? null } : {}), ...(warning ? { warning } : {}) };
     } else {
       const fresh = store.getRun(id);
       const report = fresh?.report as Report | undefined;
@@ -649,7 +667,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     if (e instanceof Error) e.message = `${e.message} (run_id: ${run.id})`;
     throw e;
   }
-  if (o.detach) return { run_id: id, ...(warning ? { warning } : {}) };
+  if (o.detach) return { run_id: id, ...(run.had_host_prefix ? { cohort: run.cohort, cohort_identity: run.cohort_identity ?? null } : {}), ...(warning ? { warning } : {}) };
   const result = await wait(ctx, [id], undefined, { tasks: false });
   return { ...(result.reports[0] ?? { run_id: id, pending: result.pending, questions: result.questions }), ...(warning ? { warning } : {}) };
 }

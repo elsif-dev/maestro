@@ -5,7 +5,7 @@ import type { Report } from "../../src/dispatch/report.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { admit, readPrefixRow, type LeaseDeps } from "../../src/lease/db.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
-import { CONFIG, makeProject } from "../helpers/project.ts";
+import { CONFIG, makeProject, seedFullCohort } from "../helpers/project.ts";
 import { existsSync } from "node:fs";
 
 const LEASE_FOUR = ["MAESTRO_LEASE_ID", "MAESTRO_LEASE_PROOF", "MAESTRO_LEASE_NODE", "MAESTRO_LEASE_MAIN"];
@@ -59,6 +59,7 @@ test("F1 S16 reusableTestLog empty-prefix and setup-prefix cases", async () => {
   const setupBase = withSetup.ctx();
   const setupCtx = { ...setupBase, leaseDeps: deps(setupBase.env) } as Ctx;
   const setupDbPath = leaseDbPath(setupCtx.env, () => setupCtx.env.HOME!);
+  seedFullCohort(withSetup, "setup", "true");
   const report = (await dispatch(setupCtx, { role: "ts-writer", brief: "b", cwd: withSetup.root, setup: true, detach: false })) as Report;
   assert.equal(report.status, "done");
   const attempt = withSetup.store.getAttempt(report.run_id, 1)!;
@@ -95,8 +96,11 @@ test("F1 S19 dispatch JSON for immediate and queued lease paths", async () => {
 
   let spawned = 0;
   const queuedCtx: Ctx = { ...cappedCtx, spawnWaiter: async () => { spawned++; return { pid: process.pid }; } };
+  seedFullCohort(p, "setup", "true");
   const queued = await dispatch(queuedCtx, { role: "ts-writer", brief: "b", cwd: p.root, setup: true, detach: true }) as { run_id: string; status?: string; lease_position?: number };
-  assert.deepEqual(Object.keys(queued).sort(), ["lease_position", "run_id", "status"]);
+  assert.deepEqual(Object.keys(queued).sort(), ["cohort", "cohort_identity", "lease_position", "run_id", "status"]);
+  assert.equal((queued as typeof queued & { cohort: string }).cohort, "brokered");
+  assert.equal((queued as typeof queued & { cohort_identity: string | null }).cohort_identity, null);
   assert.equal(queued.status, "waiting_lease");
   assert.equal(queued.lease_position, 1);
   assert.equal(p.store.getRun(queued.run_id)!.status, "waiting_lease");

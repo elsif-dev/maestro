@@ -137,7 +137,10 @@ export type CommandSample = {
   method: CommandSampleMethod;
   cohort: Cohort;
 };
-export type CommandSampleInput = Omit<CommandSample, "id">;
+export type CommandSampleInput = Omit<CommandSample, "id" | "cohort"> & {
+  /** Pre-F8 and explicit-lease (#190) samples default to brokered, matching the migration default. */
+  cohort?: Cohort;
+};
 
 export type UxAnnotationState = "queued" | "delivered" | "addressed";
 

@@ -98,7 +98,13 @@ function commandSampleFromRow(row: Row): CommandSample {
   };
 }
 
-const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
+const runFromRow = (row: Row): Run => {
+  const run = fromRow(row, RUN_JSON) as unknown as Run;
+  if (row.had_host_prefix !== null && row.had_host_prefix !== undefined) run.had_host_prefix = Boolean(row.had_host_prefix);
+  if (row.cohort_identity === null) run.cohort_identity = null;
+  if (row.prefix_identities === null) run.prefix_identities = null;
+  return run;
+};
 const BASELINE_MIN_SAMPLES = 5;
 const BASELINE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const normalizeCommand = (command: string): string => command.trim().replace(/\s+/g, " ");
@@ -409,7 +415,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           ON CONFLICT (run_id, attempt_n, command_index) DO NOTHING`)
           .run(sample.checkout, sample.kind, command, sample.runId, sample.attemptN, sample.commandIndex,
             sample.startedAt, sample.endedAt, sample.wallMs, sample.cpuMs, sample.cpuRatio, sample.peakRssBytes,
-            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method, sample.cohort);
+            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method, sample.cohort ?? "brokered");
         const row = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
           .get(sample.runId, sample.attemptN, sample.commandIndex);
         if (!row) throw new Error("command sample insert did not produce a row");

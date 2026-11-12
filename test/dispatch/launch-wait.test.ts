@@ -886,11 +886,12 @@ test("S24: the report has exactly the spec's keys, in order", async () => {
   assert.deepEqual(REPORT_KEYS, [
     "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason",
     "tier_reason", "session_id", "result", "tokens", "cost_usd", "duration_s", "lease_wait_s", "attempts", "log", "inbox", "worktree",
+    "cohort", "cohort_identity",
   ]);
   const p = makeProject();
   const ctx = p.ctx();
   const r = (await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false })) as Report;
-  assert.deepEqual(Object.keys(r), REPORT_KEYS);
+  assert.deepEqual(Object.keys(r), REPORT_KEYS.filter((key) => key !== "cohort" && key !== "cohort_identity"));
   assert.deepEqual(Object.keys(r.tokens), ["input", "output", "cache_read", "cache_write"]);
   assert.deepEqual(Object.keys(r.attempts[0]!), ["n", "tier", "model", "outcome", "reason"]);
   assert.equal(r.requested_tier, "sonnet");
