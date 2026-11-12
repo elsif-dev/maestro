@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mixed prefix cohort</title><style>body{background:#111;color:#eee;font:16px system-ui,sans-serif;line-height:1.5;max-width:54rem;margin:2rem auto;padding:0 1rem}pre{background:#1d1d1d;padding:1rem;white-space:pre-wrap;border-radius:6px}</style><main><h1>One cohort covers the whole prefix</h1><p>The sequential setup, prepare, and test commands run as one host prefix. The first underfilled identity in execution order selects the run cohort. Each command's sample inherits that run-level cohort.</p><pre>{
+  "run_id": "run-d2",
+  "status": "running",
+  "cohort": "baseline",
+  "cohort_identity": "setup: npm run setup",
+  "prefix": [
+    { "kind": "setup", "command": "npm run setup", "cohort": "baseline" },
+    { "kind": "prepare", "command": "npm run prepare", "cohort": "baseline" },
+    { "kind": "test", "command": "npm run test:quiet", "cohort": "baseline" }
+  ]
+}</pre><p>The report carries one decision identity. Later commands can receive incidental baseline samples; they do not select a second cohort for this run.</p></main></html>

@@ -281,10 +281,13 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("explicit lease pause migration follows command-samples", () => {
+test("last migrations append explicit-lease-pause after cohorts and load-failure", () => {
   const last = migrations[migrations.length - 1];
   assert.equal(last?.id, "2026-11-12-explicit-lease-pause");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-11-load-failure");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-10-run-lease-priority");
 });
 
 test("F7 S11 explicit lease pause migration is appended after existing migrations", () => {
@@ -318,9 +321,9 @@ test("session marker migration applies and round-trips markers, prepare snapshot
   } finally { store.close(); }
 });
 
-test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-session-markers");
+test("merge queue stall migration remains before session markers and later migrations", () => {
+  assert.equal(migrations[migrations.length - 8]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 7]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));
@@ -359,5 +362,26 @@ test("S5: budget migration is appended and creates both latest-wins tables", () 
     assert.ok(hasTable(db, "budget_snapshots"));
     assert.ok(hasTable(db, "budget_overrides"));
     assert.deepEqual(appliedIds(db), migrations.map((m) => m.id).sort());
+  } finally { db.close(); }
+});
+
+test("F8 S5 cohort migration appends defaults for legacy runs and samples", () => {
+  const index = migrations.findIndex(m => m.id === "2026-11-11-cohorts");
+  const prior = migrations.findIndex(m => m.id === "2026-11-10-command-samples");
+  assert.ok(prior >= 0, "the prior command-sample migration must remain present");
+  assert.ok(index > prior, "the cohort migration must append after command samples");
+  const db = new DatabaseSync(tmpDb());
+  try {
+    migrate(db, migrations.slice(0, index));
+    db.prepare(`INSERT INTO runs (id,role,requested_tier,label,tags,brief_path,checkout,cwd,timeout_s,created_at,status)
+      VALUES ('old','r','t','','{}','b','/c','/c',60,1,'done')`).run();
+    db.prepare(`INSERT INTO command_samples (checkout,kind,command,run_id,attempt_n,command_index,started_at,ended_at,wall_ms,cpu_ms,cpu_ratio,peak_rss_bytes,exit_code,exit_signal,method)
+      VALUES ('/c','test','npm test','old',1,0,1,2,1,1,1,10,0,NULL,'linux-proc')`).run();
+    migrate(db, migrations);
+    const old = db.prepare("SELECT cohort, cohort_identity, had_host_prefix, prefix_identities FROM runs WHERE id='old'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...old }, { cohort: "brokered", cohort_identity: null, had_host_prefix: 0, prefix_identities: null });
+    assert.equal((db.prepare("SELECT cohort FROM command_samples WHERE run_id='old'").get() as { cohort: string }).cohort, "brokered");
+    for (const c of ["cohort", "cohort_identity", "had_host_prefix", "prefix_identities"]) assert.ok(hasColumn(db, "runs", c));
+    assert.ok(hasColumn(db, "command_samples", "cohort"));
   } finally { db.close(); }
 });

@@ -11,6 +11,8 @@ export type PrState = {
   reruns: Record<string, number>;
   rerun_at?: Record<string, number>;
   watched_head?: string;
+  /** The controller's last watch run; its verdict decides whether the next push is a fix round. */
+  watched_run?: string;
 };
 
 export function readPr(store: Store, worktree: string): PrState | undefined {

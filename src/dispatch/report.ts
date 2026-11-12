@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Parsed } from "../runtimes/runtime.ts";
 import { prepareFailure } from "./prepare.ts";
-import type { Attempt, Run, RunStatus, Tokens } from "../store/store.ts";
+import type { Attempt, Cohort, Run, RunStatus, Tokens } from "../store/store.ts";
+import type { LoadVerdict } from "../lease/load-verdict.ts";
 import { reportWorktree, type ReportWorktree } from "../worktree/state.ts";
 
 export type Outcome = "done" | "error" | "model_unavailable" | "context_exceeded" | "rate_limited" | "provider_error" | "stopped" | "timeout" | "never_started";
@@ -35,13 +36,16 @@ export type Report = {
   /** Whether the worker inbox MCP server was injected into the last attempt. */
   inbox: "ok" | "unavailable";
   worktree: ReportWorktree | null;
+  cohort?: Cohort;
+  cohort_identity?: string | null;
+  load_failure?: LoadVerdict;
 };
 
 export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
 
 export const REPORT_KEYS: (keyof Report)[] = [
   "run_id", "status", "role", "requested_tier", "tier", "runtime", "model", "fell_back", "fell_back_reason", "tier_reason",
-  "session_id", "result", "tokens", "cost_usd", "duration_s", "lease_wait_s", "attempts", "log", "inbox", "worktree",
+  "session_id", "result", "tokens", "cost_usd", "duration_s", "lease_wait_s", "attempts", "log", "inbox", "worktree", "cohort", "cohort_identity", "load_failure",
 ];
 
 /** Detects the worker inbox MCP injection from an attempt's recorded argv/env, since that is the
@@ -163,6 +167,13 @@ export function buildReport(
   const end = last.ended_at ?? now;
   const leaseWaitMs = run.lease_wait_ms ?? 0;
   const roundedLeaseWait = Math.round(leaseWaitMs / 100) / 10;
+  let loadFailure: LoadVerdict | undefined;
+  if (statusOf(outcome) !== "done" && last.load_reason !== undefined) {
+    let matchingReading: LoadVerdict["matchingReading"];
+    try { matchingReading = last.load_matching_reading === undefined ? undefined : JSON.parse(last.load_matching_reading); } catch { matchingReading = undefined; }
+    loadFailure = { attributable: last.load_attributable === true, reason: last.load_reason,
+      failureAt: last.failure_at ?? null, ...(matchingReading ? { matchingReading } : {}) };
+  }
   return {
     run_id: run.id,
     status: statusOf(outcome),
@@ -184,5 +195,7 @@ export function buildReport(
     log: relative(mainCheckout, last.log_path),
     inbox: inboxOf(last),
     worktree: reportWorktree(run.worktree),
+    ...(run.had_host_prefix ? { cohort: run.cohort ?? "brokered", cohort_identity: run.cohort_identity ?? null } : {}),
+    ...(loadFailure ? { load_failure: loadFailure } : {}),
   };
 }

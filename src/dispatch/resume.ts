@@ -11,7 +11,7 @@ import { frame } from "../inbox/framing.ts";
 import { rebindTasks } from "../tasks/tree.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { readdWorktree } from "../worktree/worktree.ts";
-import { checkLease, hasHostPrefix, leaseThenHost } from "../lease/gate.ts";
+import { checkLease, commandsFor, leaseThenHost } from "../lease/gate.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
 
 export type ResumeOpts = {
@@ -105,7 +105,6 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     worktree = await openWorktree(ctx, checkout, muxName, `${role.name}: ${parent.label}`);
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
-  const needsLease = hasHostPrefix(ctx, { role: role.name, tags: parent.tags });
   const run: Run = {
     id,
     role: role.name,
@@ -118,10 +117,9 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     cwd: parent.cwd,
     ...(worktree ? { worktree } : {}),
     timeout_s,
-    deadline_at: needsLease ? undefined : now + timeout_s * 1000,
-    ...(needsLease ? { lease_wait_ms: 0, lease_wait_started_at: now, lease_wait_until: null } : {}),
+    deadline_at: now + timeout_s * 1000,
     created_at: now,
-    status: needsLease ? "waiting_lease" : "pending",
+    status: "pending",
     parent_run_id: parent.id,
     lease_priority: leasePriority,
     ...(parent.task_tree ? { task_tree: parent.task_tree } : {}),
@@ -142,7 +140,21 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     const brief = neverStarted ? `${digest}${originalBrief}${o.brief.trim() ? `\n\n${o.brief}` : ""}` : `${digest}${o.brief}`;
     const a = buildAttempt(ctx, run, 1, { tier, model: last.model }, role, brief, undefined, session, muxName);
     writeFileSync(run.brief_path, brief);
-    leasePreflightBusy = checkLease(ctx, run, a);
+    const commands = commandsFor(ctx, run, a);
+    run.cohort = parent.cohort ?? "brokered";
+    run.cohort_identity = parent.cohort_identity ?? null;
+    run.had_host_prefix = commands.length > 0;
+    run.prefix_identities = JSON.stringify(commands.map(({ kind, command }) => `${kind}: ${command.trim().replace(/\s+/g, " ")}`));
+    const baseline = run.cohort === "baseline";
+    const at = now;
+    run.status = commands.length > 0 && !baseline ? "waiting_lease" : "pending";
+    run.deadline_at = commands.length === 0 || baseline ? at + timeout_s * 1000 : undefined;
+    if (commands.length > 0 && !baseline) {
+      run.lease_wait_ms = 0;
+      run.lease_wait_started_at = at;
+      run.lease_wait_until = null;
+    }
+    leasePreflightBusy = baseline ? false : checkLease(ctx, run, a);
     store.insertRun(run);
     store.insertAttempt(a);
     return a;

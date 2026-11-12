@@ -4,7 +4,7 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 
@@ -23,6 +23,7 @@ const RUN_COLS = [
   "id", "role", "requested_tier", "label", "tags", "brief_path", "checkout", "cwd", "timeout_s",
   "deadline_at", "created_at", "status", "parent_run_id", "concluded_at", "report", "worktree", "task_tree", "tier_reason", "controller",
   "lease_wait_ms", "lease_deadline_remaining_ms", "lease_wait_started_at", "lease_wait_until", "lease_priority",
+  "cohort", "cohort_identity", "had_host_prefix", "prefix_identities",
   "lease_pause_accounted_until", "lease_pause_attempt_n",
 ];
 const TREE_COLS = ["id", "title", "worktree", "issue_ref", "created_at", "closed_at"];
@@ -32,6 +33,8 @@ const ATTEMPT_COLS = [
   "run_id", "n", "tier", "runtime", "model", "argv", "env", "env_keys", "mux", "pane_ref",
   "launched_at", "pid", "pgid", "pid_start", "started_at", "ended_at", "exit_code",
   "stop_requested_at", "stop_reason", "session_id", "error_kind", "fallback_reason",
+  "load_threshold", "failure_at", "failure_load1", "failure_threshold", "failure_reading_valid",
+  "load_attributable", "load_reason", "load_matching_reading",
   ...Object.values(TOKEN_COLS), "cost_usd", "log_path", "tree", "head",
 ];
 const MESSAGE_COLS = ["id", "kind", "run_scope", "sender", "recipient", "reply_to", "body", "body_path", "deadline_at", "created_at"];
@@ -75,6 +78,8 @@ function fromRow(row: Row, json: Set<string>): Row {
 
 function attemptFromRow(row: Row): Attempt {
   const a = fromRow(row, ATTEMPT_JSON);
+  if (row.failure_reading_valid !== null && row.failure_reading_valid !== undefined) a.failure_reading_valid = Boolean(row.failure_reading_valid);
+  if (row.load_attributable !== null && row.load_attributable !== undefined) a.load_attributable = Boolean(row.load_attributable);
   if (row.tok_input != null) {
     a.tokens = {
       input: row.tok_input, output: row.tok_output,
@@ -94,10 +99,20 @@ function commandSampleFromRow(row: Row): CommandSample {
     wallMs: row.wall_ms as number, cpuMs: row.cpu_ms as number, cpuRatio: row.cpu_ratio as number,
     peakRssBytes: row.peak_rss_bytes as number, exitCode: row.exit_code as number | null,
     exitSignal: row.exit_signal as string | null, method: row.method as CommandSample["method"],
+    cohort: row.cohort as Cohort,
   };
 }
 
-const runFromRow = (row: Row): Run => fromRow(row, RUN_JSON) as unknown as Run;
+const runFromRow = (row: Row): Run => {
+  const run = fromRow(row, RUN_JSON) as unknown as Run;
+  if (row.had_host_prefix !== null && row.had_host_prefix !== undefined) run.had_host_prefix = Boolean(row.had_host_prefix);
+  if (row.cohort_identity === null) run.cohort_identity = null;
+  if (row.prefix_identities === null) run.prefix_identities = null;
+  return run;
+};
+const BASELINE_MIN_SAMPLES = 5;
+const BASELINE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+const normalizeCommand = (command: string): string => command.trim().replace(/\s+/g, " ");
 const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
 const eventFromRow = (row: Row): TaskEvent => fromRow(row, new Set()) as unknown as TaskEvent;
@@ -339,6 +354,63 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
 
   const store: Store = {
     tx,
+    cohorts: {
+      selectAndInsertRun(run, commands, asOf) {
+        for (const item of commands) {
+          const command = normalizeCommand(item.command);
+          const cursor = db.prepare(`SELECT state, turn FROM cohort_cursors WHERE checkout = ? AND kind = ? AND command = ?`)
+            .get(run.checkout, item.kind, command) as { state: "filling" | "full"; turn: number } | undefined;
+          const count = Number((db.prepare(`SELECT count(*) AS count FROM command_samples
+            WHERE checkout = ? AND kind = ? AND command = ? AND cohort = 'baseline' AND ended_at >= ? AND ended_at <= ?`)
+            .get(run.checkout, item.kind, command, asOf - BASELINE_WINDOW_MS, asOf) as { count: number }).count);
+          let state = cursor?.state ?? "filling";
+          let turn = cursor?.turn ?? 0;
+          if (state === "filling" && count >= BASELINE_MIN_SAMPLES) {
+            state = "full";
+            db.prepare(`INSERT INTO cohort_cursors (checkout, kind, command, state, turn) VALUES (?, ?, ?, 'full', ?)
+              ON CONFLICT (checkout, kind, command) DO UPDATE SET state = 'full'`)
+              .run(run.checkout, item.kind, command, turn);
+          }
+          if (state === "full" && count < BASELINE_MIN_SAMPLES) {
+            state = "filling";
+            turn = 0;
+          }
+          if (state === "filling") {
+            run.cohort = turn % 2 === 0 ? "baseline" : "brokered";
+            run.cohort_identity = `${item.kind}: ${command}`;
+            db.prepare(`INSERT INTO cohort_cursors (checkout, kind, command, state, turn) VALUES (?, ?, ?, 'filling', ?)
+              ON CONFLICT (checkout, kind, command) DO UPDATE SET state = 'filling', turn = excluded.turn`)
+              .run(run.checkout, item.kind, command, turn + 1);
+            return;
+          }
+        }
+        run.cohort ??= "brokered";
+        run.cohort_identity = null;
+      },
+      history(identity, asOf) {
+        const command = normalizeCommand(identity.command);
+        const windowStart = asOf - BASELINE_WINDOW_MS;
+        const samples = (db.prepare(`SELECT ended_at, cohort FROM command_samples
+          WHERE checkout = ? AND kind = ? AND command = ? AND ended_at >= ? AND ended_at <= ? ORDER BY ended_at, id`)
+          .all(identity.checkout, identity.kind, command, windowStart, asOf) as Row[]).map((row) => ({ endedAt: row.ended_at as number, cohort: row.cohort as Cohort }));
+        const rendered = `${identity.kind}: ${command}`;
+        const terminalRuns = (db.prepare(`SELECT id, cohort, created_at, concluded_at, status, lease_wait_ms,
+            (SELECT load_attributable FROM attempts WHERE run_id = runs.id ORDER BY n DESC LIMIT 1) AS load_attributable,
+            (SELECT load_reason FROM attempts WHERE run_id = runs.id ORDER BY n DESC LIMIT 1) AS load_reason
+          FROM runs WHERE checkout = ? AND concluded_at >= ? AND concluded_at <= ? AND prefix_identities IS NOT NULL
+          AND EXISTS (SELECT 1 FROM json_each(runs.prefix_identities) AS identity
+            WHERE identity.value = ? OR (json_extract(identity.value, '$.kind') = ? AND json_extract(identity.value, '$.command') = ?))
+          ORDER BY concluded_at, id`)
+          .all(identity.checkout, windowStart, asOf, rendered, identity.kind, command) as Row[]).map((row) => ({
+            runId: row.id as string, cohort: row.cohort as Cohort, createdAt: row.created_at as number,
+            concludedAt: row.concluded_at as number, status: row.status as CohortHistory["terminalRuns"][number]["status"],
+            leaseWaitMs: (row.lease_wait_ms as number | null) ?? 0,
+            loadAttributable: row.load_attributable == null ? null : Boolean(row.load_attributable),
+            loadReason: row.load_reason as string | null,
+          }));
+        return { asOf, windowStart, samples, terminalRuns, taggedFailures: terminalRuns.filter(row => row.loadAttributable === true) };
+      },
+    },
     commandSamples: {
       append(sample: CommandSampleInput) {
         const existing = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
@@ -347,12 +419,12 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         const command = sample.command.trim().replace(/\s+/g, " ");
         db.prepare(`INSERT INTO command_samples
           (checkout, kind, command, run_id, attempt_n, command_index, started_at, ended_at, wall_ms, cpu_ms,
-           cpu_ratio, peak_rss_bytes, exit_code, exit_signal, method)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           cpu_ratio, peak_rss_bytes, exit_code, exit_signal, method, cohort)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (run_id, attempt_n, command_index) DO NOTHING`)
           .run(sample.checkout, sample.kind, command, sample.runId, sample.attemptN, sample.commandIndex,
             sample.startedAt, sample.endedAt, sample.wallMs, sample.cpuMs, sample.cpuRatio, sample.peakRssBytes,
-            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method);
+            sample.exitCode ?? null, sample.exitSignal ?? null, sample.method, sample.cohort ?? "brokered");
         const row = db.prepare("SELECT * FROM command_samples WHERE run_id = ? AND attempt_n = ? AND command_index = ?")
           .get(sample.runId, sample.attemptN, sample.commandIndex);
         if (!row) throw new Error("command sample insert did not produce a row");

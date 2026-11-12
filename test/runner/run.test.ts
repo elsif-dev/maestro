@@ -21,6 +21,16 @@ test("lifecycleEvents handles grok Claude-style event names", () => {
   assert.deepEqual(lifecycleEvents("grok" as "claude"), lifecycleEvents("claude"));
 });
 
+test("F8 S10 runner captures failure load through injected HostProbe and stored threshold", async () => {
+  const s = setup({ sleep: "forever" }, { run: { deadline_at: Date.now() - 1 }, attempt: { load_threshold: 1 } as any });
+  let calls = 0;
+  await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now, hostProbe: { load1: () => { calls++; return 2; } } } as any);
+  const attempt = s.store.getAttempt("r1", 1)! as any;
+  assert.ok(calls > 0);
+  assert.equal(attempt.failure_reading_valid, true);
+  assert.equal(attempt.failure_threshold, 1);
+});
+
 type Setup = { dir: string; store: Store; dbPath: string; bin: string; log: string };
 
 function setup(cfg: FakeConfig, over: { run?: Partial<Run>; attempt?: Partial<Attempt> } = {}): Setup {

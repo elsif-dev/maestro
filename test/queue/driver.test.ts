@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { queueStop } from "../../src/queue/ops.ts";
 import { runQueueDriver } from "../../src/queue/driver.ts";
-import { makeProject } from "../helpers/project.ts";
+import { CONFIG, makeProject, seedFullCohort, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { existsSync } from "node:fs";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
-import { CONFIG, type Project } from "../helpers/project.ts";
 
 const WORKER_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "worker-mcp-entry.ts");
 
@@ -77,6 +76,7 @@ test("F4 S6 queue session unleased and child heavy prefix leased", async () => {
   execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "f4-queue-owner", wt]);
   execFileSync("git", ["-C", wt, "remote", "add", "origin", "https://github.com/owner/repo.git"]);
   const wtReal = realpathSync(wt);
+  seedFullCohort({ root: wtReal, store: p.store }, "test", "sleep 5");
   const snapshot = resolveQueueGitPaths(p.root, [wtReal]);
   p.store.insertRun({ id: "queue-parent", role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {
     queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),

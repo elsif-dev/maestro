@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dispatch } from "../../src/dispatch/launch.ts";
 import { prepareLogPath, PREPARE_FAILED } from "../../src/dispatch/prepare.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
-import { makeProject, until } from "../helpers/project.ts";
+import { makeProject, seedFullCohort, until } from "../helpers/project.ts";
 
 const runIdOf = (value: unknown): string => (value as { run_id: string }).run_id;
 
@@ -29,6 +29,7 @@ test("#213 a waiter-granted (queued) lease runs the prepare script end to end", 
   ctx.env.MAESTRO_LEASE_CAPACITY = "1";
   Object.assign(ctx.cfg, { leaseCapacity: 1 });
   ctx.cfg.roles["ts-writer"]!.prepare = ["echo prepared"];
+  seedFullCohort(p, "prepare", "echo prepared");
   const deps = leaseDeps(ctx.env);
   Object.assign(ctx, { leaseDeps: deps });
   const dbPath = leaseDbPath(ctx.env, () => ctx.env.HOME!);

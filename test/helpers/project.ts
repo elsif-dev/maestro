@@ -8,7 +8,7 @@ import type { HostOpts, Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import type { Probe } from "../../src/routing/probe.ts";
 import { openStore } from "../../src/store/sqlite.ts";
-import type { Store } from "../../src/store/store.ts";
+import type { CommandSampleKind, Run, Store } from "../../src/store/store.ts";
 import { fakeBin, type FakeConfig } from "./fake-bin.ts";
 import { initRepo } from "./git.ts";
 import { tempDir } from "./tmp.ts";
@@ -150,6 +150,23 @@ export function makeProject(config = CONFIG): Project {
       };
     },
   };
+}
+
+/** Mark a host-prefix identity full so its dispatches select the brokered cohort. */
+export function seedFullCohort(project: Pick<Project, "root" | "store">, kind: CommandSampleKind, command: string): void {
+  const asOf = Date.now() - 60_000;
+  for (let i = 0; i < 5; i++) {
+    const endedAt = asOf - (5 - i);
+    project.store.commandSamples.append({
+      checkout: project.root, kind, command, runId: `cohort-seed-${kind}-${i}-${asOf}`, attemptN: 1, commandIndex: 0,
+      startedAt: endedAt - 1, endedAt, wallMs: 1, cpuMs: 1, cpuRatio: 1, peakRssBytes: 1,
+      exitCode: 0, exitSignal: null, method: "linux-proc", cohort: "baseline",
+    });
+  }
+  project.store.tx(() => project.store.cohorts.selectAndInsertRun(
+    { id: `cohort-seed-${kind}-${asOf}`, checkout: project.root } as Run,
+    [{ kind, command }], asOf,
+  ));
 }
 
 /** Wraps a mux and counts host calls per `<run>/<n>`. */

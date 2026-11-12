@@ -59,7 +59,7 @@ export function importAttemptSamples(store: Store, run: Run, attempt: Attempt): 
       store.commandSamples.append({ checkout: run.checkout, kind: entry.kind, command: normalize(entry.command), runId: run.id, attemptN: attempt.n,
         commandIndex: index, startedAt: a.started_at, endedAt: a.ended_at, wallMs: a.wall_ms as number, cpuMs: a.cpu_ms as number,
         cpuRatio: a.cpu_ratio as number, peakRssBytes: a.peak_rss_bytes as number, exitCode: a.exit_code as number | null,
-        exitSignal: a.exit_signal as string | null, method: a.method as CommandSampleMethod });
+        exitSignal: a.exit_signal as string | null, method: a.method as CommandSampleMethod, cohort: run.cohort ?? "brokered" });
     } catch { /* incomplete files and store contention are retried on the next tick */ }
   }
 }

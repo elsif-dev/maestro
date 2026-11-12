@@ -85,7 +85,10 @@ check, its saved log path, and the failing lines, and telling it to:
 Then dispatch `reviewer` on the resulting diff. Further passes on the same
 round use `resume`, up to `pr.max_passes`. Once the fix is accepted, the
 controller commits (`fix(ci): <check>`), pushes without force, and calls
-`pr_watch` again, which counts the round against `pr.max_rounds`. A `dev`
+`pr_watch` again, which counts the round against `pr.max_rounds`. Only a
+push after a `red` watch counts; pushes that merge main or answer a review
+or merge-queue bounce after a green or `no_checks` watch do not, and the
+merge queue's own watch has no cap. A `dev`
 that cannot reproduce or fix the check → needs input.
 
 ## Needs input
