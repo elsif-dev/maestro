@@ -341,6 +341,23 @@ test("F10 S9 a missing leases.db (readGrants returning no rows, not throwing) is
   assert.match(result.stdout, /"permissionDecision":"deny"/);
 });
 
+test("F10 S9 a controller deny survives a throwing event store open", () => {
+  const expected = JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: denyReason("npm run test:quiet"),
+    },
+  });
+  const result = runLeaseHook(adapterDeps({
+    appendEvent: undefined,
+    loadConfig: () => ({ dir: "/w/repo/.maestro", workflow: { test_command: "npm run test:quiet", lease_hook: "deny" }, roles: {} }),
+    openStore: () => { throw new Error("event store unavailable"); },
+  }));
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, expected);
+});
+
 test("F10 S4 the hook adapter uses the supplied CLI script path even when cwd differs", () => {
   const scriptPath = "/installed/maestro/dist/cli/bin.js";
   const result = runLeaseHook(adapterDeps({ strategy: "grant", cwd: "/unrelated/cwd", scriptPath, readGrants: () => [] }));

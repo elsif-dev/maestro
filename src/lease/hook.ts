@@ -111,6 +111,7 @@ type HookOptions = {
   ancestors?: Array<{ pid: number; start: string }>; procStart?: (pid: number) => string | null;
   bootId?: string | null; execPath?: string; scriptPath?: string;
   appendEvent?: (event: BypassEvent) => void; homedir?: () => string;
+  openStore?: typeof openStore;
   stdin?: unknown; stdout?: { write(value: string): unknown }; stderr?: { write(value: string): unknown };
 };
 
@@ -121,6 +122,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
     return { exitCode, stdout, stderr };
   };
   let store: ReturnType<typeof openStore> | undefined;
+  const open = options.openStore ?? openStore;
   try {
     const payload = typeof options.payload === "string" ? JSON.parse(options.payload || "null") as unknown : options.payload;
     const fields = commandFields(payload);
@@ -140,7 +142,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       checkout = selected;
       leasePath = "";
     } else if (runId) {
-      store = openStore(join(config.dir, "maestro.db"));
+      store = open(join(config.dir, "maestro.db"));
       const run = store.getRun(runId);
       if (!run) throw new Error(`run ${runId} not found`);
       checkout = run.checkout;
@@ -175,7 +177,11 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       now: (options.now ?? Date.now)() });
     if (result.kind === "silent") return finish(0, "", "");
     if (result.kind === "rewrite") return finish(0, result.json, "");
-    if (!options.appendEvent && !store) store = openStore(join(config.dir, "maestro.db"));
+    if (!options.appendEvent && !store) {
+      try {
+        store = open(join(config.dir, "maestro.db"));
+      } catch { /* Event accounting is best effort after the decision is fixed. */ }
+    }
     for (const event of result.events) {
       try {
         if (options.appendEvent) options.appendEvent(event);
@@ -185,5 +191,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
     return result.kind === "deny" ? finish(0, result.json, "") : finish(0, "", "");
   } catch (error) {
     return finish(0, "", `lease hook failed open: ${error instanceof Error ? error.message : String(error)}\n`);
-  } finally { store?.close(); }
+  } finally {
+    try { store?.close(); } catch { /* Closing accounting storage cannot change the hook decision. */ }
+  }
 }
