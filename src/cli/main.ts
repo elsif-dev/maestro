@@ -80,6 +80,9 @@ import type { OutcomeInput } from "../session/wrapup.ts";
 import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
 import { createLinuxReader } from "../runner/sample-linux.ts";
 import { createDarwinReader } from "../runner/sample-darwin.ts";
+import { runLeaseExec, defaultLeaseExecRuntime } from "../lease/exec.ts";
+import { configuredCommands } from "../lease/match.ts";
+import { appendBypassEvent } from "../lease/coverage.ts";
 
 export { buildCtx };
 
@@ -227,7 +230,7 @@ async function configCheck(io: IO): Promise<number> {
   }
 }
 
-async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> {
+async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: string[]): Promise<number> {
   const { values: v, positionals: pos } = parseCommand(cmd, argv);
 
   if (cmd === "config") {
@@ -258,6 +261,28 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
   let ctx: Ctx | undefined;
   let runStore: Store | undefined;
   try {
+    if (cmd === "lease") {
+      if (pos.length !== 1 || pos[0] !== "exec" || !commandTail?.length) throw new UsageError("usage: maestro lease exec [--tool-use-id ID] -- <command...>");
+      ctx = buildCtx(io.cwd, io.env, "none");
+      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: ctx.now, procStart, bootId, readMounts, hostProbe: realHostProbe() };
+      const sizeReader: HistoryReader = identity => (["setup", "prepare", "test"] as const).flatMap(kind => ctx!.store.commandSamples.recent(identity.checkout, kind, identity.command));
+      const runId = io.env.MAESTRO_RUN_ID;
+      const run = runId ? ctx.store.getRun(runId) : undefined;
+      const attempt = run ? ctx.store.attempts(run.id).at(-1) : undefined;
+      const associated = run?.status === "running" && attempt && attempt.ended_at === undefined;
+      const result = await runLeaseExec({
+        command: commandTail.join(" "), ...(typeof v["tool-use-id"] === "string" ? { toolUseId: v["tool-use-id"] } : {}),
+        configured: configuredCommands(ctx.cfg), dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: ctx.cfg.leaseCapacity, sizeReader,
+        holder: { pid: process.pid, start: procStart(process.pid) ?? "", bootId: bootId() ?? "" },
+        runId: associated ? run!.id : null, attemptN: associated ? attempt!.n : null,
+        appendEvent: event => appendBypassEvent(ctx!.store, { at: ctx!.now(), runtime: "claude", outcome: event.outcome, checkout: cwd, command: event.command, runId: associated ? run!.id : null, ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}) }),
+        ...defaultLeaseExecRuntime,
+        onSignal: handler => { process.on("SIGINT", handler); process.on("SIGTERM", handler); process.on("SIGHUP", handler); },
+        cwd, env: io.env,
+      });
+      if (result.stderr) io.stderr.write(result.stderr + "\n");
+      return result.exitCode;
+    }
     if (cmd === "mcp") {
       if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
       if (v.worker === true) {
@@ -1122,7 +1147,13 @@ async function runCommand(cmd: string, argv: string[], io: IO): Promise<number> 
 
 /** Runs the CLI and returns its exit code (0 ok, 1 run error, 2 usage/config/routing/mux, 3 pending, 4 questions, 5 tasks). */
 export async function main(argv: string[], io: IO): Promise<number> {
-  const [cmd, ...rest] = argv;
+  const [cmd, ...rawRest] = argv;
+  let rest = rawRest;
+  let commandTail: string[] | undefined;
+  if (cmd === "lease") {
+    const separator = rawRest.indexOf("--");
+    if (separator >= 0) { rest = rawRest.slice(0, separator); commandTail = rawRest.slice(separator + 1); }
+  }
   if (cmd === "_agent-event") {
     try { return await runCommand(cmd, rest, io); } catch { return OK; }
   }
@@ -1132,7 +1163,7 @@ export async function main(argv: string[], io: IO): Promise<number> {
       return cmd === undefined ? USAGE_ERR : OK;
     }
     if (!isCommand(cmd)) throw new UsageError(`unknown command ${cmd}`);
-    return await runCommand(cmd, rest, io);
+    return await runCommand(cmd, rest, io, commandTail);
   } catch (e) {
     if (e instanceof TaskError) {
       io.stderr.write(`maestro: ${e.message}\n`);

@@ -175,7 +175,10 @@ test("F10 S5 a child killed by SIGKILL does not release; a later immediate admis
   const { spawn: spawn2, fireExit: fireExit2 } = fakeSpawn(calls2);
   const secondHolder = { pid: 777, start: "start-777", bootId: "boot-a" };
   const promise2 = runLeaseExec(baseOpts(fx, { spawn: spawn2, leaseDeps: deadDeps, holder: secondHolder, cap: 1, sizeReader: historyFor(1, 0) }) as never);
-  await Promise.resolve();
+  while (calls2.length === 0) await new Promise<void>(resolve => setImmediate(resolve));
+  const grantedRows = rawRows(fx.dbPath);
+  assert.ok(grantedRows.some((r) => r.state === "granted" && Number(r.holder_pid) === 777), "the new wrapper holds a fresh granted row before child exit");
+  assert.equal(grantedRows.some((r) => Number(r.holder_pid) === 555), false, "the dead wrap: holder row was reclaimed");
   fireExit2(0, null);
   const result2 = await promise2;
   assert.equal(result2.exitCode, 0, "the dead holder's row was reclaimed, freeing capacity for the new wrapper");
@@ -183,7 +186,7 @@ test("F10 S5 a child killed by SIGKILL does not release; a later immediate admis
 
   const rowsAfter = rawRows(fx.dbPath);
   assert.equal(rowsAfter.some((r) => Number(r.holder_pid) === 555), false, "the dead wrap: holder row is gone");
-  assert.ok(rowsAfter.some((r) => r.state === "granted" && Number(r.holder_pid) === 777), "the new wrapper holds a fresh granted row");
+  assert.equal(rowsAfter.some((r) => Number(r.holder_pid) === 777), false, "the new wrapper released its row after child exit");
 });
 
 test("F10 S6 each immediate-admission refusal exits 75, spawns nothing, leaves no queued row, and prints the exact stderr sentence", async () => {
