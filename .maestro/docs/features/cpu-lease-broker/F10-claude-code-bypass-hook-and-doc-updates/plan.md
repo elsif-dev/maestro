@@ -1,6 +1,6 @@
 # Claude Code bypass hook and doc updates build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Claude Code bypass hook and doc updates (#195)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@1611527
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F10-claude-code-bypass-hook-and-doc-updates/architecture.md@387e753
