@@ -1,6 +1,6 @@
 # Opt-out baseline cohort and load-failure tag build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Opt-out baseline cohort and load-failure tag (#193)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F8-opt-out-baseline-cohort-and-load/architecture.md@fe4cb6c
