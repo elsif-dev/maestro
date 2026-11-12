@@ -36,6 +36,7 @@ if [[ -e "$root" ]]; then
   [[ -f "$marker" ]] || refuse 'unmarked sign-off root'
   [[ "$(cat -- "$marker")" == f6-lease-signoff-v1 ]] || refuse 'invalid sign-off marker'
   if $reset; then
+    node "$repo_root/scripts/signoff/f6-lease-holder.ts" --stop
     rm -rf -- "$root"
     exit 0
   fi
