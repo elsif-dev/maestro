@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
 import { configureCheck } from "../configure/surface.ts";
@@ -121,7 +122,8 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       return { ownerKey: owner.key, checkout, runId: null, attemptN: null, holder: owner.holder };
     };
     // Take over the session's leases at startup, before another process reclaims them from an exited holder.
-    try { resolveOwner(); } catch { /* retried on the first lease tool call */ }
+    // With no lease database there is nothing to take over, and startup must not write to the lease home.
+    if (existsSync(lease.dbPath)) try { resolveOwner(); } catch { /* retried on the first lease tool call */ }
     const svc = createExplicitLeaseService({ ...lease, resolveOwner });
     registerLeaseTools(server, svc);
   }

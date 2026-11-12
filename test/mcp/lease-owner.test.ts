@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -193,4 +193,13 @@ test("#225 if the old holder is reclaimed before the resumed session takes over,
   const foreign = await bystander.call("lease_release", { lease_id: id });
   assert.equal(foreign.content[0].text, "lease unavailable to this owner");
   for (const server of [bystander, resumed]) await server.close();
+});
+
+test("#225 starting a controller server with no lease database writes nothing to the lease home", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const server = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await server.start();
+  assert.deepEqual(readdirSync(join(fx.home, ".maestro")), []);
+  await server.close();
 });
