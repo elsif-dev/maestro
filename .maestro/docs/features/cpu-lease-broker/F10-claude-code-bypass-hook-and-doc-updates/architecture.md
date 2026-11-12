@@ -1,5 +1,5 @@
 # Claude Code bypass hook and doc updates
-**Status:** Approved
+**Status:** Draft
 **Feature:** F10 Claude Code bypass hook and doc updates (#195)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@16115275c7950a72504f2e855275886e2300e0ce
 **User-visible:** yes — Claude Code agents see a Bash denial, a backgrounded-command denial under grant, or a wrapper refusal, and a foreground grant rewrites the command that runs.
@@ -161,7 +161,7 @@ function readBypassCoverage(store: Store, filter?: BypassFilter): BypassCoverage
 
 `matchHeavyCommand` is pure. `background` is true when any matched command's list terminator is a single `&`. `decideLeaseHook` returns `deny` for that case under `grant` instead of `rewrite`. `decideLeaseHook` does not open a database; the CLI adapter performs the read-only snapshot and the event insert. `silent` means exit 0 and write nothing to stdout. `rewrite.json` carries `permissionDecision: "allow"` and `updatedInput`. The wrapper CLI is `lease exec [--tool-use-id <id>] -- <command...>`. Arguments after `--` are joined with single spaces and become the shell string. That join preserves the original command because the hook passes it as one quoted argument. A backgrounded match never reaches that join from the hook.
 
-Worker `--settings` from `src/runtimes/claude.ts` gain `PreToolUse` with matcher `Bash`, timeout 5, and command `shellQuoteArgv([node, bin, "_lease-hook"])`. `src/dispatch/launch.ts` sets that argv only when the runtime is `claude`. Codex, OpenCode, and Grok settings do not gain a hook. `plugin/hooks/hooks.json` gains the same matcher and timeout on `maestro _lease-hook`, with no `|| true` and no stderr redirect. The existing SessionStart and inbox hooks stay.
+Worker `--settings` from `src/runtimes/claude.ts` gain `PreToolUse` with matcher `Bash`, timeout 5, and command `shellQuoteArgv([node, bin, "_lease-hook"])`. `src/dispatch/launch.ts` sets that argv only when the runtime is `claude`. Codex, OpenCode, and Grok settings do not gain a hook. `plugin/hooks/hooks.json` gains the same matcher and timeout on `maestro _lease-hook || true`, keeping stderr (no redirect). The existing SessionStart and inbox hooks stay.
 
 Migration SQL, appended as `2026-11-12-bypass-events`:
 
@@ -208,6 +208,7 @@ Boundaries: the hook sees Claude Code Bash tool calls only. It does not see Code
 - Signal: forward it to the child group, wait, release, exit `128` plus the signal. SIGKILL skips the release and is reclaimed later because the holder pid is the dead wrapper.
 - Double hook: both emit the same decision. `passed` and `denied` collapse on `(tool_use_id, outcome, command)`. The wrapper runs once.
 - Release failure: stderr notes it. The process exit still drops the holder, and the next admission reclaims.
+- The plugin calls whatever `maestro` is on PATH, and a stale CLI that lacks `_lease-hook` exits 2, which Claude Code treats as a PreToolUse block on every Bash call. The real hook always exits 0 with its decision as JSON on stdout, so `|| true` only removes that exit-2 failure mode. Worker settings keep the exact node+bin argv, because they share the build that launched them.
 
 ## Risks
 
@@ -232,4 +233,5 @@ Tests use temporary SQLite files, a fake `HostProbe`, an injected clock, and inj
 - Wrapper lifetime: fake spawn records `bash -c` or `sh -c` and the original foreground command; a normal exit and a forwarded signal each call release once; a killed holder is reclaimed by a later admission, not by the hook.
 - Coverage: claude with no rows is `observed` and all zeros; after one of each outcome, the counts are 1; codex, opencode, and grok stay `unobserved` with `counts: null` even if a row with that runtime is inserted directly.
 - Settings: the Claude worker settings object contains `PreToolUse` matcher `Bash` and timeout 5, and the Codex, OpenCode, and Grok adapters do not. `hooks.json` contains the same matcher. The reviewer role, `f7-verify.md`, and `docs/setup.md` contain the approved acquire or hook wording, the sentence that a command backgrounded with `&` is denied even under `grant`, and the `unobserved` gap.
+- The plugin hook command exits 0 when `_lease-hook` is unknown (stale CLI).
 - Migration: the new id is last, older ids are unchanged, and opening an existing checkout database adds `bypass_events` without touching `leases.db`.
