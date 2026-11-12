@@ -52,7 +52,10 @@ function sandboxSettings(spec: CommandSpec): string {
     `Read(//${wt.replace(/^\/+/, "")}/**)`, `Bash(git -C ${wt}:*)`,
   ]) : [];
   const permissions = hostCommands.length || queueAllows.length ? { allow: [...hostCommands.map((c) => `Bash(${c})`), ...queueAllows] } : undefined;
-  const hooks: Record<string, { hooks: { type: string; command: string }[] }[]> = {};
+  const hooks: Record<string, { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[]> = {};
+  if (spec.leaseHook) {
+    hooks.PreToolUse = [{ matcher: "Bash", hooks: [{ type: "command", command: shellQuoteArgv(spec.leaseHook), timeout: 5 }] }];
+  }
   if (spec.agentEvent) {
     hooks.SubagentStart = [{ hooks: [{ type: "command", command: shellQuoteArgv([...spec.agentEvent, "SubagentStart", "--detail-from-stdin"]) }] }];
   }
