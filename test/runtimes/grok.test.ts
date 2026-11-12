@@ -200,3 +200,8 @@ test("weakerConfinement warns for docs; grantWarning covers network and temp-dir
   assert.match(grok().grantWarning({ ...base.grants, network: true })!, /network/i);
   assert.equal(grok().grantWarning(base.grants), null);
 });
+
+test("F10 S12 Grok settings do not register the Claude-only lease hook", () => {
+  assert.ok(!argv().join(" ").includes("_lease-hook"));
+  assert.ok(grok().weakerConfinement("docs", ["docs"])?.includes("PreToolUse"));
+});

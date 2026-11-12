@@ -13,12 +13,21 @@ function errors(config: string, local?: string): string[] {
 }
 
 test("workflow defaults test_command", () => {
-  assert.deepEqual(loadConfig(repoWith(BASE)).workflow, { test_command: "npm test" });
+  assert.deepEqual(loadConfig(repoWith(BASE)).workflow, { test_command: "npm test", lease_hook: "deny" });
 });
 
 test("local workflow overrides one key and keeps the other", () => {
   const cfg = loadConfig(repoWith(BASE + "workflow: {test_command: 'pnpm test', signoff_url: 'https://example.test'}\n", "workflow: {test_command: 'npm run check'}\n"));
-  assert.deepEqual(cfg.workflow, { test_command: "npm run check", signoff_url: "https://example.test" });
+  assert.deepEqual(cfg.workflow, { test_command: "npm run check", signoff_url: "https://example.test", lease_hook: "deny" });
+});
+
+test("F10 S1 workflow lease_hook accepts grant and local overrides", () => {
+  assert.equal(loadConfig(repoWith(BASE + "workflow: {lease_hook: grant}\n")).workflow.lease_hook, "grant");
+  assert.equal(loadConfig(repoWith(BASE, "workflow: {lease_hook: grant}\n")).workflow.lease_hook, "grant");
+});
+
+test("F10 S1 invalid workflow lease_hook names its key", () => {
+  assert.ok(errors(BASE + "workflow: {lease_hook: maybe}\n").some((e) => e.includes("workflow.lease_hook")));
 });
 
 test("unknown workflow key is attributed to its file", () => {

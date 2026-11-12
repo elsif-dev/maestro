@@ -34,7 +34,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createExplicitLeaseService, type OwnerIdentity } from "../../src/lease/explicit.ts";
-import type { LeaseDeps } from "../../src/lease/db.ts";
+import { admitExplicit, newProof, type ExplicitAdmitRequest, type LeaseDeps } from "../../src/lease/db.ts";
 import type { HistoryReader } from "../../src/lease/size.ts";
 import { fakeClock } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -86,6 +86,84 @@ test("F5 S1 acquire returns an immediate grant or a queued position/wait without
   if (queued.state !== "queued") return assert.fail(`expected queued, got ${JSON.stringify(queued)}`);
   assert.equal(queued.lease_position, 1);
   assert.equal(queued.lease_wait_s, 0);
+});
+
+test("F10 S8 default explicit admission remains queue mode under pressure", () => {
+  const fx = fixture();
+  const first = service(fx, () => owner("owner-first", 301));
+  const second = service(fx, () => owner("owner-second", 302, { checkout: "/checkout/b" }));
+  assert.equal(first.acquire("npm run test:quiet").state, "granted");
+  const queued = second.acquire("npm run test:quiet");
+  assert.equal(queued.state, "queued");
+  if (queued.state === "queued") assert.equal(queued.lease_position, 1);
+});
+
+function rowCount(dbPath: string): number {
+  const raw = new DatabaseSync(dbPath);
+  try { return (raw.prepare("SELECT count(*) AS n FROM lease").get() as { n: number }).n; } finally { raw.close(); }
+}
+
+function explicitRequest(ownerKey: string, pid: number, over: Partial<ExplicitAdmitRequest> = {}): ExplicitAdmitRequest {
+  return {
+    ownerKey, checkout: "/checkout/a", command: "npm run test:quiet",
+    commands: [{ kind: "explicit", command: "npm run test:quiet" }],
+    width: 1, rssBytes: 0, priority: 0, runId: null, attemptN: null,
+    holder: { pid, start: `start-${pid}`, bootId: "boot-a" }, proof: newProof(), waitUntil: null,
+    ...over,
+  };
+}
+
+test("F10 S8 admitExplicit(..., 'immediate') inserts exactly one granted row on a grant", () => {
+  const fx = fixture();
+  const result = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-immediate-grant", 401), 10, "immediate");
+  assert.equal(result.ok, "granted");
+  assert.equal(rowCount(fx.dbPath), 1);
+});
+
+test("F10 S8 admitExplicit(..., 'immediate') refuses 'at capacity' and inserts nothing when already at capacity", () => {
+  const fx = fixture();
+  const holder = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-holder", 402), 1, "immediate");
+  assert.equal(holder.ok, "granted");
+  assert.equal(rowCount(fx.dbPath), 1);
+  const pressured = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-pressured", 403, { checkout: "/checkout/b" }), 1, "immediate");
+  assert.deepEqual(pressured, { ok: "refused", reason: "at capacity" });
+  assert.equal(rowCount(fx.dbPath), 1, "no row for the refused owner was inserted");
+});
+
+test("F10 S8 admitExplicit(..., 'immediate') refuses 'at capacity' and inserts nothing when a queue already remains ahead of it", () => {
+  const fx = fixture();
+  const holder = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-holder", 404), 1, "immediate");
+  assert.equal(holder.ok, "granted");
+  const queued = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-queued", 405, { checkout: "/checkout/b" }), 1);
+  assert.equal(queued.ok, "queued");
+  assert.equal(rowCount(fx.dbPath), 2);
+  const immediate = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-immediate", 406, { checkout: "/checkout/c" }), 1, "immediate");
+  assert.deepEqual(immediate, { ok: "refused", reason: "at capacity" });
+  assert.equal(rowCount(fx.dbPath), 2, "the remaining queue is untouched and no row was inserted for the immediate request");
+});
+
+test("F10 S8 admitExplicit(..., 'immediate') refuses 'lease threshold unknown' and inserts nothing", () => {
+  const fx = fixture();
+  const unknownDeps: LeaseDeps = { ...fx.leaseDeps, hostProbe: { ...fx.leaseDeps.hostProbe, cores: () => Number.NaN } };
+  const result = admitExplicit(fx.dbPath, unknownDeps, explicitRequest("owner-unknown-threshold", 407), undefined, "immediate");
+  assert.deepEqual(result, { ok: "refused", reason: "lease threshold unknown" });
+  assert.equal(rowCount(fx.dbPath), 0);
+});
+
+test("F10 S8 admitExplicit(..., 'immediate') refuses 'lease wider than capacity' and inserts nothing", () => {
+  const fx = fixture();
+  const result = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-too-wide", 408, { width: 4 }), 1, "immediate");
+  assert.deepEqual(result, { ok: "refused", reason: "lease wider than capacity" });
+  assert.equal(rowCount(fx.dbPath), 0);
+});
+
+test("F10 S8 the default admitExplicit mode (no third argument) still queues under pressure, inserting a queued row", () => {
+  const fx = fixture();
+  const holder = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-holder-default", 409), 1);
+  assert.equal(holder.ok, "granted");
+  const queued = admitExplicit(fx.dbPath, fx.leaseDeps, explicitRequest("owner-queued-default", 410, { checkout: "/checkout/b" }), 1);
+  assert.equal(queued.ok, "queued");
+  assert.equal(rowCount(fx.dbPath), 2, "queue mode inserts a queued row instead of refusing");
 });
 
 test("F5 S2 poll transitions queued to granted and later reports terminal receipts without granting", () => {

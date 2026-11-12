@@ -281,11 +281,77 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migrations are run-lease-priority then command-samples", () => {
+// Snapshot of every migration id that must exist, unchanged, before F10's own migration. Comparing
+// against this literal list (rather than re-deriving it from `migrations`) catches an edit that
+// reorders, renames, or removes one of them, not just an append in the wrong place.
+const PRE_F10_IDS = [
+  "2026-10-16-initial",
+  "2026-10-16-attempts-nullable-launched-at",
+  "2026-10-16-panes",
+  "2026-10-16-panes-unique-claim",
+  "2026-10-16-inbox",
+  "2026-10-16-runs-worktree",
+  "2026-10-16-port-assignments",
+  "2026-10-16-task-trees",
+  "2026-10-20-runs-tier-reason",
+  "2026-10-21-attempts-tree",
+  "2026-10-21-merge-queue",
+  "2026-10-21-deliveries-reminded",
+  "2026-10-21-ux-annotations",
+  "2026-10-26-budget",
+  "2026-10-23-headless-merge-queue",
+  "2026-10-26-inbox-controller-scope",
+  "2026-10-28-ux-annotations-done",
+  "2026-11-02-merge-queue-stall",
+  "2026-11-02-session-markers",
+  "2026-11-07-run-lease-wait",
+  "2026-11-10-run-lease-priority",
+  "2026-11-10-command-samples",
+];
+const PRE_F10_LEGACY_ORDER = [
+  "2026-10-16-initial",
+  "2026-10-16-attempts-nullable-launched-at",
+  "2026-10-16-panes",
+  "2026-10-16-panes-unique-claim",
+  "2026-10-16-inbox",
+  "2026-10-16-runs-worktree",
+  "2026-10-16-port-assignments",
+  "2026-10-16-task-trees",
+  "2026-10-20-runs-tier-reason",
+];
+
+test("F10 S11 bypass events migration is appended after command samples, and the older id list and LEGACY_ORDER are unchanged", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-10-run-lease-priority");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-07-run-lease-wait");
+  assert.equal(last?.id, "2026-11-12-bypass-events");
+  assert.ok(last?.sql.includes("bypass_events_dedupe"));
+  assert.deepEqual(migrations.slice(0, -1).map((m) => m.id), PRE_F10_IDS);
+  assert.deepEqual([...LEGACY_ORDER], PRE_F10_LEGACY_ORDER);
+});
+
+test("F10 S11 opening an existing pre-F10 checkout database creates bypass_events plus both indexes", () => {
+  const commandSamplesIndex = migrations.findIndex((m) => m.id === "2026-11-10-command-samples");
+  assert.notEqual(commandSamplesIndex, -1);
+  const preF10 = migrations.slice(0, commandSamplesIndex + 1);
+  assert.deepEqual(preF10.map((m) => m.id), PRE_F10_IDS);
+
+  const p = tmpDb();
+  const seed = new DatabaseSync(p);
+  migrate(seed, preF10);
+  assert.ok(!hasTable(seed, "bypass_events"), "the pre-F10 database has no bypass_events table yet");
+  seed.close();
+
+  const store = openStore(p);
+  store.close();
+
+  const raw = new DatabaseSync(p);
+  try {
+    assert.ok(hasTable(raw, "bypass_events"));
+    const names = (raw.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','index') AND tbl_name = 'bypass_events'").all() as Array<{ name: string }>).map((r) => r.name);
+    assert.ok(names.includes("bypass_events"));
+    assert.ok(names.includes("bypass_events_window"));
+    assert.ok(names.includes("bypass_events_dedupe"));
+    assert.deepEqual(appliedIds(raw).sort(), migrations.map((m) => m.id).sort());
+  } finally { raw.close(); }
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {

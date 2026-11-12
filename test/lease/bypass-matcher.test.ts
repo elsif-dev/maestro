@@ -1,0 +1,123 @@
+/**
+ * Planned API (src/lease/match.ts), per architecture.md "## Interfaces":
+ *
+ *   type ConfiguredCommand = { kind: "setup" | "prepare" | "test"; command: string };
+ *   function matchHeavyCommand(raw: string, configured: ConfiguredCommand[]):
+ *     | { matched: false; wrapped: boolean }
+ *     | { matched: true; commands: ConfiguredCommand[]; background: boolean };
+ *   function configuredCommands(config: Config): ConfiguredCommand[];
+ *
+ * Neither exists yet (Task 2). This file's import fails at load until then.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { matchHeavyCommand, configuredCommands } from "../../src/lease/match.ts";
+
+const configured = [{ kind: "test" as const, command: "npm run test:quiet" }];
+
+function matchedCommands(result: ReturnType<typeof matchHeavyCommand>): string[] {
+  if (!result.matched) return [];
+  return result.commands.map((c) => c.command);
+}
+
+test("F10 S1 matches the exact configured command through whitespace, env prefix, and a leading cd", () => {
+  for (const command of [
+    "npm run test:quiet",
+    "npm   run  test:quiet",
+    "  npm run test:quiet  ",
+    "FOO=1 npm run test:quiet",
+    "FOO=1 BAR=2 npm run test:quiet",
+    "cd x && npm run test:quiet",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    assert.deepEqual(matchedCommands(result), ["npm run test:quiet"], command);
+  }
+});
+
+test("F10 S1 rejects lookalikes that are not exact shell words of the configured command", () => {
+  for (const command of [
+    "npm test",
+    "npm run test:quiet extra",
+    "npm run test:quiet -- --grep x",
+    "npm run test:quiet > out",
+    '"npm run test:quiet"',
+    "time npm run test:quiet",
+    "bash -lc 'npm run test:quiet'",
+    "bash -c \"npm run test:quiet\"",
+    "echo $(npm run test:quiet)",
+    "echo npm run test:quiet",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, false, command);
+  }
+});
+
+test("F10 S1 an already-wrapped lease exec -- invocation is not a match and is reported wrapped", () => {
+  for (const command of [
+    "maestro lease exec -- npm run test:quiet",
+    "node bin.ts lease exec -- npm run test:quiet",
+    "lease exec -- npm run test:quiet",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, false, command);
+    assert.equal(result.wrapped, true, command);
+  }
+  const ordinary = matchHeavyCommand("npm run test:quiet", configured);
+  assert.equal(ordinary.matched, true);
+  if (ordinary.matched) assert.equal((ordinary as { wrapped?: boolean }).wrapped, undefined);
+});
+
+test("F10 S1 && is never itself a background terminator, but a trailing single & backgrounds the whole list", () => {
+  for (const command of ["npm run test:quiet &", "cd x && npm run test:quiet &", "npm run test:quiet && echo hi &"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, true, command);
+  }
+  for (const command of ["echo hi & npm run test:quiet", "cd x && npm run test:quiet", "npm run test:quiet"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, false, command);
+  }
+});
+
+test("F10 S1 a foreground match after a completed backgrounded list may still be rewritten", () => {
+  const result = matchHeavyCommand("echo hi & npm run test:quiet", configured);
+  assert.equal(result.matched, true);
+  if (result.matched) {
+    assert.equal(result.background, false);
+    assert.deepEqual(matchedCommands(result), ["npm run test:quiet"]);
+  }
+});
+
+test("F10 S1 a second distinct configured command is remembered in segment order", () => {
+  const two = [{ kind: "test" as const, command: "npm run test:quiet" }, { kind: "setup" as const, command: "npm run setup" }];
+  const result = matchHeavyCommand("npm run setup && npm run test:quiet", two);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.deepEqual(matchedCommands(result), ["npm run setup", "npm run test:quiet"]);
+});
+
+test("F10 S1 configuredCommands always includes test_command, setup_command when set, and every role prepare entry", () => {
+  const withoutSetup = configuredCommands({ workflow: { test_command: "npm run test:quiet" }, roles: {} } as never);
+  assert.deepEqual(withoutSetup, [{ kind: "test", command: "npm run test:quiet" }]);
+
+  const withEverything = configuredCommands({
+    workflow: { test_command: "npm   run  test:quiet", setup_command: "npm ci" },
+    roles: {
+      dev: { prepare: ["npm run build", "npm run lint"] },
+      explorer: {},
+    },
+  } as never);
+  assert.deepEqual(withEverything, [
+    { kind: "test", command: "npm run test:quiet" },
+    { kind: "setup", command: "npm ci" },
+    { kind: "prepare", command: "npm run build" },
+    { kind: "prepare", command: "npm run lint" },
+  ]);
+});
+
+test("F10 S1 matchHeavyCommand is pure: the same raw and configured produce equal results", () => {
+  const a = matchHeavyCommand("npm run test:quiet &", configured);
+  const b = matchHeavyCommand("npm run test:quiet &", configured);
+  assert.deepEqual(a, b);
+});

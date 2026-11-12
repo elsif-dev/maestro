@@ -1629,3 +1629,19 @@ test("#133: worker hook commands use the bin beside ctx.self's entry, not the lo
   assert.ok(bins.length >= 2, `expected bin hook commands, got ${JSON.stringify(commands)}`);
   for (const c of bins) assert.ok(c.includes(join(entryDir, "bin.ts")), c);
 });
+
+test("F10 S12 buildAttempt installs _lease-hook only for Claude and from ctx.self bin", () => {
+  const p = makeProject();
+  const entryDir = join(p.root, "stable", "src", "cli");
+  mkdirSync(entryDir, { recursive: true });
+  writeFileSync(join(entryDir, "main.ts"), ""); writeFileSync(join(entryDir, "bin.ts"), "");
+  const ctx = { ...p.ctx(), self: [process.execPath, join(entryDir, "main.ts")] };
+  const run = { id: "f10-run", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  for (const name of ["claude", "codex", "opencode", "grok"] as const) {
+    const tier = ctx.cfg.tiers.find((t) => t.runtime === name)!;
+    const attempt = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "brief");
+    const hasHook = attempt.argv.includes("_lease-hook");
+    assert.equal(hasHook, name === "claude", name);
+    if (hasHook) assert.ok(attempt.argv.includes(join(entryDir, "bin.ts")));
+  }
+});

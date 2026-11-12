@@ -22,3 +22,14 @@ test("controller plugin hooks remind after tool calls and prompts, without Stop"
 test("role preamble mentions inbox reminders", () => {
   assert.ok(ROLE_PREAMBLE.includes("may remind you"));
 });
+
+test("F10 S12 controller plugin registers Bash lease hook without masking errors", () => {
+  const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout: number }> }>> };
+  const entry = hooks.hooks.PreToolUse?.find((candidate) => candidate.matcher === "Bash");
+  assert.ok(entry, "Bash PreToolUse matcher");
+  const hook = entry.hooks[0]!;
+  assert.equal(hook.timeout, 5);
+  assert.match(hook.command, /maestro _lease-hook/);
+  assert.ok(!hook.command.includes("|| true") && !hook.command.includes("2>/dev/null"));
+  for (const event of ["SessionStart", "PostToolUse", "UserPromptSubmit"]) assert.ok(hooks.hooks[event]);
+});
