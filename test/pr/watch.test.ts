@@ -135,17 +135,35 @@ test("stop ends a running watch", async () => {
   assert.equal(report.status, "stopped");
 });
 
-test("pr_watch allows round 3 and refuses round 4", async () => {
-  const { p, ctx } = fixture(3);
+/** Makes the PR's checks at `head` fail, so a watch there ends `red`. */
+function redAt(gh: ReturnType<typeof fakeGh>, head: string): void {
+  gh.set({
+    pulls: [{ number: 1, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha: head }],
+    checks: {
+      [head]: [[{ name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: "https://github.com/o/r/actions/runs/1/job/789", started_at: "t1" }]],
+      basesha: [[]],
+    },
+    jobLogs: { "789": "Error: boom\n" },
+    refs: { main: "basesha" },
+  });
+}
+
+async function verdictOf(ctx: Parameters<typeof wait>[0], runId: string): Promise<string> {
+  return JSON.parse(((await wait(ctx, [runId])).reports[0] as Report).result).verdict;
+}
+
+test("pr_watch counts red-then-push rounds, allows round 3 and refuses round 4", async () => {
+  const { p, gh, ctx, head } = fixture(3);
+  redAt(gh, head);
   const first = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
   assert.equal(first.round, 0);
-  await wait(ctx, [first.run_id]);
+  assert.equal(await verdictOf(ctx, first.run_id), "red");
 
   for (const expected of [1, 2, 3]) {
-    newCommit(p.root);
+    redAt(gh, newCommit(p.root));
     const out = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
     assert.equal(out.round, expected);
-    await wait(ctx, [out.run_id]);
+    assert.equal(await verdictOf(ctx, out.run_id), "red");
   }
 
   newCommit(p.root);
@@ -154,6 +172,50 @@ test("pr_watch allows round 3 and refuses round 4", async () => {
     (e: unknown) => e instanceof UsageError && /cap reached: 3 fix rounds/.test(e.message),
   );
   assert.equal(readPr(ctx.store, p.root)!.rounds, 3);
+});
+
+test("pushes after a non-red watch (merge main, review-bounce fix) do not count a round (#217)", async () => {
+  const { p, ctx } = fixture(3);
+  const first = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.notEqual(await verdictOf(ctx, first.run_id), "red");
+
+  for (let i = 0; i < 4; i++) {
+    newCommit(p.root);
+    const out = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+    assert.equal(out.round, 0, "a push after a green/no_checks watch is not a CI fix round");
+    await wait(ctx, [out.run_id]);
+  }
+  assert.equal(readPr(ctx.store, p.root)!.rounds, 0);
+});
+
+test("a red watch followed by a non-red one does not carry the red into the next push", async () => {
+  const { p, gh, ctx, head } = fixture(3);
+  redAt(gh, head);
+  const first = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(await verdictOf(ctx, first.run_id), "red");
+
+  newCommit(p.root);
+  gh.set({ checks: {} });
+  const fixed = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(fixed.round, 1, "the push after red is a fix round");
+  assert.notEqual(await verdictOf(ctx, fixed.run_id), "red");
+
+  newCommit(p.root);
+  const merged = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(merged.round, 1, "a later push after a non-red watch is not counted");
+  await wait(ctx, [merged.run_id]);
+});
+
+test("a merge-queue watch neither checks nor consumes the controller's fix-round cap (#217)", async () => {
+  const { p, ctx } = fixture(1);
+  const prior = readPr(ctx.store, p.root)!;
+  writePr(ctx.store, p.root, { ...prior, rounds: 1, watched_head: "0000000000000000000000000000000000000000" });
+  const atCap = readPr(ctx.store, p.root)!;
+  newCommit(p.root);
+
+  const out = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05, rounds: false });
+  await wait(ctx, [out.run_id]);
+  assert.deepEqual(readPr(ctx.store, p.root), atCap, "the queue's watch leaves the controller's round state untouched");
 });
 
 test("same head does not count a round", async () => {

@@ -92,23 +92,33 @@ test("reuse keeps rounds", async () => {
   assert.equal(readPr(ctx.store, p.root)?.rounds, 2);
 });
 
-test("reuse keeps watched_head so a later pushed round still counts", async () => {
-  const { p } = fixture();
+test("reuse keeps watched_head and watched_run so a push after a red watch still counts", async () => {
+  const { p, gh } = fixture();
   const ctx = p.ctx({ self: [process.execPath, MAIN] });
   const first = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
 
-  // Simulate a watch having already run at this head.
-  const afterCreate = readPr(ctx.store, p.root)!;
-  writePr(ctx.store, p.root, { ...afterCreate, watched_head: first.head });
+  gh.set({
+    pulls: [{ number: first.number, head: "feat/x", base: "main", title: "t", body: "b", state: "open", merged: false, sha: first.head }],
+    checks: {
+      [first.head]: [[{ name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: "https://github.com/o/r/actions/runs/1/job/789", started_at: "t1" }]],
+      basesha: [[]],
+    },
+    jobLogs: { "789": "Error: boom\n" },
+    refs: { main: "basesha" },
+  });
+  const red = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
+  assert.equal(JSON.parse(((await wait(ctx, [red.run_id])).reports[0] as { result: string }).result).verdict, "red");
+  const watched = readPr(ctx.store, p.root)!;
 
   execFileSync("node", ["-e", `require('fs').appendFileSync(${JSON.stringify(join(p.root, "feature.txt"))}, 'y')`]);
   commitInit(p.root);
   const second = await prCreate(ctx, { cwd: p.root, title: "t", body: "b" });
   assert.equal(second.created, false);
   assert.equal(readPr(ctx.store, p.root)?.watched_head, first.head, "watched_head survives reuse instead of being dropped");
+  assert.equal(readPr(ctx.store, p.root)?.watched_run, watched.watched_run, "watched_run survives reuse instead of being dropped");
 
   const watch = await startWatch(ctx, { cwd: p.root, intervalS: 0.02, appearS: 0.05 });
-  assert.equal(watch.round, 1, "the pushed head differs from the preserved watched_head, so the round counts");
+  assert.equal(watch.round, 1, "the push after the preserved red watch counts as a fix round");
   await wait(ctx, [watch.run_id]);
 });
 
