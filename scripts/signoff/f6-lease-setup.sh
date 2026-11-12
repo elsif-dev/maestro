@@ -25,6 +25,21 @@ refuse() {
   exit 1
 }
 
+check_paths() {
+  for path in "$root/home" "$root/checkout-a" "$root/checkout-b" \
+    "$root/checkout-a/.maestro" "$root/checkout-b/.maestro" \
+    "$root/.f6-lease-signoff-marker" "$root/holder.pid"; do
+    [[ -L "$path" ]] && refuse "symlinked path $path"
+    if [[ -e "$path" ]]; then
+      resolved=$(realpath -e -- "$path")
+      case "$resolved" in
+        "$root"|"$root"/*) ;;
+        *) refuse "path resolves outside sign-off root ($path)" ;;
+      esac
+    fi
+  done
+}
+
 if [[ -L "$root" ]]; then
   refuse 'symlinked sign-off root'
 fi
@@ -36,6 +51,7 @@ if [[ -e "$root" ]]; then
   [[ -f "$marker" ]] || refuse 'unmarked sign-off root'
   [[ "$(cat -- "$marker")" == f6-lease-signoff-v1 ]] || refuse 'invalid sign-off marker'
   if $reset; then
+    check_paths
     node "$repo_root/scripts/signoff/f6-lease-holder.ts" --stop
     rm -rf -- "$root"
     exit 0
@@ -44,6 +60,7 @@ elif $reset; then
   exit 0
 fi
 
+check_paths
 mkdir -p -- "$root/home" "$root/checkout-a/.maestro" "$root/checkout-b/.maestro"
 chmod 0700 "$root/home"
 printf 'f6-lease-signoff-v1\n' > "$root/.f6-lease-signoff-marker"

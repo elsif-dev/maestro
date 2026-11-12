@@ -150,7 +150,7 @@ Lease rows retain fields such as `run_id`, `attempt_n`, `checkout`, `commands`, 
 
 Probe readings that are unavailable remain `null`, never zero. `thresholdSource` is `override` for configured `MAESTRO_LEASE_CAPACITY`, `auto` for the `0.9 × cores` threshold, or `unavailable` when cores are unknown and no override is configured. An override is reported even if cores are unknown. These values describe the caller's loaded configuration and one probe sample; they are observational and do not promise a lease grant.
 
-If an existing lease database cannot be opened, validated, or read, status still succeeds with the run rows and independently sampled `machine.load`, empty lease groups, and a `machine.error` string that includes the database path. Do not interpret empty groups alongside this error as proof that the machine has no leases. Inspect the named path, restore read access or a supported database, then run status again. Status does not modify or clean up the database.
+If an existing lease database cannot be opened, validated, or read, status still succeeds with the run rows and independently sampled `machine.load`, empty lease groups, and a `machine.error` string that includes the database path. Do not interpret empty groups alongside this error as proof that the machine has no leases. Inspect the named path, restore read access or a supported database, then run status again. Status does not change lease rows or the main `leases.db` content, and does not clean up rows. SQLite may create or touch `-wal` and `-shm` sidecars while reading an existing WAL database.
 
 Filtered status preserves the existing array response and does not request a machine summary. For example, `maestro status <run>` and `maestro status --active` return:
 
@@ -161,6 +161,8 @@ Filtered status preserves the existing array response and does not request a mac
 ```
 
 Scripts that consume unfiltered status as an array must migrate to `result.runs`; machine-wide data is available at `result.machine`. Scripts that filter by ids or `--active` can continue to consume the array.
+
+Implemented in `src/dispatch/status.ts`, `src/lease/db.ts`, `src/cli/main.ts` and `src/mcp/tools.ts`.
 
 Set the optional positive integer `lease_max_wait_s` at the top level of `.maestro/config.yml`, or override it in `.maestro/config.local.yml`, to conclude a queued run after that many seconds. When the limit is reached, the run concludes with status `error` and result `lease wait exceeded`.
 
