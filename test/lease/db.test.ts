@@ -124,11 +124,12 @@ test("F4 S5 repeated priority admissions do not age routine waiters", () => {
   }
 });
 
-test("F1 S1 initializes a separate versioned lease store", () => {
+test("F1 S1 initializes a separate versioned lease store at major 1 minor 2", () => {
   const { dbPath, deps } = setup();
   openLease(dbPath, deps);
   const db = rawDb(dbPath);
   assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+  assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n, 1);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get() as { n: number }).n, 0);
   db.close();
@@ -138,10 +139,10 @@ test("F1 S2 rejects unsupported and incomplete stores without changing bytes", (
   const { dbPath, deps, root } = setup();
   const newer = join(root, "newer.db");
   let db = rawDb(newer);
-  db.exec("PRAGMA user_version = 2");
+  db.exec("PRAGMA user_version = 3");
   db.close();
   const before = readFileSync(newer);
-  assert.throws(() => openLease(newer, deps), /has format version 2, newer than supported version 1/);
+  assert.throws(() => openLease(newer, deps), /has format version 3, newer than supported version 1/);
   assert.deepEqual(readFileSync(newer), before);
 
   const partial = join(root, "partial.db");
@@ -397,6 +398,68 @@ test("F2 S14 lease transactions use only the injected HostProbe", () => {
   openLease(dbPath, deps);
   assert.equal(admit(dbPath, deps, request("injected-only", 101), undefined).ok, "granted");
   assert.ok(reads > 0);
+});
+
+test("F5 S7 adds minor-2 lease shape at user_version 1, preserving v1 prefix behavior and failing closed on newer majors", () => {
+  const { dbPath, deps, root } = setup();
+  // Build a real v1 database by hand, using the exact v1 schema (before any F5 code runs).
+  const seed = rawDb(dbPath);
+  seed.exec(`CREATE TABLE lease (
+ id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, attempt_n INTEGER NOT NULL, checkout TEXT NOT NULL,
+ commands TEXT NOT NULL, width INTEGER NOT NULL, rss_bytes INTEGER NOT NULL,
+ state TEXT NOT NULL CHECK (state IN ('queued', 'granted')), priority INTEGER NOT NULL DEFAULT 0,
+ kind TEXT NOT NULL DEFAULT 'prefix', enqueued_at INTEGER NOT NULL, granted_at INTEGER,
+ holder_pid INTEGER NOT NULL, holder_start TEXT NOT NULL, boot_id TEXT NOT NULL, proof TEXT NOT NULL,
+ wait_until INTEGER, UNIQUE (run_id, attempt_n, kind)
+) STRICT`);
+  seed.exec("PRAGMA user_version = 1");
+  const insertedGranted = seed.prepare(
+    "INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('v1-granted', 1, '/checkout/v1-granted', '[{\"kind\":\"test\",\"command\":\"npm test\"}]', 1, 0, 'granted', 0, 1000, 1000, 101, 'start-101', 'boot-a', 'proof-v1-granted', NULL)",
+  ).run();
+  const grantedId = Number(insertedGranted.lastInsertRowid);
+  const insertedQueued = seed.prepare(
+    "INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('v1-queued', 1, '/checkout/v1-queued', '[{\"kind\":\"test\",\"command\":\"npm test\"}]', 1, 0, 'queued', 0, 1001, NULL, 102, 'start-102', 'boot-a', 'proof-v1-queued', NULL)",
+  ).run();
+  const queuedId = Number(insertedQueued.lastInsertRowid);
+  seed.close();
+
+  // Opening with the new code adds the explicit shape without advancing the major version.
+  openLease(dbPath, deps);
+  const upgraded = rawDb(dbPath);
+  try {
+    assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    assert.equal((upgraded.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    const rows = upgraded.prepare("SELECT id, run_id, kind, state FROM lease ORDER BY id").all() as Array<{ id: number; run_id: string; kind: string; state: string }>;
+    assert.deepEqual(rows.map((r) => [r.id, r.run_id, r.kind, r.state]), [
+      [grantedId, "v1-granted", "prefix", "granted"],
+      [queuedId, "v1-queued", "prefix", "queued"],
+    ]);
+    assert.equal((upgraded.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='explicit_receipt'").get() as { n: number }).n, 1);
+  } finally { upgraded.close(); }
+
+  // Prefix admission/release/poll behavior is unchanged post-migration.
+  assert.equal(release(dbPath, deps, "proof-v1-granted").deleted, true);
+  assert.deepEqual(poll(dbPath, deps, { runId: "v1-queued", attemptN: 1 }, 1), { state: "granted", id: queuedId });
+  assert.equal(admit(dbPath, deps, request("post-migration", 103), 1).ok, "queued");
+
+  // A fresh database is created directly with major version 1 and minor revision 2.
+  const freshPath = join(root, "fresh-v1.db");
+  openLease(freshPath, deps);
+  const fresh = rawDb(freshPath);
+  try {
+    assert.equal((fresh.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    assert.equal((fresh.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    assert.equal((fresh.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='explicit_receipt'").get() as { n: number }).n, 1);
+  } finally { fresh.close(); }
+
+  // A newer-than-supported format still fails closed before any write pragma.
+  const newer = join(root, "newer-v3.db");
+  const newerDb = rawDb(newer);
+  newerDb.exec("PRAGMA user_version = 3");
+  newerDb.close();
+  const before = readFileSync(newer);
+  assert.throws(() => openLease(newer, deps), /has format version 3, newer than supported version 1/);
+  assert.deepEqual(readFileSync(newer), before);
 });
 
 test("F1 S10 busy retry retries the whole operation through its five-second budget", () => {

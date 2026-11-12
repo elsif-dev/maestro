@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { dirname } from "node:path";
 import { ConfigError } from "../config/schema.ts";
@@ -39,6 +40,27 @@ import { kickoff } from "../session/kickoff.ts";
 import { restart } from "../session/restart.ts";
 import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.ts";
 import type { Opener } from "../serve/opener.ts";
+import { createExplicitLeaseService, type ExplicitServiceDeps } from "../lease/explicit.ts";
+import { cleanupOwner, type LeaseDeps } from "../lease/db.ts";
+import type { HistoryReader } from "../lease/size.ts";
+
+export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number };
+
+const leaseDescriptions = {
+  lease_acquire: "Acquire capacity before running this heavy command yourself. Returns `granted` or `queued`; queued requests do not block this call. If queued, do not run the command; poll with `lease_poll` or cancel if you no longer need it. Run the command once only after grant, then call `lease_release` as soon as it ends. If the response was lost, repeat acquire with the same command to recover the same active id. Never hold one lease while waiting for another.",
+  lease_poll: "Check your own lease. While queued, poll about every 30 seconds or between other useful work; each poll costs an agent model turn. Cancel if the command is no longer needed. Run the command only after `granted`, once, and release immediately after it ends. A terminal state such as `cancelled`, `expired`, or `reclaimed` means do not run under that id.",
+  lease_cancel: "Remove your queued request when you no longer need the command. This works only while queued; if already granted, finish or stop the command as appropriate and call `lease_release`. A repeated cancel can recover its `cancelled` receipt after a lost response.",
+  lease_release: "Release your granted lease immediately after its command ends, including when the command failed. This works only for a granted lease; if queued, call `lease_cancel`. A repeated release can recover its `released` receipt after a lost response.",
+};
+
+export function registerLeaseTools(server: McpServer, service: ReturnType<typeof createExplicitLeaseService>): void {
+  const invoke = (fn: () => unknown) => { try { return ok(fn()); } catch (e) { return fail(e instanceof Error ? e.message : String(e)); } };
+  server.registerTool("lease_acquire", { description: leaseDescriptions.lease_acquire, inputSchema: z.object({ command: z.string() }).strict() }, a => invoke(() => service.acquire(a.command)));
+  const idSchema = z.object({ lease_id: z.number().int().positive().refine(Number.isSafeInteger, "must be a positive safe integer") }).strict();
+  server.registerTool("lease_poll", { description: leaseDescriptions.lease_poll, inputSchema: idSchema }, a => invoke(() => service.poll(a.lease_id)));
+  server.registerTool("lease_cancel", { description: leaseDescriptions.lease_cancel, inputSchema: idSchema }, a => invoke(() => service.cancel(a.lease_id)));
+  server.registerTool("lease_release", { description: leaseDescriptions.lease_release, inputSchema: idSchema }, a => invoke(() => service.release(a.lease_id)));
+}
 
 export { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 export const PROGRESS_EVERY_SEC = 10;
@@ -79,8 +101,23 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
+  let leaseOwner: string | undefined;
+  if (lease) {
+    leaseOwner = randomBytes(32).toString("hex");
+    const checkout = controllerCheckout(cwd);
+    const parentPid = lease.parentPid;
+    const resolveOwner = () => {
+      const start = lease.leaseDeps.procStart(parentPid);
+      const boot = lease.leaseDeps.bootId();
+      if (start === null || boot === null) throw new Error("controller holder identity unavailable");
+      return { ownerKey: leaseOwner!, checkout, runId: null, attemptN: null, holder: { pid: parentPid, start, bootId: boot } };
+    };
+    const svc = createExplicitLeaseService({ ...lease, resolveOwner });
+    registerLeaseTools(server, svc);
+    server.server.onclose = () => { try { cleanupOwner(lease.dbPath, lease.leaseDeps, leaseOwner!, lease.cap); } catch { /* best-effort shutdown cleanup */ } };
+  }
   if (stale) {
     const registerTool = server.registerTool.bind(server);
     server.registerTool = ((...args: Parameters<typeof server.registerTool>) => {

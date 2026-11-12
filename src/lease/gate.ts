@@ -107,7 +107,7 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   const run = ctx.store.getRun(runId);
   const attempt = run && ctx.store.attempts(runId).at(-1);
   if (!run || run.status !== "waiting_lease" || run.concluded_at !== undefined || !attempt || attempt.launched_at !== undefined || attempt.stop_requested_at !== undefined) return;
-  const size = sizePrefix(commandsFor(ctx, run, attempt), run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command));
+  const size = sizePrefix(commandsFor(ctx, run, attempt), run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind as "setup" | "prepare" | "test", identity.command));
   const d = deps(ctx), db = path(ctx);
   openLease(db, d);
   const old = readPrefixRow(db, d, run.id, attempt.n);
@@ -142,7 +142,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
     try { await hostAttempt(ctx, run, attempt); } catch (error) { await concludeHostFailure(ctx, run); throw error; }
     return { queued: false };
   }
-  const size = sizePrefix(commands, run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command));
+  const size = sizePrefix(commands, run.checkout, identity => ctx.store.commandSamples.recent(identity.checkout, identity.kind as "setup" | "prepare" | "test", identity.command));
   const d = deps(ctx), db = path(ctx);
   if (preflightBusy) {
     await concludeAdmissionFailure(ctx, run, attempt, "lease busy");

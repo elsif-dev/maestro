@@ -1,9 +1,9 @@
 export const DEFAULT_LEASE_CPU_RATIO = 1.0;
 export const DEFAULT_LEASE_RSS_BYTES = 1_073_741_824;
 
-type Command = { kind: "setup" | "prepare" | "test"; command: string };
-type HistorySample = { id: number; wallMs: number; cpuRatio: number; peakRssBytes: number };
-type HistoryReader = (identity: { checkout: string; kind: Command["kind"]; command: string }) => HistorySample[];
+export type Command = { kind: "setup" | "prepare" | "test"; command: string };
+export type HistorySample = { id: number; wallMs: number; cpuRatio: number; peakRssBytes: number };
+export type HistoryReader = (identity: { checkout: string; kind: Command["kind"] | "explicit"; command: string }) => HistorySample[];
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -11,12 +11,38 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
 }
 
+function normalize(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
+}
+
+function recentHistory(rows: HistorySample[]): HistorySample[] {
+  return [...rows].sort((a, b) => b.id - a.id).slice(0, 10);
+}
+
+function sizeRecent(recent: HistorySample[]): { width: number; rssBytes: number } {
+  if (recent.length < 3) return { width: Math.max(1, Math.ceil(DEFAULT_LEASE_CPU_RATIO)), rssBytes: DEFAULT_LEASE_RSS_BYTES };
+  return {
+    width: Math.max(1, Math.ceil(median(recent.map(row => row.cpuRatio)))),
+    rssBytes: Math.ceil(median(recent.map(row => row.peakRssBytes))),
+  };
+}
+
+export function sizeExplicit(command: string, checkout: string, read: HistoryReader): {
+  width: number;
+  rssBytes: number;
+  commands: [{ kind: "explicit"; command: string }];
+} {
+  const normalized = normalize(command);
+  if (normalized.length === 0) throw new Error("empty command");
+  return { ...sizeRecent(recentHistory(read({ checkout, kind: "explicit", command: normalized }))), commands: [{ kind: "explicit", command: normalized }] };
+}
+
 export function sizePrefix(commands: Command[], checkout: string, read: HistoryReader): {
   cpuRatio: number;
   rssBytes: number;
   commands: Command[];
 } {
-  const normalized = commands.map(({ kind, command }) => ({ kind, command: command.trim().replace(/\s+/g, " ") }));
+  const normalized = commands.map(({ kind, command }) => ({ kind, command: normalize(command) }));
   if (normalized.length === 0) return { cpuRatio: DEFAULT_LEASE_CPU_RATIO, rssBytes: DEFAULT_LEASE_RSS_BYTES, commands: normalized };
 
   let cpuRatio = 0;
@@ -24,14 +50,14 @@ export function sizePrefix(commands: Command[], checkout: string, read: HistoryR
   for (const command of normalized) {
     let rows: HistorySample[] = [];
     try {
-      rows = [...read({ checkout, ...command })].sort((a, b) => b.id - a.id).slice(0, 10);
+      rows = read({ checkout, ...command });
     } catch {
-      // A history read failure is equivalent to having no usable history.
+      // Prefix admission treats unavailable history as no usable samples.
     }
-    const ratio = rows.length < 3 ? DEFAULT_LEASE_CPU_RATIO : median(rows.map(row => row.cpuRatio));
-    const memory = rows.length < 3 ? DEFAULT_LEASE_RSS_BYTES : Math.ceil(median(rows.map(row => row.peakRssBytes)));
-    cpuRatio = Math.max(cpuRatio, ratio);
-    rssBytes = Math.max(rssBytes, memory);
+    const recent = recentHistory(rows);
+    const sized = sizeRecent(recent);
+    cpuRatio = Math.max(cpuRatio, recent.length < 3 ? DEFAULT_LEASE_CPU_RATIO : median(recent.map(row => row.cpuRatio)));
+    rssBytes = Math.max(rssBytes, sized.rssBytes);
   }
   return { cpuRatio, rssBytes, commands: normalized };
 }

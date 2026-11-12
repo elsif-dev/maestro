@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Immediate grant and release</title><style>
+:root { color-scheme: light dark; font: 16px/1.55 system-ui, sans-serif; }
+body { max-width: 58rem; margin: 2rem auto; padding: 0 1rem; background: Canvas; color: CanvasText; }
+section { border: 1px solid GrayText; border-radius: .6rem; padding: 1rem 1.2rem; margin: 1rem 0; }
+pre { overflow-x: auto; padding: 1rem; border-radius: .4rem; background: color-mix(in srgb, CanvasText 8%, Canvas); color: CanvasText; }
+.next { border-inline-start: .25rem solid LinkText; padding-inline-start: .8rem; }
+code { font-family: ui-monospace, monospace; }
+</style></head><body><main><h1>Immediate grant and release</h1><section><h2>Acquire</h2><h3>Tool call</h3><pre>lease_acquire({"command":"npm run test:quiet"})</pre><h3>Result</h3><pre>{"lease_id":41,"state":"granted"}</pre><p class="next"><strong>Next:</strong> Run the command once, then release immediately when it ends, even if it fails.</p></section><section><h2>Release</h2><h3>Tool call</h3><pre>lease_release({"lease_id":41})</pre><h3>Result</h3><pre>{"lease_id":41,"state":"released"}</pre><p class="next"><strong>Next:</strong> Continue after the heavy command; this id is terminal.</p></section></main></body></html>

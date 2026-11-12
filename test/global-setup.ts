@@ -111,6 +111,7 @@ export async function globalSetup(): Promise<void> {
   writeFileSync(join(runDir, "owner.pid"), String(process.pid));
   portSlot = await claimPortSlot();
   process.env.TMPDIR = runDir;
+  process.env.MAESTRO_HOME = runDir;
   process.env.MAESTRO_PORTS_RANGE = portSlot.range;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
