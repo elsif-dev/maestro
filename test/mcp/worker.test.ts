@@ -22,7 +22,7 @@ import { bootId, procStart } from "../../src/runner/procs.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { serve, stopServe } from "../../src/serve/lifecycle.ts";
-import { writePr } from "../../src/pr/state.ts";
+import { readPr, writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 
 /** Mints a token with only `scopes`, bypassing the fixed `WORKER_SCOPES` set `mintToken` always grants. */
@@ -606,9 +606,12 @@ test("S3: queue child dispatch is restricted to qa/reviewer in the validated own
       assert.equal(outsideWatch.result?.isError, true, JSON.stringify(outsideWatch));
       assert.match(outsideWatch.result.content[0].text, /owner worktree/, JSON.stringify(outsideWatch));
     }
-    writePr(p.store, wtReal, { number: 42, url: "https://example.invalid/pull/42", branch: "feature", base: "main", rounds: 0, reruns: {} });
+    // A controller already past its fix-round cap must not block the queue's own watch (#217).
+    const capped = { number: 42, url: "https://example.invalid/pull/42", branch: "feature", base: "main", rounds: 4, reruns: {}, watched_head: "0".repeat(40) };
+    writePr(p.store, wtReal, capped);
     const watch = await c.call("pr_watch", { cwd: wtReal });
     assert.equal(watch.result?.isError, undefined, JSON.stringify(watch));
+    assert.deepEqual(readPr(p.store, wtReal), capped, "the queue's watch leaves the controller's round state untouched");
     const watchRunId = watch.result?.structuredContent?.run_id as string;
     assert.ok(watchRunId);
     assert.equal(p.store.getRun(watchRunId)?.tags.queue_child_of, "queue-run");
