@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -22,6 +23,21 @@ const checkout = join(ROOT, "checkout");
 const fixedHome = join(ROOT, "home");
 const source = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
+
+function leaseSummary(runId: string) {
+  const dbPath = join(fixedHome, ".maestro", "leases.db");
+  if (!existsSync(dbPath)) return { leases_db_exists: false, rows_for_run: [] };
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT state, proof FROM lease WHERE kind = 'prefix' AND run_id = ? ORDER BY attempt_n").all(runId) as Array<{
+      state: string; proof: string | null;
+    }>;
+    return { leases_db_exists: true, rows_for_run: rows.map(row => ({
+      state: row.state,
+      proof_present: typeof row.proof === "string" && row.proof.length > 0,
+    })) };
+  } finally { db.close(); }
+}
 
 function safeHome(): string {
   const value = process.env.MAESTRO_HOME;
@@ -154,6 +170,7 @@ async function main(): Promise<void> {
     const dispatched = rawDispatch;
     const statusReport = status(ctx, { ids: [runId] })[0];
     const waited = await wait(ctx, [runId], 0, { tasks: false });
+    const leases = leaseSummary(runId);
     const windowStart = now - 14 * 24 * 60 * 60 * 1000;
     const sampleSummary = commands.map(identity => {
       const rows = store.commandSamples.recent(checkout, identity.kind, identity.command, 20);
@@ -172,6 +189,7 @@ async function main(): Promise<void> {
     console.log(`dispatch ${JSON.stringify(dispatched)}`);
     console.log(`status ${JSON.stringify(statusReport)}`);
     console.log(`wait ${JSON.stringify(waited)}`);
+    console.log(`lease ${JSON.stringify(leases)}`);
     run = store.getRun(runId)!;
     void run;
   } finally { store.close(); }

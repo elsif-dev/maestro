@@ -40,8 +40,18 @@ test("F8 sign-off cases report baseline, load, and successful terminal fields", 
         assert.equal(report.load_failure?.attributable, true, `${name}: ${result.stdout}`);
       }
       if (name === "done") assert.equal("load_failure" in report, false);
-      if (name === "baseline-fill") assert.equal(reports.fixture.samples[0].cohorts.baseline.complete_in_window, 4);
+      if (name === "baseline-fill") {
+        assert.equal(reports.fixture.samples[0].cohorts.baseline.complete_in_window, 4);
+        assert.deepEqual(reports.lease.rows_for_run, []);
+      }
     }
+    const brokered = run("/tmp/maestro-f8-qa/home", "brokered-queue-contrast");
+    assert.equal(brokered.status, 0, brokered.stderr);
+    const leaseLine = brokered.stdout.split("\n").find(line => line.startsWith("lease "));
+    assert.ok(leaseLine, brokered.stdout);
+    const lease = JSON.parse(leaseLine.slice("lease ".length));
+    assert.equal(lease.rows_for_run.length, 1, brokered.stdout);
+    assert.equal(lease.rows_for_run[0].state, "queued", brokered.stdout);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync("/tmp/maestro-f8-qa", { recursive: true, force: true });
