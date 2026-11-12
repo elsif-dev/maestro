@@ -459,6 +459,25 @@ export const migrations: Migration[] = [
       CREATE INDEX command_samples_identity ON command_samples (checkout, kind, command, id DESC);
     `,
   },
+  {
+    id: "2026-11-12-bypass-events",
+    sql: `
+      CREATE TABLE bypass_events (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        runtime TEXT NOT NULL CHECK (runtime IN ('claude', 'codex', 'opencode', 'grok')),
+        outcome TEXT NOT NULL CHECK (outcome IN ('denied', 'granted', 'passed', 'refused')),
+        checkout TEXT NOT NULL,
+        command TEXT NOT NULL,
+        run_id TEXT,
+        session_id INTEGER,
+        tool_use_id TEXT
+      );
+      CREATE INDEX bypass_events_window ON bypass_events (checkout, at);
+      CREATE UNIQUE INDEX bypass_events_dedupe ON bypass_events (tool_use_id, outcome, command)
+        WHERE tool_use_id IS NOT NULL;
+    `,
+  },
 ];
 
 /**

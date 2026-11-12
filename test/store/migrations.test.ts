@@ -379,8 +379,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration appends persistent lock fields", () => {
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

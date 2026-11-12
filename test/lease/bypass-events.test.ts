@@ -118,13 +118,17 @@ test("F10 S7 a different outcome or command for the same tool_use_id is not dedu
 });
 
 test("F10 session_id attaches the currently open session, not one already finished", () => {
-  const { store } = openTestStore();
+  const { store, dbPath } = openTestStore();
   try {
     const sessionId = store.session.start({ mainSha: "sha1", startedAt: 1 });
     appendBypassEvent(store, { at: 1000, runtime: "claude", outcome: "denied", checkout: "/repo", command: "npm run test:quiet", toolUseId: "tu-open" });
     store.session.setState(sessionId, "finalized", 2);
     appendBypassEvent(store, { at: 1001, runtime: "claude", outcome: "denied", checkout: "/repo", command: "npm run test:quiet", toolUseId: "tu-closed" });
-    assert.equal(readBypassCoverage(store, { sessionId })[0]!.counts!.denied, 2);
+    assert.equal(readBypassCoverage(store, { sessionId })[0]!.counts!.denied, 1);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      assert.equal((raw.prepare("SELECT session_id FROM bypass_events WHERE tool_use_id = 'tu-closed'").get() as { session_id: number | null }).session_id, null);
+    } finally { raw.close(); }
   } finally { store.close(); }
 });
 
