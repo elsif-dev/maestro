@@ -29,8 +29,16 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { decideLeaseHook, runLeaseHook } from "../../src/lease/hook.ts";
 import { shellQuoteArgv } from "../../src/runtimes/runtime.ts";
+import { admitExplicit, newProof, openLease, type LeaseDeps } from "../../src/lease/db.ts";
+import { leaseDbPath } from "../../src/config/home.ts";
+import { bootId as realBootId, procStart as realProcStart } from "../../src/runner/procs.ts";
+import { commitInit, makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const configured = [{ kind: "test" as const, command: "npm run test:quiet" }];
 const execPath = "/usr/bin/node";
@@ -56,6 +64,7 @@ function decide(over: Partial<Parameters<typeof decideLeaseHook>[0]> = {}) {
     env: {},
     readGrants: () => [],
     ancestors: [],
+    procStart: (pid: number) => pid === 7 ? "start-7" : pid === 42 ? "start-42" : null,
     bootId: "boot-a",
     execPath,
     scriptPath,
@@ -106,6 +115,42 @@ test("F10 S3 a live worker grant (owner_key run:<id>, same run_id, live holder) 
   assert.equal(result.events[0]!.outcome, "passed");
 });
 
+test("F10 S3 a live worker holder outside the ancestor list passes silently", () => {
+  const result = decide({
+    env: { MAESTRO_RUN_ID: "r1" },
+    readGrants: () => [{ ownerKey: "run:r1", runId: "r1", holderPid: 7, holderStart: "start-7", bootId: "boot-a" }],
+    ancestors: [],
+    procStart: (pid: number) => pid === 7 ? "start-7" : null,
+  });
+  assert.equal(result.kind, "pass");
+  if (result.kind !== "pass") return;
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0]!.outcome, "passed");
+});
+
+test("F10 S3 a worker grant with a dead holder does not pass", () => {
+  const result = decide({
+    env: { MAESTRO_RUN_ID: "r1" },
+    readGrants: () => [{ ownerKey: "run:r1", runId: "r1", holderPid: 7, holderStart: "old-start", bootId: "boot-a" }],
+    ancestors: [],
+    procStart: () => "new-start",
+  });
+  assert.equal(result.kind, "deny");
+});
+
+test("F10 S3 a worker row checkout differing from run.checkout does not pass", () => {
+  const result = decide({
+    env: { MAESTRO_RUN_ID: "r1" },
+    checkout: "/run/checkout",
+    readGrants: (checkout: string) => checkout === "/row/checkout"
+      ? [{ ownerKey: "run:r1", runId: "r1", holderPid: 7, holderStart: "start-7", bootId: "boot-a" }]
+      : [],
+    ancestors: [],
+    procStart: (pid: number) => pid === 7 ? "start-7" : null,
+  });
+  assert.equal(result.kind, "deny");
+});
+
 test("F10 S3 a worker grant for a different run_id does not pass", () => {
   const result = decide({
     env: { MAESTRO_RUN_ID: "r1" },
@@ -120,6 +165,7 @@ test("F10 S3 a worker grant whose holder is not actually live (not in the ancest
     env: { MAESTRO_RUN_ID: "r1" },
     readGrants: () => [{ ownerKey: "run:r1", runId: "r1", holderPid: 7, holderStart: "start-7", bootId: "boot-a" }],
     ancestors: [{ pid: 9, start: "start-9" }],
+    procStart: () => null,
   });
   assert.equal(result.kind, "deny");
 });
@@ -306,4 +352,80 @@ test("F10 S9 every fail-open path finishes well under 5 seconds using the inject
   const start = Date.now();
   runLeaseHook(adapterDeps({ readGrants: () => { throw new Error("boom"); } }));
   assert.ok(Date.now() - start < 1000);
+});
+
+function realLeaseDeps(home: string, env: Record<string, string>): LeaseDeps {
+  return {
+    env, homedir: () => home, now: Date.now, procStart: realProcStart, bootId: realBootId,
+    readMounts: () => "dev / ext4 rw 0 0",
+    hostProbe: { load1: () => 0, freeMemBytes: () => null, cores: () => 24 },
+  };
+}
+
+/** Grants an explicit lease in a real leases.db, the way `lease_acquire` would. */
+function grantExplicit(home: string, env: Record<string, string>, ownerKey: string, checkout: string, command: string, runId: string | null, holder: { pid: number; start: string; bootId: string }): void {
+  const dbPath = leaseDbPath(env, () => home);
+  const deps = realLeaseDeps(home, env);
+  openLease(dbPath, deps);
+  const outcome = admitExplicit(dbPath, deps, {
+    ownerKey, checkout, command, commands: [{ kind: "explicit", command }],
+    width: 1, rssBytes: 0, priority: 0, runId, attemptN: runId === null ? null : 1, holder, proof: newProof(), waitUntil: null,
+  }, undefined, "immediate");
+  assert.equal(outcome.ok, "granted");
+}
+
+test("F10 S3 a real leases.db grant for a worker passes silently (no injected readGrants or store)", () => {
+  const p = makeProject();
+  const root = realpathSync(p.root);
+  const home = tempDir("maestro-home-");
+  const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
+  p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
+  const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
+  grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
+  const result = runLeaseHook({
+    payload: JSON.stringify(basePayload("npm test")),
+    cwd: root, env, ancestors: [{ pid: holder.pid, start: holder.start }],
+    procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
+});
+
+test("F10 S3 a real leases.db grant for a controller holder in the ancestor list passes silently", () => {
+  const p = makeProject();
+  const root = realpathSync(p.root);
+  const home = tempDir("maestro-home-");
+  const env = { MAESTRO_HOME: home };
+  const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
+  grantExplicit(home, env, "sess-secret", root, "npm test", null, holder);
+  const result = runLeaseHook({
+    payload: JSON.stringify(basePayload("npm test")),
+    cwd: root, env, ancestors: [{ pid: 999999, start: "unrelated" }, { pid: holder.pid, start: holder.start }],
+    procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
+});
+
+test("F10 S3 the worker hook resolves the run store and lease database from the main checkout, even when invoked from a linked worktree", () => {
+  const p = makeProject();
+  const root = realpathSync(p.root);
+  commitInit(root);
+  const wt = join(tempDir("maestro-wt-"), "wt");
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", wt, "-b", "side"]);
+  const home = tempDir("maestro-home-");
+  const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
+  p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
+  const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
+  grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
+  const result = runLeaseHook({
+    payload: JSON.stringify(basePayload("npm test")),
+    cwd: wt, env, ancestors: [{ pid: holder.pid, start: holder.start }],
+    procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "");
 });

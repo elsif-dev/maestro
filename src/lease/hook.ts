@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
+import { homedir as osHomedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
+import { leaseDbPath } from "../config/home.ts";
 import { controllerCheckout } from "../inbox/controller.ts";
 import { appendBypassEvent } from "./coverage.ts";
 import { configuredCommands, matchHeavyCommand, type ConfiguredCommand } from "./match.ts";
@@ -54,7 +56,7 @@ function hookJson(decision: "deny" | "allow", reason?: string, input?: Record<st
 
 export function decideLeaseHook(input: {
   payload: unknown; strategy: LeaseHookStrategy; configured: ConfiguredCommand[]; env: Record<string, string>;
-  readGrants: HeldLeaseReader; ancestors: Array<{ pid: number; start: string }>; bootId: string | null;
+  readGrants: HeldLeaseReader; ancestors: Array<{ pid: number; start: string }>; procStart: (pid: number) => string | null; bootId: string | null;
   execPath: string; scriptPath: string; checkout?: string; now?: number;
 }): HookDecision {
   const fields = commandFields(input.payload);
@@ -64,10 +66,13 @@ export function decideLeaseHook(input: {
   const commands = match.commands.map(c => c.command);
   const runId = input.env.MAESTRO_RUN_ID || null;
   const checkout = input.checkout ?? fields.cwd ?? "";
-  const covered = input.bootId !== null && commands.every(command => input.readGrants(checkout, command).some(row =>
-    row.bootId === input.bootId && input.ancestors.some(a => a.pid === row.holderPid && a.start === row.holderStart) &&
-    (runId ? row.ownerKey === `run:${runId}` && row.runId === runId : true),
-  ));
+  const covered = input.bootId !== null && commands.every(command => input.readGrants(checkout, command).some(row => {
+    const live = row.bootId === input.bootId && input.procStart(row.holderPid) === row.holderStart;
+    const belongsToCaller = runId
+      ? row.ownerKey === `run:${runId}` && row.runId === runId
+      : input.ancestors.some(a => a.pid === row.holderPid && a.start === row.holderStart);
+    return live && belongsToCaller;
+  }));
   if (covered) {
     return { kind: "pass", commands, events: commands.map(command => ({ at: input.now ?? Date.now(), runtime: "claude", outcome: "passed", checkout, command, runId, toolUseId: fields.toolUseId })) };
   }
@@ -105,7 +110,7 @@ type HookOptions = {
   readGrants?: HeldLeaseReader; now?: () => number; deadlineMs?: number;
   ancestors?: Array<{ pid: number; start: string }>; procStart?: (pid: number) => string | null;
   bootId?: string | null; execPath?: string; scriptPath?: string;
-  appendEvent?: (event: BypassEvent) => void;
+  appendEvent?: (event: BypassEvent) => void; homedir?: () => string;
   stdin?: unknown; stdout?: { write(value: string): unknown }; stderr?: { write(value: string): unknown };
 };
 
@@ -128,6 +133,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
     const match = matchHeavyCommand(fields.command, configured);
     if (!match.matched) return finish(0, "", "");
     const runId = options.env.MAESTRO_RUN_ID || null;
+    const home = options.homedir ?? osHomedir;
     let checkout: string;
     let leasePath: string;
     if (options.readGrants) {
@@ -138,10 +144,10 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       const run = store.getRun(runId);
       if (!run) throw new Error(`run ${runId} not found`);
       checkout = run.checkout;
-      leasePath = join(config.dir, "leases.db");
+      leasePath = leaseDbPath(options.env, home);
     } else {
       checkout = controllerCheckout(selected);
-      leasePath = join(config.dir, "leases.db");
+      leasePath = leaseDbPath(options.env, home);
     }
     const currentBoot = options.bootId === undefined ? systemBootId() : options.bootId;
     if (currentBoot === null) throw new Error("boot id unavailable");
@@ -164,7 +170,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       if ((options.now ?? Date.now)() - started > (options.deadlineMs ?? 500)) throw new Error("snapshot deadline exceeded");
       return rows;
     }, ancestors: walk,
-      bootId: currentBoot, execPath: options.execPath ?? process.execPath,
+      bootId: currentBoot, procStart: proc, execPath: options.execPath ?? process.execPath,
       scriptPath, checkout,
       now: (options.now ?? Date.now)() });
     if (result.kind === "silent") return finish(0, "", "");
