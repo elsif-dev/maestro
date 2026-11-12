@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatch, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildAttempt, dispatch, type Ctx } from "../../src/dispatch/launch.ts";
 import type { Report } from "../../src/dispatch/report.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { admit, readPrefixRow, type LeaseDeps } from "../../src/lease/db.ts";
@@ -102,4 +102,25 @@ test("F1 S19 dispatch JSON for immediate and queued lease paths", async () => {
   assert.equal(p.store.getRun(queued.run_id)!.status, "waiting_lease");
   assert.equal(p.store.getAttempt(queued.run_id, 1)!.launched_at, undefined);
   assert.equal(spawned, 1);
+});
+
+test("F8 S10 throwing cores preserves an override and leaves absent override unknown", async () => {
+  const p = makeProject();
+  const base = p.ctx();
+  const role = base.cfg.roles["ts-writer"]!;
+  const tier = base.cfg.tiers.find(t => t.name === role.default_tier)!;
+  const run = { id: "f8-threshold", role: role.name, requested_tier: tier.name, label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root,
+    timeout_s: 1, created_at: 1, status: "pending" as const };
+  p.store.insertRun(run);
+  const brokenProbe = { load1: () => 0, freeMemBytes: () => 100, cores: () => { throw new Error("cores unavailable"); } };
+  const overridden = { ...base, cfg: { ...base.cfg, leaseCapacity: 3 }, leaseDeps: deps(base.env, { hostProbe: brokenProbe }) } as any;
+  const withOverride = buildAttempt(overridden, run as any, 1, { tier, model: tier.models[0]! }, role, "brief") as any;
+  assert.equal(withOverride.load_threshold, 3);
+  const noThresholdRun = { ...run, id: "f8-no-threshold" };
+  p.store.insertRun(noThresholdRun);
+  const withoutOverride = buildAttempt({ ...base, leaseDeps: deps(base.env, { hostProbe: brokenProbe }) } as any, noThresholdRun as any, 1,
+    { tier, model: tier.models[0]! }, role, "brief") as any;
+  assert.equal(withoutOverride.load_threshold, undefined);
+  const { resolveLoadVerdict } = await import("../../src/lease/load-verdict.ts") as any;
+  assert.equal(resolveLoadVerdict(true, 10, [], { at: 10, valid: false }).reason, "invalid_reading");
 });

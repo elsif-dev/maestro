@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanSampleEnv, sampleCommand } from "../../src/runner/sample.ts";
 import { main } from "../../src/cli/main.ts";
 import { Writable } from "node:stream";
-import { readFileSync } from "node:fs";
+import { tempDir } from "../helpers/tmp.ts";
 
 const node = (pid: number, ppid: number, cpu: number, rssBytes: number, start = String(pid), cutime = 0) => ({
   identity: { pid, start }, ppid, utime: cpu, stime: 0, cutime, cstime: 0, rssBytes,
@@ -218,4 +218,19 @@ test("_sample runs a single configured command string as a shell command", async
   assert.equal(saved.command, "printf a >/dev/null && printf b >/dev/null");
   assert.equal(saved.complete, true);
   assert.equal(saved.exit_code, 0);
+});
+
+test("F8 S10 three-command load trail appends every command boundary", async () => {
+  const dir = tempDir("f8-load-trail-");
+  const trail = join(dir, "run.1.load-trail.json");
+  const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  for (let index = 0; index < 3; index++) {
+    const code = await main(["_sample", "--kind", "prepare", "--index", String(index), "--artifact", join(dir, `sample-${index}.json`),
+      "--run", "f8-three", "--attempt", "1", "--checkout", dir, "--load-threshold", "2", "--load-trail", trail, "--", "true"],
+    { cwd: dir, env: {}, stdout: sink, stderr: sink });
+    assert.equal(code, 0);
+  }
+  const entries = JSON.parse(readFileSync(trail, "utf8"));
+  assert.ok(entries.length >= 3, "each invocation records its own start boundary");
+  assert.deepEqual(entries.map((entry: any) => entry.at), [...entries.map((entry: any) => entry.at)].sort((a: number, b: number) => a - b));
 });

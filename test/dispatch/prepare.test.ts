@@ -7,7 +7,7 @@ import { buildAttempt, dispatch, UsageError } from "../../src/dispatch/launch.ts
 import { completedTestLog, prepareLogPath, sampleArtifactPath, testLogPath, withPrepare } from "../../src/dispatch/prepare.ts";
 import { buildReport } from "../../src/dispatch/report.ts";
 import { importAttemptSamples } from "../../src/runner/sample-import.ts";
-import { commitInit, makeProject } from "../helpers/project.ts";
+import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
@@ -522,4 +522,46 @@ test("the reusable test log check wants the same command and a final exit line",
   assert.equal(completedTestLog(log, "npm test -- x"), null);
   writeFileSync(testLogPath(log), "$ npm test\nok\n");
   assert.equal(completedTestLog(log, "npm test"), null);
+});
+
+test("F8 S9 empty and reused-only host prefixes bypass cohort selection", async () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const report = await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, detach: false }) as any;
+  const run = p.store.getRun(report.run_id)! as any;
+  assert.equal(run.cohort, "brokered");
+  assert.equal(run.cohort_identity, null);
+  assert.equal(run.had_host_prefix, false);
+  p.store.close();
+
+  const reused = treeProject();
+  const reusedCtx = reused.ctx();
+  reusedCtx.cfg.workflow.test_command = "npm run test:quiet";
+  const role = reusedCtx.cfg.roles["ts-writer"]!;
+  const tier = reusedCtx.cfg.tiers.find(item => item.name === role.default_tier)!;
+  const reusedRun = { id: "f8-reused-only", role: role.name, requested_tier: tier.name, label: "", tags: { test: "true" }, brief_path: "b",
+    checkout: reused.root, cwd: reused.root, timeout_s: 60, created_at: Date.now(), status: "running" as const };
+  reused.store.insertRun(reusedRun);
+  const first = buildAttempt(reusedCtx, reusedRun, 1, { tier, model: tier.models[0]! }, role, "brief");
+  reused.store.insertAttempt(first);
+  writeFileSync(testLogPath(first.log_path), "$ npm run test:quiet\n# pass 1\n# fail 0\nmaestro test exit 0\n");
+  const second = buildAttempt(reusedCtx, reusedRun, 2, { tier, model: tier.models[0]! }, role, "brief", "fallback");
+  assert.equal(existsSync(second.log_path.replace(/\.jsonl$/, ".prefix.json")), false, "reused test-only retry has no executable prefix or cohort opportunity");
+  reused.store.close();
+});
+
+test("F8 S6 baseline dispatch begins pending, skips leases, and imports complete F3 host samples", async () => {
+  const p = makeProject(`${CONFIG}workflow:\n  test_command: "true"\n`);
+  const ctx = withIdleLeaseProbe(p.ctx());
+  let firstStatus: string | undefined;
+  const insertRun = ctx.store.insertRun.bind(ctx.store);
+  (ctx.store as any).insertRun = (run: any) => { insertRun(run); firstStatus = ctx.store.getRun(run.id)?.status; };
+  const report = await dispatch(ctx, { role: "ts-writer", brief: "b", cwd: p.root, test: true, detach: false }) as any;
+  assert.equal(firstStatus, "pending");
+  assert.equal(report.cohort, "baseline");
+  assert.equal(existsSync(leaseDbPath(ctx.env, () => ctx.env.HOME!)), false);
+  const sample = p.store.commandSamples.recent(p.root, "test", "true").find(row => row.runId === report.run_id);
+  assert.ok(sample, "baseline host test must still produce a complete F3 sample");
+  assert.equal((sample as any).cohort, "baseline");
+  p.store.close();
 });
