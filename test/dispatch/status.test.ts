@@ -9,6 +9,7 @@ import { recordPath } from "../../src/serve/lifecycle.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { fakeClock, makeProject, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
+import { askQuestion } from "../../src/inbox/inbox.ts";
 
 // The lease helpers are injectable so status tests never read the real host state.
 type LeaseDeps = {
@@ -193,6 +194,178 @@ function f6Lease(id: number, state: string, options: Record<string, unknown> = {
     ...Object.fromEntries(Object.entries(options).map(([key, value]) => [`$${key}`, value])),
   };
 }
+
+function f7HostedRun(p: Project, id: string, statusValue: "running" | "pending" | "input_required" = "running") {
+  const brief_path = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief_path, "brief");
+  p.store.insertRun({ id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: 1_800_000_060_000,
+    created_at: 1_800_000_000_000, status: statusValue } as never);
+  p.store.insertAttempt({ run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
+    mux: "none", launched_at: 1_799_999_990_000, pid: 101, log_path: join(p.runsDir, `${id}.1.jsonl`) } as never);
+}
+
+function f7ExplicitRow(id: number, runId: string | null, enqueuedAt: number, opts: Record<string, unknown> = {}) {
+  return f6Lease(id, "queued", { kind: "explicit", run_id: runId, attempt_n: runId === null ? null : 1,
+    enqueued_at: enqueuedAt, ...opts });
+}
+
+test("F7 S1 explicit queued row overlays a hosted run without changing persisted status", () => {
+  const p = makeProject();
+  const { ctx, clock } = f6Ctx(p);
+  try {
+    f7HostedRun(p, "f7-s1");
+    f6LeaseDb(f6DbPath(ctx), [f7ExplicitRow(1, "f7-s1", clock.now() - 12_400)]);
+    const [row] = status(ctx, { ids: ["f7-s1"] });
+    assert.equal(row?.status, "waiting_lease");
+    assert.equal(row?.lease_waiter, "live");
+    assert.equal(row?.lease_position, 1);
+    assert.equal(row?.lease_wait_s, 12.4);
+    assert.equal(p.store.getRun("f7-s1")?.status, "running");
+  } finally { p.store.close(); }
+});
+
+test("F7 S4 prefix waiting_lease stays on the F1 path", () => {
+  const p = makeProject();
+  const { ctx, clock } = f6Ctx(p);
+  try {
+    queuedRun(p, "f7-s4-prefix", clock.now(), clock.now() - 1_000);
+    f7HostedRun(p, "f7-s4-hosted");
+    f6LeaseDb(f6DbPath(ctx), [
+      f6Lease(1, "queued", { run_id: "f7-s4-prefix", kind: "prefix", enqueued_at: clock.now() - 2_000 }),
+      f7ExplicitRow(2, "f7-s4-prefix", clock.now() - 1_500),
+      f7ExplicitRow(3, "f7-s4-hosted", clock.now() - 3_000),
+    ]);
+    const [prefix] = status(ctx, { ids: ["f7-s4-prefix"] });
+    assert.equal(prefix?.status, "waiting_lease");
+    assert.equal(prefix?.lease_wait_s, 1);
+    const [hosted] = status(ctx, { ids: ["f7-s4-hosted"] });
+    assert.equal(hosted?.status, "waiting_lease", "hosted explicit-row positive control");
+  } finally { p.store.close(); }
+});
+
+test("F7 S6 controller and dead holder leave the hosted run alone", () => {
+  const p = makeProject();
+  const { ctx, clock } = f6Ctx(p, { procStart: (pid) => pid === 101 ? "start-live" : null });
+  try {
+    f7HostedRun(p, "f7-s6-hosted");
+    f6LeaseDb(f6DbPath(ctx), [
+      f7ExplicitRow(1, null, clock.now() - 2_000),
+      f7ExplicitRow(2, "f7-s6-dead", clock.now() - 3_000, { holder_pid: 202 }),
+      f7ExplicitRow(3, "f7-s6-hosted", clock.now() - 4_000),
+    ]);
+    const summary = status(ctx, {}) as unknown as F6Summary;
+    assert.equal(summary.runs[0] && (summary.runs[0] as { status: string }).status, "waiting_lease");
+    assert.ok(summary.machine.queue.some((row) => (row as { run_id?: string | null }).run_id === null));
+    f7HostedRun(p, "f7-s6-dead");
+    const [dead] = status(ctx, { ids: ["f7-s6-dead"] });
+    assert.equal(dead?.status, "running");
+    assert.equal(dead?.lease_position, undefined);
+    const [hosted] = status(ctx, { ids: ["f7-s6-hosted"] });
+    assert.equal(hosted?.status, "waiting_lease", "hosted explicit-row positive control");
+  } finally { p.store.close(); }
+});
+
+test("F7 S7 input_required keeps questions and gains explicit lease fields", () => {
+  const p = makeProject();
+  const { ctx, clock } = f6Ctx(p);
+  try {
+    f7HostedRun(p, "f7-s7", "input_required");
+    askQuestion(p.store, { kind: "worker", runId: "f7-s7" }, "please clarify", undefined, clock.now(), p.runsDir);
+    f6LeaseDb(f6DbPath(ctx), [f7ExplicitRow(1, "f7-s7", clock.now() - 2_300)]);
+    const [row] = status(ctx, { ids: ["f7-s7"] });
+    assert.equal(row?.status, "input_required");
+    assert.equal(row?.open_questions, 1);
+    assert.equal(row?.lease_waiter, "live");
+    assert.equal(row?.lease_wait_s, 2.3);
+  } finally { p.store.close(); }
+});
+
+test("F7 S8 lease snapshot error preserves hosted status and reports lease_error", () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    f7HostedRun(p, "f7-s8");
+    const dbPath = f6DbPath(ctx);
+    mkdirSync(dirname(dbPath), { recursive: true });
+    writeFileSync(dbPath, "corrupt lease database");
+    const [row] = status(ctx, { ids: ["f7-s8"] });
+    assert.equal(row?.status, "running");
+    assert.equal(typeof row?.lease_error, "string");
+    assert.equal(row?.lease_waiter, undefined);
+  } finally { p.store.close(); }
+});
+
+test("F7 S5 another queued explicit row keeps the overlay after grant", () => {
+  const p = makeProject();
+  const { ctx, clock } = f6Ctx(p);
+  try {
+    f7HostedRun(p, "f7-s5");
+    f6LeaseDb(f6DbPath(ctx), [
+      f7ExplicitRow(1, "f7-s5", clock.now() - 4_000, { state: "granted", granted_at: clock.now() - 1_000 }),
+      f7ExplicitRow(2, "f7-s5", clock.now() - 2_000),
+    ]);
+    const [row] = status(ctx, { ids: ["f7-s5"] });
+    assert.equal(row?.status, "waiting_lease");
+    assert.equal(row?.lease_wait_s, 2);
+    assert.equal("explicit_receipt" in (row ?? {}), false);
+  } finally { p.store.close(); }
+});
+
+test("F7 S5 grant, release, cancel, expiry, and reclaim remove explicit status overlays", async () => {
+  const lease = await import("../../src/lease/db.ts");
+  for (const action of ["grant", "release", "cancel", "expiry", "reclaim"] as const) {
+    const p = makeProject();
+    const { ctx, clock } = f6Ctx(p, { probe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 } });
+    const env = ctx.env;
+    const d = (ctx as Ctx & { leaseDeps: LeaseDeps }).leaseDeps;
+    const path = f6DbPath(ctx);
+    const id = `f7-s5-${action}`;
+    f7HostedRun(p, id);
+    lease.openLease(path, d);
+    const blocker = lease.admitExplicit(path, d, {
+      ownerKey: `${id}-blocker`, checkout: p.root, command: "block", commands: [{ kind: "explicit", command: "block" }],
+      width: 1, rssBytes: 0, priority: 0, runId: null, attemptN: null,
+      holder: { pid: 101, start: "start-live", bootId: "boot-live" }, proof: `${id}-blocker-proof`, waitUntil: null,
+    }, 1);
+    assert.equal(blocker.ok, "granted");
+    const queued = lease.admitExplicit(path, d, {
+      ownerKey: `${id}-owner`, checkout: p.root, command: "work", commands: [{ kind: "explicit", command: "work" }],
+      width: 1, rssBytes: 0, priority: 0, runId: id, attemptN: 1,
+      holder: { pid: 101, start: "start-live", bootId: "boot-live" }, proof: `${id}-proof`,
+      waitUntil: action === "expiry" ? clock.now() + 1 : null,
+    }, 1);
+    assert.equal(queued.ok, "queued");
+
+    const [initial] = status(ctx, { ids: [id] });
+    assert.equal(initial?.status, "waiting_lease", "queued explicit rows overlay before their terminal transition");
+
+    if (action === "grant" || action === "release") {
+      lease.releaseExplicit(path, d, blocker.id, `${id}-blocker`, 1);
+      assert.equal(lease.pollExplicit(path, d, queued.id, `${id}-owner`, 1).ok, "granted");
+      if (action === "release") lease.releaseExplicit(path, d, queued.id, `${id}-owner`, 1);
+    } else if (action === "cancel") {
+      lease.cancelExplicit(path, d, queued.id, `${id}-owner`, 1);
+    } else if (action === "expiry") {
+      clock.advance(2);
+      assert.deepEqual(lease.pollExplicit(path, d, queued.id, `${id}-owner`, 1), { ok: "receipt", id: queued.id, state: "expired" });
+    } else {
+      const dead = { ...d, procStart: () => null };
+      assert.deepEqual(lease.pollExplicit(path, dead, queued.id, `${id}-owner`, 1), { ok: "receipt", id: queued.id, state: "reclaimed" });
+    }
+
+    const [row] = status(ctx, { ids: [id] });
+    assert.equal(row?.status, "running");
+    assert.equal(row?.lease_position, undefined);
+    assert.equal(row?.lease_waiter, undefined);
+    assert.equal("explicit_receipt" in (row ?? {}), false);
+    if (action === "grant") {
+      const summary = lease.readLeaseSummary(path, d);
+      assert.ok(summary.holders.some((holder) => holder.kind === "explicit" && holder.run_id === id), "grant keeps the explicit row in holders");
+    }
+    p.store.close();
+  }
+});
 
 test("F6 S1 unfiltered and empty ids status return the machine summary envelope", () => {
   const p = makeProject();

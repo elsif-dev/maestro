@@ -177,3 +177,79 @@ test("F1 S12 hand-off does not release or fail after another holder adopts", asy
   assert.equal(f.p.store.getAttempt(id, 1)?.stop_reason, undefined);
   assert.equal(f.p.store.getRun(id)?.status, "pending");
 });
+
+test("F7 S9 queued explicit pause extends an expired deadline before the runner timeout check", async () => {
+  const clock = fakeClock();
+  const id = "f7-s9-runner";
+  const f = await setup(id, clock);
+  const originalDeadline = clock.now() - 500;
+  f.p.store.casRun(id, {}, { status: "running", deadline_at: originalDeadline });
+  const blocker = grant(f, id, "f7-s9-blocker", process.pid, procStart(process.pid)!);
+  assert.equal(blocker.ok, "granted");
+  const request = f.lease.admitExplicit(f.dbPath, f.d as never, {
+    ownerKey: "f7-s9-owner", checkout: f.p.root, command: "heavy", commands: [{ kind: "explicit", command: "heavy" }],
+    width: 1, rssBytes: 0, priority: 0, runId: id, attemptN: 1,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: currentBoot },
+    proof: "f7-s9-proof", waitUntil: null,
+  }, 1);
+  assert.equal(request.ok, "queued");
+  const enqueuedAt = clock.now() - 1_000;
+  // The row was enqueued just before the original deadline, so accounting that
+  // queued interval should move the already-past deadline into the future.
+  const db = new (await import("node:sqlite")).DatabaseSync(f.dbPath);
+  db.prepare("UPDATE lease SET enqueued_at = ? WHERE owner_key = ?").run(enqueuedAt, "f7-s9-owner");
+  db.close();
+  f.p.store.insertAttempt({ run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+    argv: [process.execPath, "-e", "setTimeout(() => {}, 2_000)"], env: {}, mux: "none", launched_at: clock.now() - 1_000,
+    log_path: join(f.p.runsDir, `${id}.1.jsonl`) });
+
+  const running = runAttempt({ store: f.p.store, runId: id, n: 1, now: clock.now, env: f.ctx.env,
+    leaseDeps: f.d } as never);
+  await new Promise<void>((resolve) => setTimeout(resolve, 400));
+  const duringPause = f.p.store.getRun(id)!;
+  const attempt = f.p.store.getAttempt(id, 1)!;
+  assert.equal(attempt.stop_reason, undefined, "the first runner tick must not time out on the stale deadline");
+  assert.ok(duringPause.deadline_at! > clock.now());
+  assert.ok((duringPause.lease_wait_ms ?? 0) > 0);
+  const pause = await import("../../src/lease/pause.ts");
+  f.lease.cancelExplicit(f.dbPath, f.d as never, request.id, "f7-s9-owner", 1);
+  const empty = pause.explicitPauseView({ holders: [], queue: [] }, id, 1);
+  pause.accountExplicitPause(f.p.store, id, 1, empty, clock.now());
+  const closedDeadline = f.p.store.getRun(id)!.deadline_at!;
+  clock.advance(closedDeadline - clock.now() + 1);
+  assert.equal(await running, 143);
+  assert.equal(f.p.store.getAttempt(id, 1)?.stop_reason, "timeout",
+    "after the explicit row leaves, the remaining deadline budget still applies");
+});
+
+test("F7 S10 runner flushes the open explicit pause before writing the exit", async () => {
+  const pause = await import("../../src/lease/pause.ts");
+  assert.equal(typeof pause.accountExplicitPause, "function");
+  const clock = fakeClock();
+  const id = "f7-s10-runner";
+  const f = await setup(id, clock);
+  f.p.store.casRun(id, {}, { status: "running", lease_wait_ms: 0, lease_wait_started_at: null,
+    lease_pause_attempt_n: null, lease_pause_accounted_until: null } as never);
+  const blocker = grant(f, id, "f7-s10-runner-blocker", process.pid, procStart(process.pid)!);
+  assert.equal(blocker.ok, "granted");
+  const queued = f.lease.admitExplicit(f.dbPath, f.d as never, {
+    ownerKey: "f7-s10-runner-owner", checkout: f.p.root, command: "heavy", commands: [{ kind: "explicit", command: "heavy" }],
+    width: 1, rssBytes: 0, priority: 0, runId: id, attemptN: 1,
+    holder: { pid: process.pid, start: procStart(process.pid)!, bootId: currentBoot }, proof: "f7-s10-runner-proof", waitUntil: null,
+  }, 1);
+  assert.equal(queued.ok, "queued");
+  f.p.store.insertAttempt({ run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+    argv: [process.execPath, "-e", "setTimeout(() => {}, 75)"], env: {}, mux: "none", launched_at: clock.now() - 100,
+    log_path: join(f.p.runsDir, `${id}.1.jsonl`) });
+  let waitAtExit = 0;
+  const originalCasAttempt = f.p.store.casAttempt.bind(f.p.store);
+  f.p.store.casAttempt = ((runId: string, n: number, where: object, set: Record<string, unknown>) => {
+    if (runId === id && set.exit_code !== undefined) waitAtExit = f.p.store.getRun(id)?.lease_wait_ms ?? 0;
+    return originalCasAttempt(runId, n, where as never, set as never);
+  }) as typeof f.p.store.casAttempt;
+  const advanceDuringWait = setTimeout(() => clock.advance(100), 20);
+  assert.equal(await runAttempt({ store: f.p.store, runId: id, n: 1, now: clock.now, env: f.ctx.env, leaseDeps: f.d } as never), 0);
+  clearTimeout(advanceDuringWait);
+  assert.ok(waitAtExit > 0, "finish flush must precede the persisted attempt exit");
+  assert.ok((f.p.store.getRun(id)?.lease_wait_ms ?? 0) >= waitAtExit);
+});

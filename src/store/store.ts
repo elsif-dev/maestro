@@ -41,6 +41,8 @@ export type Run = {
   lease_wait_ms?: number;
   lease_deadline_remaining_ms?: number | null;
   lease_wait_started_at?: number | null;
+  lease_pause_accounted_until?: number | null;
+  lease_pause_attempt_n?: number | null;
   lease_wait_until?: number | null;
   lease_priority?: number;
   created_at: number;

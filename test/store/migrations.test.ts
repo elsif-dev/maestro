@@ -281,12 +281,20 @@ test("F1 lease-wait rebuild keeps attempts with foreign keys enabled", () => {
   } finally { db.close(); }
 });
 
-test("last migrations append cohorts after command-samples", () => {
+test("last migrations append explicit-lease-pause after cohorts and load-failure", () => {
   const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-11-load-failure");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-11-cohorts");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-10-run-lease-priority");
+  assert.equal(last?.id, "2026-11-12-explicit-lease-pause");
+  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-11-load-failure");
+  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-10-run-lease-priority");
+});
+
+test("F7 S11 explicit lease pause migration is appended after existing migrations", () => {
+  const index = migrations.findIndex((migration) => migration.id === "2026-11-12-explicit-lease-pause");
+  assert.notEqual(index, -1);
+  assert.equal(index, migrations.length - 1);
+  assert.ok(migrations.findIndex((migration) => migration.id === "2026-11-10-command-samples") < index);
 });
 
 test("session marker migration applies and round-trips markers, prepare snapshots, lock CAS, and step ledger", () => {
@@ -314,8 +322,8 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration remains before session markers and later migrations", () => {
-  assert.equal(migrations[migrations.length - 7]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-02-session-markers");
+  assert.equal(migrations[migrations.length - 8]?.id, "2026-11-02-merge-queue-stall");
+  assert.equal(migrations[migrations.length - 7]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));

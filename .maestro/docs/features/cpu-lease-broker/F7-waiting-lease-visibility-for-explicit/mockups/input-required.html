@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Input-required run with queued explicit lease</title><style>body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:58rem;margin:2rem auto;padding:0 1rem}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}p{max-width:72ch;color:#d3d3d3}</style></head><body><main><h1>Open question remains visible during lease wait</h1><p>A queued explicit row does not replace an already persisted input-required state. The status row keeps the question and adds live lease fields.</p><h2>Filtered status</h2><pre><code>[{
+  "run_id": "run-w7",
+  "status": "input_required",
+  "open_questions": [{"id":"q-1","question":"Which migration target should this use?"}],
+  "lease_wait_s": 9.6,
+  "lease_position": 3,
+  "lease_waiter": "live"
+}]</code></pre><p>The controller can still see and answer the open question while the worker's explicit request remains queued.</p></main></body></html>

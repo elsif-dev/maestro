@@ -490,6 +490,11 @@ export const migrations: Migration[] = [
       ALTER TABLE attempts ADD COLUMN load_matching_reading TEXT;
     `,
   },
+  {
+    id: "2026-11-12-explicit-lease-pause",
+    sql: `ALTER TABLE runs ADD COLUMN lease_pause_accounted_until INTEGER;
+      ALTER TABLE runs ADD COLUMN lease_pause_attempt_n INTEGER;`,
+  },
 ];
 
 /**
