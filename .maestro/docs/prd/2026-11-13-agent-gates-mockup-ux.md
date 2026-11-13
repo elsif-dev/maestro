@@ -35,19 +35,19 @@ Constraints from `AGENTS.md` and the notes: source stays erasable TypeScript; ru
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Opt-in `workflow.auto_approve` for plan gates | Gate config | Maintainers | — | |
-| F2 | Verdict record and round engine | Critic gates | Feature authors and controllers | F1 | |
-| F3 | Reviewer critic verdict shape | Critic gates | Reviewer agents | F2 | |
-| F4 | Feature-start prompts for the critic gates | Critic gates | Feature authors and controllers | F1, F2, F3 | |
-| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4, F12 | |
-| F6 | Audit on feature stage and status | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F7 | Audit in session wrapup | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F8 | Agent-approved gates section on the PR | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F9 | ANSI terminal panels in `maestro serve` | Rendered UX | CLI and MCP feature authors; people reviewing UX | — | |
-| F10 | Feature UX approval on the rendered page | Rendered UX | UI, CLI, and MCP feature authors; people reviewing UX | F9 | |
-| F11 | ux-review on the rendered page | Rendered UX | People reviewing UX; UI, CLI, and MCP feature authors | F9 | |
-| F12 | In-flight plan gates switch at the next gate | Adoption | Teams with work in flight; feature authors and controllers | F1, F2, F4 | |
-| F13 | In-flight UX keeps the path it started | Adoption | Teams with work in flight | F10 | |
+| F1 | Opt-in `workflow.auto_approve` for plan gates | Gate config | Maintainers | — | #262 |
+| F2 | Verdict record and round engine | Critic gates | Feature authors and controllers | F1 | #263 |
+| F3 | Reviewer critic verdict shape | Critic gates | Reviewer agents | F2 | #264 |
+| F4 | Feature-start prompts for the critic gates | Critic gates | Feature authors and controllers | F1, F2, F3 | #265 |
+| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4, F12 | #266 |
+| F6 | Audit on feature stage and status | Audit | Coordinating users; feature authors and controllers | F2 | #267 |
+| F7 | Audit in session wrapup | Audit | Coordinating users; feature authors and controllers | F2 | #268 |
+| F8 | Agent-approved gates section on the PR | Audit | Coordinating users; feature authors and controllers | F2 | #269 |
+| F9 | ANSI terminal panels in `maestro serve` | Rendered UX | CLI and MCP feature authors; people reviewing UX | — | #270 |
+| F10 | Feature UX approval on the rendered page | Rendered UX | UI, CLI, and MCP feature authors; people reviewing UX | F9 | #271 |
+| F11 | ux-review on the rendered page | Rendered UX | People reviewing UX; UI, CLI, and MCP feature authors | F9 | #272 |
+| F12 | In-flight plan gates switch at the next gate | Adoption | Teams with work in flight; feature authors and controllers | F1, F2, F4 | #273 |
+| F13 | In-flight UX keeps the path it started | Adoption | Teams with work in flight | F10 | #274 |
 
 ### F1. Opt-in `workflow.auto_approve` for plan gates
 
@@ -172,11 +172,16 @@ As a person approving a feature’s UX, I want the rendered page opened for me, 
 
 ### F11. ux-review on the rendered page
 
+**Amended (2026-11-13):** Settlement hashes every renderable file under the ux-review `mockups/` folder, including nested files. Adding, changing, or removing one un-settles the review, and the page lists exactly that set.
+
 As a person running `/maestro:ux-review` before a PRD, I want the same rendered page, the same frames, and a check that rejects a bad index, so the pre-PRD review judges the mockups the feature path will judge.
 
 - Given `/maestro:ux-review` produces a review under `.maestro/docs/ux/<slug>/`, When the artifact is written, Then it reuses `mockups/`, `versions/`, and the live annotator. UI screens are HTML mockups. CLI or MCP output is `.txt` or `.ansi` frames, error states included, rendered by F9. A review with both surfaces includes both on `/ux/<slug>/`.
 - Given the controller asks the person to approve the review, When it calls `open_page` with the slug and `kind: 'ux'`, Then the tool returns the existing `<serve-origin>/ux/<slug>/` page, and the controller asks in the pane. Settle runs after that approval.
-- Given settle records the review, When it commits, Then it stores a hash of each mockup and frame file the index lists, with the same durability rule as F10. Given a hashed file’s bytes later differ, or a hashed file is missing, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
+- Given settle records the review, When it commits, Then it stores a hash of the exact bytes of every renderable file under the ux-review `mockups/` folder, including nested files, with the same durability rule as F10. Renderable files are `.html`, `.htm`, `.txt`, and `.ansi`. The set is that whole folder, not only the files the index lists.
+- Given the ux-review page is served, When it lists files, Then it lists exactly that renderable set and no other file.
+- Given a hashed file’s bytes later differ, or a hashed file is missing, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
+- Given a renderable file is added under the ux-review `mockups/` folder after settlement, including a nested file, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
 - Given `ux.md` is still required by `src/ux/init.ts` and `src/ux/check.ts`, When the review is written, Then `ux.md` is a short index of the rendered files and keeps the sections those checks require.
 - Given the index names a missing file, a path that escapes `mockups/`, or a file that is not `.html`, `.htm`, `.txt`, or `.ansi`, When `src/ux/check.ts` runs, Then the check fails and names that path.
 - Given `plugin/skills/ux-review/SKILL.md` is updated, When a controller follows it, Then the approval ask is the rendered page in the pane, and the skill still does not edit `ux.md` or `mockups/` itself.

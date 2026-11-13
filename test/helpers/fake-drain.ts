@@ -1,0 +1,139 @@
+import { compareTrees, classifyQa } from "../../src/queue/boundaries.ts";
+import type { ConflictFixture, DispatchCall, DispatchRequest, DispatchReturn, FakeWait, QaDispatchResult, QaInput, ScriptedMerge, StopResult, TreeRef } from "../../src/queue/boundaries.ts";
+import { openQueueFileStore } from "./fake-queue.ts";
+
+export class FakeDrainError extends Error {
+  readonly code: "unscripted" | "bad_priority" | "unknown_run" | "missing_tree" | "wrong_pr" | "missing_brief";
+  constructor(code: FakeDrainError["code"]) { super(code); this.code = code; }
+}
+
+type QaScript = QaInput & { pending?: boolean; waiting_lease?: boolean; lease_position?: number; duration_ms?: number; setup_duration_ms?: number; diff_paths?: string[] };
+type RestackDiff = { pr: number; before: string; after: string };
+type MergeLog = { pr: number; merged: boolean; ci_wait_ms?: number; tree?: string };
+
+export function createFakeDrain() {
+  const file = openQueueFileStore();
+  const qaScripts: QaScript[] = [];
+  const reviewerScripts: string[] = [];
+  const mergeScripts: ScriptedMerge[] = [];
+  const calls: DispatchCall[] = [];
+  const reports = new Map<string, FakeWait["reports"][number]>();
+  const held = new Map<string, { role: string; script: QaScript }>();
+  const diffRows: RestackDiff[] = [];
+  const merges: MergeLog[] = [];
+  let nextId = 1;
+  let currentMain: string | null = null;
+  let lastVerifiedTree: string | null = null;
+
+  const qaReport = (run_id: string, script: QaScript): FakeWait["reports"][number] => {
+    const classified = classifyQa(script);
+    const qa: QaDispatchResult = { ...classified };
+    if (script.duration_ms !== undefined) qa.duration_ms = script.duration_ms;
+    if (script.setup_duration_ms !== undefined) qa.setup_duration_ms = script.setup_duration_ms;
+    if (script.diff_paths !== undefined) qa.diff_paths = [...script.diff_paths];
+    return { run_id, role: "qa", status: "done", result: typeof script.result === "string" ? script.result : "", qa };
+  };
+
+  return {
+    get store() { return file.store; },
+    dbPath: file.dbPath,
+    calls,
+    merges,
+    get currentMain() { return currentMain; },
+    get lastVerifiedTree() { return lastVerifiedTree; },
+    get externalMove() { return currentMain !== lastVerifiedTree; },
+    get restackDiffs() { return diffRows.map(row => ({ ...row })); },
+    close: () => file.close(),
+    reopen: () => file.reopen(),
+    scriptQa(input: QaScript) { qaScripts.push({ ...input, ...(Array.isArray(input.failure_names) ? { failure_names: [...input.failure_names] } : {}) }); },
+    scriptReviewer(result: string) { reviewerScripts.push(result); },
+    scriptPrMerge(script: ScriptedMerge) { mergeScripts.push({ ...script, result: { ...script.result } }); },
+    dispatchCount(role: string) { return calls.filter(call => call.role === role).length; },
+    dispatch(req: DispatchRequest): DispatchReturn {
+      if (typeof req.brief !== "string") throw new FakeDrainError("missing_brief");
+      if (req.leasePriority !== undefined && req.leasePriority !== 0 && req.leasePriority !== 1) throw new FakeDrainError("bad_priority");
+      const peek = req.role === "qa" ? qaScripts[0] : undefined;
+      if (peek?.waiting_lease && (typeof peek.lease_position !== "number" || !Number.isFinite(peek.lease_position))) throw new FakeDrainError("bad_priority");
+      const run_id = `fake-${nextId++}`;
+      const call: DispatchCall = { run_id, role: req.role, brief: req.brief, cwd: req.cwd };
+      if (req.leasePriority !== undefined) call.leasePriority = req.leasePriority;
+      for (const key of ["test", "setup", "label", "tags", "tier", "timeout_min"] as const) if (key in req) Object.assign(call, { [key]: req[key] });
+      calls.push(call);
+      if (req.role === "qa") {
+        const script = qaScripts.shift() ?? { error: "dispatch" };
+        if (script.pending || script.waiting_lease) held.set(run_id, { role: req.role, script });
+        else reports.set(run_id, qaReport(run_id, script));
+        return script.waiting_lease ? { run_id, status: "waiting_lease", lease_position: script.lease_position! } : { run_id };
+      }
+      if (req.role === "reviewer") {
+        const result = reviewerScripts.shift();
+        if (result === undefined) throw new FakeDrainError("unscripted");
+        reports.set(run_id, { run_id, role: "reviewer", status: "done", result });
+      } else reports.set(run_id, { run_id, role: req.role, status: "done", result: "" });
+      return { run_id };
+    },
+    complete(run_id: string) {
+      const item = held.get(run_id);
+      if (!item) throw new FakeDrainError("unknown_run");
+      held.delete(run_id);
+      reports.set(run_id, qaReport(run_id, item.script));
+    },
+    wait({ ids }: { ids: string[]; for?: number }): FakeWait {
+      const found: FakeWait["reports"] = [];
+      const pending: string[] = [];
+      for (const run_id of ids) {
+        const report = reports.get(run_id);
+        if (report) found.push(report);
+        else if (held.has(run_id)) pending.push(run_id);
+        else found.push({ run_id, status: "error", result: "unknown run" });
+      }
+      return { reports: found, pending, questions: [], tasks: [] };
+    },
+    stop({ ids, reason }: { ids: string[]; reason?: string }): StopResult {
+      const stopped: string[] = [], unknown: string[] = [], already_ended: string[] = [];
+      for (const run_id of ids) {
+        const item = held.get(run_id);
+        if (item) {
+          held.delete(run_id);
+          const stopReason = reason === undefined ? "stop" : `stop: ${reason}`;
+          const shown = stopReason.startsWith("stop: ") ? stopReason.slice(6) : stopReason;
+          reports.set(run_id, { run_id, role: item.role, status: "stopped", result: `killed: ${shown}` });
+          stopped.push(run_id);
+        } else if (reports.has(run_id)) already_ended.push(run_id);
+        else unknown.push(run_id);
+      }
+      return { stopped, unknown, already_ended, alive: [] };
+    },
+    leasePriorityOf(run_id: string) {
+      const call = calls.find(item => item.run_id === run_id);
+      if (!call) throw new FakeDrainError("unknown_run");
+      return call.leasePriority;
+    },
+    prMerge(pr: number) {
+      const script = mergeScripts[0];
+      if (!script) throw new FakeDrainError("unscripted");
+      if (script.result.pr !== pr) throw new FakeDrainError("wrong_pr");
+      if (script.result.merged && (typeof script.tree !== "string" || script.tree.length === 0)) throw new FakeDrainError("missing_tree");
+      mergeScripts.shift();
+      const log: MergeLog = { pr, merged: script.result.merged };
+      if (script.ci_wait_ms !== undefined) log.ci_wait_ms = script.ci_wait_ms;
+      if (script.tree !== undefined) log.tree = script.tree;
+      merges.push(log);
+      if (script.result.merged) currentMain = lastVerifiedTree = script.tree!;
+      return script.result;
+    },
+    setMain(tree: string) { currentMain = tree; },
+    moveMain(tree: string) { currentMain = tree; },
+    compare(actual: TreeRef, expected: TreeRef) { return compareTrees(actual, expected); },
+    scriptRestackDiff(diff: RestackDiff) {
+      const idx = diffRows.findIndex(row => row.pr === diff.pr);
+      if (idx < 0) diffRows.push({ ...diff }); else diffRows[idx] = { ...diff };
+    },
+    restackDiff(pr: number) {
+      const row = diffRows.find(item => item.pr === pr);
+      if (!row) throw new FakeDrainError("unscripted");
+      return { ...row, changed: row.before !== row.after };
+    },
+    conflict(fixture: ConflictFixture) { return { class: fixture.class, paths: [...fixture.paths] }; },
+  };
+}

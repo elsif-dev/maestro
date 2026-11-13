@@ -1,0 +1,70 @@
+import type { MergeResult } from "../pr/merge.ts";
+import type { Gate, GateName } from "../pr/gates.ts";
+
+export type { MergeResult, Gate, GateName };
+
+export type QaClass = "green" | "real_red" | "inconclusive";
+export type QaErrorKind = "dispatch" | "lease" | "sandbox" | "timeout";
+export type InconclusiveReason = "missing_totals" | "invalid_totals" | "name_count" | QaErrorKind;
+
+export type QaInput = {
+  tests_run?: unknown;
+  failures?: unknown;
+  failure_names?: unknown;
+  error?: unknown;
+  prose?: unknown;
+  class?: unknown;
+  result?: unknown;
+};
+
+export type ClassifiedQa =
+  | { class: "green"; tests_run: number; failures: 0; failure_names: string[] }
+  | { class: "real_red"; tests_run: number; failures: number; failure_names: string[] }
+  | { class: "inconclusive"; reason: InconclusiveReason };
+
+const qaErrors: QaErrorKind[] = ["dispatch", "lease", "sandbox", "timeout"];
+const isTotal = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+export function classifyQa(input: QaInput): ClassifiedQa {
+  if (qaErrors.includes(input.error as QaErrorKind)) return { class: "inconclusive", reason: input.error as QaErrorKind };
+  if (input.error !== undefined) return { class: "inconclusive", reason: "invalid_totals" };
+  if (input.tests_run === undefined || input.failures === undefined) return { class: "inconclusive", reason: "missing_totals" };
+  if (!isTotal(input.tests_run) || !isTotal(input.failures) || (input.failure_names !== undefined && (!Array.isArray(input.failure_names) || !input.failure_names.every(name => typeof name === "string")))) {
+    return { class: "inconclusive", reason: "invalid_totals" };
+  }
+  const names = input.failure_names as string[] | undefined;
+  if (input.failures === 0) return { class: "green", tests_run: input.tests_run, failures: 0, failure_names: names ?? [] };
+  if (names?.length === input.failures && names.every(name => name.length > 0)) {
+    return { class: "real_red", tests_run: input.tests_run, failures: input.failures, failure_names: names };
+  }
+  return { class: "inconclusive", reason: "name_count" };
+}
+
+export type ScriptedMerge = { result: MergeResult; tree?: string; ci_wait_ms?: number };
+export type ConflictClass = "clean" | "trivial" | "non_trivial";
+export type ConflictFixture = { class: ConflictClass; paths: string[] };
+export type TreeRef = { commit: string; tree: string };
+
+export function compareTrees(actual: TreeRef, expected: TreeRef): { match: boolean; actualTree: string; expectedTree: string } {
+  return { match: actual.tree === expected.tree, actualTree: actual.tree, expectedTree: expected.tree };
+}
+
+export type DispatchRequest = {
+  role: string;
+  brief: string;
+  cwd: string;
+  leasePriority?: 0 | 1;
+  test?: boolean;
+  setup?: boolean;
+  label?: string;
+  tags?: Record<string, string>;
+  tier?: string;
+  timeout_min?: number;
+};
+export type DispatchCall = DispatchRequest & { run_id: string };
+export type DispatchReturn = { run_id: string } | { run_id: string; status: "waiting_lease"; lease_position: number };
+export type QaDispatchResult = ClassifiedQa & { duration_ms?: number; setup_duration_ms?: number; diff_paths?: string[] };
+export type RunReport = { run_id: string; status: "done" | "stopped"; role: string; result: string; qa?: QaDispatchResult };
+export type UnknownRunReport = { run_id: string; status: "error"; result: "unknown run" };
+export type FakeWait = { reports: Array<RunReport | UnknownRunReport>; pending: string[]; questions: []; tasks: [] };
+export type StopResult = { stopped: string[]; unknown: string[]; already_ended: string[]; alive: string[] };
