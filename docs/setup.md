@@ -325,6 +325,14 @@ The built-in `merge-queue` role is enabled by default and uses Claude tiers only
 
 The merge-queue session itself never acquires a lease. Dispatching that role with setup, test or a configured `roles.merge-queue.prepare` is rejected; configuration validation reports `roles.merge-queue.prepare: the merge-queue session is never leased`. A dispatch rejected for a host prefix reports `merge-queue cannot run a host prefix; the merge-queue session is never leased`. Only dispatched QA and reviewer runs receive queue priority, for their host prefixes and their explicit leases. See `src/dispatch/launch.ts`, `src/config/schema.ts` and `src/queue/driver.ts`.
 
+The project-only `merge_queue` block in `.maestro/config.yml` configures `batch_size` (default `4`, integer from `1` through `8`) and `eta_fallback_s` (default `1080` seconds, integer at least `1`). The fallback ETA is used before a batch duration has been recorded. Omit the block to use both defaults. Invalid values are configuration errors; `config.local.yml` does not accept this block. This release stores and validates `batch_size`, but the queue still claims and tests one PR at a time: the effective window stays `1` until the batch-enabled release. See `src/config/schema.ts`.
+
+```yaml
+merge_queue:
+  batch_size: 4
+  eta_fallback_s: 1080
+```
+
 Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
 
 ### Session kickoff and wrapup
