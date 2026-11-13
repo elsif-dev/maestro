@@ -150,6 +150,18 @@ test("F9 S18 throughput load bounds comparison rows, keeps no-prefix waits, and 
       lease_wait_ms: 18_000,
       lease_wait_started_at: ASOF - 3 * HOUR,
     });
+    insertRun(p, "s18-wait-after-window", {
+      createdAt: ASOF + MINUTE,
+      concluded_at: ASOF + 2 * MINUTE,
+      lease_wait_ms: 0,
+      lease_wait_started_at: ASOF + MINUTE,
+    });
+    insertRun(p, "s18-wait-starts-at-end", {
+      createdAt: ASOF,
+      concluded_at: ASOF,
+      lease_wait_ms: 1,
+      lease_wait_started_at: null,
+    });
 
     const before = snapshot(p);
 
@@ -164,6 +176,8 @@ test("F9 S18 throughput load bounds comparison rows, keeps no-prefix waits, and 
     assert.ok(comparison.runs.some((run) => run.id === "s18-malformed"), "a malformed prefix string is returned, not thrown on");
     assert.equal(comparison.runs.some((run) => run.id === "s18-wait"), false, "a no-prefix run is never a comparison member");
     assert.ok(comparison.leaseWaitRuns.some((run) => run.id === "s18-wait" && run.leaseWaitMs === 18_000), "a no-prefix wait still reaches leaseWaitRuns");
+    assert.equal(comparison.leaseWaitRuns.some((run) => run.id === "s18-wait-after-window"), false, "a wait starting after the window is excluded");
+    assert.ok(comparison.leaseWaitRuns.some((run) => run.id === "s18-wait-starts-at-end"), "a closed wait starting exactly at end is included");
 
     const recent = comparison.runs.find((run) => run.id === "s18-recent")!;
     assert.equal(recent.loadAttributable, true, "the latest attempt supplies load_attributable");
