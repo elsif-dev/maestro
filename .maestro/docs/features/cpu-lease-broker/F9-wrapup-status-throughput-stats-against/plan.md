@@ -1,6 +1,6 @@
 # Wrapup/status throughput stats against baseline build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Wrapup/status throughput stats against baseline (#194)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c66
 **Architecture:** .maestro/docs/features/cpu-lease-broker/F9-wrapup-status-throughput-stats-against/architecture.md@e872b8d
