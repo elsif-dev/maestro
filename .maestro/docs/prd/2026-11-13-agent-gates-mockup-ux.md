@@ -25,7 +25,7 @@ Constraints from `AGENTS.md` and the notes: source stays erasable TypeScript; ru
 **Amended (2026-11-13):** Outcome 2 is owned by F5. Outcome 3 includes a feature that has both a UI and a CLI or MCP surface.
 
 1. On a project that sets `workflow.auto_approve` to `hld`, `qa-plan`, and `plan`, a user-visible feature asks the person at three gates: the rendered UX, sign-off, and merge. The HLD, QA plan, and implementation plan ask the person only after three critic rounds fail to approve, or when that stage is left on the human path. The concept’s “about 6 to 3” counts today’s UX, HLD, QA plan, plan feedback ask, sign-off, and merge. That count is the concept’s claim, not a measured baseline. The plan stage’s current ask is a feedback ask (`f5-plan.md`), not a required approval gate. Removing that feedback ask is part of the claim’s six, and it is not the same change as removing a required approval gate.
-2. A plan gate the critic approves opens no question to the person, so the controller is not idle waiting on them at that gate. F5 records the wait from the gate-start event to the approval commit, split by critic-approved, escalated, and human-path. No wait baseline was supplied. The split is the measurement. A lower idle time is the aim, and it is not claimed until the split exists.
+2. A plan gate the critic approves opens no question to the person, so the controller is not idle waiting on them at that gate. F5 records the wait from ready to the approval commit, split by critic-approved, escalated, and human-path. Ready is the gate-start event, or, for a pre-opt-in ask, the earliest ready commit before opt-in. No wait baseline was supplied. The split is the measurement. A lower idle time is the aim, and it is not claimed until the split exists.
 3. The person approves UX from the rendered page the controller opens. A UI feature has HTML mockups. A CLI or MCP feature has terminal frames, error states included. A feature with both surfaces has both, on that same page. The index `ux.md` is not the artifact they judge.
 4. The audit makes these counts possible for opted-in gates: critic approvals, escalations, rounds that failed, findings marked blocking, and verdicts marked same runtime. Whether a blocking finding was later confirmed, and whether a defect escaped the critic, is a later judgement. This PRD sets no numeric bar for that judgement.
 
@@ -39,7 +39,7 @@ Constraints from `AGENTS.md` and the notes: source stays erasable TypeScript; ru
 | F2 | Verdict record and round engine | Critic gates | Feature authors and controllers | F1 | |
 | F3 | Reviewer critic verdict shape | Critic gates | Reviewer agents | F2 | |
 | F4 | Feature-start prompts for the critic gates | Critic gates | Feature authors and controllers | F1, F2, F3 | |
-| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4 | |
+| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4, F12 | |
 | F6 | Audit on feature stage and status | Audit | Coordinating users; feature authors and controllers | F2 | |
 | F7 | Audit in session wrapup | Audit | Coordinating users; feature authors and controllers | F2 | |
 | F8 | Agent-approved gates section on the PR | Audit | Coordinating users; feature authors and controllers | F2 | |
@@ -61,7 +61,7 @@ As a maintainer, I want one project setting that names which plan gates a critic
 
 ### F2. Verdict record and round engine
 
-**Amended (2026-11-13):** `feature approve` enforces a durable verdict record. Same-runtime review still runs and is marked. After escalation, a change request stays with the person.
+**Amended (2026-11-13):** `feature approve` enforces a durable verdict record. Same-runtime review still runs and is marked. After escalation, a change request stays with the person. The revision hash excludes the marked audit section and the Status line, so writing the audit does not invalidate the verdict.
 
 As a feature controller, I want a listed HLD, QA-plan, or plan gate to approve only when a durable verdict matches the document now on disk, so a restart or a hand-edited stage doc cannot pass the gate.
 
@@ -71,14 +71,15 @@ As a feature controller, I want a listed HLD, QA-plan, or plan gate to approve o
 - Given another runtime is selected, When the verdict is stored, Then the same-runtime flag is false.
 - Given the critic returns findings, When a finding is marked blocking for correctness, a missing requirement, an untestable plan, or a contradiction with the PRD or the HLD, Then that finding blocks approval. A nit does not block. A finding marked blocking for any other reason does not block.
 - Given a critic verdict has no blocking finding and states a strongest objection, When the engine stores it, Then the record can approve. The objection is required on every complete critic verdict.
-- Given a round is counted, When the engine stores it, Then a round is one critic verdict on one document revision. The record holds the critic run id, a hash of that document’s exact bytes, the findings with their blocking flags and reasons, the strongest objection, the same-runtime flag, and the round number. An author revision between rounds appends the previous hash, the new hash, and that the author revised.
+- Given a round is counted, When the engine stores it, Then a round is one critic verdict on one document revision. The record holds the critic run id, the revision hash, the findings with their blocking flags and reasons, the strongest objection, the same-runtime flag, and the round number. An author revision between rounds appends the previous hash, the new hash, and that the author revised.
+- Given a verdict records a revision hash, When the hash is computed, Then it covers the stage document with the marked audit section and the Status line excluded. The audit section is the text between `<!-- maestro:gate-audit:start -->` and `<!-- maestro:gate-audit:end -->`, markers included. **Amended (2026-11-13):** writing or updating that section does not change the hash, and changing the Status line does not change the hash. Any other edit changes the hash and invalidates a verdict hashed from the previous text.
 - Given the critic launch fails, the run times out, or the verdict is malformed or incomplete (it does not parse, it omits the strongest objection, it omits findings, or a blocking flag has none of the four reasons), When the engine handles that attempt, Then it retries the launch once. Given the retry returns a complete verdict, When the round is stored, Then that verdict is the round. Given the retry also fails, times out, or is malformed or incomplete, When the round is stored, Then the round counts as failed.
 - Given a listed gate has no valid approval yet, When a round finishes, Then the round count increases by one, and a valid approval stops the loop. At most 3 critic rounds run. The count is the stored rounds, so a controller restart continues from the stored count.
 - Given 3 critic rounds end without a valid approval, When the cap is reached, Then the gate escalates to the person. The escalation summary includes both sides (the author’s position and the critic’s position), the open blocking findings, and the strongest objection. There is no judge agent.
 - Given the person requests changes after that escalation, When the author revises, Then the person decides the revised document. The engine starts no further critic round. The durable record marks the gate as staying on the human path, including across a controller restart, until a human verdict approves it.
-- Given a valid critic approval whose document hash equals the document’s current bytes, or a human verdict whose hash equals those bytes and whose gate is escalated or already staying on the human path, When `feature approve` runs, Then it stamps Approved and commits.
-- Given a listed gate has no matching verdict for the document’s current bytes, When `feature approve` runs, Then it refuses and the document stays unapproved. A hand-edit of the stage-doc prose is not a verdict.
-- Given a round or a human verdict is stored, When the stage document is written, Then it shows the readable audit (findings, strongest objection, verdict, same-runtime mark, round number, author revisions, and the escalation summary when the gate escalated). The sections `feature check` already requires stay in place. The durable record is what `feature approve` reads.
+- Given a valid critic approval whose revision hash equals the current document’s revision hash, or a human verdict whose hash equals that revision hash and whose gate is escalated, already staying on the human path, or classified by F12 as open before opt-in, When `feature approve` runs, Then it stamps Approved and commits. Stamping Status and writing the audit section leave the revision hash unchanged.
+- Given a listed gate has no matching verdict for the current revision hash, When `feature approve` runs, Then it refuses and the document stays unapproved. A hand-edit of the stage-doc prose outside the audit section and the Status line is not a verdict.
+- Given a round or a human verdict is stored, When the stage document is written, Then the readable audit is written only inside the marked audit section. The audit shows findings, the strongest objection, the verdict, the same-runtime mark, the round number, author revisions, and the escalation summary when the gate escalated. The sections `feature check` already requires stay in place. The durable record is what `feature approve` reads.
 - Given the high-level design picks a store table for the record, When the migration ships, Then it is append-only under `src/store/migrations.ts`. Given it picks a file, When the process restarts, Then the stored rounds and verdicts are still there. This PRD leaves the file-or-table choice to the high-level design.
 
 ### F3. Reviewer critic verdict shape
@@ -104,13 +105,14 @@ As a controller following feature-start, I want the HLD, QA-plan, and plan promp
 
 ### F5. Plan-gate wait recording
 
-**Amended (2026-11-13):** This slice owns the wait measurement from Outcome 2.
+**Amended (2026-11-13):** This slice owns the wait measurement from Outcome 2, including a pre-opt-in ask whose ready time comes from git.
 
 As a coordinating user, I want the wait from “document ready for approval” to the approval commit, split by how the gate ended, so idle time at plan gates is measured.
 
-- Given an `hld`, `qa-plan`, or `plan` document is submitted for approval, When the F2 engine accepts it on the critic path, or the F4 human-path prompt asks the person, Then a gate-start event is stored for that feature, stage, and document-byte hash, with the submission time. That event is “ready”. A later submit of the same bytes does not move the time. The event uses F2’s durable record and survives a controller restart.
+- Given an `hld`, `qa-plan`, or `plan` document is submitted for approval, When the F2 engine accepts it on the critic path, or the F4 human-path prompt asks the person, Then a gate-start event is stored for that feature, stage, and F2 revision hash, with the submission time. That event is “ready”. A later submit of the same revision hash does not move the time. The event uses F2’s durable record and survives a controller restart.
 - Given that document is approved, When the wait is computed, Then the wait is the `feature approve` commit time minus the gate-start time. The cohort is critic-approved when a critic verdict approved it, escalated when a human verdict approved it after F2 escalated (including when the person requested changes and later approved), and human-path when the critic never took the gate.
-- Given a gate has no gate-start event, When wait is reported, Then that gate is omitted, and it is not reported as zero.
+- Given F12 classifies the gate as open before opt-in, When the wait is computed, Then the ready time is the earlier of the times that exist before opt-in: the commit time of the earliest ready-form commit of that stage doc, and the gate-start event time. The cohort is human-path. The wait is the approval commit time minus that ready time. **Amended (2026-11-13):** this is the pre-opt-in ask, and it is recorded even when no gate-start event exists.
+- Given a gate has no gate-start event and F12 does not classify it as open before opt-in, When wait is reported, Then that gate is omitted, and it is not reported as zero.
 - Given a feature and stage whose wait was computed, When the record is read back, Then it returns the cohort and the wait for that gate. F6, F7, and F8 show the verdict audit; the wait itself is this record.
 
 ### F6. Audit on feature stage and status
@@ -124,9 +126,10 @@ As a person accountable for a feature, I want `feature stage` and `status` to sh
 
 ### F7. Audit in session wrapup
 
-As a coordinating user, I want the session wrapup to include the same audit for features that session touched, so the end-of-session note matches the stage doc.
+As a coordinating user, I want the session wrapup to include the same audit for features that session touched, so the end-of-session note matches the stage doc. **Amended (2026-11-13):** the audits are captured before wrapup removes a merged worktree.
 
-- Given a session worktree resolves through `refFor` to a feature with F2 verdict records, When the wrapup summary is written (`src/session/summary.ts`, `src/session/wrapup.ts`), Then the summary includes each of that feature’s plan-gate audits from F2, including the escalation summary when the gate escalated.
+- Given wrapup will remove a merged worktree (`wrapupFinalize` runs the `remove` step in `src/session/wrapup.ts` before `wrapupSummary`), When finalize begins, Then each prepared worktree’s feature ref, resolved through `refFor`, and its F2 plan-gate audits are captured before any removal.
+- Given the wrapup summary is written (`src/session/summary.ts`, `src/session/wrapup.ts`), When it includes audits, Then it builds them from that capture, including a feature whose worktree was removed earlier in the same wrapup. The captured audit includes the escalation summary when the gate escalated.
 - Given a session feature has no F2 verdict record, When the wrapup summary is written, Then the wrapup text is unchanged from today.
 - Given several features in the session have audits, When the summary is written, Then each feature is identified by its ref, and one feature’s audit is not attributed to another.
 
@@ -153,14 +156,15 @@ As a CLI or MCP feature author, I want terminal frames served as safe terminal p
 
 ### F10. Feature UX approval on the rendered page
 
-**Amended (2026-11-13):** The controller opens a feature mockup URL and asks in the pane. Approval is bound to file hashes. A hybrid feature produces both artifact kinds.
+**Amended (2026-11-13):** The controller opens a feature mockup URL and asks in the pane. Approval hashes every renderable file under `mockups/`. A hybrid feature produces both artifact kinds. Adding, changing, or removing one of those files reopens UX.
 
 As a person approving a feature’s UX, I want the rendered page opened for me, and I want a later edit to a mockup or frame to reopen UX, so I judge the screens and output I will see.
 
 - Given a UI feature on the new UX path, When the UX artifact is produced, Then it includes HTML mockups under the feature’s `mockups/` folder and snapshots under `versions/`. Given a CLI or MCP feature, When the UX artifact is produced, Then it includes `.txt` or `.ansi` frames for the command output and for error states, rendered by F9. Given a feature has both a UI surface and a CLI or MCP surface, When the UX artifact is produced, Then it includes both, and both appear on the same rendered page.
 - Given the controller asks for feature UX approval, When it calls `open_page` with the feature ref and `kind: 'ux'`, Then the tool returns `<serve-origin>/mockups/<prd>/<feature>/`, where `<prd>/<feature>` is the feature folder under `.maestro/docs/features/`. The controller prints that URL and asks for approval in the pane. The ask is not a control embedded in the mockup HTML.
-- Given the person approves in the pane, When `feature approve` stamps `ux.md`, Then the approval record stores a hash of the exact bytes of each mockup and frame file the index lists. The record survives a controller restart. The high-level design chooses the same file-or-table durability as F2.
-- Given any of those files’ bytes later differ from the stored hash, or a hashed file is missing, When `deriveStage` runs, Then UX is not ready and the feature returns to the UX stage. A change that only touches `ux.md` still uses today’s changed-since-approval check as well.
+- Given the person approves in the pane, When `feature approve` stamps `ux.md`, Then the approval record stores a hash of the exact bytes of every renderable file under the feature’s `mockups/` folder, including nested files. Renderable files are `.html`, `.htm`, `.txt`, and `.ansi`. The set is that whole folder, not only the files `ux.md` names. The record survives a controller restart. The high-level design chooses the same file-or-table durability as F2.
+- Given the feature mockup page is served, When it lists files, Then it lists exactly that renderable set and no other file.
+- Given a renderable file under `mockups/` is added, its bytes change, or it is removed, When `deriveStage` runs, Then UX is not ready and the feature returns to the UX stage. A change that only touches `ux.md` still uses today’s changed-since-approval check as well.
 - Given `src/ux/init.ts`, `src/ux/check.ts`, and the feature UX check still require `ux.md`, When UX is written, Then `ux.md` is a short index that points at the rendered mockups and frames and keeps the sections those checks require. The index is not the artifact under judgement.
 - Given the index names a missing file, a path that escapes `mockups/`, or a file that is not `.html`, `.htm`, `.txt`, or `.ansi`, When the feature UX check or `src/ux/check.ts` runs, Then the check fails and names that path. `feature approve` already refuses while the check fails.
 - Given the feature UX prompt `plugin/skills/feature-start/stages/f2-ux.md` runs for a feature on this path, When it asks for approval, Then it uses the `open_page` URL above and the pane ask. A change request still goes through `ux-designer` and the live annotator. The frames stay static rendered frames.
@@ -179,12 +183,14 @@ As a person running `/maestro:ux-review` before a PRD, I want the same rendered 
 
 ### F12. In-flight plan gates switch at the next gate
 
-**Amended (2026-11-13):** An ask already open with the person finishes with the person. The critic starts at the next gate.
+**Amended (2026-11-13):** An ask already open with the person finishes with the person. The critic starts at the next gate. A listed gate is open before opt-in when git shows a ready-form commit, or a gate-start event exists, before the stage was first listed. `feature approve` accepts a human verdict for that gate.
 
 As a maintainer with features already running, I want an opt-in to apply at the next plan gate, so a config change does not take an ask away from the person who already has it.
 
-- Given a project sets `workflow.auto_approve` while a listed gate’s ask is already open with the person, When that ask is answered, Then the person finishes it. The critic does not take that ask. F5 records the cohort as human-path when the critic never took the gate.
-- Given that ask is finished, or the feature had no open ask, When the feature next enters a listed gate, Then that gate uses F2 and F4.
+- Given a stage is listed in `workflow.auto_approve`, When the gate is classified, Then it is open before opt-in if a ready-form commit of its stage doc, or a gate-start event, is dated before the opt-in moment. Ready form means that committed document passes `feature check` and its Status is not Approved. The opt-in moment is the commit that first lists that stage, or the config load that first lists it when the listing is not yet committed. Classification is recomputed from git history. An uncommitted opt-in load time is kept in F2’s durable record, so a restart classifies the gate the same way.
+- Given F12 classifies the gate as open before opt-in, When `feature approve` runs with a human verdict, Then it accepts that verdict, binds it to the F2 revision hash of the current document, and records the reason `pre-opt-in ask`. The critic does not take that gate. F5 records the wait in the human-path cohort.
+- Given the earliest ready-form commit and any gate-start are both after the opt-in moment, or neither exists, When `feature approve` runs, Then the pre-opt-in human path does not apply and the gate uses F2 and F4.
+- Given that pre-opt-in ask is finished, or the feature had no open ask, When the feature next enters a listed gate, Then that gate uses F2 and F4.
 - Given a plan-gate document is already Approved, When the setting changes, Then that approval stays Approved and is not rewritten.
 
 ### F13. In-flight UX keeps the path it started
@@ -205,7 +211,7 @@ These ship inside the slices above. They are called out so the backlog does not 
 - **Feature-start skill prose.** Owned by F4 (`f3-hld.md`, `f4-qa-plan.md`, `f5-plan.md`) and F10 (`f2-ux.md`). Opt-in behavior, escalation, the rendered-page ask, and the critic-failure next step.
 - **`/maestro:ux-review` skill prose.** Owned by F11 (`plugin/skills/ux-review/SKILL.md`).
 - **Reviewer instructions.** Owned by F3 (`agents/reviewer.md`). Verdict shape, the four blocking reasons, the strongest objection, and round hand-off to F2.
-- **Fakes and tests.** A fake reviewer for a complete approval, each blocking reason, a nit, a malformed verdict, a launch failure, and a timeout (F2, F3). Gate-start and the three wait cohorts, including a missing gate-start (F5). `.txt` / `.ansi` routes, SGR colour and bold, stripped control sequences, HTML escaping, the 500-line notice, empty input, and the index matcher (F9). Hybrid pages, a missing or invalid index reference, hash mismatch reopening UX, and `open_page` returning the feature mockup URL (F10, F11). `status`, wrapup, and `pr_create` with an audit and with no audit (F6, F7, F8).
+- **Fakes and tests.** A fake reviewer for a complete approval, each blocking reason, a nit, a malformed verdict, a launch failure, and a timeout (F2, F3). The revision hash stays stable when the audit section or the Status line changes, and changes when other prose changes (F2). Gate-start and the three wait cohorts, a missing gate-start, and a pre-opt-in human-path wait taken from the earliest ready commit (F5, F12). `.txt` / `.ansi` routes, SGR colour and bold, stripped control sequences, HTML escaping, the 500-line notice, empty input, and the index matcher (F9). Hybrid pages, a missing or invalid index reference, an added or removed renderable file reopening UX, the page listing exactly the `mockups/` renderable set, and `open_page` returning the feature mockup URL (F10, F11). `status`, wrapup, and `pr_create` with an audit and with no audit, including a wrapup capture taken before worktree removal (F6, F7, F8).
 
 ## Out of scope
 
