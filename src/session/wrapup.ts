@@ -10,6 +10,9 @@ import { listWorktrees } from "./enumerate.ts";
 import { buildSummary, issueDigest, writeSummary } from "./summary.ts";
 import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
 import type { SessionOutcome } from "../store/store.ts";
+import { BASELINE_WINDOW_MS } from "../lease/baseline.ts";
+import { reportThroughput, type ThroughputReport } from "../lease/throughput.ts";
+import { importAttemptSamples } from "../runner/sample-import.ts";
 
 const LEASE_MS = 120_000;
 const WORK_BUDGET_MS = 90_000;
@@ -209,7 +212,30 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
     const current = await snapshot(deps, ctx);
     const prepared = ctx.store.session.getPrepare(o.sessionId, marker.prepareSeq);
     const worktrees = [...current, ...prepared.filter(row => !current.some(worktree => worktree.path === row.path))];
-    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity });
+    let throughput: ThroughputReport;
+    try {
+      const asOf = ctx.now();
+      const windowStart = asOf - BASELINE_WINDOW_MS;
+      const comparison = ctx.store.throughput.load({ start: windowStart, end: asOf });
+      const sessionWindow = marker.startedAt < windowStart
+        ? ctx.store.throughput.load({ start: marker.startedAt, end: asOf })
+        : undefined;
+      const runIds = new Set([
+        ...comparison.runs.map(run => run.id),
+        ...(sessionWindow?.runs.map(run => run.id) ?? []),
+      ]);
+      for (const id of runIds) {
+        const run = ctx.store.getRun(id);
+        if (run) for (const attempt of ctx.store.attempts(id)) {
+          try { importAttemptSamples(ctx.store, run, attempt); }
+          catch { /* Sample import is best-effort. */ }
+        }
+      }
+      throughput = reportThroughput({ store: ctx.store, now: ctx.now }, marker);
+    } catch (error) {
+      throughput = { unit: "heavy commands completed per hour", error: error instanceof Error ? error.message : String(error) };
+    }
+    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity, throughput });
     const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
     const docPath = summaryPath(ctx, o.sessionId, dir, summary.date);
     await step(ctx, o.sessionId, "summary", docPath, () => writeSummary(ctx, summary, docPath), () => existsSync(docPath));

@@ -5,8 +5,9 @@ import type { WorktreeState } from "../worktree/state.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
 import type { FinalStatus } from "../dispatch/report.ts";
 import type { LoadVerdict } from "../lease/load-verdict.ts";
+import type { Cohort, CommandSampleKind, ThroughputWindow } from "../lease/throughput-types.ts";
 
-export type Cohort = "baseline" | "brokered";
+export type { Cohort, CommandSampleKind };
 export type CohortHistorySample = { endedAt: number; cohort: Cohort };
 export type TerminalIdentityRun = { runId: string; cohort: Cohort; createdAt: number; concludedAt: number; status: FinalStatus;
   leaseWaitMs: number; loadAttributable: boolean | null; loadReason: string | null };
@@ -127,7 +128,6 @@ export type SessionPreparedWorktree = { path: string; branch: string; issue?: st
 export type SessionStepState = "started" | "done" | "failed";
 export type SessionOutcome = { outcome: "safe" | "idle" | "timeout" | "unreachable"; status?: string };
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
-export type CommandSampleKind = "setup" | "prepare" | "test";
 export type CommandSampleMethod = "linux-proc" | "darwin-ps";
 export type CommandSample = {
   id: number;
@@ -227,6 +227,11 @@ export interface Store {
     selectAndInsertRun(run: Run, commands: { kind: CommandSampleKind; command: string }[], asOf: number): void;
     /** Complete samples and terminal runs for an identity in the inclusive 14-day window ending at asOf. */
     history(identity: { checkout: string; kind: CommandSampleKind; command: string }, asOf: number): CohortHistory;
+  };
+  throughput: {
+    /** Read-only rows for the closed window [start, end]. `runs` are prefix members.
+     * `leaseWaitRuns` includes no-prefix runs whose wait overlaps that window. */
+    load(window: { start: number; end: number }): ThroughputWindow;
   };
   budget: {
     snapshots(): BudgetSnapshot[];

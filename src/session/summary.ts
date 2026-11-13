@@ -4,6 +4,7 @@ import { costRows, type CostRow } from "../costs/table.ts";
 import type { Ctx } from "../dispatch/launch.ts";
 import type { Activity } from "./activity.ts";
 import type { SessionOutcome } from "../store/store.ts";
+import { formatThroughputSection, type ThroughputReport } from "../lease/throughput.ts";
 
 type Worktree = { path: string; branch?: string; issue?: string; status?: string; openWork?: string; blockers?: string[] };
 type Item = { ref?: string; number?: number; branch?: string; title?: string; worktree?: string };
@@ -25,12 +26,13 @@ function outcomeLabel(value: SessionOutcome | undefined, fallback: string): stri
   return value.outcome === "safe" && value.status ? `safe: ${value.status.replaceAll("<!--", "&lt;!--").replaceAll("-->", "--&gt;")}` : value.outcome;
 }
 
-export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, SessionOutcome>; activity: SummaryActivity }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
+export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; worktrees: Worktree[]; outcomes: Record<string, SessionOutcome>; activity: SummaryActivity; throughput: ThroughputReport }): { date: string; body: string; costs: CostRow[]; activity: SummaryActivity } {
   const since = new Date(o.marker.startedAt).toISOString();
   const costs = costRows(ctx.cfg, ctx.store, { since, by: "tier" });
   const activity = mapToWorktrees(o.activity, o.worktrees);
   const date = new Date(ctx.now()).toISOString().slice(0, 16).replace("T", "-").replace(":", "");
-  const lines = [`# Session summary`, "", `Started: ${since}`, "", "## Costs", "", ...costs.map(row => `- ${row.group} / ${row.model}: ${row.runs} runs, ${row.cost === null ? "unknown cost" : `$${row.cost.toFixed(6)}`}`)];
+  const throughput = formatThroughputSection(o.throughput);
+  const lines = [`# Session summary`, "", `Started: ${since}`, "", throughput, "", "## Costs", "", ...costs.map(row => `- ${row.group} / ${row.model}: ${row.runs} runs, ${row.cost === null ? "unknown cost" : `$${row.cost.toFixed(6)}`}`)];
   lines.push("", "## Worktrees", "");
   for (const worktree of o.worktrees) {
     lines.push(`- ${worktree.path} (${worktree.branch ?? "unknown branch"}): ${outcomeLabel(o.outcomes[worktree.path], worktree.status ?? "unknown")}`);

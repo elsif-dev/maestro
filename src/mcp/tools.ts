@@ -506,7 +506,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   }, (a) => guarded(() => stop(getCtx(), a.ids, a.reason)));
 
   server.registerTool("status", {
-    description: "Where runs stand, without waiting. Unfiltered status returns {runs, machine} with machine-wide leases and load; ids or active filtering returns a StatusRow array.",
+    description: "Where runs stand, without waiting. Unfiltered status returns {runs, machine, throughput}. throughput is the checkout-database comparison in heavy commands completed per hour, not a field of machine. Median wall time and load-failure rate: lower is better. Completions per busy hour: higher is better. ids or active filtering returns a StatusRow array with no throughput key.",
     inputSchema: z.object({ ids: z.array(z.string()).optional(), active: z.boolean().optional() }),
   }, (a) => guarded(() => {
     const o: Parameters<typeof status>[1] = {};

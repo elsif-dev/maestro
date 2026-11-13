@@ -144,9 +144,41 @@ Unfiltered `maestro status` and MCP `status` (without ids or `active: true`) ret
       "threshold": 14.4,
       "thresholdSource": "auto"
     }
+  },
+  "throughput": {
+    "unit": "heavy commands completed per hour",
+    "hourAlignment": "utc",
+    "asOf": 1794443400000,
+    "windowStart": 1793233800000,
+    "windowMs": 1209600000,
+    "minSamples": 5,
+    "aggregate": {
+      "baseline": null,
+      "brokered": null,
+      "comparison": "unknown"
+    },
+    "identities": [],
+    "omitted": [],
+    "session": null,
+    "coverage": [
+      { "runtime": "claude", "coverage": "observed", "counts": null },
+      { "runtime": "codex", "coverage": "unobserved", "counts": null },
+      { "runtime": "opencode", "coverage": "unobserved", "counts": null },
+      { "runtime": "grok", "coverage": "unobserved", "counts": null }
+    ]
   }
 }
 ```
+
+`throughput` is a sibling of `machine`, not a field inside it. It compares the `baseline` and `brokered` cohorts in heavy commands completed per hour for this checkout database. The example above is the empty report, not the full schema: a report with qualifying identities fills `identities`, and every successful report keeps the same key set. Hours are UTC. An identity qualifies with five complete samples in each cohort in the inclusive 14-day window ending at `asOf`. An identity below that floor is omitted from `identities` and excluded from both aggregates; `omitted` gives its reason and sample counts. Each arm's aggregate is the sum of the qualified completions divided by the sum of the busy hours across qualified identities. Median wall time and load-failure rate: lower is better. Completions per busy hour: higher is better.
+
+With an open session, the session window is `[startedAt, asOf]`. `session` adds per-identity session completions, busy hours, and load-attributable failures, plus session totals and a session rate. Lease wait in milliseconds and bypass counts are session-wide and include all leased runs and bypass events in that window. Codex, OpenCode, and Grok stay `unobserved`, so their counts are unknown rather than zero. Without an open session, `session` and Claude's `counts` are `null`. Filtered status is unchanged. `maestro status <run>` and `maestro status --active` remain run arrays without a `throughput` key.
+
+### Throughput in session wrapup
+
+The session summary written by `maestro session wrapup --phase summary --session ID` includes a `## Throughput` section between `Started:` and `## Costs`. It shows the same 14-day baseline/brokered comparison as unfiltered status, followed by session metrics for identities that meet the sample floor. The session window starts at that session marker; per-identity rows report completions, busy hours, and load-attributable failures for each cohort, including zero-activity identities. The session rate uses `heavy commands completed per hour`; lease wait is milliseconds and is counted once per run, and bypass counts cover the whole session. Coverage lists Claude as observed and Codex, OpenCode, and Grok as unobserved. If a throughput or bypass read fails, the section contains `Throughput unavailable: <message>` and the rest of the summary is still written. These rules are implemented in `src/lease/throughput.ts`, `src/session/wrapup.ts`, and `src/session/summary.ts`.
+
+To inspect the approved F9 sign-off fixtures locally, run `node scripts/f9-signoff.ts setup`, then use `node scripts/f9-signoff.ts status qualified` for status JSON or `node scripts/f9-signoff.ts markdown qualified` for the wrapup section. Other markdown cases are `no-activity`, `no-session`, and `unavailable`; status cases include `omitted` and `empty`. The fixture uses `/tmp/maestro-f9-qa` and a throwaway `MAESTRO_HOME`; run `node scripts/f9-signoff.ts reset` when finished. The harness is defined in `scripts/f9-signoff.ts`.
 
 `machine.holders` and `machine.queue` cover leases across every checkout sharing the same Maestro home. Live queued rows have contiguous 1-based `position` values and follow priority descending, enqueue time ascending, then an internal row-id tie-breaker. The internal row id is not returned. Dead database rows remain in their original group with `state: "released"`; released queue rows have no position. Status does not reclaim or delete them; admission or a waiter poll performs cleanup.
 

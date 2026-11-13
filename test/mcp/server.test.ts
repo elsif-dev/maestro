@@ -653,7 +653,7 @@ test("F6 S8 MCP status matches CLI envelope contract and filtered arrays", async
   try {
     await c.init();
     const unfiltered = await c.call("status", {});
-    assert.deepEqual(Object.keys(unfiltered.structuredContent).sort(), ["machine", "runs"]);
+    assert.deepEqual(Object.keys(unfiltered.structuredContent).sort(), ["machine", "runs", "throughput"]);
     assert.ok(unfiltered.structuredContent.machine);
     assert.deepEqual(unfiltered.structuredContent.runs, []);
     assert.deepEqual(unfiltered.structuredContent.machine.holders, []);
@@ -723,7 +723,7 @@ test("F7 S12 MCP status projects explicit wait fields with a fake clock and inje
     assert.equal(filtered.result.structuredContent.items[0].lease_waiter, "live");
     assert.ok(Array.isArray(filtered.result.structuredContent.items));
     const unfiltered = await request("tools/call", { name: "status", arguments: {} });
-    assert.deepEqual(Object.keys(unfiltered.result.structuredContent).sort(), ["machine", "runs"]);
+    assert.deepEqual(Object.keys(unfiltered.result.structuredContent).sort(), ["machine", "runs", "throughput"]);
     assert.ok(unfiltered.result.structuredContent.machine.queue.length >= 1);
   } finally {
     await client.close();
@@ -861,4 +861,95 @@ test("S12/S14: MCP tune probes through a fake Grok executable when refresh is du
       result.structuredContent.runtimes.map(({ runtime, source, window, usedPct }: any) => ({ runtime, source, window, usedPct })));
     assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n"), ["agent --no-leader stdio", "agent --no-leader stdio"]);
   } finally { await c.close(); p.store.close(); }
+});
+
+const F9_ASOF = 1_794_443_400_000; // 2026-11-12T00:30:00.000Z
+const F9_WINDOW = 14 * 24 * 60 * 60 * 1000;
+const F9_UNIT = "heavy commands completed per hour";
+const F9_THROUGHPUT_KEYS = ["aggregate", "asOf", "coverage", "hourAlignment", "identities", "minSamples", "omitted", "session", "unit", "windowMs", "windowStart"];
+
+function seedF9McpRun(p: Project, id: string): void {
+  const brief = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief, "brief");
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: brief,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: F9_ASOF + 60_000,
+    created_at: F9_ASOF - 60_000, status: "running",
+  } as any);
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
+    mux: "none", launched_at: F9_ASOF - 60_000, pid: 101,
+    log_path: join(p.runsDir, `${id}.1.jsonl`),
+  } as any);
+}
+
+test("F9 S13 MCP status carries throughput, filtered arrays omit it, and the description names both directions", async () => {
+  const p = makeProject();
+  const env = { ...p.ctx().env, MAESTRO_HOME: join(p.root, "f9-mcp-home") };
+  const ctx = p.ctx({ now: () => F9_ASOF });
+  Object.assign(ctx, { env });
+  seedF9McpRun(p, "f9-mcp-run");
+
+  const server = createServer(() => ctx, p.root, env);
+  const [client, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.start();
+  try {
+    let serial = 0;
+    const pending = new Map<number, (message: any) => void>();
+    client.onmessage = (message) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+    const request = (method: string, params: unknown): Promise<any> => new Promise((resolve) => {
+      const id = ++serial;
+      pending.set(id, resolve);
+      void client.send({ jsonrpc: "2.0", id, method, params });
+    });
+    assert.ok((await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } })).result);
+    await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+    const listed = await request("tools/list", {});
+    const statusTool = listed.result.tools.find((tool: any) => tool.name === "status");
+    assert.ok(statusTool);
+    assert.match(statusTool.description, /throughput/);
+    assert.match(statusTool.description, /Median wall time and load-failure rate: lower is better\./);
+    assert.match(statusTool.description, /Completions per busy hour: higher is better\./);
+
+    const unfiltered = await request("tools/call", { name: "status", arguments: {} });
+    const envelope = unfiltered.result.structuredContent;
+    assert.deepEqual(Object.keys(envelope).sort(), ["machine", "runs", "throughput"]);
+    const throughput = envelope.throughput;
+    assert.deepEqual(Object.keys(throughput).sort(), F9_THROUGHPUT_KEYS);
+    assert.equal("error" in throughput, false);
+    assert.equal(throughput.unit, F9_UNIT);
+    assert.equal(throughput.hourAlignment, "utc");
+    assert.equal(throughput.asOf, F9_ASOF);
+    assert.equal(throughput.windowStart, F9_ASOF - F9_WINDOW);
+    assert.equal(throughput.windowMs, F9_WINDOW);
+    assert.equal(throughput.minSamples, 5);
+    assert.deepEqual(throughput.aggregate, { baseline: null, brokered: null, comparison: "unknown" });
+    assert.deepEqual(throughput.identities, []);
+    assert.deepEqual(throughput.omitted, []);
+    assert.equal(throughput.session, null);
+    assert.deepEqual(throughput.coverage, [
+      { runtime: "claude", coverage: "observed", counts: null },
+      { runtime: "codex", coverage: "unobserved", counts: null },
+      { runtime: "opencode", coverage: "unobserved", counts: null },
+      { runtime: "grok", coverage: "unobserved", counts: null },
+    ]);
+
+    const { status: directStatus } = await import("../../src/dispatch/status.ts");
+    const direct = directStatus(ctx, {}) as any;
+    assert.deepEqual(throughput, direct.throughput, "MCP returns the same throughput object status returns");
+
+    const active = await request("tools/call", { name: "status", arguments: { active: true } });
+    assert.ok(Array.isArray(active.result.structuredContent.items));
+    assert.ok(active.result.structuredContent.items.every((row: any) => !("throughput" in row)), "filtered status rows have no throughput key");
+
+    const byId = await request("tools/call", { name: "status", arguments: { ids: ["f9-mcp-run"] } });
+    assert.ok(Array.isArray(byId.result.structuredContent.items));
+    assert.equal(byId.result.structuredContent.items[0]?.run_id, "f9-mcp-run");
+    assert.ok(byId.result.structuredContent.items.every((row: any) => !("throughput" in row)), "status <id> stays a StatusRow array");
+  } finally {
+    await client.close();
+    p.store.close();
+  }
 });

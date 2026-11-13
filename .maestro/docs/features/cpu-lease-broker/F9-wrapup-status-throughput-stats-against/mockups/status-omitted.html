@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Status with identity below sample floor</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font:16px/1.55 system-ui,sans-serif}main{max-width:62rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem}code{font-family:ui-monospace,monospace}</style></head>
+<body><main><h1>Status: comparison omitted below minimum samples</h1><p>This identity has four baseline samples and five brokered samples in the 14-day window. Since both cohorts need at least five, it is omitted from comparisons and excluded from both aggregate rates. Continue collecting baseline samples, then rerun unfiltered status.</p><pre><code>{
+  "throughput": {
+    "unit": "heavy commands completed per hour",
+    "minSamples": 5,
+    "aggregate": {
+      "baseline": null,
+      "brokered": null,
+      "comparison": "unknown"
+    },
+    "identities": [],
+    "omitted": [{
+      "identity": {
+        "checkout": "/work/app",
+        "kind": "prepare",
+        "command": "npm run prepare"
+      },
+      "reason": "omitted: baseline 4/5, brokered 5/5 complete samples in the 14-day window",
+      "baselineSamples": 4,
+      "brokeredSamples": 5
+    }]
+  }
+}</code></pre></main></body></html>

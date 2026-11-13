@@ -7,9 +7,37 @@ import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
+import { BASELINE_MIN_SAMPLES, BASELINE_WINDOW_MS } from "../lease/baseline.ts";
+import type { ThroughputRun, ThroughputSample, ThroughputWindow } from "../lease/throughput-types.ts";
 
 type Row = Record<string, unknown>;
 type Cell = SQLInputValue;
+
+const THROUGHPUT_RUN_COLUMNS = `r.id, r.checkout, COALESCE(r.cohort, 'brokered') AS cohort,
+  r.created_at AS createdAt, r.concluded_at AS concludedAt, r.status,
+  COALESCE(r.lease_wait_ms, 0) AS leaseWaitMs, r.lease_wait_started_at AS leaseWaitStartedAt,
+  r.prefix_identities AS prefixIdentities,
+  (SELECT load_attributable FROM attempts WHERE run_id = r.id ORDER BY n DESC LIMIT 1) AS loadAttributable,
+  (SELECT started_at FROM attempts WHERE run_id = r.id ORDER BY n DESC LIMIT 1) AS workerStartedAt`;
+
+export const throughputSql = {
+  concluded: `SELECT ${THROUGHPUT_RUN_COLUMNS} FROM runs r
+    WHERE r.concluded_at >= ? AND r.concluded_at <= ?
+      AND r.prefix_identities IS NOT NULL AND r.prefix_identities <> '[]'
+    ORDER BY r.concluded_at, r.id`,
+  active: `SELECT ${THROUGHPUT_RUN_COLUMNS} FROM runs r
+    WHERE r.concluded_at IS NULL AND r.prefix_identities IS NOT NULL AND r.prefix_identities <> '[]'
+    ORDER BY r.created_at, r.id`,
+  samples: `SELECT checkout, kind, command, COALESCE(cohort, 'brokered') AS cohort,
+      run_id AS runId, started_at AS startedAt, ended_at AS endedAt, wall_ms AS wallMs
+    FROM command_samples WHERE ended_at >= ? AND ended_at <= ? ORDER BY ended_at, id`,
+  leaseWait: `SELECT ${THROUGHPUT_RUN_COLUMNS} FROM runs r
+    WHERE ((COALESCE(r.lease_wait_ms, 0) > 0 AND r.created_at <= ? AND r.created_at + r.lease_wait_ms > ?)
+      OR (r.lease_wait_started_at IS NOT NULL
+        AND r.lease_wait_started_at <= ?
+        AND CASE WHEN r.concluded_at IS NOT NULL AND r.concluded_at >= r.lease_wait_started_at THEN r.concluded_at ELSE ? END > ?))
+    ORDER BY r.created_at, r.id`,
+} as const;
 
 const RUN_JSON = new Set(["tags", "report", "worktree"]);
 const ATTEMPT_JSON = new Set(["argv", "env", "pane_ref"]);
@@ -110,8 +138,6 @@ const runFromRow = (row: Row): Run => {
   if (row.prefix_identities === null) run.prefix_identities = null;
   return run;
 };
-const BASELINE_MIN_SAMPLES = 5;
-const BASELINE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const normalizeCommand = (command: string): string => command.trim().replace(/\s+/g, " ");
 const treeFromRow = (row: Row): TaskTree => fromRow(row, new Set()) as unknown as TaskTree;
 const taskFromRow = (row: Row): Task => fromRow(row, new Set()) as unknown as Task;
@@ -354,6 +380,44 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
 
   const store: Store = {
     tx,
+    throughput: {
+      load({ start, end }): ThroughputWindow {
+        const runRows = new Map<string, ThroughputRun>();
+        const mapRun = (row: Row): ThroughputRun => ({
+          id: row.id as string,
+          checkout: row.checkout as string,
+          cohort: row.cohort as Cohort,
+          createdAt: Number(row.createdAt),
+          concludedAt: row.concludedAt == null ? null : Number(row.concludedAt),
+          status: row.status as string,
+          leaseWaitMs: Number(row.leaseWaitMs ?? 0),
+          leaseWaitStartedAt: row.leaseWaitStartedAt == null ? null : Number(row.leaseWaitStartedAt),
+          prefixIdentities: row.prefixIdentities as string | null,
+          loadAttributable: row.loadAttributable == null ? null : Boolean(row.loadAttributable),
+          workerStartedAt: row.workerStartedAt == null ? null : Number(row.workerStartedAt),
+        });
+        for (const row of db.prepare(throughputSql.concluded).all(start, end) as Row[]) {
+          const run = mapRun(row);
+          runRows.set(run.id, run);
+        }
+        for (const row of db.prepare(throughputSql.active).all() as Row[]) {
+          const run = mapRun(row);
+          runRows.set(run.id, run);
+        }
+        const samples = (db.prepare(throughputSql.samples).all(start, end) as Row[]).map((row): ThroughputSample => ({
+          checkout: row.checkout as string,
+          kind: row.kind as CommandSample["kind"],
+          command: row.command as string,
+          cohort: row.cohort as Cohort,
+          runId: row.runId as string,
+          startedAt: Number(row.startedAt),
+          endedAt: Number(row.endedAt),
+          wallMs: Number(row.wallMs),
+        }));
+        const leaseWaitRuns = (db.prepare(throughputSql.leaseWait).all(end, start, end, end, start) as Row[]).map(mapRun);
+        return { runs: [...runRows.values()], samples, leaseWaitRuns };
+      },
+    },
     cohorts: {
       selectAndInsertRun(run, commands, asOf) {
         for (const item of commands) {

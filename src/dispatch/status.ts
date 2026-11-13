@@ -16,6 +16,7 @@ import { bootId, procStart, readMounts } from "../runner/procs.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
 import { resolveAttemptLoadVerdict } from "./load-finalize.ts";
+import { reportThroughput, type ThroughputReport } from "../lease/throughput.ts";
 
 export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
 
@@ -66,7 +67,7 @@ const parse = (a: Attempt): Parsed =>
  * `result`), else one built from its attempts so far with the live status.
  * Unknown ids throw; with no ids, all runs (or the active ones).
  */
-export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): StatusRow[] | { runs: StatusRow[]; machine: MachineSummary } {
+export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): StatusRow[] | { runs: StatusRow[]; machine: MachineSummary; throughput: ThroughputReport } {
   const { store, cfg } = ctx;
   const leasePath = leaseDbPath(ctx.env, homedir);
   let leaseSnapshot: LeaseSummary = { holders: [], queue: [] };
@@ -138,7 +139,21 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
     return [ending ? { ...rest, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }
       : { ...rest, status: live, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
   });
-  return o.ids === undefined || o.ids.length === 0
-    ? o.active === true ? result : { runs: result, machine: machineSummary(ctx, leaseSnapshot, leaseError) }
-    : result;
+  if (o.ids !== undefined && o.ids.length > 0) return result;
+  if (o.active === true) return result;
+
+  let throughput: ThroughputReport;
+  try {
+    const marker = store.session.latest();
+    throughput = reportThroughput(
+      { store, now: ctx.now },
+      marker && marker.finishedAt === undefined ? marker : null,
+    );
+  } catch (error) {
+    throughput = {
+      unit: "heavy commands completed per hour",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return { runs: result, machine: machineSummary(ctx, leaseSnapshot, leaseError), throughput };
 }

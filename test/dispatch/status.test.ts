@@ -151,7 +151,7 @@ type F6Summary = {
 };
 
 function f6Summary(value: unknown): F6Summary {
-  assert.deepEqual(Object.keys(value as object).sort(), ["machine", "runs"], "unfiltered status must return the machine envelope");
+  assert.deepEqual(Object.keys(value as object).sort(), ["machine", "runs", "throughput"], "unfiltered status must return the machine envelope");
   return value as F6Summary;
 }
 
@@ -375,7 +375,7 @@ test("F6 S1 unfiltered and empty ids status return the machine summary envelope"
     f6LeaseDb(path);
     for (const result of [status(ctx, {}), status(ctx, { ids: [], active: false })]) {
       const summary = result as unknown as F6Summary;
-      assert.deepEqual(Object.keys(summary).sort(), ["machine", "runs"]);
+      assert.deepEqual(Object.keys(summary).sort(), ["machine", "runs", "throughput"]);
       assert.deepEqual(summary.runs, []);
       assert.deepEqual(summary.machine.holders, []);
       assert.deepEqual(summary.machine.queue, []);

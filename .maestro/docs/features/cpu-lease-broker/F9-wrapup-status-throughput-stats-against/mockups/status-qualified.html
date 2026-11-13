@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Unfiltered status with throughput comparison</title><style>:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;font:16px/1.55 system-ui,sans-serif;background:#111;color:#eee}main{max-width:64rem;margin:2rem auto;padding:0 1rem}p{max-width:76ch;color:#d5d5d5}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#1d1d1d;border:1px solid #444;border-radius:6px;padding:1rem;color:#f5f5f5}code{font-family:ui-monospace,monospace}h1{font-size:1.6rem}</style></head>
+<body><main><h1>Unfiltered status: qualified throughput</h1><p><code>maestro status</code> keeps the existing runs and machine fields. Throughput compares opt-out baseline with brokered runs for this checkout. Median wall time and load-failure rate: lower is better. Completions per busy hour: higher is better.</p><pre><code>{
+  "runs": [],
+  "machine": { "holders": [], "queue": [], "load": {} },
+  "throughput": {
+    "unit": "heavy commands completed per hour",
+    "hourAlignment": "utc",
+    "asOf": 1794443400000,
+    "windowStart": 1793233800000,
+    "windowMs": 1209600000,
+    "minSamples": 5,
+    "aggregate": {
+      "baseline": 1.2,
+      "brokered": 1.5,
+      "comparison": "brokered_gte_baseline"
+    },
+    "identities": [{
+      "identity": {
+        "checkout": "/work/app",
+        "kind": "test",
+        "command": "npm run test:quiet"
+      },
+      "baseline": {
+        "cohort": "baseline",
+        "samples": 8,
+        "medianWallMs": 42000,
+        "completions": 6,
+        "busyHours": 5,
+        "completionsPerBusyHour": 1.2,
+        "terminalRuns": 8,
+        "loadAttributableFailures": 2,
+        "loadFailureRate": 0.25
+      },
+      "brokered": {
+        "cohort": "brokered",
+        "samples": 7,
+        "medianWallMs": 35000,
+        "completions": 6,
+        "busyHours": 4,
+        "completionsPerBusyHour": 1.5,
+        "terminalRuns": 7,
+        "loadAttributableFailures": 0,
+        "loadFailureRate": 0
+      }
+    }],
+    "omitted": [],
+    "session": null,
+    "coverage": [
+      { "runtime": "claude", "coverage": "observed", "counts": null },
+      { "runtime": "codex", "coverage": "unobserved", "counts": null },
+      { "runtime": "opencode", "coverage": "unobserved", "counts": null },
+      { "runtime": "grok", "coverage": "unobserved", "counts": null }
+    ]
+  }
+}</code></pre><p>Aggregate is the sum of qualified identity completions divided by the sum of their busy hours, separately for each arm. It uses one unit throughout: heavy commands completed per hour.</p></main></body></html>
