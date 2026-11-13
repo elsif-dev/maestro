@@ -35,19 +35,19 @@ Constraints from `AGENTS.md` and the notes: source stays erasable TypeScript; ru
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Opt-in `workflow.auto_approve` for plan gates | Gate config | Maintainers | — | |
-| F2 | Verdict record and round engine | Critic gates | Feature authors and controllers | F1 | |
-| F3 | Reviewer critic verdict shape | Critic gates | Reviewer agents | F2 | |
-| F4 | Feature-start prompts for the critic gates | Critic gates | Feature authors and controllers | F1, F2, F3 | |
-| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4, F12 | |
-| F6 | Audit on feature stage and status | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F7 | Audit in session wrapup | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F8 | Agent-approved gates section on the PR | Audit | Coordinating users; feature authors and controllers | F2 | |
-| F9 | ANSI terminal panels in `maestro serve` | Rendered UX | CLI and MCP feature authors; people reviewing UX | — | |
-| F10 | Feature UX approval on the rendered page | Rendered UX | UI, CLI, and MCP feature authors; people reviewing UX | F9 | |
-| F11 | ux-review on the rendered page | Rendered UX | People reviewing UX; UI, CLI, and MCP feature authors | F9 | |
-| F12 | In-flight plan gates switch at the next gate | Adoption | Teams with work in flight; feature authors and controllers | F1, F2, F4 | |
-| F13 | In-flight UX keeps the path it started | Adoption | Teams with work in flight | F10 | |
+| F1 | Opt-in `workflow.auto_approve` for plan gates | Gate config | Maintainers | — | #262 |
+| F2 | Verdict record and round engine | Critic gates | Feature authors and controllers | F1 | #263 |
+| F3 | Reviewer critic verdict shape | Critic gates | Reviewer agents | F2 | #264 |
+| F4 | Feature-start prompts for the critic gates | Critic gates | Feature authors and controllers | F1, F2, F3 | #265 |
+| F5 | Plan-gate wait recording | Measurement | Coordinating users; feature authors and controllers | F2, F4, F12 | #266 |
+| F6 | Audit on feature stage and status | Audit | Coordinating users; feature authors and controllers | F2 | #267 |
+| F7 | Audit in session wrapup | Audit | Coordinating users; feature authors and controllers | F2 | #268 |
+| F8 | Agent-approved gates section on the PR | Audit | Coordinating users; feature authors and controllers | F2 | #269 |
+| F9 | ANSI terminal panels in `maestro serve` | Rendered UX | CLI and MCP feature authors; people reviewing UX | — | #270 |
+| F10 | Feature UX approval on the rendered page | Rendered UX | UI, CLI, and MCP feature authors; people reviewing UX | F9 | #271 |
+| F11 | ux-review on the rendered page | Rendered UX | People reviewing UX; UI, CLI, and MCP feature authors | F9 | #272 |
+| F12 | In-flight plan gates switch at the next gate | Adoption | Teams with work in flight; feature authors and controllers | F1, F2, F4 | #273 |
+| F13 | In-flight UX keeps the path it started | Adoption | Teams with work in flight | F10 | #274 |
 
 ### F1. Opt-in `workflow.auto_approve` for plan gates
 
