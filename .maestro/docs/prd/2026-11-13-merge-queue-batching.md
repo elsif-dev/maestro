@@ -184,6 +184,8 @@ As a feature controller, I want a reviewer rejection to drop only that PR and re
 - Given a remaining member already has an approve from this batch, and the restack does not change that PR's own diff against main, When the restack qa runs, Then the drain keeps that approve and does not dispatch another reviewer for that PR. The retest qa covers the combined tree. A remaining member that does not yet have a reviewer result still gets one reviewer, in parallel with the retest qa.
 - Given a remaining member already has an approve from this batch, and the restack needed a conflict resolution that changed that PR's own merged diff, When the restack qa runs, Then that approve is void and the drain dispatches one fresh reviewer for that PR, in parallel with the retest qa.
 - Given a test of this slice, When the reviewer fake returns not-approve for one member, Then the assertions use F13 only: that member `bounced`, the other members unmerged until the new qa is green, and no GitHub call.
+- Given a test injects equal before and after merged-diff ids from F13 for a remaining member that already approved, When the restack qa is dispatched, Then that member gets zero new reviewer dispatches and keeps the approve, and the retest qa runs.
+- Given a test injects different before and after merged-diff ids from F13 for a remaining member that already approved, When the restack qa is dispatched, Then that approve is void and exactly one fresh reviewer is dispatched for that member, in parallel with the retest qa.
 
 ### F8. Resume a batch across runs
 
@@ -242,7 +244,8 @@ As a maintainer, I want the two knobs in the config schema and in `docs/setup.md
 
 As a maintainer, I want injectable queue boundaries, so every criterion in this PRD can run without GitHub and without a model CLI.
 
-- Given a test of any F1–F9 criterion, When it drives the drain, Then it can inject dispatch (role, cwd, lease priority), a structured qa result, a reviewer result, a `pr_merge` gate result, the `main` tree after a merge, an external `main` move, and a store close/reopen, and it can observe lease priority.
+- Given a test of any F1–F9 criterion, When it drives the drain, Then it can inject dispatch (role, cwd, lease priority), a structured qa result, a reviewer result, a `pr_merge` gate result, the `main` tree after a merge, an external `main` move, a store close/reopen, and each member's merged-diff id before and after a restack, and it can observe lease priority.
+- Given a restack test reads a member's own merged diff, When the fake answers, Then it returns that member's merged-diff id from before the restack and from after it. Equal ids mean the restack did not change that PR's own diff against main. Different ids mean conflict resolution changed that merged diff. The comparison does not call GitHub or a model CLI.
 - Given those fakes, When the test asserts a terminal entry state or a tree comparison, Then the assertion does not require a network call, a GitHub token, or a model CLI process.
 - Given the fakes are the only qa and merge boundary the batch tests use, When a criterion names a report shape or a conflict, Then it uses Terms (`totals`, `non_trivial`) rather than a live run.
 
