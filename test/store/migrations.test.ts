@@ -545,6 +545,14 @@ test("merge-queue-batching F10 rejects an unknown qa class or batch state, a mem
       VALUES (2, 'b2', '/wt2', 'r', 2, 'integrating', 2)`).run().lastInsertRowid);
     assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 1)").run(bid, qid2), /UNIQUE/,
       "two members cannot share a FIFO position");
+    // A removed member frees its slot, so a restack can move a remaining member into it.
+    const qid3 = Number(db.prepare(`INSERT INTO merge_queue (pr, branch, worktree, report_to, enqueued_at, state, updated_at)
+      VALUES (3, 'b3', '/wt3', 'r', 3, 'integrating', 3)`).run().lastInsertRowid);
+    db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 2)").run(bid, qid3);
+    db.prepare("UPDATE merge_queue_batch_members SET removed_at = 5 WHERE batch_id = ? AND entry_id = ?").run(bid, qid);
+    db.prepare("UPDATE merge_queue_batch_members SET position = 1 WHERE batch_id = ? AND entry_id = ?").run(bid, qid3);
+    assert.deepEqual(db.prepare("SELECT entry_id, position FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL")
+      .all(bid).map((r) => ({ ...r })), [{ entry_id: qid3, position: 1 }]);
   } finally { db.close(); }
 });
 
