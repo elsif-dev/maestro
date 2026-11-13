@@ -80,7 +80,12 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
   catch { /* A detached HEAD has no branch sign-off document. */ }
   const branchPath = branch ? branchSignoffPath(o.worktree, branch) : null;
   let kind = classify(d);
-  if (!d.feature && kind === "backend" && branchPath && existsSync(branchPath) && readSignoff(readFileSync(branchPath, "utf8")).some(row => row.userFacing)) kind = "user-facing";
+  if (!d.feature && kind === "backend" && branchPath && existsSync(branchPath)) {
+    // An unreadable doc still counts as user-facing so the signoff gate runs and reports why (#200).
+    let userFacing = true;
+    try { userFacing = readSignoff(readFileSync(branchPath, "utf8")).some(row => row.userFacing); } catch { /* reported by the signoff gate */ }
+    if (userFacing) kind = "user-facing";
+  }
   const gates: Gate[] = [];
   const add = async (name: GateName, body: () => Pick<Gate, "ok" | "detail"> | Promise<Pick<Gate, "ok" | "detail">>) => {
     try { gates.push({ name, ...await body() }); }

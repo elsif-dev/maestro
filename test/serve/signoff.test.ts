@@ -136,3 +136,25 @@ test('a standalone task (no PRD) resolves its own sign-off page, and a malformed
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a sign-off doc with an invalid row shows the problem and is never rewritten (#200)', async () => {
+  const root = tempDir('maestro-signoff-bad-');
+  const path = join(root, '.maestro/signoff/demo.md');
+  mkdirSync(join(root, '.maestro/signoff'), { recursive: true });
+  writeFileSync(path, '# Sign-off: demo\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Demo <b> | manual | y | Pass | Unverified | |\n');
+  const before = readFileSync(path, 'utf8');
+  initRepo(root);
+  const server = createDocsServer({ root, env: {} });
+  const port = await listen(server);
+  try {
+    const page = await call(port, '/signoff/branch/demo');
+    assert.equal(page.status, 422);
+    assert.match(page.body, /S1: User must be blank, Works or Broken \(got &quot;Unverified&quot;\)/);
+    const post = await call(port, '/signoff/branch/demo', 'POST', JSON.stringify({ verdicts: { S1: 'Works' } }));
+    assert.equal(post.status, 422);
+    assert.equal(readFileSync(path, 'utf8'), before);
+  } finally {
+    await close(server);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
