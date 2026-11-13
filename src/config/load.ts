@@ -204,6 +204,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     multiplexer: final.multiplexer,
     serve_tab: final.serve_tab,
     pr: final.pr,
+    merge_queue: final.merge_queue,
     services: final.services,
     ports: final.ports,
     docs_paths: final.docs_paths.includes(".maestro/docs/**") ? final.docs_paths : [...final.docs_paths, ".maestro/docs/**"],
