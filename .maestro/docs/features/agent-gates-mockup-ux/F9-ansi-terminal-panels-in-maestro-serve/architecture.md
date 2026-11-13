@@ -33,34 +33,78 @@ Every other parameter in an SGR sequence is ignored, except 38 and 48. Those con
 
 Every CSI whose final byte is not `m`, every OSC, and every other escape or C0/C1 control is stripped. Tab (`\t`) and newline (`\n`) stay. The visible label of an OSC 8 hyperlink stays because it is text between the stripped sequences; the URL inside the sequence does not. Backspace does not delete already emitted text.
 
-Class names come only from the table above. The file never supplies a class, a style attribute, or a URL. The palette below is static CSS.
+Class names come only from the table above. The file never supplies a class, a style attribute, or a URL.
 
-Light panel foreground `#24292f`, background `#f6f8fa`. Dark panel foreground `#e6edf3`, background `#0d1117`. `ansi-fg-39` and `ansi-bg-49` use those panel colours. Other colours:
+Export `ANSI_PALETTE` from `src/serve/ansi.ts`. `terminalPage` generates the `<style>` block from that object. The test reads the same object. Do not keep a second hand-written copy of the hexes.
 
-| Code | Light | Dark |
-| --- | --- | --- |
-| 30 / 40 | `#24292f` | `#6e7681` |
-| 31 / 41 | `#cf222e` | `#ff7b72` |
-| 32 / 42 | `#116329` | `#3fb950` |
-| 33 / 43 | `#9a6700` | `#d29922` |
-| 34 / 44 | `#0969da` | `#58a6ff` |
-| 35 / 45 | `#8250df` | `#bc8cff` |
-| 36 / 46 | `#1b7c83` | `#39c5cf` |
-| 37 / 47 | `#57606a` | `#b1bac4` |
-| 90 / 100 | `#57606a` | `#8b949e` |
-| 91 / 101 | `#a40e26` | `#ffa198` |
-| 92 / 102 | `#1a7f37` | `#56d364` |
-| 93 / 103 | `#633c01` | `#e3b341` |
-| 94 / 104 | `#218bff` | `#79c0ff` |
-| 95 / 105 | `#a475f9` | `#d2a8ff` |
-| 96 / 106 | `#3192aa` | `#56d4dd` |
-| 97 / 107 | `#24292f` | `#ffffff` |
+```ts
+type AnsiScheme = {
+  panelFg: string; panelBg: string;
+  noticeFg: string; noticeBg: string;
+  fg: Record<30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 39 | 90 | 91 | 92 | 93 | 94 | 95 | 96 | 97, string>;
+  bg: Record<40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 49 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107, string>;
+};
+```
 
-Foreground 31 is the error colour. It stays distinct from the panel background in both schemes. Bright white (97) is near-black in the light scheme so a light panel does not hide it. Bold is `font-weight: 700` and does not change the colour. Background classes set only `background-color`. The panel uses `ui-monospace, monospace`, `white-space: pre`, and `overflow: auto`, so columns stay aligned and a wide line scrolls. The `<style>` block lives in the `page()` content. `page()` itself is not given a new CSS argument. `.terminal` overrides `page()`'s `pre` background.
+`fg[39]` is `panelFg`. `bg[49]` is `panelBg`. Light `panelFg` `#24292f`, `panelBg` `#f6f8fa`. Dark `panelFg` `#e6edf3`, `panelBg` `#0d1117`.
+
+Ratios use the WCAG 2.x relative-luminance formula. For each 8-bit channel `c`, let `s = c / 255`. The linear channel is `s / 12.92` when `s <= 0.04045`, otherwise `((s + 0.055) / 1.055) ** 2.4`. Luminance is `0.2126 R + 0.7152 G + 0.0722 B`. The contrast ratio is `(Llighter + 0.05) / (Ldarker + 0.05)`. Every foreground below is that ratio against the panel background of the same scheme. Every one is at least 4.5.
+
+| Code | Light | Light ratio | Dark | Dark ratio |
+| --- | --- | --- | --- | --- |
+| 30 | `#24292f` | 13.76 | `#75808b` | 4.70 |
+| 31 | `#cf222e` | 5.03 | `#ff7b72` | 7.51 |
+| 32 | `#116329` | 6.94 | `#3fb950` | 7.45 |
+| 33 | `#9a6700` | 4.57 | `#d29922` | 7.50 |
+| 34 | `#0969da` | 4.88 | `#58a6ff` | 7.49 |
+| 35 | `#8250df` | 4.74 | `#bc8cff` | 7.51 |
+| 36 | `#1b7c83` | 4.63 | `#39c5cf` | 9.07 |
+| 37 | `#57606a` | 6.00 | `#b1bac4` | 9.63 |
+| 39 | `#24292f` | 13.76 | `#e6edf3` | 16.02 |
+| 90 | `#57606a` | 6.00 | `#8b949e` | 6.15 |
+| 91 | `#a40e26` | 7.39 | `#ffa198` | 9.74 |
+| 92 | `#1a7f37` | 4.77 | `#56d364` | 9.82 |
+| 93 | `#633c01` | 9.06 | `#e3b341` | 9.72 |
+| 94 | `#006ce3` | 4.64 | `#79c0ff` | 9.73 |
+| 95 | `#8648f7` | 4.60 | `#d2a8ff` | 9.72 |
+| 96 | `#297a8f` | 4.61 | `#56d4dd` | 10.69 |
+| 97 | `#24292f` | 13.76 | `#ffffff` | 18.92 |
+
+The four replacements are light 94, 95, and 96, and dark 30. Each keeps its hue: blue `#006ce3`, purple `#8648f7`, cyan `#297a8f`, and cool gray `#75808b`. On the light scheme those three bright colours stay lighter than 34, 35, and 36. Dark 30 stays darker than 90. Every other foreground hex is unchanged. Foreground 31 stays the error colour, at 5.03:1 light and 7.51:1 dark. Light 97 stays the panel foreground. A lighter "bright white" on `#f6f8fa` would fail AA, so bright white in the light scheme is the same near-black as code 30. Bold is `font-weight: 700` and does not change the colour.
+
+Background classes set only `background-color`. The ratios below are the panel foreground of that scheme on that background. Code 49 is the panel background. Every one is at least 4.5.
+
+| Code | Light | Light ratio | Dark | Dark ratio |
+| --- | --- | --- | --- | --- |
+| 40 | `#d8dee6` | 10.82 | `#2d333b` | 10.78 |
+| 41 | `#f8d0d4` | 10.44 | `#8f1d24` | 7.50 |
+| 42 | `#b7ebc9` | 10.98 | `#0f6b32` | 5.61 |
+| 43 | `#f5dd9a` | 10.95 | `#6b4a08` | 6.81 |
+| 44 | `#c5ddf8` | 10.52 | `#0d4a94` | 7.33 |
+| 45 | `#e4d4f8` | 10.52 | `#6a2ea8` | 6.92 |
+| 46 | `#b5e8ee` | 10.98 | `#0e6670` | 5.64 |
+| 47 | `#f4f6f8` | 13.52 | `#4d5560` | 6.38 |
+| 49 | `#f6f8fa` | 13.76 | `#0d1117` | 16.02 |
+| 100 | `#c5ced6` | 9.19 | `#3d444d` | 8.33 |
+| 101 | `#f7b5b0` | 8.51 | `#a32028` | 6.36 |
+| 102 | `#8fe0a8` | 9.35 | `#0e6230` | 6.33 |
+| 103 | `#f0cc70` | 9.47 | `#7d5a0a` | 5.32 |
+| 104 | `#a9cff6` | 9.03 | `#1058ad` | 5.88 |
+| 105 | `#d7bdf5` | 8.71 | `#7c3cc0` | 5.44 |
+| 106 | `#8fdde4` | 9.51 | `#0c5c66` | 6.49 |
+| 107 | `#ffffff` | 14.65 | `#646a72` | 4.62 |
+
+Foreground and background of one code do not share a hex. An AA foreground on `#f6f8fa` has relative luminance at most 0.169, and an AA background behind `#24292f` has luminance at least 0.272. An AA foreground on `#0d1117` has luminance at least 0.200, and an AA background behind `#e6edf3` has luminance at most 0.147. Those bands do not overlap, so one hex cannot do both jobs. Light backgrounds are pale tints. Dark backgrounds are deep shades of the same hues. Dark-scheme 47 and 107 are grays, not white: a white chip behind `#e6edf3` is about 1.2:1. 107 is the lighter of the two.
+
+A span that sets both a foreground class and a background class is not an AA pair. The guaranteed pairs are each foreground against the panel background, and the panel foreground against each background. Light 31 on light 41 is 3.82:1. Dark 31 on dark 41 is 3.52:1. The error fixture uses foreground 31 on the panel background and no background class.
+
+The truncation notice is not an ANSI colour. `.terminal-truncated` sets `color` and `background` from `noticeFg` and `noticeBg`. Light is `#222222` on `#ffffff` (15.91). Dark is `#eeeeee` on `#181818` (15.30). Those match `page()`'s body colours (`#222` on `#fff`, `#eee` on `#181818`). They are set on the notice so the ratio does not depend on inheritance.
+
+The panel uses `ui-monospace, monospace`, `white-space: pre`, and `overflow: auto`, so columns stay aligned and a wide line scrolls. The generated `<style>` block lives in the `page()` content, with the dark map under `@media (prefers-color-scheme: dark)`. `page()` itself is not given a new CSS argument. `.terminal` overrides `page()`'s `pre` background.
 
 Verified: there is no ANSI renderer under `src/`. `escapeHtml` is private in `src/serve/markdown.ts`. `page()` is `src/serve/page.ts`. Architectural assumption: review frames are command transcripts. A full-screen redraw (cursor addressing, erase-in-line, backspace editing) renders as the stripped text stream, not as the final screen.
 
-Rejected: an ANSI npm package or an in-browser terminal such as xterm.js. The PRD forbids a new runtime dependency, and the frames stay static. Rejected: copying `escapeHtml` into `ansi.ts`, because the frame must use the markdown function. Rejected: inline `style` attributes taken from the file. Rejected: mapping bold to the bright colour range.
+Rejected: an ANSI npm package or an in-browser terminal such as xterm.js. The PRD forbids a new runtime dependency, and the frames stay static. Rejected: copying `escapeHtml` into `ansi.ts`, because the frame must use the markdown function. Rejected: inline `style` attributes taken from the file. Rejected: mapping bold to the bright colour range. Rejected: keeping light 94 `#218bff` (3.18:1), light 95 `#a475f9` (3.04:1), light 96 `#3192aa` (3.39:1), and dark 30 `#6e7681` (4.12:1). Rejected: one shared hex for the foreground and background of a code. The AA luminance bands do not overlap. Rejected: a second hand-written CSS palette beside `ANSI_PALETTE`.
 
 ### Count 500 source lines after CRLF folding, and drop broken sequences
 
@@ -74,7 +118,7 @@ Line count, after that folding:
 
 `renderAnsi` keeps the first 500 lines joined with `\n` and sets `truncated` when the count is greater than 500. Line 500 of a 501-line file is kept. Line 501 is not. Exactly 500 lines, with or without a trailing newline, sets `truncated` false. The cap is source lines, counted before stripping, so a line that is only a control sequence still counts. Tokenize the kept text once, not per line, so a completed colour continues onto later kept lines until reset. The notice is not a 501st source line.
 
-`terminalPage` puts the notice in a `<p class="terminal-truncated" role="status">` immediately before the `<pre>`, only when `truncated` is true. The text is `Showing the first 500 lines. The rest was truncated.` It uses the page's body colour, not an ANSI colour, so it stays visible in both schemes. It is outside the `<pre>`, so it is not confused with command output and it is on screen before a 500-line scroll.
+`terminalPage` puts the notice in a `<p class="terminal-truncated" role="status">` immediately before the `<pre>`, only when `truncated` is true. The text is `Showing the first 500 lines. The rest was truncated.` Its colours are `noticeFg` and `noticeBg` from `ANSI_PALETTE`: `#222222` on `#ffffff` in the light scheme (15.91:1) and `#eeeeee` on `#181818` in the dark scheme (15.30:1). It is outside the `<pre>`, so it is not confused with command output and it is on screen before a 500-line scroll.
 
 Tokenizer, after folding and after the cut:
 
@@ -148,11 +192,12 @@ Rejected: leaving the tree as `mockups/*.html`. A CLI author following setup wou
 ```ts
 type AnsiPanel = { textHtml: string; truncated: boolean };
 
+const ANSI_PALETTE: { light: AnsiScheme; dark: AnsiScheme };
 function renderAnsi(source: string): AnsiPanel;
 function terminalPage(title: string, source: string): string;
 ```
 
-`renderAnsi` is a pure function of the string. `textHtml` contains only escaped text, newlines, tabs, and spans whose classes are `ansi-bold`, `ansi-fg-<n>`, and `ansi-bg-<n>` from the recognized set. `terminalPage` returns a full HTML document. The notice element is present exactly when `truncated` is true.
+`AnsiScheme` is the palette shape in the renderer decision. `renderAnsi` is a pure function of the string. `textHtml` contains only escaped text, newlines, tabs, and spans whose classes are `ansi-bold`, `ansi-fg-<n>`, and `ansi-bg-<n>` from the recognized set. `terminalPage` returns a full HTML document whose `<style>` hexes are taken from `ANSI_PALETTE`. The notice element is present exactly when `truncated` is true.
 
 `escapeHtml` gains an export. Its replacements stay `&amp;`, `&lt;`, `&gt;`, `&quot;`, and `&#39;`.
 
@@ -172,11 +217,13 @@ Invariants: every visible source character appears, in order, as escaped text; s
 
 Key tests in `test/serve/ansi.test.ts`: bold and foreground 31 together; reset clearing a later run; explicit 39 producing `ansi-fg-39` while the same words without an escape produce no span; 38;5 and 38;2 not turning on bold or a standard colour; a non-`m` CSI, an OSC, and a C1 control stripped with the surrounding words kept; unterminated CSI at end of input and a CSI aborted by a newline or by a second ESC; CRLF counted as one break and no CR in the output; `"a\n"` and a 500-line string that ends in `\n` not truncated; a 501-line string that ends in `\n` truncated, with line 501 absent; empty string; `& < > " '` and `</pre></body><script>` escaped; `error: disk full` present in both the plain and the coloured fixtures.
 
+Palette contrast, in the same file: walk `ANSI_PALETTE.light` and `ANSI_PALETTE.dark`. For every foreground code, compute the WCAG ratio against that scheme's `panelBg` and assert it is at least 4.5. For every background code, including 49, compute the ratio of that scheme's `panelFg` against the background hex and assert it is at least 4.5. Assert `noticeFg` against `noticeBg` is at least 4.5 in both schemes. Use the formula in the renderer decision, not the rounded table. Also assert that `terminalPage` emits each palette hex, so the served CSS is that data.
+
 ## Data flow
 
 1. `createDocsServer` resolves the URL with the existing guards. A miss, a symlink, or a traversal stays 404 and does not read the file as a frame.
 2. For a `.txt` or `.ansi` file, the handler reads UTF-8 and calls `terminalPage`. `renderAnsi` folds CRLF, counts lines, drops the tail past 500, and tokenizes the kept string. Each text run goes through `escapeHtml`. Style changes open or close spans.
-3. `terminalPage` wraps that fragment in the palette, the notice, and `<pre class="terminal">`, then `page()`. The handler passes the document to `overlay` and responds `text/html; charset=utf-8` with the mockup CSP.
+3. `terminalPage` wraps that fragment in CSS generated from `ANSI_PALETTE`, the notice, and `<pre class="terminal">`, then `page()`. The handler passes the document to `overlay` and responds `text/html; charset=utf-8` with the mockup CSP.
 4. The feature index reads the top-level directory and links the three suffixes. The ux index reads `ux.md` through the widened `MOCKUP_RE` and links those names. `uxIndexPage` is unchanged.
 5. `.html` responses and asset responses do not enter `ansi.ts`.
 6. `docs/setup.md` gains the tree entries and the serve sentence so an author can place a frame and know the cap.
@@ -190,7 +237,7 @@ Key tests in `test/serve/ansi.test.ts`: bold and foreground 31 together; reset c
 - More than 500 lines: first 500 and the notice. This is not an error status. The HTTP status stays 200.
 - A frame longer than memory: still a risk. This slice adds no byte cap. Review fixtures are short transcripts.
 - An error transcript past line 500 is omitted with the rest of the tail. The seed puts `error: truncated-head` on line 1 so the error-state look does not depend on the tail. Authors keep the error inside the first 500 lines.
-- Same foreground and background in one span can hide text. The error fixture uses foreground 31 and no background. Sign-off checks that pair in both colour schemes.
+- A foreground class plus a background class is not an AA pair. Light 31 on light 41 is 3.82:1, and dark 31 on dark 41 is 3.52:1. The error fixture uses foreground 31 on the panel background and no background class (5.03:1 light, 7.51:1 dark). Sign-off looks at that fixture in both schemes. The contrast test locks the guaranteed pairs.
 - A full-screen TUI redraw is not reconstructed. The panel shows the stripped stream.
 
 ## Risks
@@ -202,4 +249,4 @@ Key tests in `test/serve/ansi.test.ts`: bold and foreground 31 together; reset c
 - The feature index is still top-level. A nested frame is reachable by URL and, on a ux slug, by a name in `ux.md`, and it is absent from `/mockups/<prd>/<feature>/` until F10. Do not implement F10's full-tree listing here.
 - Compare against `reference` still looks for a PNG when the file is `.txt` or `.ansi`. Current-versus-version compare works without an `ux-pages.ts` change.
 - One enormous line is one of the 500 lines and is rendered whole. No byte cap is added.
-- The palette hexes are an architectural choice. The PRD does not name colours. Sign-off of `colour.ansi` in light and dark is the check that error text stays visible. ANSI black on the dark panel is dim on purpose and is not the error colour.
+- The hexes are an architectural choice. The PRD does not name colours. The contrast test locks AA for every foreground on the panel background, the panel foreground on every background, and the notice pair. Sign-off of `colour.ansi` still checks that error red reads as red in both schemes. Dark 30 `#75808b` is the darkest cool gray that clears 4.5:1 on `#0d1117`, so it is gray rather than black.
