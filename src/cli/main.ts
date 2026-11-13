@@ -82,6 +82,7 @@ import { sampleCommand, writeSampleArtifact } from "../runner/sample.ts";
 import { createLinuxReader } from "../runner/sample-linux.ts";
 import { createDarwinReader } from "../runner/sample-darwin.ts";
 import { runLeaseExec, defaultLeaseExecRuntime } from "../lease/exec.ts";
+import { execLeasePriority } from "../lease/priority.ts";
 import { configuredCommands } from "../lease/match.ts";
 import { appendBypassEvent } from "../lease/coverage.ts";
 import type { LoadObservation } from "../lease/load-verdict.ts";
@@ -292,6 +293,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         configured: configuredCommands(ctx.cfg), dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: ctx.cfg.leaseCapacity, sizeReader,
         holder: { pid: process.pid, start: procStart(process.pid) ?? "", bootId: bootId() ?? "" },
         runId: associated ? run!.id : null, attemptN: associated ? attempt!.n : null,
+        priority: associated ? execLeasePriority(ctx.store, io.env.MAESTRO_RUN_TOKEN, run) : 0,
         appendEvent: event => appendBypassEvent(ctx!.store, { at: ctx!.now(), runtime: "claude", outcome: event.outcome, checkout: cwd, command: event.command, runId: associated ? run!.id : null, ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}) }),
         ...defaultLeaseExecRuntime,
         onSignal: handler => { process.on("SIGINT", handler); process.on("SIGTERM", handler); process.on("SIGHUP", handler); },

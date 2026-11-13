@@ -303,3 +303,26 @@ test("F5 S10 a queued lease expires before promotion, and the receipt prunes at 
   fx.clock.advance(2_000);
   assert.throws(() => b.poll(queued.lease_id), /^lease unavailable to this owner$/);
 });
+
+test("#235 an owner with priority 1 enqueues at priority 1 and passes an older routine waiter; the default stays 0", () => {
+  const fx = fixture();
+  const holder = service(fx, () => owner("owner-holder", 301));
+  const routine = service(fx, () => owner("owner-routine", 302, { checkout: "/checkout/b" }));
+  const queueChild = service(fx, () => owner("owner-queue", 303, { checkout: "/checkout/c", priority: 1 }));
+  const held = holder.acquire("npm run build");
+  assert.equal(held.state, "granted");
+  const older = routine.acquire("npm run build");
+  const priority = queueChild.acquire("npm run build");
+  if (older.state !== "queued" || priority.state !== "queued") return assert.fail("both waiters must queue");
+  const raw = new DatabaseSync(fx.dbPath);
+  try {
+    const pri = (id: number) => (raw.prepare("SELECT priority FROM lease WHERE id = ?").get(id) as { priority: number }).priority;
+    assert.equal(pri(held.lease_id), 0);
+    assert.equal(pri(older.lease_id), 0);
+    assert.equal(pri(priority.lease_id), 1);
+  } finally { raw.close(); }
+  assert.equal(priority.lease_position, 1);
+  holder.release(held.lease_id);
+  assert.equal(queueChild.poll(priority.lease_id).state, "granted");
+  assert.equal(routine.poll(older.lease_id).state, "queued");
+});
