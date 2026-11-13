@@ -88,6 +88,8 @@ export type DispatchOpts = {
   /** Queue role only: this run's owner worktrees, realpath-validated against `<mainCheckout>/.maestro/worktrees/`. */
   queueWorktrees?: string[];
   leasePriority?: number;
+  /** Merge-queue worker only: the queue run dispatching this child. Persisted as the trusted `queue_child_of` tag; a caller's own tag of that name is dropped. */
+  queueChildOf?: string;
 };
 
 /** `run.tags` key the validated queue worktree snapshot is persisted under, so every attempt (including retries) can read it back. */
@@ -568,9 +570,10 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
   if (role.name === MERGE_QUEUE_ROLE && hasHostPrefix(ctx, {
     role: role.name,
     tags: {
-      ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
+      ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG && key !== QUEUE_CHILD_TAG)),
       ...(o.setup ? { [SETUP_TAG]: "true" } : {}),
       ...(o.test ? { [TEST_TAG]: "true" } : {}),
+      ...(o.queueChildOf !== undefined ? { [QUEUE_CHILD_TAG]: o.queueChildOf } : {}),
     },
   })) {
     throw new UsageError("merge-queue cannot run a host prefix; the merge-queue session is never leased");
@@ -618,8 +621,9 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     runCwd = subdir && !subdir.startsWith("..") && !isAbsolute(subdir) && existsSync(mapped) ? mapped : added.path;
   }
   const timeout_s = Math.max(0, Math.round((o.timeoutMin ?? cfg.default_timeout_min) * 60));
-  const runTags = { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG)),
+  const runTags = { ...Object.fromEntries(Object.entries(o.tags ?? {}).filter(([key]) => key !== SETUP_TAG && key !== TEST_TAG && key !== QUEUE_CHILD_TAG)),
     ...(o.setup ? { [SETUP_TAG]: "true" } : {}), ...(o.test ? { [TEST_TAG]: "true" } : {}),
+    ...(o.queueChildOf !== undefined ? { [QUEUE_CHILD_TAG]: o.queueChildOf } : {}),
     ...(queueSnapshot ? { [QUEUE_WORKTREES_TAG]: JSON.stringify(queueSnapshot.worktrees), [QUEUE_GIT_PATHS_TAG]: JSON.stringify(queueSnapshot.gitPaths) } : {}) };
   const run: Run = {
     id,

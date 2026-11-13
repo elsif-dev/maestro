@@ -476,7 +476,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const opts: Parameters<typeof dispatch>[1] = {
       role: a.role, brief: a.brief, cwd: entry.worktree, detach: true, worktree: false,
       leasePriority: MERGE_QUEUE_LEASE_PRIORITY,
-      tags: { ...(a.tags ?? {}), [QUEUE_CHILD_TAG]: runId },
+      tags: a.tags ?? {}, queueChildOf: runId,
     };
     if (a.label !== undefined) opts.label = a.label;
     if (a.setup !== undefined) opts.setup = a.setup;

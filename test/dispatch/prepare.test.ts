@@ -392,6 +392,15 @@ test("dispatch persists only its trusted test flag and rejects test for read rol
   await assert.rejects(dispatch(ctx, { role: "explorer", brief: "check", cwd: p.root, detach: true, test: true }), UsageError);
 });
 
+test("dispatch persists queue_child_of only from the trusted queueChildOf option (#176)", async () => {
+  const p = makeProject();
+  const ctx = withIdleLeaseProbe(p.ctx());
+  const spoof = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, tags: { queue_child_of: "someone" } }) as { run_id: string };
+  assert.equal(p.store.getRun(spoof.run_id)?.tags.queue_child_of, undefined);
+  const child = await dispatch(ctx, { role: "ts-writer", brief: "check", cwd: p.root, detach: true, queueChildOf: "queue-run", tags: { queue_child_of: "someone" } }) as { run_id: string };
+  assert.equal(p.store.getRun(child.run_id)?.tags.queue_child_of, "queue-run");
+});
+
 test("dispatch warns only when setup was requested without a configured command", async () => {
   const p = makeProject();
   const ctx = withIdleLeaseProbe(p.ctx());
