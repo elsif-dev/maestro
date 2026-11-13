@@ -1,5 +1,5 @@
 # ANSI terminal panels in maestro serve
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 ANSI terminal panels in maestro serve (#270)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 
