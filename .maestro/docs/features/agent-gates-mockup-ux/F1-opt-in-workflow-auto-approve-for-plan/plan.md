@@ -1,6 +1,6 @@
 # Plan: Opt-in workflow.auto_approve for plan gates
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Opt-in workflow.auto_approve for plan gates (#262)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F1-opt-in-workflow-auto-approve-for-plan/architecture.md@99f1534
