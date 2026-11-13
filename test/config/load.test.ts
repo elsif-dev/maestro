@@ -56,6 +56,29 @@ test("pr config defaults", () => {
   });
 });
 
+test("merge queue config defaults and accepts valid bounds", () => {
+  const defaults = loadConfig(repoWith(BASE));
+  assert.equal(defaults.version, 1);
+  assert.deepEqual(defaults.merge_queue, { batch_size: 4, eta_fallback_s: 1080 });
+  assert.ok(Number.isInteger(defaults.merge_queue.batch_size));
+  assert.ok(Number.isInteger(defaults.merge_queue.eta_fallback_s));
+  const maxBatch = loadConfig(repoWith(BASE + "merge_queue: {batch_size: 8}\n"));
+  assert.equal(maxBatch.version, 1);
+  assert.deepEqual(maxBatch.merge_queue, { batch_size: 8, eta_fallback_s: 1080 });
+  assert.deepEqual(loadConfig(repoWith(BASE + "merge_queue: {batch_size: 1}\n")).merge_queue, { batch_size: 1, eta_fallback_s: 1080 });
+  assert.deepEqual(loadConfig(repoWith(BASE + "merge_queue: {eta_fallback_s: 12}\n")).merge_queue, { batch_size: 4, eta_fallback_s: 12 });
+});
+
+test("merge queue config rejects invalid values and unknown keys", () => {
+  for (const value of [0, 9, 2.5]) {
+    assert.ok(errors(BASE + `merge_queue: {batch_size: ${value}}\n`).some((e) => e.includes("merge_queue.batch_size")));
+  }
+  for (const value of [0, 1.5]) {
+    assert.ok(errors(BASE + `merge_queue: {eta_fallback_s: ${value}}\n`).some((e) => e.includes("merge_queue.eta_fallback_s")));
+  }
+  assert.ok(errors(BASE + "merge_queue: {unexpected: true}\n").some((e) => e.includes("merge_queue") && e.includes("unexpected")));
+});
+
 test("pr config accepts overrides and keeps other defaults", () => {
   assert.deepEqual(loadConfig(repoWith(BASE + "pr: {max_rounds: 5}\n")).pr, {
     max_rounds: 5, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [],
