@@ -1,5 +1,5 @@
 # Merge queue batching
-**Status:** Approved
+**Status:** Draft
 **Source issue:** #201
 
 **Amended (2026-11-13):** Review round 1. The only qa-tested tree is the full stack; prefix trees are expected trees derived from it. The old F3 is split into membership (F3) and the stack qa (F4). `merge_queue.batch_size` is at most 8. **Amended (2026-11-13, round 2):** The first build whose effective window exceeds 1 contains F3, F4, F5, F6, F7, F8, and F11. A red that does not isolate fails the whole stack after one confirming retest. `resolve` returns `stop` to its caller.
@@ -175,13 +175,14 @@ The split of 4 is 2+2, of 3 is 2+1, and of 2 is 1+1. A `real_red` split is on a 
 
 As a feature controller, I want a reviewer rejection to drop only that PR and retest whatever remains, so `main` is never merged from a tree that still contains the rejected PR.
 
-**Amended (2026-11-13):** Restack uses the batch base from Terms. External `main` movement and a post-merge tree mismatch stay in F5 and are not this slice.
+**Amended (2026-11-13):** Restack uses the batch base from Terms. External `main` movement and a post-merge tree mismatch stay in F5 and are not this slice. **Amended (2026-11-13):** A remaining member keeps its approve after a restack unless conflict resolution changed that PR's own merged diff.
 
 - Given a member's reviewer result is not approve, including during F6 or during F5's merge, When the drain handles it, Then that PR is `bounced` with the findings and is removed from the batch. Other members are not bounced for those findings.
 - Given at least one member remains, When the rejected PR is removed, Then the drain restacks the remainder in FIFO order on the current batch base, records new expected trees, and runs one new qa (F4) before any further merge. A qa result from a stack that included the rejected PR is not used to merge.
 - Given the removed PR was the last member, When the bounce is recorded, Then the batch closes and no further qa runs.
 - Given an in-flight batch member is dequeued while the batch is non-terminal, When the dequeue commits, Then that PR is `dequeued` and the remainder follows the same restack-and-retest rule. Dequeue of an entry that is still `queued` and not yet in a claimed batch stays today's single-entry dequeue.
-- Given a remaining member already has an approve result from this batch, When the restack qa runs, Then the drain does not dispatch a second reviewer for that PR. A member that does not yet have a result still gets one reviewer, in parallel with the retest qa.
+- Given a remaining member already has an approve from this batch, and the restack does not change that PR's own diff against main, When the restack qa runs, Then the drain keeps that approve and does not dispatch another reviewer for that PR. The retest qa covers the combined tree. A remaining member that does not yet have a reviewer result still gets one reviewer, in parallel with the retest qa.
+- Given a remaining member already has an approve from this batch, and the restack needed a conflict resolution that changed that PR's own merged diff, When the restack qa runs, Then that approve is void and the drain dispatches one fresh reviewer for that PR, in parallel with the retest qa.
 - Given a test of this slice, When the reviewer fake returns not-approve for one member, Then the assertions use F13 only: that member `bounced`, the other members unmerged until the new qa is green, and no GitHub call.
 
 ### F8. Resume a batch across runs
@@ -271,7 +272,7 @@ As a feature controller, I want `merge-queue:solo` documented as a label I apply
 - **Inconclusive qa fails every member of that stack.** Infra is the common non-merge cause in the concept's counts. F6 retries that stack once and then uses `failed`, not `bounced`. The concept's counts were not re-measured here.
 - **CI overlap may miss the 3× target.** F5 leaves the overlapping-check mechanism to HLD. Outcome 1's replay is the proof: if the HLD schedule stays serial, the target can fail even with one qa per batch. That is an architectural assumption this PRD does not treat as already true.
 - **A red that does not isolate fails the whole stack.** When both halves are green, F6 runs one confirming qa of the original stack. A confirming `real_red` marks every member `failed` and bounces nobody. Owners re-enqueue. A confirming green merges that stack through F5.
-- **A kept reviewer approve may be stale after a neighbor is removed.** F7 does not re-review a PR that already approved in the batch. The approve was made against a stack that included the removed PR. Whether a changed integrated diff must invalidate that approve is open. If it must, the extra reviewer runs count against Outcome 1.
+- **Reviewer approve after a neighbor is removed.** Settled in F7. A remaining member keeps its approve after a restack, because the review covers that PR's own diff against main and a restack does not change it. The retest qa covers the combined tree. When the restack's conflict resolution changes that PR's own merged diff, the approve is void and that PR gets one fresh reviewer run, in parallel with the retest qa.
 - **ETA inputs are coarse.** The median ignores elapsed time in the active batch, and the 1080-second fallback is the concept's unverified 18-minute solo figure. The inclusive reading of "batches ahead" is labeled on F9. Design still sets the retained-duration cap.
 - **Solo labels can erase the gain.** A `merge-queue:solo` PR splits the FIFO prefix. Many such labels keep the queue on the solo path. Outcome 1's replay uses no solo labels.
 - **User decision (2026-11-13):** `merge_queue.batch_size` is at most 8 in v1. Values below 1 or above 8 are config errors. The previous open question about an uncapped knob is closed.
