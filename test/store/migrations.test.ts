@@ -324,10 +324,10 @@ const PRE_F10_LEGACY_ORDER = [
 ];
 
 test("F10 S11 bypass events migration is appended after command samples, and the older id list and LEGACY_ORDER are unchanged", () => {
-  const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-12-bypass-events");
+  const bypassIndex = migrations.findIndex((m) => m.id === "2026-11-12-bypass-events");
+  const last = migrations[bypassIndex];
   assert.ok(last?.sql.includes("bypass_events_dedupe"));
-  assert.deepEqual(migrations.slice(0, -1).map((m) => m.id), PRE_F10_IDS);
+  assert.deepEqual(migrations.slice(0, bypassIndex).map((m) => m.id), PRE_F10_IDS);
   assert.deepEqual([...LEGACY_ORDER], PRE_F10_LEGACY_ORDER);
 });
 
@@ -357,20 +357,20 @@ test("F10 S11 opening an existing pre-F10 checkout database creates bypass_event
   } finally { raw.close(); }
 });
 
-test("last migrations append explicit-lease-pause after cohorts and load-failure, bypass-events after that", () => {
-  const last = migrations[migrations.length - 1];
-  assert.equal(last?.id, "2026-11-12-bypass-events");
-  assert.equal(migrations[migrations.length - 2]?.id, "2026-11-12-explicit-lease-pause");
-  assert.equal(migrations[migrations.length - 3]?.id, "2026-11-11-load-failure");
-  assert.equal(migrations[migrations.length - 4]?.id, "2026-11-11-cohorts");
-  assert.equal(migrations[migrations.length - 5]?.id, "2026-11-10-command-samples");
-  assert.equal(migrations[migrations.length - 6]?.id, "2026-11-10-run-lease-priority");
+test("migrations append explicit-lease-pause after cohorts and load-failure, bypass-events after that", () => {
+  const at = migrations.findIndex((m) => m.id === "2026-11-12-bypass-events");
+  assert.notEqual(at, -1);
+  assert.equal(migrations[at - 1]?.id, "2026-11-12-explicit-lease-pause");
+  assert.equal(migrations[at - 2]?.id, "2026-11-11-load-failure");
+  assert.equal(migrations[at - 3]?.id, "2026-11-11-cohorts");
+  assert.equal(migrations[at - 4]?.id, "2026-11-10-command-samples");
+  assert.equal(migrations[at - 5]?.id, "2026-11-10-run-lease-priority");
 });
 
 test("F7 S11 explicit lease pause migration is appended after existing migrations, before F10's bypass-events", () => {
   const index = migrations.findIndex((migration) => migration.id === "2026-11-12-explicit-lease-pause");
   assert.notEqual(index, -1);
-  assert.equal(index, migrations.length - 2);
+  assert.equal(migrations[index + 1]?.id, "2026-11-12-bypass-events");
   assert.ok(migrations.findIndex((migration) => migration.id === "2026-11-10-command-samples") < index);
 });
 
@@ -399,8 +399,9 @@ test("session marker migration applies and round-trips markers, prepare snapshot
 });
 
 test("merge queue stall migration remains before session markers and later migrations", () => {
-  assert.equal(migrations[migrations.length - 9]?.id, "2026-11-02-merge-queue-stall");
-  assert.equal(migrations[migrations.length - 8]?.id, "2026-11-02-session-markers");
+  const stall = migrations.findIndex((m) => m.id === "2026-11-02-merge-queue-stall");
+  assert.notEqual(stall, -1);
+  assert.equal(migrations[stall + 1]?.id, "2026-11-02-session-markers");
   const db = new DatabaseSync(tmpDb());
   migrate(db, migrations);
   assert.ok(hasColumn(db, "merge_queue_lock", "stalled_reason"));
@@ -461,4 +462,116 @@ test("F8 S5 cohort migration appends defaults for legacy runs and samples", () =
     for (const c of ["cohort", "cohort_identity", "had_host_prefix", "prefix_identities"]) assert.ok(hasColumn(db, "runs", c));
     assert.ok(hasColumn(db, "command_samples", "cohort"));
   } finally { db.close(); }
+});
+
+// merge-queue-batching PRD F10 (#237): batch rows land in one appended migration.
+const BATCH_MIGRATION_ID = "2026-11-13-merge-queue-batches";
+const PRE_BATCH_IDS = [...PRE_F10_IDS, "2026-11-12-bypass-events"];
+
+test("merge-queue-batching F10 appends exactly one migration after bypass-events and leaves every earlier id unchanged", () => {
+  assert.equal(migrations[migrations.length - 1]?.id, BATCH_MIGRATION_ID);
+  assert.deepEqual(migrations.slice(0, PRE_BATCH_IDS.length).map((m) => m.id), PRE_BATCH_IDS);
+  assert.equal(migrations.length, PRE_BATCH_IDS.length + 1);
+  assert.equal(new Set(migrations.map((m) => m.id)).size, migrations.length, "migration ids are unique");
+  assert.deepEqual([...LEGACY_ORDER], PRE_F10_LEGACY_ORDER);
+});
+
+test("merge-queue-batching F10 an empty store holds a full batch: id, FIFO members, qa class, trees, base, cursor, child runs, retries, duration", () => {
+  const p = tmpDb();
+  openStore(p).close();
+  const db = new DatabaseSync(p);
+  try {
+    const entry = db.prepare(`INSERT INTO merge_queue (pr, branch, worktree, report_to, enqueued_at, state, updated_at)
+      VALUES (?, ?, ?, 'r', ?, 'integrating', ?)`);
+    const ids = [11, 12, 13].map((pr, i) => Number(entry.run(pr, `b${pr}`, `/wt/${pr}`, 100 + i, 100 + i).lastInsertRowid));
+
+    const batchId = Number(db.prepare(`INSERT INTO merge_queue_batches
+      (state, base_tree, stack_worktree, qa_class, tested_tree, qa_run_id, inconclusive_retries, resolve_cursor, claimed_at, updated_at)
+      VALUES ('open', 'tree-base', '/wt/stack', 'real_red', 'tree-3', 'run-qa', 1, '{"subset":[12,13],"base":"tree-1"}', 1000, 1000)`)
+      .run().lastInsertRowid);
+    const member = db.prepare(`INSERT INTO merge_queue_batch_members (batch_id, entry_id, position, expected_tree, review_run_id)
+      VALUES (?, ?, ?, ?, ?)`);
+    // Inserted out of order: FIFO order is the stored position, not insertion order.
+    member.run(batchId, ids[2]!, 3, "tree-3", "run-r13");
+    member.run(batchId, ids[0]!, 1, "tree-1", "run-r11");
+    member.run(batchId, ids[1]!, 2, "tree-2", "run-r12");
+
+    const rows = db.prepare(`SELECT m.position, q.pr, m.expected_tree, m.review_run_id, m.removed_at
+      FROM merge_queue_batch_members m JOIN merge_queue q ON q.id = m.entry_id
+      WHERE m.batch_id = ? ORDER BY m.position`).all(batchId).map((r) => ({ ...r }));
+    assert.deepEqual(rows, [
+      { position: 1, pr: 11, expected_tree: "tree-1", review_run_id: "run-r11", removed_at: null },
+      { position: 2, pr: 12, expected_tree: "tree-2", review_run_id: "run-r12", removed_at: null },
+      { position: 3, pr: 13, expected_tree: "tree-3", review_run_id: "run-r13", removed_at: null },
+    ]);
+
+    // A removed member keeps its row (it still belonged to the batch) and loses its expected tree on restack.
+    db.prepare("UPDATE merge_queue_batch_members SET removed_at = 1500, expected_tree = NULL WHERE batch_id = ? AND entry_id = ?").run(batchId, ids[1]!);
+    db.prepare("UPDATE merge_queue_batch_members SET expected_tree = 'tree-2b' WHERE batch_id = ? AND entry_id = ?").run(batchId, ids[2]!);
+    db.prepare("UPDATE merge_queue_batches SET state = 'closed', closed_at = 2080, duration_ms = 1080, updated_at = 2080 WHERE id = ?").run(batchId);
+
+    const batch = { ...db.prepare("SELECT * FROM merge_queue_batches WHERE id = ?").get(batchId) };
+    assert.deepEqual(batch, {
+      id: batchId, state: "closed", base_tree: "tree-base", stack_worktree: "/wt/stack", qa_class: "real_red",
+      tested_tree: "tree-3", qa_run_id: "run-qa", inconclusive_retries: 1,
+      resolve_cursor: '{"subset":[12,13],"base":"tree-1"}', claimed_at: 1000, closed_at: 2080, duration_ms: 1080, updated_at: 2080,
+    });
+    const closed = db.prepare("SELECT id, duration_ms FROM merge_queue_batches WHERE closed_at IS NOT NULL ORDER BY closed_at DESC").all().map((r) => ({ ...r }));
+    assert.deepEqual(closed, [{ id: batchId, duration_ms: 1080 }]);
+    // An entry finds its batch.
+    assert.equal((db.prepare("SELECT batch_id FROM merge_queue_batch_members WHERE entry_id = ?").get(ids[0]!) as { batch_id: number }).batch_id, batchId);
+  } finally { db.close(); }
+});
+
+test("merge-queue-batching F10 rejects an unknown qa class or batch state, and a member twice in one batch", () => {
+  const p = tmpDb();
+  openStore(p).close();
+  const db = new DatabaseSync(p);
+  try {
+    const qid = Number(db.prepare(`INSERT INTO merge_queue (pr, branch, worktree, report_to, enqueued_at, state, updated_at)
+      VALUES (1, 'b', '/wt', 'r', 1, 'integrating', 1)`).run().lastInsertRowid);
+    assert.throws(() => db.prepare(`INSERT INTO merge_queue_batches (state, base_tree, qa_class, claimed_at, updated_at)
+      VALUES ('open', 't', 'flaky', 1, 1)`).run(), /CHECK/);
+    assert.throws(() => db.prepare(`INSERT INTO merge_queue_batches (state, base_tree, claimed_at, updated_at)
+      VALUES ('bisecting', 't', 1, 1)`).run(), /CHECK/);
+    const bid = Number(db.prepare(`INSERT INTO merge_queue_batches (state, base_tree, claimed_at, updated_at)
+      VALUES ('open', 't', 1, 1)`).run().lastInsertRowid);
+    const row = { ...db.prepare("SELECT qa_class, inconclusive_retries, resolve_cursor, closed_at, duration_ms FROM merge_queue_batches WHERE id = ?").get(bid) };
+    assert.deepEqual(row, { qa_class: null, inconclusive_retries: 0, resolve_cursor: null, closed_at: null, duration_ms: null });
+    db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 1)").run(bid, qid);
+    assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 2)").run(bid, qid), /UNIQUE|PRIMARY KEY/);
+    assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, 999, 3)").run(bid), /FOREIGN KEY/);
+  } finally { db.close(); }
+});
+
+test("merge-queue-batching F10 a store created before the batch migration opens, migrates forward, and keeps queue entries readable", () => {
+  const before = migrations.filter((m) => m.id !== BATCH_MIGRATION_ID);
+  assert.deepEqual(before.map((m) => m.id), PRE_BATCH_IDS);
+
+  const p = tmpDb();
+  const seed = new DatabaseSync(p);
+  migrate(seed, before);
+  assert.ok(!hasTable(seed, "merge_queue_batches"));
+  seed.prepare(`INSERT INTO merge_queue (pr, branch, worktree, report_to, enqueued_at, state, tested_tree, reason, merge_sha, updated_at)
+    VALUES (7, 'feat/a', '/wt/a', 'ctl-a', 10, 'queued', NULL, NULL, NULL, 10),
+           (8, 'feat/b', '/wt/b', 'ctl-b', 11, 'merged', 'tree-b', NULL, 'sha-b', 12),
+           (9, 'feat/c', '/wt/c', 'ctl-c', 12, 'bounced', NULL, 'red', NULL, 13)`).run();
+  seed.close();
+
+  const store = openStore(p);
+  try {
+    assert.deepEqual(store.unknownMigrations, []);
+    assert.deepEqual(store.mergeQueue.list({ all: true }).map((e) => [e.pr, e.state, e.merge_sha ?? null, e.reason ?? null]), [
+      [7, "queued", null, null], [8, "merged", "sha-b", null], [9, "bounced", null, "red"],
+    ]);
+    assert.equal(store.mergeQueue.open(7)?.branch, "feat/a");
+    assert.equal(store.mergeQueue.latest(8)?.tested_tree, "tree-b");
+  } finally { store.close(); }
+
+  const raw = new DatabaseSync(p);
+  try {
+    assert.ok(hasTable(raw, "merge_queue_batches"));
+    assert.ok(hasTable(raw, "merge_queue_batch_members"));
+    assert.deepEqual(appliedIds(raw).sort(), migrations.map((m) => m.id).sort());
+  } finally { raw.close(); }
 });
