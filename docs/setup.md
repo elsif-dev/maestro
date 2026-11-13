@@ -423,8 +423,11 @@ workflow:
   test_command: npm test                     # what qa verify runs; the default
   setup_command: npm ci                       # optional dependency setup before QA
   lease_hook: deny                            # deny uncovered Claude Bash calls; grant wraps with lease exec
+  auto_approve: [hld, qa-plan, plan]          # example opt-in; the default is []
   signoff_url: http://127.0.0.1:${WEB_PORT}  # optional, linked from /signoff
 ```
+
+`workflow.auto_approve` lists the plan gates a critic may approve. The only legal names are `hld`, `qa-plan`, and `plan`. Omit the key, or set `[]`, and no stage is opted in; that empty list is the default. The sample above opts in all three. Any other name, including `ux`, `signoff`, `merge`, `prd`, and `idea`, fails config load, and the error names that entry. A repeated legal name is stored once, in the order first written. `auto_approve` in `.maestro/config.local.yml` replaces the committed list and does not append. Loading this list does not change approval or the feature-start prompts; later slices read the loaded value.
 
 `${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
 
