@@ -61,6 +61,23 @@ test("bounced removes both", async () => {
   assert.deepEqual(calls.filter(c => c[0] === "removeLabel"), [["removeLabel", 6, QUEUED], ["removeLabel", 6, ON_DECK]]);
 });
 
+test("F14 solo label survives queue state changes", async () => {
+  const solo = "merge-queue:solo";
+  const queuedClient = recordingClient(false, [solo, QUEUED, ON_DECK]);
+  await mirror(queuedClient.client, 60, "queued");
+  assert.deepEqual(queuedClient.calls.filter(call => call[0] === "removeLabel"), [["removeLabel", 60, ON_DECK]]);
+  assert.equal(queuedClient.calls.some(call => call.flat().includes(solo)), false);
+  assert.deepEqual(await queuedClient.client.labels(60), [solo, QUEUED]);
+
+  const terminalClient = recordingClient(false, [solo, QUEUED, ON_DECK]);
+  await mirror(terminalClient.client, 61, "dequeued");
+  assert.deepEqual(terminalClient.calls.filter(call => call[0] === "removeLabel"), [
+    ["removeLabel", 61, QUEUED], ["removeLabel", 61, ON_DECK],
+  ]);
+  assert.equal(terminalClient.calls.some(call => call.flat().includes(solo)), false);
+  assert.deepEqual(await terminalClient.client.labels(61), [solo]);
+});
+
 test("a throwing client yields warnings, not an error", async () => {
   const { client } = recordingClient(true);
   assert.deepEqual(await mirror(client, 7, "queued"), [
