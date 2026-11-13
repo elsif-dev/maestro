@@ -59,20 +59,20 @@ A live observation, over a window operators choose, records real merges per hour
 
 | Id | Sub-feature | Epic | Serves | Depends on | Issue |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Structured qa verdict | Verdicts | Feature controllers; reviewers and QA | F10, F13 | — |
-| F2 | Batch size and solo fallback | Formation | Maintainers; feature controllers | F12 | — |
-| F3 | Durable batch membership | Drain | Feature controllers; queue operators | F2, F10, F13 | — |
-| F4 | Combined-stack qa | Drain | Feature controllers; queue operators | F1, F3 | — |
-| F5 | Green merge against expected trees | Drain | Feature controllers; queue operators | F3, F4 | — |
-| F6 | Bisect only a real red | Isolation | Feature controllers; reviewers and QA | F1, F4, F5 | — |
-| F7 | Reviewer bounce retests the rest | Isolation | Feature controllers; reviewers and QA | F4, F5 | — |
-| F8 | Resume a batch across runs | Drain | Queue operators; feature controllers | F3, F4, F5, F6, F7 | — |
-| F9 | Batch ETA in status and wait | Visibility | Feature controllers; queue operators | F2, F3, F5, F12 | — |
-| F10 | Append-only batch migration | Supporting | Maintainers | — | — |
-| F11 | Merge-queue skill update | Supporting | Queue operators; maintainers | F1, F4, F5, F6, F7, F8 | — |
-| F12 | Batch config schema and setup docs | Supporting | Maintainers | — | — |
-| F13 | Queue test fakes | Supporting | Maintainers | — | — |
-| F14 | Solo label docs | Supporting | Maintainers; feature controllers | F2 | — |
+| F1 | Structured qa verdict | Verdicts | Feature controllers; reviewers and QA | F10, F13 | #240 |
+| F2 | Batch size and solo fallback | Formation | Maintainers; feature controllers | F12 | #241 |
+| F3 | Durable batch membership | Drain | Feature controllers; queue operators | F2, F10, F13 | #242 |
+| F4 | Combined-stack qa | Drain | Feature controllers; queue operators | F1, F3 | #243 |
+| F5 | Green merge against expected trees | Drain | Feature controllers; queue operators | F3, F4 | #244 |
+| F6 | Bisect only a real red | Isolation | Feature controllers; reviewers and QA | F1, F4, F5 | #245 |
+| F7 | Reviewer bounce retests the rest | Isolation | Feature controllers; reviewers and QA | F4, F5 | #246 |
+| F8 | Resume a batch across runs | Drain | Queue operators; feature controllers | F3, F4, F5, F6, F7 | #247 |
+| F9 | Batch ETA in status and wait | Visibility | Feature controllers; queue operators | F2, F3, F5, F12 | #248 |
+| F10 | Append-only batch migration | Supporting | Maintainers | — | #237 |
+| F11 | Merge-queue skill update | Supporting | Queue operators; maintainers | F1, F4, F5, F6, F7, F8 | #249 |
+| F12 | Batch config schema and setup docs | Supporting | Maintainers | — | #238 |
+| F13 | Queue test fakes | Supporting | Maintainers | — | #239 |
+| F14 | Solo label docs | Supporting | Maintainers; feature controllers | F2 | #250 |
 
 Tests for every criterion use F13. None of them call GitHub or a model CLI.
 
