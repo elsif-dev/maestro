@@ -589,3 +589,80 @@ test("session comment lookup uses the hidden marker and defaults false without a
   deps.prClient = undefined;
   assert.equal(await hasSessionComment(deps, "#11", 7), false);
 });
+
+const F9_WRAP_ASOF = 1_794_472_200_000; // 2026-11-12T08:30:00.000Z
+const F9_WRAP_START = 1_794_470_400_000; // 2026-11-12T08:00:00.000Z
+const F9_WINDOW = 14 * 24 * 60 * 60 * 1000;
+const F9_UNIT = "heavy commands completed per hour";
+const F9_GAP = [
+  { runtime: "claude", coverage: "observed", counts: null },
+  { runtime: "codex", coverage: "unobserved", counts: null },
+  { runtime: "opencode", coverage: "unobserved", counts: null },
+  { runtime: "grok", coverage: "unobserved", counts: null },
+];
+
+test("F9 S12 wrapup load failure keeps costs and writes only the unavailable section", async () => {
+  const { ctx, deps } = fixture({ names: ["a"] });
+  ctx.store.throughput = { load: () => { throw new Error("load failed"); } };
+  ctx.store.bypassEvents = { counts: () => ({ denied: 0, granted: 0, passed: 0, refused: 0 }) };
+
+  const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(result.done, true);
+  const body = readFileSync(result.docPath!, "utf8");
+  assert.match(body, /## Costs/);
+  assert.ok(body.includes("## Throughput\n\nThroughput unavailable: load failed\n\n## Costs"), body);
+  assert.doesNotMatch(body, /Unit: heavy commands completed per hour/);
+  assert.doesNotMatch(body, /Window:/);
+  assert.doesNotMatch(body, /### This session/);
+  assert.doesNotMatch(body, /Lease wait/);
+  assert.doesNotMatch(body, /Coverage:/);
+});
+
+test("F9 S12 wrapup sample import failure does not become the unavailable section", async () => {
+  const { ctx, deps } = fixture({ names: ["a"] });
+  const loaded = {
+    id: "f9-import-run", checkout: ctx.cfg.mainCheckout, cohort: "brokered", createdAt: 0, concludedAt: 1,
+    status: "done", leaseWaitMs: 0, leaseWaitStartedAt: null, prefixIdentities: null,
+    loadAttributable: null, workerStartedAt: null,
+  };
+  ctx.store.throughput = { load: () => ({ runs: [loaded], samples: [], leaseWaitRuns: [] }) };
+  ctx.store.getRun = (id: string) => id === loaded.id ? loaded : undefined;
+  ctx.store.attempts = () => [{ n: 1, get log_path(): string { throw new Error("import exploded"); } }];
+  ctx.store.bypassEvents = { counts: () => ({ denied: 0, granted: 0, passed: 0, refused: 0 }) };
+
+  const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
+  assert.equal(result.done, true);
+  const body = readFileSync(result.docPath!, "utf8");
+  assert.match(body, /## Costs/);
+  assert.ok(body.includes("## Throughput"), body);
+  assert.ok(body.includes("Unit: heavy commands completed per hour"), body);
+  assert.doesNotMatch(body, /Throughput unavailable/);
+});
+
+test("F9 S14 buildSummary places the formatter section after Started and before Costs", async () => {
+  const project = makeProject();
+  try {
+    const { aggregateThroughput, formatThroughputSection } = await import("../../src/lease/throughput.ts");
+    const report = aggregateThroughput({
+      asOf: F9_WRAP_ASOF, windowMs: F9_WINDOW, minSamples: 5,
+      runs: [], samples: [], leaseWaitRuns: [], session: null, coverage: F9_GAP,
+    });
+    const section = formatThroughputSection(report);
+    assert.ok(section.startsWith("## Throughput\n\nUnit: " + F9_UNIT));
+    assert.ok(section.endsWith("No open session."));
+
+    const summary = buildSummary(project.ctx({ now: () => F9_WRAP_ASOF }), {
+      marker: { startedAt: F9_WRAP_START }, worktrees: [], outcomes: {}, activity: {}, throughput: report,
+    } as any);
+    const body = summary.body;
+    const started = body.indexOf("Started: 2026-11-12T08:00:00.000Z");
+    const throughput = body.indexOf("## Throughput");
+    const costs = body.indexOf("## Costs");
+    assert.ok(started >= 0, body);
+    assert.ok(started < throughput, `Started (${started}) must precede Throughput (${throughput})`);
+    assert.ok(throughput < costs, `Throughput (${throughput}) must precede Costs (${costs})`);
+    assert.ok(body.includes(`${section}\n\n## Costs`), "the blank line before ## Costs stays");
+  } finally {
+    project.store.close();
+  }
+});

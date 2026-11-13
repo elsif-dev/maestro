@@ -1456,3 +1456,100 @@ test("S6: one-shot dispatch exits with a pending fake Grok probe", async () => {
     assert.equal(readFileSync(log, "utf8"), "agent --no-leader stdio");
   } finally { p.store.close(); }
 });
+
+const F9_ASOF = 1_794_443_400_000; // 2026-11-12T00:30:00.000Z
+const F9_WINDOW = 14 * 24 * 60 * 60 * 1000;
+const F9_UNIT = "heavy commands completed per hour";
+const F9_THROUGHPUT_KEYS = ["aggregate", "asOf", "coverage", "hourAlignment", "identities", "minSamples", "omitted", "session", "unit", "windowMs", "windowStart"];
+
+function seedF9Run(p: Project, id: string): void {
+  const brief = join(p.runsDir, `${id}.brief.md`);
+  writeFileSync(brief, "brief");
+  p.store.insertRun({
+    id, role: "explorer", requested_tier: "free-cloud", label: "", tags: {}, brief_path: brief,
+    checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: F9_ASOF + 60_000,
+    created_at: F9_ASOF - 60_000, status: "running",
+  } as any);
+  p.store.insertAttempt({
+    run_id: id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
+    mux: "none", launched_at: F9_ASOF - 60_000, pid: 101,
+    log_path: join(p.runsDir, `${id}.1.jsonl`),
+  } as any);
+}
+
+test("F9 S12 CLI status keeps runs and machine when the throughput load throws", async () => {
+  const p = makeProject();
+  const home = join(p.root, "f9-cli-error-home");
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(join(p.root, ".maestro", "maestro.db"));
+    db.exec("DROP TABLE command_samples");
+    db.close();
+
+    const out = await maestro(p, ["status"], { env: { MAESTRO_HOME: home } });
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(Array.isArray(out.json.runs));
+    assert.ok(out.json.machine);
+    assert.deepEqual(Object.keys(out.json.throughput).sort(), ["error", "unit"]);
+    assert.equal(out.json.throughput.unit, F9_UNIT);
+    assert.equal(typeof out.json.throughput.error, "string");
+    assert.ok(out.json.throughput.error.length > 0);
+  } finally {
+    p.store.close();
+  }
+});
+
+test("F9 S13 CLI unfiltered status carries throughput and filtered status stays arrays", async () => {
+  const p = makeProject();
+  p.ctx().env.MAESTRO_HOME = join(p.root, "f9-cli-home");
+  seedF9Run(p, "f9-cli-run");
+  try {
+    const realNow = Date.now;
+    let unfiltered: Out;
+    try {
+      Date.now = () => F9_ASOF;
+      unfiltered = await maestroWithPorts(p, ["status"]);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(unfiltered.code, 0, unfiltered.stderr);
+    assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs", "throughput"]);
+
+    const throughput = unfiltered.json.throughput;
+    assert.deepEqual(Object.keys(throughput).sort(), F9_THROUGHPUT_KEYS);
+    assert.equal("error" in throughput, false);
+    assert.equal(throughput.unit, F9_UNIT);
+    assert.equal(throughput.hourAlignment, "utc");
+    assert.equal(throughput.asOf, F9_ASOF);
+    assert.equal(throughput.windowStart, F9_ASOF - F9_WINDOW);
+    assert.equal(throughput.windowMs, F9_WINDOW);
+    assert.equal(throughput.minSamples, 5);
+    assert.deepEqual(throughput.aggregate, { baseline: null, brokered: null, comparison: "unknown" });
+    assert.deepEqual(throughput.identities, []);
+    assert.deepEqual(throughput.omitted, []);
+    assert.equal(throughput.session, null);
+    assert.deepEqual(throughput.coverage, [
+      { runtime: "claude", coverage: "observed", counts: null },
+      { runtime: "codex", coverage: "unobserved", counts: null },
+      { runtime: "opencode", coverage: "unobserved", counts: null },
+      { runtime: "grok", coverage: "unobserved", counts: null },
+    ]);
+
+    const { status: directStatus } = await import("../../src/dispatch/status.ts");
+    const direct = directStatus(p.ctx({ now: () => F9_ASOF }), {}) as any;
+    assert.deepEqual(throughput, direct.throughput, "the CLI prints the same throughput object status returns");
+
+    const active = await maestroWithPorts(p, ["status", "--active"]);
+    assert.equal(active.code, 0, active.stderr);
+    assert.ok(Array.isArray(active.json));
+    assert.ok(active.json.every((row: any) => !("throughput" in row)), "filtered status rows have no throughput key");
+
+    const byId = await maestroWithPorts(p, ["status", "f9-cli-run"]);
+    assert.equal(byId.code, 0, byId.stderr);
+    assert.ok(Array.isArray(byId.json));
+    assert.equal(byId.json[0]?.run_id, "f9-cli-run");
+    assert.ok(byId.json.every((row: any) => !("throughput" in row)), "status <id> stays a StatusRow array");
+  } finally {
+    p.store.close();
+  }
+});
