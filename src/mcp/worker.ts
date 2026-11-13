@@ -19,6 +19,7 @@ import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyQuestion } from "../mux/agent-notify.ts";
 import { noneMux } from "../mux/none.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
+import { runLeasePriority } from "../lease/priority.ts";
 import { prMerge } from "../pr/merge.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
@@ -213,7 +214,7 @@ export function createWorkerServer(d: Deps): McpServer {
       const { runId } = resolveToken(d.store, d.token);
       const run = d.store.getRun(runId);
       const attempt = d.store.attempts(runId).at(-1);
-      const owner = { ownerKey: `run:${runId}`, checkout: run?.checkout ?? "", runId, attemptN: attempt?.n ?? null };
+      const owner = { ownerKey: `run:${runId}`, checkout: run?.checkout ?? "", runId, attemptN: attempt?.n ?? null, priority: runLeasePriority(run) };
       if (!run || run.status !== "running" || !attempt || attempt.exit_code !== undefined || attempt.pid === undefined || attempt.pid_start === undefined) {
         if (requireHolder) throw new InboxError("worker run has no live attempt");
         return owner;

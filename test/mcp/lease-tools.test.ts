@@ -329,3 +329,29 @@ test("F5 S12 the maestro-dispatch skill instructs the controller on the full exp
     assert.match(skill, pattern, `maestro-dispatch SKILL.md missing guidance matching ${pattern}`);
   }
 });
+
+test("#235 a worker's lease_acquire takes priority 1 from its trusted run record (queue child) and 0 otherwise", async (t) => {
+  const fx = leaseFixture();
+  const p = makeProject();
+  fx.starts.set(403, "403");
+  fx.starts.set(404, "404");
+  const cases = [
+    { id: "queue-child-tag", pid: 401, over: { tags: { queue_child_of: "queue-run" } }, expected: 1 },
+    { id: "queue-child-priority", pid: 402, over: { lease_priority: 1 }, expected: 1 },
+    { id: "routine", pid: 403, over: {}, expected: 0 },
+    { id: "caller-tagged", pid: 404, over: { tags: { reviews: "queue-run", priority: "1" } }, expected: 0 },
+  ];
+  for (const c of cases) {
+    p.store.insertRun(run(c.id, c.over as Partial<Run>));
+    p.store.insertAttempt({
+      run_id: c.id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m", argv: [], env: {},
+      mux: "none", log_path: `l-${c.id}`, launched_at: Date.now(), pid: c.pid, pid_start: Number(fx.starts.get(c.pid)),
+    } as any);
+    const worker = link(createWorkerServer({ store: p.store, token: mintToken(p.store, c.id, Date.now()), now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx, 24) } as any));
+    await worker.start();
+    t.after(worker.close);
+    const acquired = await worker.call("lease_acquire", { command: "npm run build" });
+    assert.equal(acquired.result.isError, undefined, JSON.stringify(acquired));
+    assert.equal(rawRow(fx.dbPath, acquired.result.structuredContent.lease_id)?.priority, c.expected, c.id);
+  }
+});
