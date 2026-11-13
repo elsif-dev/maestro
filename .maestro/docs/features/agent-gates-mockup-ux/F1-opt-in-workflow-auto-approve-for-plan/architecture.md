@@ -1,5 +1,5 @@
 # Architecture: Opt-in workflow.auto_approve for plan gates
-**Status:** Draft
+**Status:** Approved
 **Feature:** F1 Opt-in workflow.auto_approve for plan gates (#262)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 **User-visible:** no — F1 only stores and documents the opt-in list. It changes no gate, prompt, command, or screen, so the UX stage and user sign-off do not run.
