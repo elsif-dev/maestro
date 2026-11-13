@@ -114,7 +114,7 @@ test('branch sign-off with an invalid User cell errors and leaves the doc untouc
   } finally { p.store.close(); }
 });
 
-test('CLI refuses sign-off writes from a test-only run but permits ordinary runs and humans', async () => {
+test('CLI refuses sign-off writes from a merge-queue child but permits --test runs, ordinary runs and humans', async () => {
   const p = makeProject();
   commitInit(p.root);
   const path = join(p.root, '.maestro/signoff/master.md');
@@ -122,18 +122,18 @@ test('CLI refuses sign-off writes from a test-only run but permits ordinary runs
   writeFileSync(path, '# Sign-off: master\n**Feature:** master\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Review | manual | y | Pass | | |\n');
   const before = readFileSync(path, 'utf8');
   const base: Run = {
-    id: 'test-run', role: 'qa', requested_tier: 'free-cloud', label: 'qa', tags: { test: 'true' },
+    id: 'test-run', role: 'qa', requested_tier: 'free-cloud', label: 'qa', tags: { test: 'true', queue_child_of: 'queue-run' },
     brief_path: 'brief', checkout: p.root, cwd: p.root, timeout_s: 60,
     deadline_at: Date.now() + 60000, created_at: Date.now(), status: 'running',
   };
   p.store.insertRun(base);
-  p.store.insertRun({ ...base, id: 'ordinary-run', tags: {} });
+  p.store.insertRun({ ...base, id: 'ordinary-run', tags: { test: 'true' } });
   let output = '';
   const stream = new Writable({ write(chunk, _encoding, done) { output += chunk.toString(); done(); } });
   try {
     const testToken = mintToken(p.store, 'test-run', Date.now());
     assert.notEqual(await cli(['feature', 'signoff', '--set', 'S1=Fail'], { cwd: p.root, env: { ...p.ctx().env, MAESTRO_RUN_TOKEN: testToken }, stdout: stream, stderr: stream }), 0);
-    assert.match(output, /a test-only run cannot record sign-off verdicts/);
+    assert.match(output, /a merge-queue run cannot record sign-off verdicts/);
     assert.equal(readFileSync(path, 'utf8'), before);
     const ordinaryToken = mintToken(p.store, 'ordinary-run', Date.now());
     assert.equal(await cli(['feature', 'signoff', '--set', 'S1=Fail'], { cwd: p.root, env: { ...p.ctx().env, MAESTRO_RUN_TOKEN: ordinaryToken }, stdout: stream, stderr: stream }), 0);

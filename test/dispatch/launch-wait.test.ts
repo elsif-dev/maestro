@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newRunId } from "../../src/dispatch/ids.ts";
-import { buildAttempt, dispatch, hostAttempt, queueWorktreesOf, resolveQueueGitPaths, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
+import { buildAttempt, dispatch, QUEUE_CHILD_TAG, hostAttempt, queueWorktreesOf, resolveQueueGitPaths, RoutingError, UsageError, type Ctx } from "../../src/dispatch/launch.ts";
 import { buildReport, NEVER_STARTED, REPORT_KEYS, type Report } from "../../src/dispatch/report.ts";
 import { resume } from "../../src/dispatch/resume.ts";
 import { status } from "../../src/dispatch/status.ts";
@@ -161,13 +161,30 @@ test("buildAttempt mints signoff scope only for a granting role", () => {
   assert.equal(resolveToken(p.store, denied.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
 });
 
-test("a test-only run gets no signoff scope even from a granting role, and its brief forbids sign-off (#159)", () => {
+test("a --test run keeps its role's signoff scope and its brief treats the test output as context, not a narrowed task (#176)", () => {
   const p = makeProject();
   const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
   const run = { id: "signoff-test-run", role: "explorer", requested_tier: "free-cloud", label: "", tags: { test: "true" }, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const a = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, signoff: true } }, "verify and record verdicts");
+  assert.ok(resolveToken(p.store, a.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"));
+  const brief = a.argv.join("\n");
+  assert.match(brief, /Maestro already ran `npm run test:quiet` on the host/);
+  assert.match(brief, /does not narrow your task/);
+  assert.doesNotMatch(brief, /only reports test results|edit nothing|do not record sign-off/i);
+});
+
+test("a merge-queue child gets no signoff scope even from a granting role, and its --test brief is report-only (#159)", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const run = { id: "signoff-queue-run", role: "explorer", requested_tier: "free-cloud", label: "", tags: { test: "true", [QUEUE_CHILD_TAG]: "queue-run" }, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
   const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
   const a = buildAttempt(ctx, run, 1, { tier, model: tier.models[0]! }, { ...ctx.cfg.roles.explorer!, grants: { ...ctx.cfg.roles.explorer!.grants, signoff: true } }, "b");
   assert.equal(resolveToken(p.store, a.env.MAESTRO_RUN_TOKEN).scopes.includes("signoff"), false);
+  assert.match(a.argv.join("\n"), /This run only reports test results/);
+  assert.doesNotMatch(a.argv.join("\n"), /does not narrow your task/);
 });
 
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
