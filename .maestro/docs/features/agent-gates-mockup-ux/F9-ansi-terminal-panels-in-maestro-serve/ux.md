@@ -24,12 +24,11 @@ The side-by-side light and dark panels are static demonstrations of the architec
 
 ## Accessibility
 
-- The palette uses the architecture's fixed terminal foreground, background, and ANSI classes. WCAG contrast for foreground text on the panel background is not AA for every palette entry. In the light scheme, foreground 94 (`#218bff`), 95 (`#a475f9`), and 96 (`#3192aa`) are below 4.5:1 against `#f6f8fa`. In the dark scheme, foreground 30 (`#6e7681`) is about 4.1:1 against `#0d1117`). The error foreground 31 passes: approximately 5.0:1 light (`#cf222e` on `#f6f8fa`) and 7.5:1 dark (`#ff7b72` on `#0d1117`). These colors retain the prescribed palette; do not use them as the sole carrier of meaning. Bold does not alter color, and the literal error words remain visible.
-- The truncation notice is a paragraph with `role="status"` immediately before the `pre`, so assistive technology announces the update and it is visible without scrolling the transcript.
+- The architecture palette gives every foreground class at least 4.5:1 contrast against its scheme's panel background, and the panel foreground at least 4.5:1 against each background class. A palette-contrast test enforces these guarantees. A span combining a foreground class with a background class is not guaranteed AA; the error example uses foreground 31 on the panel background without a background class.
+- The truncation notice is outside the transcript and uses the specified scheme colours: light `#222222` on `#ffffff`, and dark `#eeeeee` on `#181818`. Its paragraph has `role="status"` immediately before the `pre`, so assistive technology announces the update and it is visible without scrolling the transcript.
 - The `pre.terminal` preserves spaces and line breaks and scrolls in both axes when needed. It must be keyboard reachable (for example, `tabindex="0"`) so users can reach horizontal overflow without a pointer. Focus remains visibly indicated.
 - Color and bold are supplementary. Error and recovery information is expressed in text; reading order follows the transcript. The plain and empty panels do not manufacture ANSI spans.
 - Use semantic headings and a semantic table/list for the index. Keep file names and extensions visible so screen-reader users can distinguish the frame types.
-
 ## Assumptions
 
 - The mockups use representative transcript content from the architecture fixtures. They illustrate rendered panels, not an interactive file server.
