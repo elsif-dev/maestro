@@ -65,3 +65,16 @@ test("stage labels and approval messages use the workflow values", () => {
   assert.equal(stageLabel("done"), "stage:done");
   assert.equal(approvalMessage("plan", "foo/F3-x"), "plan: approve foo/F3-x");
 });
+
+test("readSignoff names the line, row and cell of an invalid scenario row instead of dropping it (#200)", () => {
+  const head = "# Sign-off\n**Feature:** x\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n";
+  const bad = (row: string) => () => readSignoff(`${head}| S1 | Demo | manual | y | Pass | | |\n${row}\n`);
+  assert.throws(bad("| S2 | Demo | manual | y | Unverified | Unverified | n |"), /line 8: S2: User must be blank, Works or Broken \(got "Unverified"\)/);
+  assert.throws(bad("| S2 | Demo | manual | y | Done | | n |"), /line 8: S2: QA must be Pass, Fail or Unverified \(got "Done"\)/);
+  assert.throws(bad("| S2 | Demo | sometimes | y | Pass | | n |"), /line 8: S2: Mode must be automated or manual/);
+  assert.throws(bad("| S2 | Demo | manual | yes | Pass | | n |"), /line 8: S2: User-facing must be y or n/);
+  assert.throws(bad("| X2 | Demo | manual | y | Pass | | n |"), /line 8: Id must be S<n> \(got "X2"\)/);
+  assert.throws(() => readSignoff("| Id | Scenario | QA |\n|---|---|---|\n| S1 | Demo | Pass |\n"), /sign-off table is missing columns: Mode, User-facing, User, Note/);
+  assert.equal(readSignoff(`${head}| S1 | Demo | manual | y | Pass | | |\n`).length, 1);
+  assert.deepEqual(readSignoff(""), []);
+});

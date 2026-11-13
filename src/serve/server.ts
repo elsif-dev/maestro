@@ -18,6 +18,7 @@ import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
 import { findMainCheckout } from '../config/checkout.ts';
+import { UsageError } from '../dispatch/launch.ts';
 import { checkNavigate, checkNavigated } from './navigate.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[]; navigateAckTimeoutMs?: number };
@@ -679,6 +680,8 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       res.writeHead(404).end();
     } catch (error) {
+      // An invalid sign-off doc (#200) is the user's to fix, so show why instead of a bare 500.
+      if (error instanceof UsageError && !res.headersSent) { res.writeHead(422, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(escapeHtml(error.message)); req.resume(); return; }
       if (!res.headersSent) res.writeHead(isMissingPath(error) ? 404 : 500);
       res.end();
     }
