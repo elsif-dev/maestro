@@ -4,9 +4,11 @@
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 **User-visible:** yes — reviewers read `.txt` and `.ansi` command output, including error text, as HTML terminal panels on the feature mockup page and the ux-review page.
 
-Sign-off needs a throwaway docs root and `maestro serve` on `127.0.0.1`, or the same shape under `createDocsServer` on port 0. Seed one feature folder and one ux slug. The feature folder has `ux.md` plus top-level `mockups/checkout.html` (unchanged HTML), `mockups/plain.txt` (no escapes, the words `error: disk full`, and the characters `<missing>`), `mockups/colour.ansi` (those words in SGR bold and foreground 31, a reset, a stripped OSC, CRLF breaks), `mockups/long.ansi` (501 lines with a trailing newline; line 1 is `error: truncated-head` and line 501 is `error: past-cap`), `mockups/empty.ansi` (zero bytes), and `mockups/style.css` (still an asset). The ux slug names `checkout.html`, `plain.txt`, and `colour.ansi` in `## Screens and states`, repeats the frames under `mockups/`, puts an older `colour.ansi` in `versions/v0/`, and keeps one PNG in `reference/`. No accounts, feature flags, external services, database, or stubs. Reset by stopping the server and deleting the throwaway root. Look at `colour.ansi` and the truncation notice in light and in dark (`prefers-color-scheme`). Automated route tests do not replace that two-scheme look.
+The approved [ux.md](ux.md) at `1aa31adb61759ec08f4c4bbae2eb08b0d6bd53bd` is the panel contract. Its `mockups/*.html` files are side-by-side illustrations. Sign-off of the served page uses a throwaway docs root and `maestro serve` on `127.0.0.1`, or the same shape under `createDocsServer` on port 0. No accounts, feature flags, external services, database, or stubs. Reset by stopping the server and deleting the throwaway root.
 
-Reachable URLs on that seed: `/mockups/demo/F1-x/` lists the `.html`, `.txt`, and `.ansi` files and not `style.css`. `/mockups/demo/F1-x/colour.ansi`, `/mockups/demo/F1-x/plain.txt`, `/mockups/demo/F1-x/long.ansi`, and `/mockups/demo/F1-x/empty.ansi` are the panels. `/mockups/demo/F1-x/checkout.html` and `/mockups/demo/F1-x/style.css` stay on today's paths. `/ux/demo-flow/` lists the three named screens. `/ux/demo-flow/colour.ansi` and `/ux/demo-flow/v0/colour.ansi` are panels. `/ux/demo-flow/reference/shot.png` stays an image.
+Seed the flows from that UX document, not the illustration files. The feature folder has `ux.md` plus top-level `mockups/checkout.html` (unchanged HTML), `mockups/plain.txt` (no escapes, the words `error: disk full`, and the characters `<missing>`), `mockups/colour.ansi` (those words in SGR bold and foreground 31, then a reset, then more transcript text in the panel foreground, plus a stripped OSC and CRLF breaks), `mockups/long.ansi` (501 lines with a trailing newline; line 1 is `error: truncated-head`, line 501 is `error: past-cap`, and one kept line is wider than the panel), `mockups/empty.ansi` (zero bytes), and `mockups/style.css` (still an asset). The ux slug names `checkout.html`, `plain.txt`, and `colour.ansi` in `## Screens and states`, repeats the frames under `mockups/`, puts an older `colour.ansi` in `versions/v0/`, and keeps one PNG in `reference/`.
+
+On `/mockups/demo/F1-x/` the heading and list show `checkout.html`, `plain.txt`, `colour.ansi`, `long.ansi`, and `empty.ansi`, each with its extension, and not `style.css`. Nothing in the list treats an error word as a status. `/mockups/demo/F1-x/colour.ansi` shows bold red `error: disk full` and, after reset, text in the panel foreground. `/mockups/demo/F1-x/plain.txt` shows those words with no span, and `<missing>` as text. `/mockups/demo/F1-x/long.ansi` shows `<p class="terminal-truncated" role="status">Showing the first 500 lines. The rest was truncated.</p>` immediately before the panel, lines 1–500, and not line 501. Tab reaches `pre.terminal`, the focus outline is visible, and the wide line scrolls horizontally. `/mockups/demo/F1-x/empty.ansi` is an empty `pre.terminal` with `tabindex="0"`, and no empty-state sentence, notice, or span. `/mockups/demo/F1-x/checkout.html` and `/mockups/demo/F1-x/style.css` stay on today's paths. `/ux/demo-flow/` lists the three named screens. `/ux/demo-flow/colour.ansi` and `/ux/demo-flow/v0/colour.ansi` are panels with the version bar. `/ux/demo-flow/reference/shot.png` stays an image. Look at `colour.ansi`, the notice, and the focus outline in light and in dark. The palette-contrast test is the automated AA gate. It does not replace that look.
 
 ## Decisions
 
@@ -16,7 +18,7 @@ Add `src/serve/ansi.ts`. It does no I/O and adds no runtime package. `package.js
 
 Export the existing `escapeHtml` from `src/serve/markdown.ts`. It is module-private today and is the five replacements `&` `<` `>` `"` `'`. Verified: `src/serve/page.ts` has a byte-identical private copy used for the page title. This slice does not unify those copies. Frame text uses the markdown function. `page()` keeps escaping the title.
 
-`renderAnsi(source)` returns `{ textHtml, truncated }`. `textHtml` is the inside of the panel: escaped text runs and, where a style is active, `<span class="...">` elements. `terminalPage(title, source)` calls `renderAnsi`, wraps the fragment in the palette and `<pre class="terminal">`, adds the notice when `truncated` is true, and returns `page(title, content)`. The server passes `basename` as the title.
+`renderAnsi(source)` returns `{ textHtml, truncated }`. `textHtml` is the inside of the panel: escaped text runs and, where a style is active, `<span class="...">` elements. `terminalPage(title, source)` calls `renderAnsi`, wraps the fragment in the palette and `<pre class="terminal" tabindex="0">`, adds the notice when `truncated` is true, and returns `page(title, content)`. The server passes `basename` as the title. The panel contract, including focus and the empty frame, is the UX decision below.
 
 Recognized SGR parameters, applied left to right inside one CSI whose final byte is `m`:
 
@@ -100,7 +102,7 @@ A span that sets both a foreground class and a background class is not an AA pai
 
 The truncation notice is not an ANSI colour. `.terminal-truncated` sets `color` and `background` from `noticeFg` and `noticeBg`. Light is `#222222` on `#ffffff` (15.91). Dark is `#eeeeee` on `#181818` (15.30). Those match `page()`'s body colours (`#222` on `#fff`, `#eee` on `#181818`). They are set on the notice so the ratio does not depend on inheritance.
 
-The panel uses `ui-monospace, monospace`, `white-space: pre`, and `overflow: auto`, so columns stay aligned and a wide line scrolls. The generated `<style>` block lives in the `page()` content, with the dark map under `@media (prefers-color-scheme: dark)`. `page()` itself is not given a new CSS argument. `.terminal` overrides `page()`'s `pre` background.
+The panel uses `ui-monospace, monospace`, `white-space: pre`, and `overflow: auto`, so columns stay aligned and a wide line scrolls on both axes. The generated `<style>` block lives in the `page()` content, with the dark map under `@media (prefers-color-scheme: dark)`. `page()` itself is not given a new CSS argument. `.terminal` overrides `page()`'s `pre` background. Focus and `tabindex` are specified in the UX decision.
 
 Verified: there is no ANSI renderer under `src/`. `escapeHtml` is private in `src/serve/markdown.ts`. `page()` is `src/serve/page.ts`. Architectural assumption: review frames are command transcripts. A full-screen redraw (cursor addressing, erase-in-line, backspace editing) renders as the stripped text stream, not as the final screen.
 
@@ -118,7 +120,7 @@ Line count, after that folding:
 
 `renderAnsi` keeps the first 500 lines joined with `\n` and sets `truncated` when the count is greater than 500. Line 500 of a 501-line file is kept. Line 501 is not. Exactly 500 lines, with or without a trailing newline, sets `truncated` false. The cap is source lines, counted before stripping, so a line that is only a control sequence still counts. Tokenize the kept text once, not per line, so a completed colour continues onto later kept lines until reset. The notice is not a 501st source line.
 
-`terminalPage` puts the notice in a `<p class="terminal-truncated" role="status">` immediately before the `<pre>`, only when `truncated` is true. The text is `Showing the first 500 lines. The rest was truncated.` Its colours are `noticeFg` and `noticeBg` from `ANSI_PALETTE`: `#222222` on `#ffffff` in the light scheme (15.91:1) and `#eeeeee` on `#181818` in the dark scheme (15.30:1). It is outside the `<pre>`, so it is not confused with command output and it is on screen before a 500-line scroll.
+`terminalPage` puts the notice in a `<p class="terminal-truncated" role="status">` immediately before the `<pre class="terminal" tabindex="0">`, only when `truncated` is true. The text is `Showing the first 500 lines. The rest was truncated.` Its colours are `noticeFg` and `noticeBg` from `ANSI_PALETTE`: `#222222` on `#ffffff` in the light scheme (15.91:1) and `#eeeeee` on `#181818` in the dark scheme (15.30:1). `role="status"` is the announcement. The notice is outside the transcript, so it is not confused with command output, and it is on screen before a 500-line scroll. A zero-length source produces the empty pre and no notice.
 
 Tokenizer, after folding and after the cut:
 
@@ -162,6 +164,8 @@ Rejected: serving frames as `text/plain`. The PRD requires an HTML panel. Reject
 
 The feature mockup index (`readdir` of the mockups directory, top-level files only) today keeps `entry.name.endsWith('.html')` after the served-page guard. Verified at the mockup-index branch of `createDocsServer`. Change the suffix check to exact lowercase `.html`, `.txt`, or `.ansi`. Keep `isFile()`, the served-page guard, directory order, and no recursion. A directory named `folder.html` stays unlisted. Nested frames stay unlisted on this index. F10 owns listing the whole renderable tree.
 
+The page is a heading and a list. Each link's visible text includes the basename and its extension. A label from `mockupTitles` may precede that filename and must not replace it. Do not read frame bytes to add an error or status mark. The index is a file list. An error word in a frame is not a status on this page.
+
 Routing lowercases `extname`, so a direct GET of `.TXT` still renders, and a direct GET of `.HTML` still follows the HTML branch. The index stays case-sensitive, which is how `.HTML` is already unlisted while still served. Do not list `.HTML` as a side effect of this slice.
 
 `uxScreens` lists screens from `MOCKUP_RE` in `src/ux/check.ts`. Widen that regex from `html|htm` to `html|htm|txt|ansi`. Keep it case-sensitive. `uxScreens` still takes the first match on a line; `check` still walks every match. Do not unify those loops.
@@ -177,6 +181,20 @@ Rejected: recursive feature-index listing in this slice. That is F10's "exactly 
 Do not edit the `workflow.auto_approve` documentation. The PRD assigns that to F1. Do not edit `plugin/skills/feature-start/stages/f2-ux.md` or `plugin/skills/ux-review/SKILL.md`. F10 and F11 own those prompts.
 
 Rejected: leaving the tree as `mockups/*.html`. A CLI author following setup would not produce a frame this slice can render. Rejected: moving the F1 setting docs into this slice.
+
+### Follow the approved UX panel
+
+The approved [ux.md](ux.md) at `1aa31adb61759ec08f4c4bbae2eb08b0d6bd53bd` decides the panel a reviewer actually uses. The files `mockups/index.html`, `mockups/error-frame.html`, `mockups/plain-frame.html`, `mockups/truncated-frame.html`, and `mockups/empty-frame.html` illustrate it with light and dark side by side. `terminalPage` does not copy that two-up layout. The served page has one panel, and the scheme follows `prefers-color-scheme`.
+
+The panel element is `<pre class="terminal" tabindex="0">`. It is in the tab order so a keyboard user can scroll overflow, including a wide line, without a pointer. `white-space: pre` and `overflow: auto` keep spaces, line breaks, and both scroll axes. The generated stylesheet includes `.terminal:focus { outline: 3px solid #0969da; outline-offset: 2px; }`, the indicator in those mockups. `#0969da` is 5.19:1 on the light page background `#ffffff` and 3.42:1 on the dark page background `#181818`, so the ring clears the 3:1 non-text threshold in both schemes. Do not set `outline: none`.
+
+When the frame is truncated, the notice is `<p class="terminal-truncated" role="status">Showing the first 500 lines. The rest was truncated.</p>` immediately before that pre. `role="status"` is how assistive technology announces it. The notice stays outside the transcript.
+
+A zero-length frame is that pre with no text inside. There is no notice, no `ansi-` span, and no empty-state sentence. Words such as "empty" or "no output" would be mistaken for command output. A source that contains only whitespace renders that whitespace and still adds no sentence.
+
+Colour and bold are supplementary. The transcript words carry the meaning, in source order. `colour.ansi` shows `error: disk full` inside `<span class="ansi-bold ansi-fg-31">`, then reset text in the panel foreground with no span. `plain.txt` shows the same words with no span, and `<missing>` as escaped text. Plain and empty panels do not manufacture spans. The combined-class caveat stands: a foreground class plus a background class is not an AA pair, and the error example uses foreground 31 on the panel background only.
+
+Rejected: a panel that scrolls only by pointer. Rejected: an empty-state message on a zero-length frame. Rejected: replacing the filename in the index with a label that hides the extension. Rejected: serving the side-by-side illustration as the live frame.
 
 ## Reuse
 
@@ -197,7 +215,7 @@ function renderAnsi(source: string): AnsiPanel;
 function terminalPage(title: string, source: string): string;
 ```
 
-`AnsiScheme` is the palette shape in the renderer decision. `renderAnsi` is a pure function of the string. `textHtml` contains only escaped text, newlines, tabs, and spans whose classes are `ansi-bold`, `ansi-fg-<n>`, and `ansi-bg-<n>` from the recognized set. `terminalPage` returns a full HTML document whose `<style>` hexes are taken from `ANSI_PALETTE`. The notice element is present exactly when `truncated` is true.
+`AnsiScheme` is the palette shape in the renderer decision. `renderAnsi` is a pure function of the string. `textHtml` contains only escaped text, newlines, tabs, and spans whose classes are `ansi-bold`, `ansi-fg-<n>`, and `ansi-bg-<n>` from the recognized set. `terminalPage` returns a full HTML document whose palette hexes are taken from `ANSI_PALETTE`. The panel is always `<pre class="terminal" tabindex="0">`. The notice element is present exactly when `truncated` is true, and then it is `<p class="terminal-truncated" role="status">Showing the first 500 lines. The rest was truncated.</p>` immediately before that pre. A zero-length source has an empty pre and neither the notice nor an empty-state sentence. The stylesheet includes `.terminal:focus { outline: 3px solid #0969da; outline-offset: 2px; }`.
 
 `escapeHtml` gains an export. Its replacements stay `&amp;`, `&lt;`, `&gt;`, `&quot;`, and `&#39;`.
 
@@ -205,7 +223,7 @@ Routes, after the existing guards:
 
 | Request | Result |
 | --- | --- |
-| `GET /mockups/<prd>/<feature>/` | HTML index of top-level `.html`, `.txt`, `.ansi` |
+| `GET /mockups/<prd>/<feature>/` | Heading and list of top-level `.html`, `.txt`, `.ansi`. Each link shows the filename and extension |
 | `GET /mockups/<prd>/<feature>/<path>.html` | Unchanged HTML file plus `overlay` |
 | `GET /mockups/<prd>/<feature>/<path>.txt` or `.ansi` | `terminalPage` plus `overlay`, `text/html` |
 | `GET /mockups/<prd>/<feature>/<asset>` of an existing asset type | Unchanged raw bytes |
@@ -213,18 +231,18 @@ Routes, after the existing guards:
 | `GET /ux/<slug>/<path>.txt` or `.ansi`, including under `v<n>/` and `reference/` | `terminalPage` plus `overlay` with the ux bar |
 | `GET /ux/<slug>/<path>.html` and asset GETs | Unchanged |
 
-Invariants: every visible source character appears, in order, as escaped text; stripped controls do not appear. No source character is placed in a tag, an attribute, or a class. At most 500 source lines are rendered. A trailing newline does not add a line. Empty input and input with no escapes produce no `ansi-` spans. `.html` bytes are never tokenized. Symlink and traversal requests stay 404 and never reach the tokenizer. No migration and no config flag.
+Invariants: every visible source character appears, in order, as escaped text; stripped controls do not appear. No source character is placed in a tag, an attribute, or a class. At most 500 source lines are rendered. A trailing newline does not add a line. Empty input and input with no escapes produce no `ansi-` spans. A zero-length frame has no empty-state sentence and no notice. Colour and bold do not replace the words of an error. `.html` bytes are never tokenized. Symlink and traversal requests stay 404 and never reach the tokenizer. No migration and no config flag.
 
-Key tests in `test/serve/ansi.test.ts`: bold and foreground 31 together; reset clearing a later run; explicit 39 producing `ansi-fg-39` while the same words without an escape produce no span; 38;5 and 38;2 not turning on bold or a standard colour; a non-`m` CSI, an OSC, and a C1 control stripped with the surrounding words kept; unterminated CSI at end of input and a CSI aborted by a newline or by a second ESC; CRLF counted as one break and no CR in the output; `"a\n"` and a 500-line string that ends in `\n` not truncated; a 501-line string that ends in `\n` truncated, with line 501 absent; empty string; `& < > " '` and `</pre></body><script>` escaped; `error: disk full` present in both the plain and the coloured fixtures.
+Key tests in `test/serve/ansi.test.ts`: bold and foreground 31 together, then reset text with no span; explicit 39 producing `ansi-fg-39` while the same words without an escape produce no span; 38;5 and 38;2 not turning on bold or a standard colour; a non-`m` CSI, an OSC, and a C1 control stripped with the surrounding words kept; unterminated CSI at end of input and a CSI aborted by a newline or by a second ESC; CRLF counted as one break and no CR in the output; `"a\n"` and a 500-line string that ends in `\n` not truncated; a 501-line string that ends in `\n` truncated, with line 501 absent, and `terminalPage` placing `<p class="terminal-truncated" role="status">Showing the first 500 lines. The rest was truncated.</p>` immediately before `<pre class="terminal" tabindex="0">`; a zero-length string producing that pre with nothing inside it, no `role="status"`, no `ansi-` span, and no empty-state sentence; `& < > " '` and `</pre></body><script>` escaped; `error: disk full` present in both the plain and the coloured fixtures. Assert the stylesheet contains `.terminal:focus { outline: 3px solid #0969da; outline-offset: 2px; }`.
 
-Palette contrast, in the same file: walk `ANSI_PALETTE.light` and `ANSI_PALETTE.dark`. For every foreground code, compute the WCAG ratio against that scheme's `panelBg` and assert it is at least 4.5. For every background code, including 49, compute the ratio of that scheme's `panelFg` against the background hex and assert it is at least 4.5. Assert `noticeFg` against `noticeBg` is at least 4.5 in both schemes. Use the formula in the renderer decision, not the rounded table. Also assert that `terminalPage` emits each palette hex, so the served CSS is that data.
+Palette contrast, in the same file: walk `ANSI_PALETTE.light` and `ANSI_PALETTE.dark`. For every foreground code, compute the WCAG ratio against that scheme's `panelBg` and assert it is at least 4.5. For every background code, including 49, compute the ratio of that scheme's `panelFg` against the background hex and assert it is at least 4.5. Assert `noticeFg` against `noticeBg` is at least 4.5 in both schemes. Use the formula in the renderer decision, not the rounded table. Also assert that `terminalPage` emits each palette hex, so the served CSS is that data. The combined foreground-plus-background caveat is not a pass/fail of that test. `test/serve/server.test.ts` asserts the feature index link text includes each listed filename and extension and does not list `style.css`.
 
 ## Data flow
 
 1. `createDocsServer` resolves the URL with the existing guards. A miss, a symlink, or a traversal stays 404 and does not read the file as a frame.
 2. For a `.txt` or `.ansi` file, the handler reads UTF-8 and calls `terminalPage`. `renderAnsi` folds CRLF, counts lines, drops the tail past 500, and tokenizes the kept string. Each text run goes through `escapeHtml`. Style changes open or close spans.
-3. `terminalPage` wraps that fragment in CSS generated from `ANSI_PALETTE`, the notice, and `<pre class="terminal">`, then `page()`. The handler passes the document to `overlay` and responds `text/html; charset=utf-8` with the mockup CSP.
-4. The feature index reads the top-level directory and links the three suffixes. The ux index reads `ux.md` through the widened `MOCKUP_RE` and links those names. `uxIndexPage` is unchanged.
+3. `terminalPage` wraps that fragment in CSS generated from `ANSI_PALETTE`, the focus rule, and `<pre class="terminal" tabindex="0">`, then `page()`. It inserts the `role="status"` notice only when the frame is truncated, and it inserts no empty-state sentence for a zero-length frame. The handler passes the document to `overlay` and responds `text/html; charset=utf-8` with the mockup CSP.
+4. The feature index reads the top-level directory and links the three suffixes. Each link shows the filename and extension. The ux index reads `ux.md` through the widened `MOCKUP_RE` and links those names. `uxIndexPage` is unchanged.
 5. `.html` responses and asset responses do not enter `ansi.ts`.
 6. `docs/setup.md` gains the tree entries and the serve sentence so an author can place a frame and know the cap.
 
@@ -234,7 +252,8 @@ Palette contrast, in the same file: walk `ANSI_PALETTE.light` and `ANSI_PALETTE.
 - `ENOENT` while reading: existing 404. Any other read error: existing 500. Rendering does not throw for a bad sequence, an empty file, or a long file.
 - Invalid UTF-8: Node inserts U+FFFD, then the same escaping. The response is still a panel.
 - Unterminated or split sequences: stripped, style unchanged by the aborted sequence, rest of the file rendered. See the count decision for the abort rules.
-- More than 500 lines: first 500 and the notice. This is not an error status. The HTTP status stays 200.
+- More than 500 lines: first 500 and the `role="status"` notice. This is not an error status. The HTTP status stays 200.
+- Zero-length frame: HTTP 200, an empty `pre.terminal`, no notice, and no invented empty-state sentence.
 - A frame longer than memory: still a risk. This slice adds no byte cap. Review fixtures are short transcripts.
 - An error transcript past line 500 is omitted with the rest of the tail. The seed puts `error: truncated-head` on line 1 so the error-state look does not depend on the tail. Authors keep the error inside the first 500 lines.
 - A foreground class plus a background class is not an AA pair. Light 31 on light 41 is 3.82:1, and dark 31 on dark 41 is 3.52:1. The error fixture uses foreground 31 on the panel background and no background class (5.03:1 light, 7.51:1 dark). Sign-off looks at that fixture in both schemes. The contrast test locks the guaranteed pairs.
@@ -249,4 +268,4 @@ Palette contrast, in the same file: walk `ANSI_PALETTE.light` and `ANSI_PALETTE.
 - The feature index is still top-level. A nested frame is reachable by URL and, on a ux slug, by a name in `ux.md`, and it is absent from `/mockups/<prd>/<feature>/` until F10. Do not implement F10's full-tree listing here.
 - Compare against `reference` still looks for a PNG when the file is `.txt` or `.ansi`. Current-versus-version compare works without an `ux-pages.ts` change.
 - One enormous line is one of the 500 lines and is rendered whole. No byte cap is added.
-- The hexes are an architectural choice. The PRD does not name colours. The contrast test locks AA for every foreground on the panel background, the panel foreground on every background, and the notice pair. Sign-off of `colour.ansi` still checks that error red reads as red in both schemes. Dark 30 `#75808b` is the darkest cool gray that clears 4.5:1 on `#0d1117`, so it is gray rather than black.
+- The hexes are an architectural choice. The PRD does not name colours. The contrast test locks AA for every foreground on the panel background, the panel foreground on every background, and the notice pair. It does not lock a foreground class painted on a background class. Sign-off of `colour.ansi` still checks that error red reads as red in both schemes, and that Tab shows the focus outline. Dark 30 `#75808b` is the darkest cool gray that clears 4.5:1 on `#0d1117`, so it is gray rather than black.
