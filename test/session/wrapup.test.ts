@@ -637,7 +637,11 @@ test("F9 S12 wrapup sample import failure does not become the unavailable sectio
   };
   ctx.store.throughput = { load: () => ({ runs: [loaded], samples: [], leaseWaitRuns: [] }) };
   ctx.store.getRun = (id: string) => id === loaded.id ? loaded : undefined;
-  ctx.store.attempts = () => [{ n: 1, get log_path(): string { throw new Error("import exploded"); } }];
+  let laterAttemptVisited = false;
+  ctx.store.attempts = () => [
+    { n: 1, get log_path(): string { throw new Error("import exploded"); } },
+    { n: 2, get log_path(): string { laterAttemptVisited = true; return ""; } },
+  ];
   ctx.store.bypassEvents = { counts: () => ({ denied: 0, granted: 0, passed: 0, refused: 0 }) };
 
   const result = await wrapupSummary(deps, ctx, { sessionId: 7 });
@@ -647,6 +651,7 @@ test("F9 S12 wrapup sample import failure does not become the unavailable sectio
   assert.ok(body.includes("## Throughput"), body);
   assert.ok(body.includes("Unit: heavy commands completed per hour"), body);
   assert.doesNotMatch(body, /Throughput unavailable/);
+  assert.equal(laterAttemptVisited, true, "a failed attempt import must not skip later attempts");
 });
 
 test("F9 S14 buildSummary places the formatter section after Started and before Costs", async () => {

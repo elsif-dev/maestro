@@ -225,10 +225,11 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
         ...(sessionWindow?.runs.map(run => run.id) ?? []),
       ]);
       for (const id of runIds) {
-        try {
-          const run = ctx.store.getRun(id);
-          if (run) for (const attempt of ctx.store.attempts(id)) importAttemptSamples(ctx.store, run, attempt);
-        } catch { /* Sample import is best-effort. */ }
+        const run = ctx.store.getRun(id);
+        if (run) for (const attempt of ctx.store.attempts(id)) {
+          try { importAttemptSamples(ctx.store, run, attempt); }
+          catch { /* Sample import is best-effort. */ }
+        }
       }
       throughput = reportThroughput({ store: ctx.store, now: ctx.now }, marker);
     } catch (error) {
