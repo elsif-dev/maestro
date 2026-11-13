@@ -95,6 +95,8 @@ const QUEUE_WORKTREES_TAG = "queue_worktrees";
 const QUEUE_GIT_PATHS_TAG = "queue_git_paths";
 const SETUP_TAG = "setup";
 const TEST_TAG = "test";
+/** `run.tags` key the merge-queue worker stamps on every child it dispatches; its value is the queue run's id. */
+export const QUEUE_CHILD_TAG = "queue_child_of";
 
 /** `p`, realpath-resolved and required to sit under realpath-resolved `root`; throws on a missing path or a symlink escape. */
 function validateQueueWorktree(root: string, p: string): string {
@@ -297,8 +299,10 @@ export function buildAttempt(
   // the worker gets no queue scope or sandbox profile; enqueue (Task 6) is expected to
   // detect that mismatch up front and report it as a configuration error, not dispatch.
   const isQueueRole = role.name === MERGE_QUEUE_ROLE;
-  // A test-only run reports host-side test output; it never records sign-off verdicts (#159).
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && run.tags[TEST_TAG] !== "true" ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  // Merge-queue children (qa, reviewer) only report results; they never record sign-off verdicts (#159).
+  // A plain --test run keeps its role's scopes: the test output is context, not a narrower task (#176).
+  const queueChild = run.tags[QUEUE_CHILD_TAG] !== undefined;
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && !queueChild ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const binFile = binFileFor(ctx.self);
@@ -315,7 +319,12 @@ export function buildAttempt(
   // instead of running the whole suite again (#165).
   const reused = testCommand && snapshot !== null ? reusableTestLog(ctx, run, n, snapshot, testCommand) : undefined;
   if (reused !== undefined) writeFileSync(testLogPath(log_path), reused);
-  if (testCommand) brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused !== undefined ? "for an earlier attempt of this run, on the same tree and HEAD you start on" : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Read that file (it can be long: read the end first and search for failures) and report pass/fail totals, the exit code and every failure's details from it. Do not run the test command yourself. This run only reports test results: edit nothing, and do not record sign-off verdicts (no \`feature_signoff\`, no \`maestro feature signoff\`) or start servers.`;
+  if (testCommand) {
+    brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused !== undefined ? "for an earlier attempt of this run, on the same tree and HEAD you start on" : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Use it for the test results your task needs (it can be long: read the end first and search for failures) instead of running the test command again for them.`;
+    brief += queueChild
+      ? " This run only reports test results: report pass/fail totals, the exit code and every failure's details, edit nothing, and do not record sign-off verdicts (no `feature_signoff`, no `maestro feature signoff`) or start servers."
+      : " This output is context and does not narrow your task: still do everything the brief above asks.";
+  }
   const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;
   const spec: CommandSpec = {
     prompt: role.prompt,
