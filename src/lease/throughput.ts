@@ -1,5 +1,75 @@
 import type { Cohort, CommandSampleKind, ThroughputRun, ThroughputSample } from "./throughput-types.ts";
+import { BASELINE_MIN_SAMPLES, BASELINE_WINDOW_MS } from "./baseline.ts";
+import { readBypassCoverage } from "./coverage.ts";
+import type { Store, SessionMarker } from "../store/store.ts";
 import { normalizeCommand } from "./size.ts";
+
+const UNIT = "heavy commands completed per hour" as const;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function uniqueRuns(runs: ThroughputRun[]): ThroughputRun[] {
+  return [...new Map(runs.map(run => [run.id, run])).values()];
+}
+
+function uniqueSamples(samples: ThroughputSample[]): ThroughputSample[] {
+  const key = (sample: ThroughputSample): string => JSON.stringify([
+    sample.checkout, sample.kind, sample.command, sample.cohort,
+    sample.runId, sample.startedAt, sample.endedAt, sample.wallMs,
+  ]);
+  return [...new Map(samples.map(sample => [key(sample), sample])).values()];
+}
+
+export function reportThroughput(
+  input: { store: Store; now: () => number },
+  session: Pick<SessionMarker, "id" | "startedAt"> | null,
+): ThroughputReport {
+  const asOf = input.now();
+  const windowStart = asOf - BASELINE_WINDOW_MS;
+  const gap: Coverage[] = [
+    { runtime: "claude", coverage: "observed", counts: null },
+    { runtime: "codex", coverage: "unobserved", counts: null },
+    { runtime: "opencode", coverage: "unobserved", counts: null },
+    { runtime: "grok", coverage: "unobserved", counts: null },
+  ];
+
+  try {
+    const comparison = input.store.throughput.load({ start: windowStart, end: asOf });
+    let runs = comparison.runs;
+    let samples = comparison.samples;
+    let leaseWaitRuns: ThroughputRun[] = [];
+    let coverage = gap;
+
+    if (session) {
+      const sessionWindow = input.store.throughput.load({ start: session.startedAt, end: asOf });
+      leaseWaitRuns = sessionWindow.leaseWaitRuns;
+      if (session.startedAt < windowStart) {
+        runs = uniqueRuns([...runs, ...sessionWindow.runs]);
+        samples = uniqueSamples([...samples, ...sessionWindow.samples]);
+      }
+      coverage = readBypassCoverage(input.store, {
+        sessionId: session.id,
+        since: session.startedAt,
+        until: asOf + 1,
+      });
+    }
+
+    return aggregateThroughput({
+      asOf,
+      windowMs: BASELINE_WINDOW_MS,
+      minSamples: BASELINE_MIN_SAMPLES,
+      runs,
+      samples,
+      leaseWaitRuns,
+      session: session ? { id: session.id, startedAt: session.startedAt } : null,
+      coverage,
+    });
+  } catch (error) {
+    return { unit: UNIT, error: errorMessage(error) };
+  }
+}
 
 export type ThroughputIdentity = { checkout: string; kind: CommandSampleKind; command: string };
 export type ThroughputArm = {
