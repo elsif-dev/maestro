@@ -99,18 +99,30 @@ export function scenarios(qaPlan: Doc): Scenario[] {
   });
 }
 
+/**
+ * Parses the sign-off table. A table row that does not validate is an error naming its line,
+ * row and cell, never a silent skip: callers rewrite the doc from these rows, so dropping one
+ * would delete it from the file (#200).
+ */
 export function readSignoff(text: string): SignoffRow[] {
   const doc = parseDoc("signoff.md", text);
   const table = tableIn(doc, { level: 1, title: "", line: 1, end: doc.lines.length });
   if (!table) return [];
   const headers = table.header.map((cell) => cell.toLocaleLowerCase());
-  const indexes = ["id", "scenario", "mode", "user-facing", "qa", "user", "note"].map((name) => headers.indexOf(name));
-  if (indexes.some((index) => index < 0)) return [];
-  return table.rows.flatMap(({ cells }) => {
-    const [id, scenario, mode, visible, qa, user, note] = indexes.map((index) => cells[index] ?? "");
-    if (!/^S\d+$/.test(id!) || (mode !== "automated" && mode !== "manual") || (visible !== "y" && visible !== "n")
-      || !["Pass", "Fail", "Unverified"].includes(qa!) || !["Works", "Broken", ""].includes(user!)) return [];
-    return [{ id: id!, scenario: scenario!, mode: mode as Scenario["mode"], userFacing: visible === "y", qa: qa as QaVerdict, user: user as UserVerdict, note: note! }];
+  if (headers[0] !== "id") return [];
+  const names = ["Id", "Scenario", "Mode", "User-facing", "QA", "User", "Note"];
+  const indexes = names.map((name) => headers.indexOf(name.toLocaleLowerCase()));
+  const missing = names.filter((_, index) => indexes[index]! < 0);
+  if (missing.length) throw new UsageError(`sign-off table is missing columns: ${missing.join(", ")}`);
+  return table.rows.map(({ cells, line }) => {
+    const [id, scenario, mode, visible, qa, user, note] = indexes.map((index) => cells[index] ?? "") as [string, string, string, string, string, string, string];
+    const bad = (message: string): never => { throw new UsageError(`sign-off doc line ${line}: ${message}`); };
+    if (!/^S\d+$/.test(id)) bad(`Id must be S<n> (got "${id}")`);
+    if (mode !== "automated" && mode !== "manual") bad(`${id}: Mode must be automated or manual (got "${mode}")`);
+    if (visible !== "y" && visible !== "n") bad(`${id}: User-facing must be y or n (got "${visible}")`);
+    if (!["Pass", "Fail", "Unverified"].includes(qa)) bad(`${id}: QA must be Pass, Fail or Unverified (got "${qa}")`);
+    if (!["Works", "Broken", ""].includes(user)) bad(`${id}: User must be blank, Works or Broken (got "${user}")`);
+    return { id, scenario, mode: mode as Scenario["mode"], userFacing: visible === "y", qa: qa as QaVerdict, user: user as UserVerdict, note };
   });
 }
 
