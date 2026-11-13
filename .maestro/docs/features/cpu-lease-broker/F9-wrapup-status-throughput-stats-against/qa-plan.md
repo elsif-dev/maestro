@@ -1,5 +1,5 @@
 # QA Plan: Wrapup/status throughput stats against baseline
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Wrapup/status throughput stats against baseline (#194)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c66
 
