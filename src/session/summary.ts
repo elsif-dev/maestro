@@ -31,9 +31,7 @@ export function buildSummary(ctx: Ctx, o: { marker: { startedAt: number }; workt
   const costs = costRows(ctx.cfg, ctx.store, { since, by: "tier" });
   const activity = mapToWorktrees(o.activity, o.worktrees);
   const date = new Date(ctx.now()).toISOString().slice(0, 16).replace("T", "-").replace(":", "");
-  const throughput = "error" in o.throughput
-    ? `## Throughput\n\nThroughput unavailable: ${o.throughput.error}`
-    : formatThroughputSection(o.throughput);
+  const throughput = formatThroughputSection(o.throughput);
   const lines = [`# Session summary`, "", `Started: ${since}`, "", throughput, "", "## Costs", "", ...costs.map(row => `- ${row.group} / ${row.model}: ${row.runs} runs, ${row.cost === null ? "unknown cost" : `$${row.cost.toFixed(6)}`}`)];
   lines.push("", "## Worktrees", "");
   for (const worktree of o.worktrees) {
