@@ -1,5 +1,5 @@
 # Agent-approved plan gates and rendered-mockup UX
-**Status:** Approved
+**Status:** Draft
 **Amended (2026-11-13):** Review revision. Wait recording, same-runtime marking, hybrid mockups, an already-open human ask, the durable verdict record, rendered-page UX approval, and the post-escalation human decision are requirements. They are not open questions.
 
 ## Problem
@@ -172,11 +172,16 @@ As a person approving a feature’s UX, I want the rendered page opened for me, 
 
 ### F11. ux-review on the rendered page
 
+**Amended (2026-11-13):** Settlement hashes every renderable file under the ux-review `mockups/` folder, including nested files. Adding, changing, or removing one un-settles the review, and the page lists exactly that set.
+
 As a person running `/maestro:ux-review` before a PRD, I want the same rendered page, the same frames, and a check that rejects a bad index, so the pre-PRD review judges the mockups the feature path will judge.
 
 - Given `/maestro:ux-review` produces a review under `.maestro/docs/ux/<slug>/`, When the artifact is written, Then it reuses `mockups/`, `versions/`, and the live annotator. UI screens are HTML mockups. CLI or MCP output is `.txt` or `.ansi` frames, error states included, rendered by F9. A review with both surfaces includes both on `/ux/<slug>/`.
 - Given the controller asks the person to approve the review, When it calls `open_page` with the slug and `kind: 'ux'`, Then the tool returns the existing `<serve-origin>/ux/<slug>/` page, and the controller asks in the pane. Settle runs after that approval.
-- Given settle records the review, When it commits, Then it stores a hash of each mockup and frame file the index lists, with the same durability rule as F10. Given a hashed file’s bytes later differ, or a hashed file is missing, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
+- Given settle records the review, When it commits, Then it stores a hash of the exact bytes of every renderable file under the ux-review `mockups/` folder, including nested files, with the same durability rule as F10. Renderable files are `.html`, `.htm`, `.txt`, and `.ansi`. The set is that whole folder, not only the files the index lists.
+- Given the ux-review page is served, When it lists files, Then it lists exactly that renderable set and no other file.
+- Given a hashed file’s bytes later differ, or a hashed file is missing, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
+- Given a renderable file is added under the ux-review `mockups/` folder after settlement, including a nested file, When `ux check` runs, Then it reports the review changed, and the controller treats the review as not settled.
 - Given `ux.md` is still required by `src/ux/init.ts` and `src/ux/check.ts`, When the review is written, Then `ux.md` is a short index of the rendered files and keeps the sections those checks require.
 - Given the index names a missing file, a path that escapes `mockups/`, or a file that is not `.html`, `.htm`, `.txt`, or `.ansi`, When `src/ux/check.ts` runs, Then the check fails and names that path.
 - Given `plugin/skills/ux-review/SKILL.md` is updated, When a controller follows it, Then the approval ask is the rendered page in the pane, and the skill still does not edit `ux.md` or `mockups/` itself.
