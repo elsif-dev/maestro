@@ -1,6 +1,23 @@
 import type { Multiplexer, Notice } from "../../src/mux/mux.ts";
 import type { Probe } from "../../src/routing/probe.ts";
 import { makeProject, fakeClock, CONFIG, type Clock } from "./project.ts";
+import { join } from "node:path";
+import { openStore } from "../../src/store/sqlite.ts";
+import type { Store } from "../../src/store/store.ts";
+import { tempDir } from "./tmp.ts";
+
+export function openQueueFileStore(prefix = "maestro-queue-fake-") {
+  const dir = tempDir(prefix);
+  const dbPath = join(dir, "maestro.db");
+  let store: Store = openStore(dbPath);
+  return {
+    dir,
+    dbPath,
+    get store() { return store; },
+    close() { store.close(); },
+    reopen() { store.close(); store = openStore(dbPath); return store; },
+  };
+}
 
 export type FakeProbe = Probe & {
   setProcess(pid: number, start: number, state: "alive" | "dead" | "unknown"): void;
