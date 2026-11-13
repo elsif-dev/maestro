@@ -66,7 +66,7 @@ export type Config = {
   agents?: string[];
   roles: Record<string, Role>;
   billing?: unknown;
-  workflow: { test_command: string; setup_command?: string; signoff_url?: string; lease_hook: "deny" | "grant" };
+  workflow: { test_command: string; setup_command?: string; signoff_url?: string; lease_hook: "deny" | "grant"; auto_approve: AutoApproveStage[] };
   codexHome?: string;
   mainCheckout: string;
   dir: string;
@@ -85,6 +85,8 @@ export const RUNTIMES = ["claude", "codex", "opencode", "grok"] as const;
 export const ACCESS = ["read", "docs", "write"] as const;
 export const WEIGHTS = ["light", "standard", "heavy"] as const;
 export type Weight = (typeof WEIGHTS)[number];
+export const AUTO_APPROVE_STAGES = ["hld", "qa-plan", "plan"] as const;
+export type AutoApproveStage = (typeof AUTO_APPROVE_STAGES)[number];
 export const NAME_RE = /^[a-z][a-z0-9-]*$/;
 
 export function envVar(service: string): string {
@@ -220,6 +222,26 @@ const Workflow = z.strictObject({
   setup_command: z.string().trim().min(1, "must be a non-empty string").optional(),
   signoff_url: z.string().refine((url) => url.startsWith("http://") || url.startsWith("https://"), "must start with http:// or https://").optional(),
   lease_hook: z.enum(["deny", "grant"], { error: "must be deny or grant" }).default("deny"),
+  auto_approve: z.array(z.string()).default([]).superRefine((names, ctx) => {
+    names.forEach((name, index) => {
+      if (!AUTO_APPROVE_STAGES.includes(name as AutoApproveStage)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index],
+          message: `"${name}" is not an auto-approvable stage (${AUTO_APPROVE_STAGES.join(", ")})`,
+        });
+      }
+    });
+  }).transform((names) => {
+    const seen = new Set<string>();
+    const out: AutoApproveStage[] = [];
+    for (const name of names) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      out.push(name as AutoApproveStage);
+    }
+    return out;
+  }),
 });
 
 const unique = (arr: string[]) => new Set(arr).size === arr.length;
@@ -278,7 +300,7 @@ export const ConfigSchema = z
     agents: z.array(Name).optional(),
     roles: z.record(RoleKey, RoleSchema).default({}),
     billing: BillingSchema.optional(),
-    workflow: Workflow.default({ test_command: "npm test", lease_hook: "deny" }),
+    workflow: Workflow.default(() => ({ test_command: "npm test", lease_hook: "deny" as const, auto_approve: [] })),
   })
   .superRefine((c, ctx) => {
     const [lo, hi] = c.ports.range;
