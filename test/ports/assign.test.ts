@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { DEFAULT_PORT_RANGE } from "../../src/config/schema.ts";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { assignPorts, firstBlock, portsFor } from "../../src/ports/assign.ts";
+import { BLOCKED_PORTS, fetchBlocked } from "../../src/ports/blocked.ts";
 import { ENV_FILE } from "../../src/ports/envfile.ts";
 import type { PortProbe } from "../../src/ports/probe.ts";
 import { namedWorktreePath } from "../../src/worktree/manage.ts";
@@ -19,6 +20,7 @@ const BLOCKS = (HI! - LO! + 1) / 10;
 
 const services = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nservices: {web: 3000, api: 4000}\n");
 const free: PortProbe = { isFree: async () => true };
+const badPortRange = { range: [10000, 10999] as [number, number], block: 10 };
 function project(config = services) {
   const p = makeProject(config);
   commitInit(p.root);
@@ -35,6 +37,47 @@ test("firstBlock is deterministic from the raw branch name", () => {
   assert.equal(firstBlock("feat/x", 1000), firstBlock("feat/x", 1000));
   assert.notEqual(firstBlock("feat/x", 1000), firstBlock("feat/y", 1000));
   assert.ok(firstBlock("feat/x", 1000) >= 0 && firstBlock("feat/x", 1000) < 1000);
+});
+
+test("fetchBlocked recognizes the WHATWG bad-port list", () => {
+  assert.equal(fetchBlocked(10080), true);
+  assert.equal(fetchBlocked(6000), true);
+  assert.equal(fetchBlocked(6665), true);
+  assert.equal(fetchBlocked(6679), true);
+  assert.equal(fetchBlocked(10081), false);
+  assert.equal(fetchBlocked(20000), false);
+});
+
+// Guards against the list drifting from the fetch that serve's health check uses (#172).
+test("fetch itself refuses every assignable blocked port", async () => {
+  for (const port of [...BLOCKED_PORTS].filter((port) => port >= 1024)) {
+    const error = await fetch(`http://127.0.0.1:${port}/`).then(() => undefined, (e: unknown) => e);
+    assert.equal((error as { cause?: { message?: string } } | undefined)?.cause?.message, "bad port", `port ${port}`);
+  }
+});
+
+test("fresh allocation skips a block containing a fetch-blocked service port", async () => {
+  const { p, add } = project();
+  const branch = "feat/bad-port-60";
+  const path = add(branch);
+  const ctx = p.ctx({ ports: free, cfg: { ...p.ctx().cfg, ports: badPortRange } });
+  assert.equal(firstBlock(branch, 100), 8);
+  const out = await assignPorts(ctx, { path, branch });
+  assert.equal(out.ports.web, 10090);
+  assert.equal(Object.values(out.ports).includes(10080), false);
+});
+
+test("existing allocation skips a fetch-blocked port when adding a service", async () => {
+  const { p, add } = project();
+  const branch = "feat/existing-bad-port";
+  const path = add(branch);
+  p.store.ports.insert([
+    { branch, service: "web", port: 10078 },
+    { branch, service: "api", port: 10079 },
+  ], Date.now());
+  const ctx = p.ctx({ ports: free, cfg: { ...p.ctx().cfg, ports: badPortRange } });
+  const out = await assignPorts(ctx, { path, branch, services: ["redis"] });
+  assert.equal(out.ports.redis, 10081);
 });
 
 test("linked worktree gets hashed block and writes all vars", async () => {
