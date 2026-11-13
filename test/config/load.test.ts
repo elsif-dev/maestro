@@ -57,8 +57,14 @@ test("pr config defaults", () => {
 });
 
 test("merge queue config defaults and accepts valid bounds", () => {
-  assert.deepEqual(loadConfig(repoWith(BASE)).merge_queue, { batch_size: 4, eta_fallback_s: 1080 });
-  assert.deepEqual(loadConfig(repoWith(BASE + "merge_queue: {batch_size: 8}\n")).merge_queue, { batch_size: 8, eta_fallback_s: 1080 });
+  const defaults = loadConfig(repoWith(BASE));
+  assert.equal(defaults.version, 1);
+  assert.deepEqual(defaults.merge_queue, { batch_size: 4, eta_fallback_s: 1080 });
+  assert.ok(Number.isInteger(defaults.merge_queue.batch_size));
+  assert.ok(Number.isInteger(defaults.merge_queue.eta_fallback_s));
+  const maxBatch = loadConfig(repoWith(BASE + "merge_queue: {batch_size: 8}\n"));
+  assert.equal(maxBatch.version, 1);
+  assert.deepEqual(maxBatch.merge_queue, { batch_size: 8, eta_fallback_s: 1080 });
   assert.deepEqual(loadConfig(repoWith(BASE + "merge_queue: {batch_size: 1}\n")).merge_queue, { batch_size: 1, eta_fallback_s: 1080 });
   assert.deepEqual(loadConfig(repoWith(BASE + "merge_queue: {eta_fallback_s: 12}\n")).merge_queue, { batch_size: 4, eta_fallback_s: 12 });
 });

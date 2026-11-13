@@ -92,6 +92,46 @@ test("recovery reconciles stale labels, then the fenced run claims", async t => 
   assert.equal(second.reconciled, undefined);
 });
 
+test("F2 S3 one-entry claim at batch size 4 and 8", async t => {
+  for (const batchSize of [4, 8]) {
+    const f = fixture(t);
+    f.ctx.cfg.merge_queue.batch_size = batchSize;
+    seedPr(f, 41);
+    seedPr(f, 42);
+    const first = f.p.store.mergeQueue.insert({
+      pr: 41, branch: "b41", worktree: f.p.root, report_to: "owner",
+      enqueued_at: 1, state: "queued", updated_at: 1,
+    });
+    const second = f.p.store.mergeQueue.insert({
+      pr: 42, branch: "b42", worktree: f.p.root, report_to: "owner",
+      enqueued_at: 2, state: "queued", updated_at: 2,
+    });
+    seedRunningLock(f);
+
+    const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
+    assert.equal(result.entry?.id, first.id);
+    assert.equal(f.p.store.mergeQueue.get(first.id)?.state, "integrating");
+    assert.equal(f.p.store.mergeQueue.get(second.id)?.state, "queued");
+    assert.deepEqual(result.warnings, []);
+    assert.equal((await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin })).entry, null);
+  }
+});
+
+test("F2 S6 one-entry drain claim", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 8;
+  seedPr(f, 43);
+  const entry = f.p.store.mergeQueue.insert({
+    pr: 43, branch: "b43", worktree: f.p.root, report_to: "owner",
+    enqueued_at: 1, state: "queued", updated_at: 1,
+  });
+  seedRunningLock(f);
+
+  const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
+  assert.equal(result.entry?.id, entry.id);
+  assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
+});
+
 test("driver recovery requeues a stale active entry before the fenced run claims it", async t => {
   const f = fixture(t);
   seedPr(f, 1);
