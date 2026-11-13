@@ -102,8 +102,6 @@ const QUEUE_CHILD_ROLES = new Set(["qa", "reviewer"]);
 
 const CLAIMED_STATES: ReadonlySet<QueueState> = new Set<QueueState>(["integrating", "testing", "reviewing", "merging"]);
 
-/** `run.tags` key recording which queue worker dispatched a child run. */
-
 /** The main-checkout context a queue worker uses for its children (mux `none` when only the worker entry built it). */
 function hostCtx(d: Deps): Ctx {
   if (d.ctx !== undefined) return d.ctx;
