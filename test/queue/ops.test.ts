@@ -512,3 +512,104 @@ test("S31: missing or failing notification target cannot undo a durable terminal
     assert.equal(f.p.store.mergeQueue.get(started.entry.id)?.reason, "red checks");
   }
 });
+
+test("F1 S5 non-QA bounce and failure write no class", async t => {
+  const f = fixture(t); seedRunningLock(f);
+  const reasons = ["dirty owner worktree", "non-trivial conflict", "reviewer rejection", "pr_merge gate refusal", "tool error"];
+  for (let i = 0; i < reasons.length; i++) {
+    const entry = f.p.store.mergeQueue.insert({ pr: 70 + i, branch: `b${i}`, worktree: f.p.root, report_to: "owner", enqueued_at: i + 1, state: "testing", updated_at: i + 1 });
+    await queueUpdate(f.ctx, { pr: entry.pr, state: i === 4 ? "failed" : "bounced", reason: reasons[i], session: "queue-session", bin: f.fake.bin });
+    assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, i === 4 ? "failed" : "bounced");
+    assert.equal(f.p.store.mergeQueue.get(entry.id)?.reason, reasons[i]);
+    assert.equal(f.p.store.mergeQueue.batches.readOpen({ entry_id: entry.id }), undefined);
+  }
+});
+
+test("F1 S7 one-entry claim unchanged", async t => {
+  const f = fixture(t); seedPr(f, 80); seedPr(f, 81);
+  const first = f.p.store.mergeQueue.insert({ pr: 80, branch: "b80", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const second = f.p.store.mergeQueue.insert({ pr: 81, branch: "b81", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  seedRunningLock(f);
+  await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
+  assert.equal(f.p.store.mergeQueue.get(first.id)?.state, "integrating");
+  assert.equal(f.p.store.mergeQueue.get(second.id)?.state, "queued");
+  assert.equal(f.p.store.mergeQueue.batches?.readOpen({ entry_id: first.id }), undefined);
+});
+
+test("F1 S7 update without qa writes no batch", async t => {
+  const f = fixture(t); seedPr(f, 82); seedRunningLock(f);
+  const entry = f.p.store.mergeQueue.insert({ pr: 82, branch: "b82", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  await queueUpdate(f.ctx, { pr: 82, state: "reviewing", session: "queue-session", bin: f.fake.bin });
+  assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "reviewing");
+  assert.equal(f.p.store.mergeQueue.batches?.readOpen({ entry_id: entry.id }), undefined);
+});
+
+test("F1 S8 strict qa object, conflicts, and accepted verdict", async t => {
+  const f = fixture(t); seedRunningLock(f);
+  const rejected: { qa: Record<string, unknown>; extra?: Record<string, unknown>; match: RegExp }[] = [
+    { qa: { tests_run: 1, failures: 1, failure_names: ["a"], class: "green" }, match: /qa has unknown key class/ },
+    { qa: { tests_run: 1, failures: 1, failure_names: ["a"], prose: "failed" }, match: /qa has unknown key prose/ },
+    { qa: { tests_run: 1, failures: 1, failure_names: ["a"], result: "red" }, match: /qa has unknown key result/ },
+    { qa: { tests_run: 1, failures: 0 }, extra: { state: "bounced" }, match: /illegal_transition/ },
+    { qa: { tests_run: 1, failures: 1, failure_names: ["a"] }, extra: { state: "failed" }, match: /illegal_transition/ },
+    { qa: { tests_run: 1, failures: 1, failure_names: ["a"] }, extra: { reason: "wrong real-red reason" }, match: /illegal_transition/ },
+    { qa: { error: "timeout" }, extra: { state: "bounced" }, match: /illegal_transition/ },
+    { qa: { error: "timeout" }, extra: { reason: "wrong" }, match: /illegal_transition/ },
+    { qa: { tests_run: 1, failures: 0 }, extra: { merge_sha: "sha" }, match: /illegal_transition/ },
+  ];
+  for (let i = 0; i < rejected.length; i++) {
+    const r = rejected[i]!; const pr = 90 + i; seedPr(f, pr);
+    const entry = f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: pr, state: "testing", updated_at: pr });
+    const heartbeat = f.p.store.mergeQueue.lock()!.heartbeat_at; f.clock.advance(1);
+    await assert.rejects(queueUpdate(f.ctx, { pr, qa: r.qa as never, base_tree: "base-1", session: "queue-session", bin: f.fake.bin, ...r.extra } as never), r.match);
+    assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "testing");
+    assert.equal(f.p.store.mergeQueue.get(entry.id)?.reason, undefined);
+    assert.equal(f.p.store.mergeQueue.batches?.readOpen({ entry_id: entry.id }), undefined);
+    assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, heartbeat);
+  }
+  const batchMembers = [101, 102].map(pr => {
+    seedPr(f, pr);
+    return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: pr, state: "testing", updated_at: pr });
+  });
+  const batch = f.p.store.mergeQueue.batches!.open({ entry_ids: batchMembers.map(e => e.id), base_tree: "base-1", at: f.clock.now() });
+  const heartbeat = f.p.store.mergeQueue.lock()!.heartbeat_at; f.clock.advance(1);
+  await assert.rejects(queueUpdate(f.ctx, { pr: 101, qa: { tests_run: 2, failures: 0 }, state: "reviewing", session: "queue-session", bin: f.fake.bin } as never), /illegal_transition/);
+  assert.equal(f.p.store.mergeQueue.get(batchMembers[0]!.id)?.state, "testing");
+  assert.equal(f.p.store.mergeQueue.get(batchMembers[1]!.id)?.state, "testing");
+  assert.equal(f.p.store.mergeQueue.batches!.readOpen({ id: batch.id })?.qa_class, undefined);
+  assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, heartbeat);
+
+  const terminating: { pr: number; qa: Record<string, unknown>; state: string; reason: string }[] = [
+    { pr: 103, qa: { tests_run: 1, failures: 1, failure_names: ["a"] }, state: "bounced", reason: "real_red: 1 failure: a" },
+    { pr: 104, qa: { error: "timeout" }, state: "failed", reason: "timeout" },
+    { pr: 105, qa: { tests_run: "1", failures: 0 }, state: "failed", reason: "invalid_totals" },
+  ];
+  for (const verdict of terminating) {
+    seedPr(f, verdict.pr);
+    const terminal = f.p.store.mergeQueue.insert({ pr: verdict.pr, branch: `b${verdict.pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: verdict.pr, state: "testing", updated_at: verdict.pr });
+    const heartbeatBefore = f.p.store.mergeQueue.lock()!.heartbeat_at; f.clock.advance(1);
+    await queueUpdate(f.ctx, { pr: verdict.pr, qa: verdict.qa, base_tree: "base-1", session: "queue-session", bin: f.fake.bin } as never);
+    const actual = f.p.store.mergeQueue.get(terminal.id)!;
+    assert.equal(actual.state, verdict.state); assert.equal(actual.reason, verdict.reason);
+    assert.equal(f.p.store.mergeQueue.batches!.readOpen({ entry_id: terminal.id })?.qa_class, verdict.state === "bounced" ? "real_red" : "inconclusive");
+    assert.ok(f.p.store.mergeQueue.lock()!.heartbeat_at > heartbeatBefore);
+  }
+
+  seedPr(f, 99);
+  const accepted = f.p.store.mergeQueue.insert({ pr: 99, branch: "b99", worktree: f.p.root, report_to: "owner", enqueued_at: 99, state: "testing", updated_at: 99 });
+  const heartbeatBefore = f.p.store.mergeQueue.lock()!.heartbeat_at; f.clock.advance(1);
+  await queueUpdate(f.ctx, { pr: 99, qa: { tests_run: 2, failures: 0 }, base_tree: "base-1", session: "queue-session", bin: f.fake.bin } as never);
+  assert.equal(f.p.store.mergeQueue.get(accepted.id)?.state, "testing");
+  assert.equal(f.p.store.mergeQueue.batches!.readOpen({ entry_id: accepted.id })?.qa_class, "green");
+  assert.equal(f.p.store.mergeQueue.lock()!.heartbeat_at, f.clock.now());
+});
+
+test("F1 S11 reviewer bounce keeps the green class", async t => {
+  const f = fixture(t); seedPr(f, 100); seedRunningLock(f);
+  const entry = f.p.store.mergeQueue.insert({ pr: 100, branch: "b100", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  await queueUpdate(f.ctx, { pr: 100, qa: { tests_run: 1, failures: 0 }, base_tree: "base-1", state: "reviewing", tested_tree: "tree-9", session: "queue-session", bin: f.fake.bin } as never);
+  await queueUpdate(f.ctx, { pr: 100, state: "bounced", reason: "reviewer rejected", session: "queue-session", bin: f.fake.bin });
+  assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "bounced");
+  const batch = f.p.store.mergeQueue.batches?.readOpen({ entry_id: entry.id });
+  assert.equal(batch?.qa_class, "green"); assert.equal(batch?.tested_tree, "tree-9");
+});

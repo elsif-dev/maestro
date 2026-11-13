@@ -161,3 +161,66 @@ test("S33: CLI help documents queue resume, wait, and foreground manual operatio
   assert.match(help.stdout, /queue wait/);
   assert.match(help.stdout, /merge_queue_wait/);
 });
+
+test("F1 S9 qa JSON is classified and the session is forwarded", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n"); t.after(() => p.store.close()); commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin")); const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const entry = p.store.mergeQueue.insert({ pr: 201, branch: "b201", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  writePr(p.store, p.root, { number: 201, url: "https://github.com/o/r/pull/201", branch: "b201", base: "main", rounds: 0, reruns: {} });
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
+  const out = await maestro(p, ["queue", "update", "--pr", "201", "--session", "queue-session", "--base-tree", "base-1", "--qa", '{"tests_run":1,"failures":0}'], { env });
+  assert.equal(out.code, 0, out.stderr); assert.equal(p.store.mergeQueue.get(entry.id)?.state, "testing");
+  const batch = p.store.mergeQueue.batches.readOpen({ entry_id: entry.id }); assert.equal(batch?.qa_class, "green"); assert.equal(batch?.base_tree, "base-1");
+});
+
+test("F1 S9 invalid totals classify as inconclusive", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n"); t.after(() => p.store.close()); commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin")); const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const entry = p.store.mergeQueue.insert({ pr: 202, branch: "b202", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  writePr(p.store, p.root, { number: 202, url: "https://github.com/o/r/pull/202", branch: "b202", base: "main", rounds: 0, reruns: {} });
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
+  const out = await maestro(p, ["queue", "update", "--pr", "202", "--session", "queue-session", "--base-tree", "base-1", "--qa", '{"tests_run":1,"failures":1.5}'], { env });
+  assert.equal(out.code, 0, out.stderr); assert.equal(p.store.mergeQueue.get(entry.id)?.state, "failed"); assert.equal(p.store.mergeQueue.get(entry.id)?.reason, "invalid_totals");
+  assert.equal(p.store.mergeQueue.batches.readOpen({ entry_id: entry.id })?.qa_class, "inconclusive");
+});
+
+test("F1 S9 malformed qa is a usage error", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n"); t.after(() => p.store.close()); commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin")); const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const entry = p.store.mergeQueue.insert({ pr: 203, branch: "b203", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  writePr(p.store, p.root, { number: 203, url: "https://github.com/o/r/pull/203", branch: "b203", base: "main", rounds: 0, reruns: {} });
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
+  for (const [arg, pattern] of [["{", /not valid JSON/], ["[1]", /must be a JSON object/], ['"no"', /must be a JSON object/], ['{"tests_run":1,"failures":1,"failure_names":["a"],"class":"green"}', /unknown key/]] as const) {
+    const bad = await maestro(p, ["queue", "update", "--pr", "203", "--session", "queue-session", "--base-tree", "base-1", "--qa", arg], { env });
+    assert.equal(bad.code, 2); assert.match(bad.stderr, pattern);
+  }
+  assert.equal(p.store.mergeQueue.get(entry.id)?.state, "testing"); assert.equal(p.store.mergeQueue.batches.readOpen({ entry_id: entry.id }), undefined);
+});
+
+test("F1 S9 omitted session fails closed", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n"); t.after(() => p.store.close()); commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin")); const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const entry = p.store.mergeQueue.insert({ pr: 206, branch: "b206", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  writePr(p.store, p.root, { number: 206, url: "https://github.com/o/r/pull/206", branch: "b206", base: "main", rounds: 0, reruns: {} });
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
+  const out = await maestro(p, ["queue", "update", "--pr", "206", "--base-tree", "base-1", "--qa", '{"tests_run":1,"failures":0}'], { env });
+  assert.equal(out.code, 2); assert.match(out.stderr, /stale_queue_run/);
+  assert.equal(p.store.mergeQueue.get(entry.id)?.state, "testing"); assert.equal(p.store.mergeQueue.batches.readOpen({ entry_id: entry.id }), undefined);
+});
+
+test("F1 S9 update without qa or session fails closed", async t => {
+  const p = makeProject(); t.after(() => p.store.close()); commitInit(p.root);
+  const entry = p.store.mergeQueue.insert({ pr: 204, branch: "b204", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const out = await maestro(p, ["queue", "update", "--pr", "204", "--state", "reviewing"]);
+  assert.equal(out.code, 2); assert.match(out.stderr, /stale_queue_run/); assert.equal(p.store.mergeQueue.get(entry.id)?.state, "testing");
+});
+
+test("F1 S9 non-qa update with session reaches the transition", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n"); t.after(() => p.store.close()); commitInit(p.root);
+  const fake = fakeGh(join(p.root, "ghbin")); const env = { PATH: `${dirname(fake.bin)}:${p.ctx().env.PATH}` };
+  const entry = p.store.mergeQueue.insert({ pr: 205, branch: "b205", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  writePr(p.store, p.root, { number: 205, url: "https://github.com/o/r/pull/205", branch: "b205", base: "main", rounds: 0, reruns: {} });
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
+  const out = await maestro(p, ["queue", "update", "--pr", "205", "--state", "reviewing", "--session", "queue-session"], { env });
+  assert.equal(out.code, 0, out.stderr); assert.equal(p.store.mergeQueue.get(entry.id)?.state, "reviewing");
+});
