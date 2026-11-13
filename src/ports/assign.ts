@@ -4,6 +4,7 @@ import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { PortConflictError, type PortRow } from "../store/store.ts";
 import { git, namedWorktreePath } from "../worktree/worktree.ts";
 import { ensureExcluded, envVar, writeEnvFile } from "./envfile.ts";
+import { fetchBlocked } from "./blocked.ts";
 import { netProbe } from "./probe.ts";
 
 export type PortsResult = { branch: string; path: string; ports: Record<string, number>; env_file: string };
@@ -58,7 +59,7 @@ export async function assignPorts(ctx: Ctx, o: { path: string; branch: string; s
         let chosen: number | undefined;
         for (let offset = 0; offset < block; offset++) {
           const port = base + offset;
-          if (held.has(port) || !(await probe.isFree(port))) continue;
+          if (held.has(port) || fetchBlocked(port) || !(await probe.isFree(port))) continue;
           chosen = port;
           break;
         }
@@ -87,6 +88,7 @@ export async function assignPorts(ctx: Ctx, o: { path: string; branch: string; s
     for (let step = 0; step < count; step++) {
       const index = (firstBlock(o.branch, count) + step) % count;
       const base = lo + index * block;
+      if (names.some((_, offset) => fetchBlocked(base + offset))) continue;
       const occupied = ctx.store.ports.list().some((row) => row.port >= base && row.port < base + block);
       if (occupied) continue;
       const rows = names.map((service, offset) => ({ branch: o.branch, service, port: base + offset }));

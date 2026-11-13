@@ -100,6 +100,20 @@ test('branch sign-off doc is required and preserves its own readiness section', 
   } finally { p.store.close(); }
 });
 
+test('branch sign-off with an invalid User cell errors and leaves the doc untouched (#200)', async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    const path = join(p.root, '.maestro/signoff/master.md');
+    mkdirSync(join(p.root, '.maestro/signoff'), { recursive: true });
+    writeFileSync(path, '# Sign-off: master\n**Feature:** master\n**Readiness:** Unverified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Demo scenario | manual | y | Unverified | Unverified | n |\n\n## Sign-off readiness\n| Scenario | URL | Steps | Login | Data |\n|---|---|---|---|---|\n| S1 | http://localhost:4000 | Open | none | none |\n');
+    const before = readFileSync(path, 'utf8');
+    await assert.rejects(featureSignoff(p.root, p.ctx().env, undefined, [], 'qa', 'x'), /S1: User must be blank, Works or Broken/);
+    await assert.rejects(featureSignoff(p.root, p.ctx().env, undefined, [], 'qa', 'x', 'Verified'), /S1: User must be blank, Works or Broken/);
+    assert.equal(readFileSync(path, 'utf8'), before);
+  } finally { p.store.close(); }
+});
+
 test('CLI refuses sign-off writes from a merge-queue child but permits --test runs, ordinary runs and humans', async () => {
   const p = makeProject();
   commitInit(p.root);

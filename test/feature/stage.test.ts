@@ -127,6 +127,10 @@ test('feature advances through every stage and tracks open task commits', () => 
     write(f.root, `${folder}/signoff.md`, '# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Works | |\n');
     commit(f.root, 'readiness');
     assert.equal(stage().stage, 'finish');
+    write(f.root, `${folder}/signoff.md`, '# Sign-off\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | List | automated | y | Pass | Unverified | |\n');
+    commit(f.root, 'bad user cell');
+    assert.equal(stage().stage, 'verify');
+    assert.match(stage().reason, /S1: User must be blank, Works or Broken/);
   } finally { f.cleanup(); }
 });
 

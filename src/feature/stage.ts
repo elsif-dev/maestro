@@ -5,6 +5,7 @@ import { parseDoc, section, tableIn, type Doc, type DocType, type Status } from 
 import { changedSinceApproval, taskCommits } from './history.ts';
 import { isIssueRef, type FeatureRef } from './ref.ts';
 import { readReadinessState, readSignoff, scenarios, signoffGate } from './signoff.ts';
+import { UsageError } from '../dispatch/launch.ts';
 import type { FeatureStage, PrdStage } from './stages.ts';
 
 export type DocState = { type: DocType; path: string; status: Status | null; changed: boolean };
@@ -85,7 +86,10 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   if (scenarios(qaPlan!).some(row => row.userFacing)
     && readReadinessState(readFileSync(join(folder, 'signoff.md'), 'utf8')).readiness !== 'Verified')
     return stop('verify', 'sign-off readiness is not verified; run setup and have qa record --readiness Verified');
-  const gate = signoffGate(readSignoff(readFileSync(join(folder, 'signoff.md'), 'utf8')), !!report.userVisible);
+  let rows: ReturnType<typeof readSignoff>;
+  try { rows = readSignoff(readFileSync(join(folder, 'signoff.md'), 'utf8')); }
+  catch (error) { if (error instanceof UsageError) return stop('verify', `signoff.md is invalid: ${error.message}`); throw error; }
+  const gate = signoffGate(rows, !!report.userVisible);
   if (!gate.ok) return stop('verify', `signoff.md has incomplete scenarios: ${gate.blocking.join(', ')}.`, gate.blocking);
   return stop('finish', 'signoff.md is complete.');
 }

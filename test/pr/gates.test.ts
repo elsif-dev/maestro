@@ -168,6 +168,15 @@ test("signoff gate checks readiness before user verdicts and uses branch docs", 
 });
 
 
+test("an invalid branch sign-off row fails the signoff gate with its reason (#200)", async t => {
+  const f = fixture(t, false); reviewer(f.d, "verdict: approve", f.tree);
+  write(f.p.root, ".maestro/signoff/master.md", "# Sign-off: master\n**Feature:** master\n**Readiness:** Verified\n\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Branch flow | manual | y | Pass | Unverified | |\n");
+  const r = await f.run();
+  assert.equal(r.kind, "user-facing");
+  assert.match(gate(r.gates, "signoff").detail, /S1: User must be blank, Works or Broken/);
+  assert.equal(gate(r.gates, "signoff").ok, false);
+});
+
 test("checks distinguish pending and failing names; tracker errors fail only their gate", async t => {
   const f = fixture(t); reviewer(f.d, "verdict: approve", f.tree);
   f.d.client = { ...f.d.client, checks: async () => [{ name: "build", state: "pending", conclusion: "", url: "" }] };
