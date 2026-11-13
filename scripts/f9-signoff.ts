@@ -198,15 +198,11 @@ function printExpected(report: unknown): void {
   }
 }
 
-function reportFor(name: MarkdownCase, store: Store): string {
+function reportFor(name: MarkdownCase): string {
   if (name === "qualified") return formatThroughputSection(qualifiedIllustration());
-  let reportStore = store;
-  if (name === "unavailable") {
-    reportStore = Object.create(store) as Store;
-    Object.defineProperty(reportStore, "bypassEvents", { value: { counts: () => { throw new Error("bypass coverage read failed"); } } });
-  }
-  const marker = name === "no-session" ? null : { id: 1, startedAt: Date.parse("2026-11-12T08:00:00.000Z") };
-  return formatThroughputSection(reportThroughput({ store: reportStore, now: () => WRAPUP_NOW }, marker));
+  if (name === "no-activity") return formatThroughputSection(noActivityIllustration());
+  if (name === "no-session") return formatThroughputSection(noSessionIllustration());
+  return unavailableIllustration();
 }
 
 function qualifiedIllustration(): ThroughputSuccess {
@@ -235,6 +231,63 @@ function qualifiedIllustration(): ThroughputSuccess {
       { runtime: "grok", coverage: "unobserved", counts: null },
     ],
   };
+}
+
+function noActivityIllustration(): ThroughputSuccess {
+  const report = qualifiedIllustration();
+  const zero = { completions: 0, busyHours: 0, loadAttributableFailures: 0 };
+  return {
+    ...report,
+    omitted: [],
+    session: {
+      id: 1, startedAt: Date.parse("2026-11-12T08:00:00.000Z"), asOf: WRAPUP_NOW,
+      completions: { baseline: 0, brokered: 0 }, busyHours: { baseline: 0, brokered: 0 },
+      completionsPerBusyHour: { baseline: null, brokered: null }, loadAttributableFailures: { baseline: 0, brokered: 0 },
+      leaseWaitMs: 0, identities: [{ identity: IDENTITY, baseline: zero, brokered: zero }],
+    },
+    coverage: [
+      { runtime: "claude", coverage: "observed", counts: { denied: 0, granted: 0, passed: 0, refused: 0 } },
+      { runtime: "codex", coverage: "unobserved", counts: null },
+      { runtime: "opencode", coverage: "unobserved", counts: null },
+      { runtime: "grok", coverage: "unobserved", counts: null },
+    ],
+  };
+}
+
+function noSessionIllustration(): ThroughputSuccess {
+  const report = qualifiedIllustration();
+  return {
+    ...report,
+    omitted: [],
+    session: null,
+    coverage: [
+      { runtime: "claude", coverage: "observed", counts: null },
+      { runtime: "codex", coverage: "unobserved", counts: null },
+      { runtime: "opencode", coverage: "unobserved", counts: null },
+      { runtime: "grok", coverage: "unobserved", counts: null },
+    ],
+  };
+}
+
+function unavailableIllustration(): string {
+  const scratchDir = join(ROOT, "markdown");
+  const scratchDb = join(scratchDir, "unavailable.db");
+  mkdirSync(scratchDir, { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(scratchDb + suffix, { force: true });
+  const store = openStore(scratchDb);
+  try {
+    const throwingStore = Object.create(store) as Store;
+    Object.defineProperty(throwingStore, "bypassEvents", {
+      value: { counts: () => { throw new Error("bypass coverage read failed"); } },
+    });
+    const report = reportThroughput({ store: throwingStore, now: () => WRAPUP_NOW }, {
+      id: 1, startedAt: Date.parse("2026-11-12T08:00:00.000Z"),
+    });
+    return formatThroughputSection(report);
+  } finally {
+    store.close();
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(scratchDb + suffix, { force: true });
+  }
 }
 
 function statusEnvelope(name: string): unknown {
@@ -266,8 +319,7 @@ function setup(): void {
   const report = statusEnvelope("qualified") as { throughput: unknown };
   printExpected(report.throughput);
   console.log(`status ${JSON.stringify(report)}`);
-  const store = openSeededStore();
-  try { console.log(`wrapup ${reportFor("qualified", store)}`); } finally { store.close(); }
+  console.log(`wrapup ${reportFor("qualified")}`);
   console.log(`database ${DB}`);
   console.log(`asOf ${new Date(FIXED_NOW).toISOString()}`);
   printStatusCommand();
@@ -292,10 +344,7 @@ function main(): void {
     return;
   }
   if (command === "markdown" && caseValue && MARKDOWN_CASES.includes(caseValue as MarkdownCase) && process.argv.length === 4) {
-    const selected = caseValue as MarkdownCase;
-    if (selected === "qualified" || selected === "no-activity" || selected === "no-session") seedDatabase(selected);
-    const store = openSeededStore();
-    try { console.log(reportFor(selected, store)); } finally { store.close(); }
+    console.log(reportFor(caseValue as MarkdownCase));
     return;
   }
   if (command === "status" && caseValue && [...CASES, "unavailable"].includes(caseValue as CaseName | "unavailable") && process.argv.length === 4) {
