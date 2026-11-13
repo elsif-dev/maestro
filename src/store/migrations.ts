@@ -514,6 +514,43 @@ export const migrations: Migration[] = [
         WHERE tool_use_id IS NOT NULL;
     `,
   },
+  {
+    // merge-queue-batching F10 (#237): durable batch rows. One row per claimed batch;
+    // members keep their FIFO position and stay listed after removal (removed_at) so a
+    // closed batch still knows every entry that belonged to it.
+    id: "2026-11-13-merge-queue-batches",
+    sql: `
+      CREATE TABLE merge_queue_batches (
+        id INTEGER PRIMARY KEY,
+        state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+        base_tree TEXT NOT NULL,
+        stack_worktree TEXT,
+        qa_class TEXT CHECK (qa_class IN ('green', 'real_red', 'inconclusive')),
+        tested_tree TEXT,
+        qa_run_id TEXT,
+        inconclusive_retries INTEGER NOT NULL DEFAULT 0,
+        resolve_cursor TEXT,
+        claimed_at INTEGER NOT NULL,
+        closed_at INTEGER,
+        duration_ms INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX merge_queue_batches_closed ON merge_queue_batches (closed_at)
+        WHERE closed_at IS NOT NULL;
+      CREATE TABLE merge_queue_batch_members (
+        batch_id INTEGER NOT NULL REFERENCES merge_queue_batches(id),
+        entry_id INTEGER NOT NULL REFERENCES merge_queue(id),
+        position INTEGER NOT NULL,
+        expected_tree TEXT,
+        review_run_id TEXT,
+        removed_at INTEGER,
+        PRIMARY KEY (batch_id, entry_id)
+      );
+      CREATE UNIQUE INDEX merge_queue_batch_members_position
+        ON merge_queue_batch_members (batch_id, position) WHERE removed_at IS NULL;
+      CREATE INDEX merge_queue_batch_members_entry ON merge_queue_batch_members (entry_id);
+    `,
+  },
 ];
 
 /**

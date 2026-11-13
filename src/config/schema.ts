@@ -42,6 +42,7 @@ export type Role = {
   prompt: string;
 };
 export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number; stuck_s: number; user_facing_paths: string[] };
+export type MergeQueueConfig = { batch_size: number; eta_fallback_s: number };
 export type Access = Role["access"];
 export type Config = {
   version: 1;
@@ -51,6 +52,7 @@ export type Config = {
   serve_tab: boolean;
   issue_tracker?: { kind: "github"; repo?: string } | { kind: "none" };
   pr: PrConfig;
+  merge_queue: MergeQueueConfig;
   services: Record<string, number>;
   ports: { range: [number, number]; block: number };
   docs_paths: string[];
@@ -239,6 +241,13 @@ const PrConfigSchema = z.strictObject({
   stuck_s: PrNumber.default(1800),
   user_facing_paths: z.array(z.string().min(1)).default([]),
 }).default({ max_rounds: 3, rerun_cap: 1, max_passes: 3, interval_s: 30, appear_s: 600, stuck_s: 1800, user_facing_paths: [] });
+const BATCH_SIZE_MSG = "must be an integer from 1 to 8";
+const ETA_FALLBACK_MSG = "must be a positive integer (seconds)";
+const MergeQueueConfigSchema = z.strictObject({
+  // Stored and validated now; the live drain still claims one entry via claimNext until the batch-enabled release.
+  batch_size: z.number(BATCH_SIZE_MSG).int(BATCH_SIZE_MSG).min(1, BATCH_SIZE_MSG).max(8, BATCH_SIZE_MSG).default(4),
+  eta_fallback_s: z.number(ETA_FALLBACK_MSG).int(ETA_FALLBACK_MSG).min(1, ETA_FALLBACK_MSG).default(1080),
+}).default({ batch_size: 4, eta_fallback_s: 1080 });
 const PortNumber = z.number("must be a port number").int("must be an integer port").min(1, "port must be between 1 and 65535").max(65535, "port must be between 1 and 65535");
 
 /** The `ports.range` used when config.yml sets none and MAESTRO_PORTS_RANGE is unset. */
@@ -253,6 +262,7 @@ export const ConfigSchema = z
     serve_tab: z.boolean(BOOL_MSG).default(true),
     issue_tracker: IssueTracker.optional(),
     pr: PrConfigSchema,
+    merge_queue: MergeQueueConfigSchema,
     services: z.record(z.string(), PortNumber).default({}),
     ports: z.strictObject({
       range: z.tuple([z.number().int(), z.number().int()]).default(DEFAULT_PORT_RANGE),
