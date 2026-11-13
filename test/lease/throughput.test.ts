@@ -681,6 +681,23 @@ test("F9 S9 five samples in both cohorts qualify; an omitted identity keeps its 
   assert.equal(withOmitted.session.identities.some((row: any) => row.identity.command === "underfilled"), false);
 });
 
+test("F9 S9 a pre-window session run does not create an omitted identity", async () => {
+  const windowStart = ASOF - WINDOW;
+  const oldRun = prefixRun("old-only", "baseline", {
+    createdAt: windowStart - 2 * HOUR,
+    concludedAt: windowStart - HOUR,
+  });
+  const report = await aggregate({
+    minSamples: 5,
+    session: { id: 8, startedAt: windowStart - 2 * DAY },
+    runs: [oldRun],
+  });
+
+  assert.deepEqual(report.omitted, []);
+  assert.deepEqual(report.identities, []);
+  assert.deepEqual(report.session.identities, []);
+});
+
 // Reuse the control rows by rebuilding them with the same shape the fixture used.
 function controlInput(_report: any): { runs: any[]; samples: any[] } {
   return {

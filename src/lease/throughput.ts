@@ -257,6 +257,8 @@ function collectIdentities(input: Input, start: number, asOf: number): Throughpu
     identities.set(identityKey(identity), identity);
   }
   for (const run of input.runs) {
+    if (run.concludedAt !== null && Number.isFinite(run.concludedAt)
+      && (run.concludedAt < start || run.concludedAt > asOf)) continue;
     for (const identity of parsePrefixes(run)) identities.set(identityKey(identity), identity);
   }
   return [...identities.values()].sort(compareIdentity);
