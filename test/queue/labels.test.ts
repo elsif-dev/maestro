@@ -73,3 +73,23 @@ test("reconcile strips labels from a PR with no open entry", async () => {
   assert.deepEqual(await reconcile(client, [entry(8, "queued")], [8, 9]), []);
   assert.deepEqual(calls.filter(c => c[0] === "removeLabel"), [["removeLabel", 9, QUEUED], ["removeLabel", 9, ON_DECK]]);
 });
+
+test("F2 S4 mirror and reconcile preserve merge-queue:solo", async () => {
+  const solo = "merge-queue:solo";
+  const mirrorClient = recordingClient(false, [solo, QUEUED, ON_DECK]);
+  await mirror(mirrorClient.client, 50, "integrating");
+  assert.equal(mirrorClient.calls.some(call => call.slice(1).includes(solo)), false);
+  assert.ok((await mirrorClient.client.labels(50)).includes(solo));
+
+  const reconcileClient = recordingClient(false, [solo, QUEUED, ON_DECK]);
+  await reconcile(reconcileClient.client, [entry(51, "integrating")], [51]);
+  assert.equal(reconcileClient.calls.some(call => call.slice(1).includes(solo)), false);
+  assert.ok((await reconcileClient.client.labels(51)).includes(solo));
+
+  const staleClient = recordingClient(false, [solo, QUEUED, ON_DECK]);
+  await reconcile(staleClient.client, [], [52]);
+  assert.deepEqual(staleClient.calls.filter(call => call[0] === "removeLabel"), [
+    ["removeLabel", 52, "merge-queue"], ["removeLabel", 52, "merge-queue:on-deck"],
+  ]);
+  assert.ok((await staleClient.client.labels(52)).includes(solo));
+});
