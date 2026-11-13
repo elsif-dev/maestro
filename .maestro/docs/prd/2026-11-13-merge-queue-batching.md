@@ -1,5 +1,5 @@
 # Merge queue batching
-**Status:** Draft
+**Status:** Approved
 **Source issue:** #201
 
 **Amended (2026-11-13):** Review round 1. The only qa-tested tree is the full stack; prefix trees are expected trees derived from it. The old F3 is split into membership (F3) and the stack qa (F4). `merge_queue.batch_size` is at most 8. **Amended (2026-11-13, round 2):** The first build whose effective window exceeds 1 contains F3, F4, F5, F6, F7, F8, and F11. A red that does not isolate fails the whole stack after one confirming retest. `resolve` returns `stop` to its caller.
