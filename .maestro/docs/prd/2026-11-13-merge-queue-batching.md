@@ -2,7 +2,7 @@
 **Status:** Draft
 **Source issue:** #201
 
-**Amended (2026-11-13):** Review round 1. The only qa-tested tree is the full stack; prefix trees are expected trees derived from it. The old F3 is split into membership (F3) and the stack qa (F4). The first build whose effective window exceeds 1 contains F3, F4, F5, and F8 together. `merge_queue.batch_size` is at most 8.
+**Amended (2026-11-13):** Review round 1. The only qa-tested tree is the full stack; prefix trees are expected trees derived from it. The old F3 is split into membership (F3) and the stack qa (F4). `merge_queue.batch_size` is at most 8. **Amended (2026-11-13, round 2):** The first build whose effective window exceeds 1 contains F3, F4, F5, F6, F7, F8, and F11. A red that does not isolate fails the whole stack after one confirming retest. `resolve` returns `stop` to its caller.
 
 ## Problem
 
@@ -53,7 +53,7 @@ A live observation, over a window operators choose, records real merges per hour
 
 ### Batch-enabled release
 
-**Amended (2026-11-13):** The effective window stays 1 in every build that does not contain F3, F4, F5, and F8 together. F2 stores and validates `merge_queue.batch_size`, and the live drain keeps calling today's one-entry `claimNext` until that combined release. There is no runtime switch that turns a partial build's window up. The multi-member claim is introduced only in the release that also merges a green batch (F5) and resumes it across run boundaries (F8). F6 and F7 ship in that same release or the release uses F5's fail-closed outcomes: no merge, and members are `failed` (or, for the reviewer who rejected, `bounced` for their own findings). They are never bounced for a neighbor. Requeue is not the fail-closed outcome, because the next claim would form the same window again.
+**Amended (2026-11-13, round 2):** The effective window stays 1 until one build contains F3, F4, F5, F6, F7, F8, and F11 together. F10, F12, and F13 are in that build because F1, F2, and F3 depend on them. F2 stores and validates `merge_queue.batch_size`, and the live drain keeps calling today's one-entry `claimNext` until that build. There is no runtime switch that turns a partial build's window up, and there is no batching release that omits bisect (F6), reviewer removal (F7), or recovery (F8).
 
 ## Sub-features
 
@@ -66,10 +66,10 @@ A live observation, over a window operators choose, records real merges per hour
 | F5 | Green merge against expected trees | Drain | Feature controllers; queue operators | F3, F4 | — |
 | F6 | Bisect only a real red | Isolation | Feature controllers; reviewers and QA | F1, F4, F5 | — |
 | F7 | Reviewer bounce retests the rest | Isolation | Feature controllers; reviewers and QA | F4, F5 | — |
-| F8 | Resume a batch across runs | Drain | Queue operators; feature controllers | F3, F4, F5 | — |
+| F8 | Resume a batch across runs | Drain | Queue operators; feature controllers | F3, F4, F5, F6, F7 | — |
 | F9 | Batch ETA in status and wait | Visibility | Feature controllers; queue operators | F2, F3, F5, F12 | — |
 | F10 | Append-only batch migration | Supporting | Maintainers | — | — |
-| F11 | Merge-queue skill update | Supporting | Queue operators; maintainers | F1, F4, F5, F8 | — |
+| F11 | Merge-queue skill update | Supporting | Queue operators; maintainers | F1, F4, F5, F6, F7, F8 | — |
 | F12 | Batch config schema and setup docs | Supporting | Maintainers | — | — |
 | F13 | Queue test fakes | Supporting | Maintainers | — | — |
 | F14 | Solo label docs | Supporting | Maintainers; feature controllers | F2 | — |
@@ -85,7 +85,7 @@ As a reviewer or queue operator, I want queue qa to record green, real red, or i
 - Given a queue qa result with totals and `failures` 0, When the verdict is recorded, Then the stored class is `green`.
 - Given a solo entry (a window of one) whose qa result has totals and `failures ≥ 1`, When the verdict is recorded, Then the stored class is `real_red` and that entry is `bounced` with the failure count and names.
 - Given a solo entry whose qa result is inconclusive, When the verdict is recorded, Then the stored class is `inconclusive` and that entry is `failed` with the infra reason, not `bounced`.
-- Given the same three result shapes on a multi-member batch, When the verdict is recorded, Then the batch stores the same class and does not bounce or fail every member from this rule. F6 decides retry, bisect, bounce, or fail when F6 is in the build. F5's fail-closed path applies when F6 is not.
+- Given the same three result shapes on a multi-member batch, When the verdict is recorded, Then the batch stores the same class and does not bounce or fail every member from this rule. F6 decides retry, bisect, bounce, or fail.
 - Given a dirty owner worktree, a non-trivial conflict, a reviewer rejection, or a `pr_merge` gate refusal, When that check fails on the solo path, Then the entry is still `bounced` under today's rule. Those are not qa verdict classes.
 - Given the solo path, When F1 is tested, Then the test injects the structured qa result through F13 and asserts the stored class and the entry state. The class is stored by F10's migration.
 
@@ -97,7 +97,7 @@ As a maintainer, I want a fixed batch-size cap and a solo label, so a one-deep q
 
 - Given project config omits `merge_queue`, When the config loads, Then `merge_queue.batch_size` is 4 and `merge_queue.eta_fallback_s` is 1080. Both are integers. `batch_size` below 1 or above 8 is a config error. `eta_fallback_s` below 1 is a config error. The config document version stays 1, and a file that omits `merge_queue` still loads.
 - Given the knob is N (1 through 8) and the queued FIFO prefix contains no `merge-queue:solo` label, When the batch-enabled release computes the next window, Then its length is min(N, the number of queued entries in that prefix). There is no growth past N and no shrink after a red.
-- Given a build that does not contain F3, F4, F5, and F8 together, When `batch_size` is 4 or 8 and more than one PR is queued, Then the drain still claims exactly one entry through today's `claimNext`. The stored knob does not change the claim.
+- Given a build that does not contain F3, F4, F5, F6, F7, F8, and F11 together, When `batch_size` is 4 or 8 and more than one PR is queued, Then the drain still claims exactly one entry through today's `claimNext`. The stored knob does not change the claim.
 - Given a PR carries the label `merge-queue:solo`, When the batch-enabled release computes the window, Then that PR is a window of one and is never a member of a multi-PR batch. The queue reads the label and does not add or remove it. `mirror` and `reconcile` in `src/queue/labels.ts` continue to manage only `merge-queue` and `merge-queue:on-deck`.
 - Given the FIFO head is batchable and a later entry is `merge-queue:solo`, When the window is computed in the batch-enabled release, Then the window stops before the solo PR. Entries behind the solo are not pulled forward.
 - Given the effective window length is 1, including a queue of depth 1, a solo head, and any build outside the batch-enabled release, When the drain runs, Then it follows today's solo procedure and timing from Outcome 4.
@@ -132,38 +132,42 @@ As a feature controller, I want a green batch merged in FIFO order through the e
 
 HLD chooses how CI runs across the member merges. One candidate is to push each PR as `main` plus its FIFO prefix so the required checks overlap, then merge in order. The replay in Outcome 1 is what proves a schedule meets the 3× target. `pr_merge` today merges through GitHub's merge method after the head check (`src/pr/merge.ts`) and does not compare the resulting tree (`src/pr/gates.ts`). This slice adds that comparison on an injectable boundary.
 
-**Amended (2026-11-13):** Three separate outcomes replace the old combined "retest without the refused PR" rule. Fail-closed covers a release that enables batches without F6 or F7.
+**Amended (2026-11-13):** Three separate outcomes replace the old combined "retest without the refused PR" rule. **Amended (2026-11-13, round 2):** Bisect and reviewer removal are in the batch-enabled release, so this slice does not keep a second path for a build that omits them. A tree mismatch returns `stop` to F6.
 
 - Given a batch whose qa class is `green` and every remaining member's reviewer approved, When the drain merges it, Then it merges those PRs in FIFO order, each through the injectable `pr_merge`, each with its own merge commit and `merge_sha`. Reviewer rules and gate names are unchanged. The test supplies the gate results and the `main` tree after each merge.
 - Given the first k members have merged and `main` has not moved except by those verified merges, When the tree is compared, Then `main`'s tree equals the expected k-prefix tree derived from the qa-tested stack. After the last member, `main`'s tree equals the qa-tested full stack.
 - Given `main`'s tree differs from the batch base before the next merge, and this batch did not just record a verified merge, When the drain notices the external move, Then it bounces nobody. It restacks every still-unmerged member onto the new `main`, records a new base and new expected trees, and runs one new qa (F4) before any further merge. Already-merged members stay `merged`.
-- Given `pr_merge` refuses one PR because that PR's own gates failed, When the refusal is recorded, Then that PR is `bounced` with the gate detail. No other member is bounced. If F7 is in the build, the remaining unmerged members are restacked on the current batch base and retested under F7. If F7 is not in the build, those remaining members are `failed` with the reason that the batch was invalidated and removal-retest is not in this build, and nothing further is merged.
-- Given `pr_merge` reports success and the injected `main` tree differs from that member's expected prefix tree, When the comparison runs, Then the drain stops. The landed PR is `merged` with its `merge_sha` because the remote merge happened. Every not-yet-merged member is `failed` with the expected tree id and the actual tree id. Status shows an operator-visible mismatch naming the batch id, the expected tree, and the actual tree. The drain does not merge further and does not restack automatically.
-- Given the batch-enabled release does not include F6, When the batch class is `real_red` or `inconclusive`, Then the drain does not merge and does not bisect. Every member is `failed` with that class's evidence. Nobody is `bounced` for it.
-- Given the batch-enabled release does not include F7, When a member's reviewer result is not approve, Then that member is `bounced` with the findings, no other member is bounced, and every other still-unmerged member is `failed` with the reason that the stack included a rejected PR and removal-retest is not in this build. Nothing is merged from that stack.
-- Given F6 is in the build, When the class is `real_red` or `inconclusive`, Then F5 does not merge on that class and F6 runs. Given the mechanism cannot produce the post-merge tree comparison, When the batch is green, Then it does not merge.
+- Given `pr_merge` refuses one PR because that PR's own gates failed, When the refusal is recorded, Then that PR is `bounced` with the gate detail. No other member is bounced. The remaining unmerged members are restacked on the current batch base and retested under F7.
+- Given `pr_merge` reports success and the injected `main` tree differs from that member's expected prefix tree, When the comparison runs, Then the drain returns `stop` to F6. The landed PR is `merged` with its `merge_sha` because the remote merge happened. Every not-yet-merged member is `failed` with the expected tree id and the actual tree id. Status shows an operator-visible mismatch naming the batch id, the expected tree, and the actual tree. The drain does not merge further and does not restack automatically.
+- Given the consumed class is `real_red` or `inconclusive`, When F5 would merge that stack, Then it does not merge and F6 runs. Given the mechanism cannot produce the post-merge tree comparison, When the batch is green, Then it does not merge.
 - Given the batch has a non-terminal member, When the drain looks for more work, Then it does not start a later batch. Testing the next batch while this one is still merging is out of scope.
 
 ### F6. Bisect only a real red
 
 As a feature controller in a batch, I want a deterministic isolation procedure, so a fake qa map tells me exactly which member merges, which one is bounced, and which one fails closed.
 
-**Amended (2026-11-13):** The procedure below is the whole isolation behavior. Each qa key is the ordered member list plus the base id. F13 returns the class for that key. The procedure does not inspect a real suite.
+**Amended (2026-11-13):** The procedure below is the whole isolation behavior. Each qa key is the ordered member list plus the base id. F13 returns the class for that key. The procedure does not inspect a real suite. **Amended (2026-11-13, round 2):** The first call consumes F4's stored class and does not dispatch a duplicate qa. Both halves green is the non-isolating case. `resolve` returns `done` or `stop`, and a parent that sees `stop` returns immediately.
 
-`resolve(S, base)` where S is an ordered list:
+`resolve(S, base)` returns `done` or `stop`.
 
-1. Take one qa of S stacked on base.
-2. If that result is inconclusive, take one more qa of the same S and base. A second inconclusive marks every PR in S `failed` with the infra reason and returns. This pair is the only retry for that (S, base). A continuation must not add another. A green or `real_red` second result replaces the first.
-3. If the result is green, merge S through F5 using this stack's qa-tested tree and the expected prefix trees derived from this stack. Return. If F5 fail-closes, return immediately and do not start another subset.
-4. If the result is `real_red` and S has one PR: when base is the batch's original base, bounce that PR with the failure count and names. When base already contains members of this batch that merged, qa that PR alone on the original base (with the same one inconclusive retry). `real_red` on the original base bounces it. `green` on the original base marks it `failed` with the combination evidence and does not bounce it. A second inconclusive `failed`s it with the infra reason.
-5. If the result is `real_red` and S has more than one PR: split into A and B with `|A| = ceil(|S| / 2)` and B the later remainder, order kept. Call `resolve(A, base)`, then `resolve(B, current batch base)`. Do not reuse a qa of B taken on a different base.
+1. If this is the first `resolve` of the batch's full stack and F4 stored a class for that stack and base, consume that stored class as R and do not dispatch qa. Otherwise dispatch one qa of S on base and take that class as R.
+2. If R is inconclusive, dispatch one more qa of the same S and base. A second inconclusive marks every PR in S `failed` with the infra reason and returns `done`. This pair is the only retry for that (S, base). A continuation must not add another. A green or `real_red` second result becomes R.
+3. If R is green, merge S through F5 using this stack's qa-tested tree and the expected prefix trees derived from this stack. If F5 returns `stop`, return `stop`. Otherwise return `done`.
+4. If R is `real_red` and S has one PR: when base is the batch's original base, bounce that PR with the failure count and names and return `done`. When base already contains members of this batch that merged, qa that PR alone on the original base (with the same one inconclusive retry). `real_red` on the original base bounces it. `green` on the original base marks it `failed` with the combination evidence and does not bounce it. A second inconclusive `failed`s it with the infra reason. Return `done`.
+5. If R is `real_red` and S has more than one PR: split into A and B with `|A| = ceil(|S| / 2)` and B the later remainder, order kept. Classify A and B on this same base (new dispatches, each with step 2's one retry) and do not merge either yet.
+   - If both classes are green, the red did not isolate. Dispatch one confirming qa of the original S on this base. The consumed F4 class is not reused. Apply step 2's one retry to that confirming qa. A confirming green merges S through F5 and returns `done` or `stop` as F5 returns. A confirming `real_red` marks every PR in S `failed` with the evidence that the red did not isolate, bounces nobody, and returns `done`. A second confirming inconclusive marks every PR in S `failed` with the infra reason, bounces nobody, and returns `done`.
+   - Otherwise handle A, then B. A green A merges through F5; a `stop` from that merge returns `stop` without starting B. A `real_red` A calls `resolve(A, base)` with that known class so A is not qa'd again; a `stop` from that call returns `stop` without starting B. An A that already `failed` on a second inconclusive stays `failed`. Then take B on the current batch base. If that base is still the base B was classified on, use B's class (green merges through F5, `real_red` calls `resolve` with the known class). If the base changed, discard B's class and call `resolve(B, current batch base)`, which dispatches a new qa. Return that call's `done` or `stop`.
 
-The split of 4 is 2+2, of 3 is 2+1, and of 2 is 1+1. Each `real_red` call is on a strictly shorter list, so the procedure ends. Every member is then `merged`, `bounced`, or `failed`.
+`stop` is F5's post-merge tree mismatch, or an external abort of the batch (operator or drain abort). The 120-minute deadline is not `stop`; F8 resumes it. On `stop`, the caller returns `stop` and starts no sibling subset, no confirming qa, and no further merge. Member states F5 already recorded stay as recorded. `resolve` does not mark members F5 has not already marked.
 
-- Given S is four PRs and the fake returns `real_red` for the full list and `green` for every shorter list and every later base, When `resolve` runs, Then it merges the earlier half, then merges the later half on the new batch base, and bounces nobody. That is the flake case.
-- Given the fake returns `real_red` only for stacks that contain all four PRs, and `green` for every proper subset, including a single PR on the original base, When `resolve` runs, Then the three PRs that merged on green subset qas stay `merged`, and the last PR is `failed`, not `bounced`, because it was green alone on the original base.
+The split of 4 is 2+2, of 3 is 2+1, and of 2 is 1+1. A `real_red` split is on a strictly shorter list, and the both-green branch does not split again, so the procedure ends. Every member is then `merged`, `bounced`, or `failed`, unless a `stop` left F5's marks in place.
+
+- Given F4 stored `real_red` for the full stack, When `resolve` starts, Then it does not dispatch a qa for that stack before the half classifications. The half qas, and a confirming retest if both halves are green, are later dispatches.
+- Given the first qa of four PRs is `real_red`, both two-member halves on that base are green, and the confirming qa of those four is green, When `resolve` runs, Then it merges all four through F5 from the confirming green tree and bounces nobody. It does not merge the halves as their own stacks.
+- Given every qa of the full list of four is `real_red`, and both two-member halves on that base are green, When `resolve` runs, Then both halves are green so it does not merge them. The confirming qa of the original four is `real_red`. All four are `failed`. None are `bounced`.
 - Given the fake returns `real_red` for every non-empty stack, When `resolve` runs, Then each PR is `bounced` with its own leaf evidence and none is `merged`.
-- Given the full list is `real_red`, the earlier half's first qa is inconclusive, its retry is inconclusive, and the later half on the original base is `green`, When `resolve` runs, Then the earlier two PRs are `failed` with the infra reason and are not bisected, and the later two are `merged` from that green qa.
+- Given the full list is `real_red`, the earlier half's first qa is inconclusive, its retry is inconclusive, and the later half on the original base is `green`, When `resolve` runs, Then the earlier two PRs are `failed` with the infra reason and are not bisected, and the later two are `merged` from that already-taken green class because the batch base did not change.
+- Given merging the earlier half makes F5 return `stop` (injected tree mismatch), When `resolve` runs, Then it returns `stop`, does not call `resolve` on the later half, and does not merge that half. A class already read for the later half is not acted on. Members F5 already marked keep those states.
 - Given a one-PR batch whose class is `real_red`, When the drain handles it, Then that PR is `bounced` with the failures, which is the F1 solo outcome.
 - Given F13's qa map for a case above, When the test runs `resolve`, Then the per-member terminal states match that case and no GitHub call or model CLI is started. A 4-member red is not required to finish inside one 120-minute run; F8 carries the cursor across runs.
 
@@ -173,7 +177,7 @@ As a feature controller, I want a reviewer rejection to drop only that PR and re
 
 **Amended (2026-11-13):** Restack uses the batch base from Terms. External `main` movement and a post-merge tree mismatch stay in F5 and are not this slice.
 
-- Given F7 is in the build and a member's reviewer result is not approve, including during F6 or during F5's merge, When the drain handles it, Then that PR is `bounced` with the findings and is removed from the batch. Other members are not bounced for those findings.
+- Given a member's reviewer result is not approve, including during F6 or during F5's merge, When the drain handles it, Then that PR is `bounced` with the findings and is removed from the batch. Other members are not bounced for those findings.
 - Given at least one member remains, When the rejected PR is removed, Then the drain restacks the remainder in FIFO order on the current batch base, records new expected trees, and runs one new qa (F4) before any further merge. A qa result from a stack that included the rejected PR is not used to merge.
 - Given the removed PR was the last member, When the bounce is recorded, Then the batch closes and no further qa runs.
 - Given an in-flight batch member is dequeued while the batch is non-terminal, When the dequeue commits, Then that PR is `dequeued` and the remainder follows the same restack-and-retest rule. Dequeue of an entry that is still `queued` and not yet in a claimed batch stays today's single-entry dequeue.
@@ -184,7 +188,7 @@ As a feature controller, I want a reviewer rejection to drop only that PR and re
 
 As a queue operator, I want an ordinary conclusion, a timeout, a stall, and a driver replacement to leave a multi-member batch resumable, so the 120-minute deadline is a continuation point and not a flattened queue.
 
-**Amended (2026-11-13):** `resetActive` runs on ordinary `queueDriverConclude`, on `stallDriver`, and when a replacement driver is claimed (`src/queue/driver.ts`, `src/queue/ops.ts`). Cross-run `wait` is required. A 4-member red bisect is bounded by continuation, not by a longer timeout.
+**Amended (2026-11-13):** `resetActive` runs on ordinary `queueDriverConclude`, on `stallDriver`, and when a replacement driver is claimed (`src/queue/driver.ts`, `src/queue/ops.ts`). Cross-run `wait` is required. A 4-member red bisect is bounded by continuation, not by a longer timeout. **Amended (2026-11-13, round 2):** F6 ships in the same batch-enabled release, so a lost qa result uses F6's one retry and is not a separate fail-closed path.
 
 HLD chooses how the cursor is stored. The drain timeout stays 120 minutes.
 
@@ -222,9 +226,7 @@ As a maintainer, I want batch rows added only by a new migration, so existing pr
 
 As a queue operator, I want `plugin/skills/merge-queue/SKILL.md` to describe the batch path that this build actually runs, so the worker does not follow the one-entry procedure against a multi-member batch.
 
-- Given the batch-enabled release, When the skill is read, Then it describes F1's classes, the stack worktree, batch-scoped qa and reviewer dispatch, the post-merge tree comparison, and F8's resume, and it still describes the depth-1 path.
-- Given F6 is in the same build, When the skill is read, Then it includes `resolve` and the rule that an inconclusive result is retried once and not bisected.
-- Given F7 is in the same build, When the skill is read, Then it says a reviewer rejection drops that PR and retests the remainder on the batch base.
+- Given the batch-enabled release, When the skill is read, Then it describes F1's classes, the stack worktree, batch-scoped qa and reviewer dispatch, the post-merge tree comparison, F6's `resolve` (including the consumed F4 class, the one inconclusive retry, the both-green confirming retest, and `stop`), F7's removal retest, and F8's resume, and it still describes the depth-1 path.
 - Given a depth-1 queue, When the worker follows the skill, Then the steps match today's solo sequence.
 
 ### F12. Batch config schema and setup docs
@@ -262,13 +264,13 @@ As a feature controller, I want `merge-queue:solo` documented as a label I apply
 - **`merge_queue_wait` terminal contract changes.** Callers keep branching on `merged`, `bounced`, `failed`, and `dequeued` with the same required fields. New fields are on `pending` and on status.
 - **Rewriting migrations.** F10 appends one migration. Existing ids are not edited, reordered, or reused.
 - **Changing the 120-minute drain timeout.** A long bisect continues through F8. This PRD does not lengthen the role timeout.
-- **Requeue as the fail-closed outcome for a shared red or a rejected neighbor.** That would form the same window again. Fail-closed uses `failed`, except the PR whose own review or own gate failed, which is `bounced`.
+- **Requeue as the close-out for a red that does not isolate.** F6 marks every member of that stack `failed` and bounces nobody. Requeue would form the same window again.
 
 ## Risks and open questions
 
-- **Inconclusive qa fails every member of that stack.** Infra is the common non-merge cause in the concept's counts. F6 retries that stack once and then uses `failed`, not `bounced`. A release without F6 fails the whole batch closed on the first inconclusive result. The concept's counts were not re-measured here.
+- **Inconclusive qa fails every member of that stack.** Infra is the common non-merge cause in the concept's counts. F6 retries that stack once and then uses `failed`, not `bounced`. The concept's counts were not re-measured here.
 - **CI overlap may miss the 3× target.** F5 leaves the overlapping-check mechanism to HLD. Outcome 1's replay is the proof: if the HLD schedule stays serial, the target can fail even with one qa per batch. That is an architectural assumption this PRD does not treat as already true.
-- **An interaction fails the leaf that goes red only in combination.** F6 merges subsets whose own qa was green and `failed`s a leaf that is green on the original base. Owners re-enqueue that leaf. It is not bounced. Already-merged prefixes stay merged because their trees were qa-tested.
+- **A red that does not isolate fails the whole stack.** When both halves are green, F6 runs one confirming qa of the original stack. A confirming `real_red` marks every member `failed` and bounces nobody. Owners re-enqueue. A confirming green merges that stack through F5.
 - **A kept reviewer approve may be stale after a neighbor is removed.** F7 does not re-review a PR that already approved in the batch. The approve was made against a stack that included the removed PR. Whether a changed integrated diff must invalidate that approve is open. If it must, the extra reviewer runs count against Outcome 1.
 - **ETA inputs are coarse.** The median ignores elapsed time in the active batch, and the 1080-second fallback is the concept's unverified 18-minute solo figure. The inclusive reading of "batches ahead" is labeled on F9. Design still sets the retained-duration cap.
 - **Solo labels can erase the gain.** A `merge-queue:solo` PR splits the FIFO prefix. Many such labels keep the queue on the solo path. Outcome 1's replay uses no solo labels.
@@ -276,4 +278,4 @@ As a feature controller, I want `merge-queue:solo` documented as a label I apply
 - **Continuation has to cover every mid-batch point.** F8 names ordinary conclusion, timeout, stall, and driver replacement, plus a predecessor's live qa. A hole that requeues one member and leaves the others in the batch would merge a tree qa did not test.
 - **Source rates are unverified.** Issue #201 was not readable from this environment, and the queue-store counts were not replayed. Outcome 1 is the paired fake-timing replay, plus an optional live observation that does not merge the same PRs again.
 
-**Suggested implementation order:** F10, F12, and F13 first, in any order. Then F1 and F2, in either order. F2 must not be merged in a form that claims more than one entry. The batch-enabled release is one release containing F3, F4, F5, F8, and the F11 text for those slices. Do not merge a window above 1 without all of them. Include F6 and F7 in that release, or ship F5's fail-closed bullets for the missing slice and do not leave a `real_red` or a reviewer rejection able to merge. F9 and F14 can land once F3 and F5 record claimed and closed batches and F2's label rule exists. F11 grows to cover F6 and F7 in the same change that adds them.
+**Suggested implementation order:** F10, F12, and F13 first, in any order. Then F1 and F2, in either order. F2 must not be merged in a form that claims more than one entry. The batch-enabled release is one release containing F3, F4, F5, F6, F7, F8, and F11, with F10, F12, and F13 already in that build. Do not merge a window above 1 without all of them. F9 and F14 can land once F3 and F5 record claimed and closed batches and F2's label rule exists.
