@@ -784,7 +784,7 @@ test("F6 S8 CLI status exposes the machine envelope and filtered arrays", async 
   const home = join(p.root, "f6-machine-home");
   const unfiltered = await maestro(p, ["status"], { env: { MAESTRO_HOME: home } });
   assert.equal(unfiltered.code, 0, unfiltered.stderr);
-  assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs"]);
+  assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs", "throughput"]);
   assert.deepEqual(unfiltered.json.runs, []);
   assert.deepEqual(unfiltered.json.machine.holders, []);
   assert.deepEqual(unfiltered.json.machine.queue, []);
@@ -847,7 +847,7 @@ test("F7 S12 CLI status projects a live explicit wait from a subprocess", async 
     assert.ok(Array.isArray(active.json));
     const unfiltered = await maestro(p, ["status"], { env });
     assert.equal(unfiltered.code, 0, unfiltered.stderr);
-    assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs"]);
+    assert.deepEqual(Object.keys(unfiltered.json).sort(), ["machine", "runs", "throughput"]);
     assert.ok(unfiltered.json.machine.queue.length >= 1);
   } finally {
     holder.kill("SIGKILL");

@@ -653,7 +653,7 @@ test("F6 S8 MCP status matches CLI envelope contract and filtered arrays", async
   try {
     await c.init();
     const unfiltered = await c.call("status", {});
-    assert.deepEqual(Object.keys(unfiltered.structuredContent).sort(), ["machine", "runs"]);
+    assert.deepEqual(Object.keys(unfiltered.structuredContent).sort(), ["machine", "runs", "throughput"]);
     assert.ok(unfiltered.structuredContent.machine);
     assert.deepEqual(unfiltered.structuredContent.runs, []);
     assert.deepEqual(unfiltered.structuredContent.machine.holders, []);
@@ -723,7 +723,7 @@ test("F7 S12 MCP status projects explicit wait fields with a fake clock and inje
     assert.equal(filtered.result.structuredContent.items[0].lease_waiter, "live");
     assert.ok(Array.isArray(filtered.result.structuredContent.items));
     const unfiltered = await request("tools/call", { name: "status", arguments: {} });
-    assert.deepEqual(Object.keys(unfiltered.result.structuredContent).sort(), ["machine", "runs"]);
+    assert.deepEqual(Object.keys(unfiltered.result.structuredContent).sort(), ["machine", "runs", "throughput"]);
     assert.ok(unfiltered.result.structuredContent.machine.queue.length >= 1);
   } finally {
     await client.close();
