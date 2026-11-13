@@ -1,5 +1,5 @@
 # Architecture: Wrapup/status throughput stats against baseline
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Wrapup/status throughput stats against baseline (#194)
 **PRD:** .maestro/docs/prd/2026-11-07-cpu-lease-broker.md@2051c669c34ae83a437a3d10d6630522b948be7f
 **User-visible:** yes — unfiltered CLI and MCP `status` gain a `throughput` object, and the session wrapup summary gains a Throughput section.
