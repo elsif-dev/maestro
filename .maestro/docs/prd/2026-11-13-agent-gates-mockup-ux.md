@@ -1,5 +1,5 @@
 # Agent-approved plan gates and rendered-mockup UX
-**Status:** Draft
+**Status:** Approved
 **Amended (2026-11-13):** Review revision. Wait recording, same-runtime marking, hybrid mockups, an already-open human ask, the durable verdict record, rendered-page UX approval, and the post-escalation human decision are requirements. They are not open questions.
 
 ## Problem
