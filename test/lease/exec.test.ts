@@ -265,3 +265,18 @@ test("F10 S7 a backgrounded command refuses before sizing, admission, and spawn,
   assert.deepEqual(events, [{ outcome: "denied", command: "npm run test:quiet" }]);
   assert.match(result.stderr, /backgrounded with &/);
 });
+
+test("#235 the priority option is recorded on the wrapper's lease row; it defaults to 0", async () => {
+  for (const [priority, expected] of [[undefined, 0], [1, 1]] as const) {
+    const fx = fixture();
+    const calls: Array<{ file: string; args: string[]; opts: unknown }> = [];
+    const { spawn, fireExit } = fakeSpawn(calls);
+    const promise = runLeaseExec(baseOpts(fx, { spawn, ...(priority === undefined ? {} : { priority }) }) as never);
+    await Promise.resolve();
+    const rows = rawRows(fx.dbPath);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.priority, expected);
+    fireExit(0, null);
+    assert.equal((await promise).exitCode, 0);
+  }
+});

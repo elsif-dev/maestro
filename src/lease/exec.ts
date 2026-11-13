@@ -13,6 +13,8 @@ export type LeaseExecOptions = {
   command: string; toolUseId?: string; configured: ConfiguredCommand[]; dbPath: string; leaseDeps: LeaseDeps;
   cap: number | undefined; sizeReader: HistoryReader; holder: { pid: number; start: string; bootId: string };
   runId: string | null; attemptN: number | null;
+  /** F4 admission priority from the trusted run record (#235); defaults to routine. */
+  priority?: 0 | 1;
   appendEvent: (event: { outcome: "granted" | "refused" | "denied"; command: string; toolUseId?: string }) => void;
   spawn: (file: string, args: string[], opts: { detached: boolean; stdio?: "inherit"; cwd?: string; env?: Record<string, string> }) => { pid: number; on(event: "exit" | "error", cb: (...args: never[]) => void): void };
   onSignal: (handler: (signal: NodeJS.Signals) => void) => void; bashExists: () => boolean;
@@ -41,7 +43,7 @@ export async function runLeaseExec(options: LeaseExecOptions): Promise<{ exitCod
   try {
     admitted = admitExplicit(options.dbPath, options.leaseDeps, {
       ownerKey, checkout: options.cwd ?? "", command: widest.commands[0].command,
-      commands: [{ kind: "explicit", command: widest.commands[0].command }], width, rssBytes, priority: 0,
+      commands: [{ kind: "explicit", command: widest.commands[0].command }], width, rssBytes, priority: options.priority ?? 0,
       runId: options.runId, attemptN: options.attemptN, holder: options.holder, proof: newProof(), waitUntil: null,
     }, options.cap, "immediate");
   } catch {

@@ -20,6 +20,8 @@ export type OwnerIdentity = {
   runId: string | null;
   attemptN: number | null;
   holder?: { pid: number; start: string; bootId: string };
+  /** F4 admission priority, derived by the server from the trusted run record (#235); absent means routine. */
+  priority?: 0 | 1;
 };
 
 export type ExplicitServiceDeps = {
@@ -95,7 +97,7 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
         commands: sized.commands,
         width: sized.width,
         rssBytes: sized.rssBytes,
-        priority: 0,
+        priority: owner.priority ?? 0,
         runId: owner.runId,
         attemptN: owner.attemptN,
         holder: owner.holder,

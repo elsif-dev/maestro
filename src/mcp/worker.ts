@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { loadConfig } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { dispatch, MERGE_QUEUE_LEASE_PRIORITY, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { dispatch, MERGE_QUEUE_LEASE_PRIORITY, QUEUE_CHILD_TAG, runsDir as runsDirOf, queueWorktreesOf, resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
 import { procStart } from "../runner/procs.ts";
@@ -19,6 +19,7 @@ import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyQuestion } from "../mux/agent-notify.ts";
 import { noneMux } from "../mux/none.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
+import { runLeasePriority } from "../lease/priority.ts";
 import { prMerge } from "../pr/merge.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
@@ -101,9 +102,6 @@ const MAIN_ENTRY = fileURLToPath(new URL(`../cli/main${import.meta.url.endsWith(
 const QUEUE_CHILD_ROLES = new Set(["qa", "reviewer"]);
 
 const CLAIMED_STATES: ReadonlySet<QueueState> = new Set<QueueState>(["integrating", "testing", "reviewing", "merging"]);
-
-/** `run.tags` key recording which queue worker dispatched a child run. */
-const QUEUE_CHILD_TAG = "queue_child_of";
 
 /** The main-checkout context a queue worker uses for its children (mux `none` when only the worker entry built it). */
 function hostCtx(d: Deps): Ctx {
@@ -216,7 +214,7 @@ export function createWorkerServer(d: Deps): McpServer {
       const { runId } = resolveToken(d.store, d.token);
       const run = d.store.getRun(runId);
       const attempt = d.store.attempts(runId).at(-1);
-      const owner = { ownerKey: `run:${runId}`, checkout: run?.checkout ?? "", runId, attemptN: attempt?.n ?? null };
+      const owner = { ownerKey: `run:${runId}`, checkout: run?.checkout ?? "", runId, attemptN: attempt?.n ?? null, priority: runLeasePriority(run) };
       if (!run || run.status !== "running" || !attempt || attempt.exit_code !== undefined || attempt.pid === undefined || attempt.pid_start === undefined) {
         if (requireHolder) throw new InboxError("worker run has no live attempt");
         return owner;
@@ -477,7 +475,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     const opts: Parameters<typeof dispatch>[1] = {
       role: a.role, brief: a.brief, cwd: entry.worktree, detach: true, worktree: false,
       leasePriority: MERGE_QUEUE_LEASE_PRIORITY,
-      tags: { ...(a.tags ?? {}), [QUEUE_CHILD_TAG]: runId },
+      tags: a.tags ?? {}, queueChildOf: runId,
     };
     if (a.label !== undefined) opts.label = a.label;
     if (a.setup !== undefined) opts.setup = a.setup;

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig } from "../config/load.ts";
-import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { shQuote } from "../mux/herdr.ts";
 import { approve } from "./approve.ts";
 import { checkPath, type Finding } from "./check.ts";
@@ -112,15 +112,16 @@ async function signoffContext(cwd: string, env: Record<string, string>, ref?: st
 }
 
 /**
- * Whether `token` belongs to a `test: true` run, which only reports host-side test output
- * and must never record sign-off verdicts (#159). An unreadable store (a worker sandbox that
- * cannot open it) or an unknown token is not a test run, so ordinary QA keeps its CLI fallback.
+ * Whether `token` belongs to a run the merge queue dispatched, which only reports results and
+ * must never record sign-off verdicts (#159). A plain `test: true` run may sign off: its host test
+ * output is context, not a narrower task (#176). An unreadable store (a worker sandbox that
+ * cannot open it) or an unknown token is not a queue run, so ordinary QA keeps its CLI fallback.
  */
-function isTestOnlyRun(cwd: string, token: string): boolean {
+function isQueueChildRun(cwd: string, token: string): boolean {
   let store: ReturnType<typeof openStore>;
   try { store = openStore(join(findMainCheckout(cwd), ".maestro", "maestro.db")); } catch { return false; }
   try {
-    return store.getRun(resolveToken(store, token).runId)?.tags.test === "true";
+    return store.getRun(resolveToken(store, token).runId)?.tags[QUEUE_CHILD_TAG] !== undefined;
   } catch (error) {
     if (error instanceof InboxError) return false;
     throw error;
@@ -128,8 +129,8 @@ function isTestOnlyRun(cwd: string, token: string): boolean {
 }
 
 export async function featureSignoff(cwd: string, env: Record<string, string>, ref?: string, sets: string[] = [], by: "qa" | "user" = "qa", note?: string, readiness?: Readiness) {
-  if (env.MAESTRO_RUN_TOKEN && isTestOnlyRun(cwd, env.MAESTRO_RUN_TOKEN)) {
-    throw new UsageError("a test-only run cannot record sign-off verdicts");
+  if (env.MAESTRO_RUN_TOKEN && isQueueChildRun(cwd, env.MAESTRO_RUN_TOKEN)) {
+    throw new UsageError("a merge-queue run cannot record sign-off verdicts");
   }
   const context = await signoffContext(cwd, env, ref);
   const { info, path, plan } = context;
