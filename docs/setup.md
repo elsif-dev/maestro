@@ -333,6 +333,8 @@ merge_queue:
   eta_fallback_s: 1080
 ```
 
+Add `merge-queue:solo` by hand or from a feature controller when a PR, such as one carrying a migration, should be tested alone. The queue never adds or removes this label: mirroring and reconcile manage only `merge-queue` and `merge-queue:on-deck`. Once batching is enabled, a PR with this label runs in a window of one: it is claimed alone at the head, and otherwise stops the window before it. This release's effective window is already `1`, so the label has no effect yet. It is defined in `src/queue/window.ts`.
+
 Queue CLI syntax is listed by `maestro --help`; commands are `enqueue`, `status`, `dequeue`, `resume`, and `wait`.
 
 ### Session kickoff and wrapup
