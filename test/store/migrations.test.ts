@@ -523,7 +523,7 @@ test("merge-queue-batching F10 an empty store holds a full batch: id, FIFO membe
   } finally { db.close(); }
 });
 
-test("merge-queue-batching F10 rejects an unknown qa class or batch state, and a member twice in one batch", () => {
+test("merge-queue-batching F10 rejects an unknown qa class or batch state, a member twice in one batch, and a shared FIFO position", () => {
   const p = tmpDb();
   openStore(p).close();
   const db = new DatabaseSync(p);
@@ -541,6 +541,10 @@ test("merge-queue-batching F10 rejects an unknown qa class or batch state, and a
     db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 1)").run(bid, qid);
     assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 2)").run(bid, qid), /UNIQUE|PRIMARY KEY/);
     assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, 999, 3)").run(bid), /FOREIGN KEY/);
+    const qid2 = Number(db.prepare(`INSERT INTO merge_queue (pr, branch, worktree, report_to, enqueued_at, state, updated_at)
+      VALUES (2, 'b2', '/wt2', 'r', 2, 'integrating', 2)`).run().lastInsertRowid);
+    assert.throws(() => db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, 1)").run(bid, qid2), /UNIQUE/,
+      "two members cannot share a FIFO position");
   } finally { db.close(); }
 });
 

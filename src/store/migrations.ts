@@ -544,7 +544,8 @@ export const migrations: Migration[] = [
         expected_tree TEXT,
         review_run_id TEXT,
         removed_at INTEGER,
-        PRIMARY KEY (batch_id, entry_id)
+        PRIMARY KEY (batch_id, entry_id),
+        UNIQUE (batch_id, position)
       );
       CREATE INDEX merge_queue_batch_members_entry ON merge_queue_batch_members (entry_id);
     `,
