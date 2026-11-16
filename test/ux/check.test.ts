@@ -52,6 +52,27 @@ test("a complete doc has no findings", () => {
   assert.deepEqual(check(root, "s", { settling: false }), []);
 });
 
+test("F9 S8 named ANSI screen resolves and matcher remains case-sensitive", () => {
+  const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Colour — mockups/colour.ansi"));
+  writeFileSync(join(paths.mockups, "colour.ansi"), "\x1b[31mred");
+  assert.deepEqual(check(root, "s", { settling: false }), []);
+  const uppercase = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Colour — mockups/Colour.ANSI"));
+  writeFileSync(join(uppercase.paths.mockups, "colour.ansi"), "red");
+  assert.deepEqual(check(uppercase.root, "s", { settling: false }), []);
+});
+
+test("F9 S8 named text screen resolves", () => {
+  const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Plain — mockups/plain.txt"));
+  writeFileSync(join(paths.mockups, "plain.txt"), "plain");
+  assert.deepEqual(check(root, "s", { settling: false }), []);
+});
+
+test("F9 S8 missing ANSI screen is reported", () => {
+  const { root } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Lost — mockups/missing.ansi"));
+  assert.ok(check(root, "s", { settling: false }).some((finding) => finding.message === "mockups/missing.ansi does not exist"));
+});
+
+
 test("backtick-wrapped mockups/<file> references also resolve correctly", () => {
   const withBackticks = COMPLETE.replace("- Home — mockups/a.html", "- Home — `mockups/a.html`");
   const { root } = setup(withBackticks);
