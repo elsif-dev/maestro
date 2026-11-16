@@ -63,7 +63,9 @@ test("S7: a survivor of an original multi-member claim keeps batch red semantics
   const a = entry(d, 520), b = entry(d, 521);
   const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 1 });
   d.store.mergeQueue.batches.removeMember(batch.id, a.id, 2);
-  d.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: b.id, expected_tree: "survivor-tip" }], 3);
+  const trees = [{ entry_id: b.id, expected_tree: "survivor-tip" }];
+  d.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3);
+  assert.equal(d.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", 3), true);
   const result = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, { tests_run: 1, failures: 1, failure_names: ["spec"] }), 4, { qaRunId: "qa-1", testedTree: "survivor-tip" });
   assert.equal(result.batch.qa_class, "real_red");
   assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");

@@ -119,7 +119,13 @@ export async function queueUpdate(
     if (o.qa_run_id !== undefined) fields.qaRunId = o.qa_run_id;
     if (o.state !== undefined) fields.state = o.state;
     if (o.reason !== undefined) fields.reason = o.reason;
-    const target = o.base_tree === undefined ? { entry: open } : { entry: open, baseTree: o.base_tree };
+    const batch = ctx.store.mergeQueue.batches.readOpen({ entry_id: open.id });
+    if (batch && o.base_tree !== undefined && o.base_tree.trim() !== batch.base_tree) {
+      throw new QueueError("merge queue: base_tree conflicts with the open batch", "illegal_transition");
+    }
+    const target = batch && ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) > 1
+      ? { batchId: batch.id, entryId: open.id }
+      : o.base_tree === undefined ? { entry: open } : { entry: open, baseTree: o.base_tree };
     const result = recordQaVerdict(ctx.store, target, classified, now, fields);
     ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
     return result.entry;
