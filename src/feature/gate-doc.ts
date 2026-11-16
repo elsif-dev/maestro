@@ -104,6 +104,7 @@ export function renderGateAudit(text: string, events: GateEvent[]): string {
     const end = endIndex + END.length;
     return text.slice(0, start) + block + text.slice(end);
   }
-  const separator = text.length === 0 || text.endsWith("\n") ? "" : "\n";
-  return `${text}${separator}\n${block}\n`;
+  // Keep every byte outside the markers identical to the source so hashing the
+  // document with the block removed yields the pre-audit revision exactly.
+  return `${text}${block}`;
 }

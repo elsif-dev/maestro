@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../../src/config/load.ts";
+import { renderGateAudit, revisionHash } from "../../src/feature/gate-doc.ts";
+import { setStatus } from "../../src/feature/doc.ts";
 import { approval, blocking, blockingReasons, gateDoc, gateFixtures, gateKey, gatePath, gateRepo } from "../helpers/gate.ts";
 
 type P = ReturnType<typeof gateRepo>;
@@ -12,6 +14,19 @@ async function step(p: P, authorRunId: string | undefined = p.authorId) {
     store: p.store, dispatch: p.dispatch, now: () => Date.now(), env: p.env });
 }
 const events = (p: P) => p.store.gateEvents.forGate(gateKey, "plan", gatePath);
+
+test("gate audit insertion and replacement plus Status stamping preserve the revision hash", () => {
+  const source = gateDoc;
+  const hash = revisionHash(source, gatePath);
+  const event = { key: gateKey, stage: "plan", path: gatePath, version: 1, type: "round", unique_key: "round-1", at: 1,
+    data: { outcome: "approve", revision_hash: hash, round_number: 1, findings: [], strongest_objection: "Risk", same_runtime: false } };
+  const inserted = renderGateAudit(source, [event]);
+  assert.equal(revisionHash(inserted, gatePath), hash);
+  const replaced = renderGateAudit(inserted, [event]);
+  assert.equal(revisionHash(replaced, gatePath), hash);
+  assert.equal(revisionHash(setStatus(replaced, "Approved"), gatePath), hash);
+  assert.notEqual(revisionHash(inserted.replace("Keep the rollout safe.", "Keep the rollout safer."), gatePath), hash);
+});
 async function finish(p: P, verdict: unknown, status: "done" | "timeout" | "error" | "never_started" = "done", runtime = "claude") {
   const wait = await step(p);
   assert.equal(wait.action, "wait");

@@ -57,7 +57,7 @@ function criticRuntime(store: Store, run: Run): string {
   return string(report?.runtime) || runtime(store, run.id);
 }
 function resultForRound(base: Envelope, round: Data): GateResult {
-  if (round.outcome === "approved") return { ...base, action: "approved", same_runtime: round.same_runtime as boolean,
+  if (round.outcome === "approve") return { ...base, action: "approved", same_runtime: round.same_runtime as boolean,
     strongest_objection: string(round.strongest_objection) };
   const findings = (round.findings as GateFinding[] | undefined) ?? [];
   const blocking_findings = findings.filter(f => f.blocking).map(f => ({ text: f.text, reason: f.reason ?? "" }));
@@ -158,7 +158,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
           append(o, gateStage, path, "round", `round-${reservation.round_number}`, {
             round_number: reservation.round_number, revision_hash: reservation.revision_hash, critic_run_id: run.id,
             author_run_id: reservation.author_run_id, findings: verdict.findings, strongest_objection: verdict.strongest_objection,
-            same_runtime: authorRuntime === reviewRuntime, outcome: blocked ? "blocked" : "approved",
+            same_runtime: authorRuntime === reviewRuntime, outcome: blocked ? "blocked" : "approve",
             attempt_run_ids: [run.id],
           });
           refresh(); rounds = events.filter(e => e.type === "round"); lastRound = rounds.at(-1);
@@ -189,7 +189,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     }
     if (lastRound) {
       const data = eventData(lastRound);
-      if (rounds.length >= 3 && data.outcome !== "approved") { const answer = escalation(o, gateStage, path, events, base()); refresh(); return answer; }
+      if (rounds.length >= 3 && data.outcome !== "approve") { const answer = escalation(o, gateStage, path, events, base()); refresh(); return answer; }
       if (data.revision_hash === hash) return resultForRound(base(), data);
     }
     const anchor = events.findLast(e => e.type === "round" || e.type === "attempt_reserved" || e.type === "author_revision");

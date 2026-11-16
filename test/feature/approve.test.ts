@@ -101,6 +101,25 @@ test("S13 audit and Status share approval commit; changedSinceApproval stays fal
   assert.equal(changedSinceApproval(p.root, p.path, "plan", gateKey, p.env), false);
 });
 
+test("listed approval retry after mirror failure returns the existing approval without another commit", async () => {
+  const p = gateRepo();
+  const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+  const wait = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+    config: loadConfig(p.root), store: p.store, dispatch: p.dispatch, now: () => Date.now(), env: p.env });
+  p.conclude(wait.critic_run_id, "done", approval());
+  await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+    config: loadConfig(p.root), store: p.store, dispatch: p.dispatch, now: () => Date.now(), env: p.env });
+  const options = { root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: ["plan"], gateEvents: p.store.gateEvents };
+  const failedMirror = await approve({ ...options, mirror: async () => { throw new Error("mirror unavailable"); } });
+  assert.deepEqual(failedMirror.mirror, { error: "mirror unavailable" });
+  const head = git(p.root, "rev-parse", "HEAD");
+  let mirrored = 0;
+  const retry = await approve({ ...options, mirror: async () => { mirrored++; } });
+  assert.equal(retry.commit, head);
+  assert.equal(mirrored, 1);
+  assert.equal(git(p.root, "rev-parse", "HEAD"), head);
+});
+
 test("S12 eligible matching human approval permits stamp after escalation; fresh-path verdict refuses", async () => {
   const p = gateRepo();
   const { revisionHash } = await import("../../src/feature/gate-doc.ts");
