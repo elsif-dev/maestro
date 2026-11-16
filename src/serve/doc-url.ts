@@ -94,7 +94,7 @@ export function resolvePathToUrlPath(root: string, main: string, docsPaths: stri
 
 /**
  * Maps a `ref`/`kind` pair to the URL path the docs server actually serves, or `null` if it
- * doesn't. For every kind except `'ux'` and a UX-slug `'mockup'`, `ref` must be an already-resolved
+ * doesn't. For every kind except a UX slug and a UX-slug `'mockup'`, `ref` must be an already-resolved
  * `FeatureRef` (from `refFor`, see `src/feature/surface.ts`) — this function does no ref resolution
  * of its own, since the sync `resolveRef` it used to call can't resolve task/issue refs or a key.
  */
@@ -105,8 +105,11 @@ export function refToUrlPath(
   extra?: { file?: string; version?: 'current' | `v${number}` | 'reference' },
 ): string | null {
   if (kind === 'ux') {
-    if (typeof ref !== 'string') return null;
-    return isUxSlug(root, ref) ? `/ux/${encodeURIComponent(validSlug(ref))}/` : null;
+    if (typeof ref === 'string') return isUxSlug(root, ref) ? `/ux/${encodeURIComponent(validSlug(ref))}/` : null;
+    if (ref.kind !== 'feature' || !ref.folder) return null;
+    const featurePath = ref.folder.replace(/^\.maestro\/docs\/features\//, '');
+    const urlPath = `/mockups/${featurePath.split('/').map(encodeURIComponent).join('/')}/`;
+    return resolveServedPage(root, urlPath)?.kind === 'mockup-index' ? urlPath : null;
   }
 
   if (kind === 'mockup') {
