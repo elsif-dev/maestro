@@ -31,9 +31,10 @@ import { UxError } from "../ux/paths.ts";
 import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 import { FeatureError } from "../feature/ref.ts";
+import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
@@ -83,13 +84,20 @@ const ok = (value: unknown): ToolResult => ({
   structuredContent: (Array.isArray(value) ? { items: value } : value) as Record<string, unknown>,
 });
 
-const fail = (message: string): ToolResult => ({ content: [{ type: "text", text: message }], isError: true });
+const fail = (error: string | GateError): ToolResult => {
+  if (error instanceof GateError) {
+    const value = serializeGateError(error);
+    return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value, isError: true };
+  }
+  return { content: [{ type: "text", text: error }], isError: true };
+};
 
 /** Runs `fn`; a bad request or routing failure becomes a tool error rather than a protocol one. */
 async function guarded(fn: () => unknown | Promise<unknown>): Promise<ToolResult> {
   try {
     return ok(await fn());
   } catch (e) {
+    if (e instanceof GateError) return fail(e);
     if (e instanceof UsageError || e instanceof RoutingError || e instanceof InboxError || e instanceof FeatureError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof ConfigError || e instanceof UxError) return fail(e.message);
     throw e;
   }
@@ -148,6 +156,8 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("feature_check", { description: "Check a workflow document or all existing docs for a feature.", inputSchema: z.object({ target: z.string() }) }, (a) => guarded(() => featureCheck(cwd, getCtx().env, a.target, Object.keys(getCtx().cfg.roles))));
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));
+  server.registerTool("feature_gate", { description: "Advance a listed feature gate and return its next action.", inputSchema: z.object({ path: z.string(), author_run_id: z.string().optional() }) }, (a) => guarded(() => featureGate(getCtx(), cwd, a.path, a.author_run_id)));
+  server.registerTool("feature_gate_verdict", { description: "Record a person's explicit verdict for an eligible feature gate.", inputSchema: z.object({ path: z.string(), verdict: z.enum(["approve", "changes-requested"]), reason: z.string() }) }, (a) => guarded(() => featureGateVerdict(getCtx(), cwd, a.path, a.verdict, a.reason)));
   server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional(), readiness: z.enum(["Verified", "Unverified"]).optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note, a.readiness)));
   server.registerTool("signoff_open", { description: "Open the user sign-off sheet in the worktree workspace.", inputSchema: z.object({ ref: z.string().optional(), cwd: z.string().optional() }) }, (a) => guarded(() => featureSignoffOpen(getCtx(), { cwd: a.cwd ?? cwd, ref: a.ref })));
 
