@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
+import { terminalPage } from './ansi.ts';
 import { overlay } from './overlay.ts';
 import { escapeHtml, page } from './page.ts';
 import { uxComparePage, uxIndexPage } from './ux-pages.ts';
@@ -152,7 +153,7 @@ function mockupTitles(ux: string): Map<string, string> {
   for (const line of ux.split(/\r?\n/)) {
     const match = line.match(/^\s*#{1,6}\s+(.+)/);
     if (match) heading = match[1]?.trim() ?? '';
-    for (const file of line.matchAll(/([\w.-]+\.html)\b/g)) {
+    for (const file of line.matchAll(/([\w.-]+\.(?:html|txt|ansi))\b/g)) {
       const sameLine = line.replace(file[0], '').replace(/^\s*#+\s*/, '').replace(/\b(?:mockup|file)\s*:\s*/i, '').trim().replace(/[-:–]\s*$/, '').trim();
       titles.set(file[1] ?? '', sameLine || heading || file[1] || '');
     }
@@ -297,7 +298,7 @@ export function resolveUxFile(root: string, urlPath: string): ServedPage | null 
   const path = resolveDocsPath(root, urlPath);
   if (!path || !statSync(path).isFile()) return null;
   const extension = extname(path).toLowerCase();
-  if (extension !== '.html' && !contentTypes[extension]) return null;
+  if (extension !== '.html' && extension !== '.txt' && extension !== '.ansi' && !contentTypes[extension]) return null;
   let rest: string[];
   try { rest = decodeURIComponent(match[2]!).split('/'); } catch { return null; }
   const version: 'current' | `v${number}` | 'reference' =
@@ -317,7 +318,7 @@ export function resolveServedPage(root: string, urlPath: string): ServedPage | n
     const path = resolveDocsPath(root, urlPath);
     if (!path || !statSync(path).isFile()) return null;
     const extension = extname(path).toLowerCase();
-    return extension === '.html' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
+    return extension === '.html' || extension === '.txt' || extension === '.ansi' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
   }
   if (/^\/docs\/.+\.md$/.test(urlPath)) {
     const path = resolveDocsPath(root, urlPath);
@@ -608,13 +609,13 @@ export function createDocsServer(o: ServerOpts): Server {
       const target = resolveServedPage(o.root, urlPath);
       if (target?.kind === 'mockup-index') {
         const files = readdirSync(target.path, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && entry.name.endsWith('.html') && resolveServedPage(o.root, `/mockups/${target.feature}/${encodeURIComponent(entry.name)}`)?.kind === 'mockup')
+          .filter((entry) => entry.isFile() && ['.html', '.txt', '.ansi'].includes(extname(entry.name)) && resolveServedPage(o.root, `/mockups/${target.feature}/${encodeURIComponent(entry.name)}`)?.kind === 'mockup')
           .map((entry) => entry.name);
         let ux = '';
         const uxPath = resolveDocsPath(o.root, `/docs/features/${target.feature}/ux.md`);
         if (uxPath) ux = readFileSync(uxPath, 'utf8');
         const labels = mockupTitles(ux);
-        const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(file)}">${escapeHtml(labels.get(file) ?? file)}</a></li>`).join('');
+        const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(file)}">${labels.get(file) ? `${escapeHtml(labels.get(file)!)} ${escapeHtml(file)}` : escapeHtml(file)}</a></li>`).join('');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
         res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
         return;
@@ -622,6 +623,10 @@ export function createDocsServer(o: ServerOpts): Server {
       if (target?.kind === 'mockup') {
         if (target.extension === '.html') {
           const body = overlay(readFileSync(target.path, 'utf8'));
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+          res.end(body);
+        } else if (target.extension === '.txt' || target.extension === '.ansi') {
+          const body = overlay(terminalPage(basename(target.path), readFileSync(target.path, 'utf8')));
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else {
@@ -669,6 +674,11 @@ export function createDocsServer(o: ServerOpts): Server {
           const paths = uxPaths(o.root, target.slug);
           const versions = existingVersions(paths.versions);
           const body = overlay(readFileSync(target.path, 'utf8'), { ux: { slug: target.slug, version: target.version, versions } });
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
+          res.end(body);
+        } else if (target.extension === '.txt' || target.extension === '.ansi') {
+          const versions = existingVersions(uxPaths(o.root, target.slug).versions);
+          const body = overlay(terminalPage(basename(target.path), readFileSync(target.path, 'utf8')), { ux: { slug: target.slug, version: target.version, versions } });
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else {

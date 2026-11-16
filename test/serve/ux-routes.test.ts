@@ -120,6 +120,69 @@ function get(port: number, path: string): Promise<{ status: number; type: string
   });
 }
 
+test('F9 S9 current and archived frame routes retain the ux bar', async () => {
+  const root = tempDir('maestro-f9-ux-routes-');
+  const review = join(root, '.maestro/docs/ux/demo-flow');
+  mkdirSync(join(review, 'mockups'), { recursive: true });
+  mkdirSync(join(review, 'versions/v0'), { recursive: true });
+  mkdirSync(join(review, 'reference'), { recursive: true });
+  writeFileSync(join(review, 'ux.md'), uxMd('demo-flow', '- mockups/checkout.html\n- mockups/plain.txt\n- mockups/colour.ansi'));
+  writeFileSync(join(review, 'mockups/checkout.html'), '<html><body>Checkout</body></html>');
+  writeFileSync(join(review, 'mockups/plain.txt'), 'error: disk full <missing>');
+  writeFileSync(join(review, 'mockups/colour.ansi'), '\x1b[1;31merror: disk full\x1b[0m');
+  writeFileSync(join(review, 'versions/v0/colour.ansi'), '\x1b[31molder\x1b[0m');
+  writeFileSync(join(review, 'reference/shot.png'), 'PNGDATA');
+  writeFileSync(join(review, 'reference/plain.txt'), 'reference text');
+  const server = createDocsServer({ root, env: {} });
+  const port = await listen(server);
+  try {
+    const index = await get(port, '/ux/demo-flow/');
+    assert.match(index.body, /href="\/ux\/demo-flow\/plain\.txt"/);
+    assert.match(index.body, /href="\/ux\/demo-flow\/colour\.ansi"/);
+    for (const file of ['plain.txt', 'colour.ansi', 'v0/colour.ansi']) {
+      const response = await get(port, `/ux/demo-flow/${file}`);
+      assert.equal(response.status, 200, file);
+      assert.equal(response.type, 'text/html; charset=utf-8', file);
+      assert.equal(response.csp, csp, file);
+      assert.ok(response.body.includes('<pre class="terminal" tabindex="0">'), file);
+      assert.ok(response.body.includes('id="maestro-ux-bar"'), file);
+    }
+    const html = await get(port, '/ux/demo-flow/checkout.html');
+    assert.equal(html.status, 200);
+    assert.match(html.body, /Checkout/);
+    assert.match(html.body, /id="maestro-ux-bar"/);
+    const png = await get(port, '/ux/demo-flow/reference/shot.png');
+    assert.equal(png.status, 200);
+    assert.match(png.type, /image\/png/);
+    assert.equal(png.body, 'PNGDATA');
+  } finally { await close(server); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('F9 S9 reference frame renders as a panel with the ux bar', async () => {
+  const root = tempDir('maestro-f9-ux-reference-');
+  const review = join(root, '.maestro/docs/ux/demo-flow');
+  mkdirSync(join(review, 'mockups'), { recursive: true });
+  mkdirSync(join(review, 'reference'), { recursive: true });
+  writeFileSync(join(review, 'ux.md'), uxMd('demo-flow', '- mockups/checkout.html'));
+  writeFileSync(join(review, 'mockups/checkout.html'), '<html><body>Checkout</body></html>');
+  writeFileSync(join(review, 'reference/plain.txt'), 'reference text');
+  writeFileSync(join(review, 'reference/shot.png'), 'PNGDATA');
+  const server = createDocsServer({ root, env: {} });
+  const port = await listen(server);
+  try {
+    const response = await get(port, '/ux/demo-flow/reference/plain.txt');
+    assert.equal(response.status, 200);
+    assert.equal(response.type, 'text/html; charset=utf-8');
+    assert.equal(response.csp, csp);
+    assert.ok(response.body.includes('<pre class="terminal" tabindex="0">'));
+    assert.ok(response.body.includes('id="maestro-ux-bar"'));
+    const png = await get(port, '/ux/demo-flow/reference/shot.png');
+    assert.equal(png.status, 200);
+    assert.match(png.type, /image\/png/);
+    assert.equal(png.body, 'PNGDATA');
+  } finally { await close(server); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('serves /ux/ index, versions, assets, reference, nested mockups and compare', async () => {
   const root = setupRoot();
   const server = createDocsServer({ root, env: {} });

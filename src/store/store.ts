@@ -6,6 +6,7 @@ import type { BudgetSnapshot } from "../budget/source.ts";
 import type { FinalStatus } from "../dispatch/report.ts";
 import type { LoadVerdict } from "../lease/load-verdict.ts";
 import type { Cohort, CommandSampleKind, ThroughputWindow } from "../lease/throughput-types.ts";
+import type { QaClass } from "../queue/boundaries.ts";
 
 export type { Cohort, CommandSampleKind };
 export type CohortHistorySample = { endedAt: number; cohort: Cohort };
@@ -121,6 +122,8 @@ export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
+export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number };
+export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
 export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number };
 export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized";
 export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
@@ -283,6 +286,11 @@ export interface Store {
     cas(id: number, where: Partial<QueueEntry>, set: Partial<Omit<QueueEntry, "tested_tree" | "reason" | "merge_sha">> & {
       tested_tree?: string | null; reason?: string | null; merge_sha?: string | null;
     }): boolean;
+    batches: {
+      open(input: { base_tree: string; entry_ids: readonly number[]; at: number; stack_worktree?: string }): MergeQueueBatch;
+      readOpen(selector: { id: number } | { entry_id: number }): MergeQueueBatch | undefined;
+      recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
+    };
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;
     clearLock(): void;

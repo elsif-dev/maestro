@@ -6,7 +6,7 @@ export type Finding = { path: string; line: number; message: string };
 
 const REQUIRED_SECTIONS = ["Flows", "Screens and states", "Accessibility", "Changes from current app", "Revisions"];
 /** Matches a `mockups/<path>` reference in `ux.md` prose, with or without backticks; `<path>` may be nested. Shared with `src/serve/server.ts`'s screen listing so both read the same grammar. */
-export const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm))`?/g;
+export const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm|txt|ansi))`?/g;
 
 /** True when `file`'s path, joined onto `mockupsDir` component by component, passes through a symlink anywhere. A missing component is not a symlink; existsSync's "does not exist" finding covers that case instead. */
 function hasSymlinkComponent(mockupsDir: string, file: string): boolean {

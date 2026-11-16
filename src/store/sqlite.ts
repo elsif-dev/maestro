@@ -735,6 +735,67 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       },
       cas: (id, where, set) => cas("merge_queue", QUEUE_COLS, [["id", id]],
         toCells(where, new Set(), false), skipUndefined(set, new Set())),
+      batches: {
+        open(input) {
+          return tx(() => {
+            const base = input.base_tree?.trim();
+            if (!base) throw new Error("merge queue: base_tree is required");
+            if (!Array.isArray(input.entry_ids) || input.entry_ids.length === 0) throw new Error("merge queue: entry_ids is required");
+            for (const entryId of input.entry_ids) {
+              const row = db.prepare(`SELECT 1 FROM merge_queue_batch_members m JOIN merge_queue_batches b ON b.id = m.batch_id WHERE m.entry_id = ? AND m.removed_at IS NULL AND b.state = 'open'`).get(entryId);
+              if (row) throw new Error("merge queue: entry has active membership");
+            }
+            db.prepare("INSERT INTO merge_queue_batches (state, base_tree, stack_worktree, inconclusive_retries, claimed_at, updated_at) VALUES ('open', ?, ?, 0, ?, ?)").run(base, input.stack_worktree ?? null, input.at, input.at);
+            const id = Number((db.prepare("SELECT last_insert_rowid() AS id").get() as { id: number | bigint }).id);
+            const ins = db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, ?)");
+            for (let i = 0; i < input.entry_ids.length; i++) ins.run(id, input.entry_ids[i]!, i);
+            return store.mergeQueue.batches.readOpen({ id })!;
+          });
+        },
+        readOpen(selector) {
+          let batchRow: Row | undefined;
+          if ("id" in selector) {
+            batchRow = db.prepare("SELECT * FROM merge_queue_batches WHERE id = ? AND state = 'open'").get(selector.id) as Row | undefined;
+          } else {
+            const rows = db.prepare(`SELECT b.* FROM merge_queue_batches b JOIN merge_queue_batch_members m ON m.batch_id = b.id WHERE m.entry_id = ? AND m.removed_at IS NULL AND b.state = 'open'`).all(selector.entry_id) as Row[];
+            if (rows.length > 1) throw new Error("merge queue: multiple open batches");
+            batchRow = rows[0];
+          }
+          if (!batchRow) return undefined;
+          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
+            const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number };
+            if (r.expected_tree != null) m.expected_tree = r.expected_tree;
+            if (r.review_run_id != null) m.review_run_id = r.review_run_id;
+            if (r.removed_at != null) m.removed_at = r.removed_at;
+            return m;
+          });
+          const b: Record<string, unknown> = {
+            id: batchRow.id, state: batchRow.state, base_tree: batchRow.base_tree,
+            inconclusive_retries: Number(batchRow.inconclusive_retries ?? 0),
+            claimed_at: batchRow.claimed_at, updated_at: batchRow.updated_at, members,
+          };
+          for (const [k, v] of Object.entries(batchRow)) {
+            if (["id", "state", "base_tree", "inconclusive_retries", "claimed_at", "updated_at"].includes(k)) continue;
+            if (v != null) b[k] = v;
+          }
+          return b as unknown as import("./store.ts").MergeQueueBatch;
+        },
+        recordQa(id, set) {
+          if (set.inconclusive_retries === undefined) {
+            const cols = ["qa_class = ?", "updated_at = ?"];
+            const args: Cell[] = [set.qa_class, set.updated_at];
+            if ("tested_tree" in set) { cols.push("tested_tree = ?"); args.push(set.tested_tree ?? null); }
+            if ("qa_run_id" in set) { cols.push("qa_run_id = ?"); args.push(set.qa_run_id ?? null); }
+            args.push(id);
+            return Number(db.prepare(`UPDATE merge_queue_batches SET ${cols.join(", ")} WHERE id = ? AND state = 'open' AND qa_class IS NULL`).run(...args).changes) > 0;
+          }
+          const cols = ["qa_class = ?", "qa_run_id = ?", "updated_at = ?", "inconclusive_retries = ?"];
+          const args: Cell[] = [set.qa_class, set.qa_run_id ?? null, set.updated_at, set.inconclusive_retries];
+          if ("tested_tree" in set) { cols.push("tested_tree = ?"); args.push(set.tested_tree ?? null); }
+          args.push(id, "inconclusive", set.previousQaRunId ?? null, set.inconclusive_retries - 1);
+          return Number(db.prepare(`UPDATE merge_queue_batches SET ${cols.join(", ")} WHERE id = ? AND state = 'open' AND qa_class = ? AND qa_run_id = ? AND inconclusive_retries = ?`).run(...args).changes) > 0;
+        },
+      },
       lock() {
         const row = db.prepare("SELECT * FROM merge_queue_lock WHERE id = 1").get();
         return row ? queueLockFromRow(row) : undefined;

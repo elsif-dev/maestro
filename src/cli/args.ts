@@ -128,6 +128,7 @@ const SPECS: Record<string, Spec> = {
     "report-to": { type: "string" }, pr: { type: "string" }, session: { type: "string" },
     state: { type: "string" }, "tested-tree": { type: "string" }, reason: { type: "string" }, json: { type: "boolean" },
     foreground: { type: "boolean" }, for: { type: "string" },
+    qa: { type: "string" }, "base-tree": { type: "string" }, "qa-run-id": { type: "string" },
   },
   session: { phase: { type: "string" }, session: { type: "string" }, prepare: { type: "string" }, outcome: { type: "string", multiple: true }, "outcomes-file": { type: "string" }, branch: { type: "string", multiple: true }, cursor: { type: "string" }, json: { type: "boolean" } },
   "bug-report": {

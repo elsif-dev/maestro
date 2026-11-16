@@ -298,9 +298,17 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("merge_queue_update", {
     description: "Validate and record a queue entry's state transition, then update its labels.",
     inputSchema: z.object({
-      pr: z.number(), state: queueState, tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
+      pr: z.number(), state: queueState.optional(), tested_tree: z.string().optional(), reason: z.string().optional(), session: z.string().optional(),
+      qa: z.object({ tests_run: z.unknown().optional(), failures: z.unknown().optional(), failure_names: z.unknown().optional(), error: z.unknown().optional() }).strict().optional(),
+      base_tree: z.string().optional(), qa_run_id: z.string().optional(),
     }),
-  }, (a) => guarded(() => queueUpdate(getCtx(), { pr: a.pr, state: a.state, tested_tree: a.tested_tree, reason: a.reason, session: a.session })));
+  }, (a) => guarded(() => queueUpdate(getCtx(), {
+    pr: a.pr, tested_tree: a.tested_tree, reason: a.reason, session: a.session,
+    ...(a.state !== undefined ? { state: a.state } : {}),
+    ...(a.qa !== undefined ? { qa: a.qa } : {}),
+    ...(a.base_tree !== undefined ? { base_tree: a.base_tree } : {}),
+    ...(a.qa_run_id !== undefined ? { qa_run_id: a.qa_run_id } : {}),
+  })));
 
   server.registerTool("session_kickoff", {
     description: "Resume eligible worktree controllers for this session; repeat with next when done is false.",

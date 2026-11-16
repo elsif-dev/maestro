@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { recordQaVerdict, realRedReason } from "../../src/queue/verdict.ts";
+import { QueueError, transition } from "../../src/queue/queue.ts";
+import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+function entry(d: ReturnType<typeof createFakeDrain>, pr: number, state: "testing" | "queued" = "testing") {
+  return d.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: tempDir("verdict-"), report_to: "owner", enqueued_at: 1, state, updated_at: 1 });
+}
+function qa(d: ReturnType<typeof createFakeDrain>, input: Record<string, unknown>) {
+  d.scriptQa(input);
+  const run = d.dispatch({ role: "qa", brief: "qa", cwd: d.dbPath }).run_id;
+  return d.wait({ ids: [run] }).reports[0]!.qa!;
+}
+
+test("F1 S1 green verdict persists and reviewing still follows", t => {
+  const d = createFakeDrain(); t.after(() => d.close());
+  const e = entry(d, 1); const report = qa(d, { tests_run: 4, failures: 0 });
+  assert.equal(d.dbPath.startsWith(tmpdir()), true);
+  assert.match(d.dbPath, /maestro-queue-fake-[^/]+\/maestro\.db$/);
+  const { batch } = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, report, 10);
+  assert.equal(d.store.mergeQueue.get(e.id)?.state, "testing");
+  assert.equal(batch.qa_class, "green");
+  assert.equal(batch.base_tree, "base-1");
+  assert.equal(batch.inconclusive_retries, 0);
+  assert.equal(batch.members[0]?.position, 0);
+  transition(d.store, 11, e.pr, "reviewing");
+  assert.equal(d.store.mergeQueue.get(e.id)?.state, "reviewing");
+  assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: e.id })?.qa_class, "green");
+});
+
+test("F1 S1 same-run reviewing completes without a second class write", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 2);
+  const q = qa(d, { tests_run: 1, failures: 0 });
+  const first = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, q, 10, { qaRunId: "run-1" });
+  assert.equal(first.entry.state, "testing"); assert.equal(first.batch.qa_class, "green"); assert.equal(first.batch.inconclusive_retries, 0);
+  const second = recordQaVerdict(d.store, { entry: e }, q, 20, { qaRunId: "run-1", state: "reviewing" });
+  assert.equal(second.batch.id, first.batch.id); assert.equal(second.batch.updated_at, 10);
+  assert.equal(second.entry.updated_at, 20); assert.equal(second.batch.qa_class, "green");
+  assert.equal(second.batch.qa_run_id, "run-1"); assert.equal(second.batch.tested_tree, undefined); assert.equal(second.batch.inconclusive_retries, 0);
+});
+
+test("F1 S1 illegal reviewing rolls the new batch back", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 3, "queued");
+  assert.throws(() => recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, qa(d, { tests_run: 1, failures: 0 }), 10, { state: "reviewing" }), (x: unknown) => x instanceof QueueError && x.code === "illegal_transition");
+  assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: e.id }), undefined);
+  assert.equal(d.store.mergeQueue.get(e.id)?.state, "queued");
+});
+
+test("F1 S2 real red stores class, reason, and is idempotent", t => {
+  for (const [pr, failures, names, reason] of [[4, 1, ["a"], "real_red: 1 failure: a"], [5, 2, ["a", "b"], "real_red: 2 failures: a, b"]] as const) {
+    const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, pr); const q = qa(d, { tests_run: 4, failures, failure_names: names });
+    assert.equal(realRedReason(q), reason);
+    const first = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, q, 10, { qaRunId: "run-1" });
+    const second = recordQaVerdict(d.store, { entry: e }, q, 20, { qaRunId: "run-1" });
+    assert.equal(first.batch.id, second.batch.id); assert.equal(second.batch.updated_at, 10);
+    assert.equal(second.entry.updated_at, 10); assert.equal(second.entry.state, "bounced"); assert.equal(second.entry.reason, reason);
+    assert.equal(second.batch.qa_class, "real_red"); assert.equal(second.batch.inconclusive_retries, 0);
+  }
+});
+
+test("F1 S3 inconclusive shapes fail the solo entry", t => {
+  const cases: [number, Record<string, unknown>, string][] = [[6, {}, "missing_totals"], [7, { tests_run: 1.5, failures: 0 }, "invalid_totals"], [8, { tests_run: 2, failures: 2, failure_names: ["a"] }, "name_count"], ...(["dispatch", "lease", "sandbox", "timeout", "other"] as const).map((error, i) => [9 + i, { error }, error === "other" ? "invalid_totals" : error])];
+  for (const [pr, input, reason] of cases) {
+    const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, pr);
+    const result = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, qa(d, input), 10);
+    assert.equal(result.batch.qa_class, "inconclusive"); assert.equal(result.entry.state, "failed"); assert.equal(result.entry.reason, reason);
+    assert.notEqual(result.entry.state, "bounced");
+  }
+});
+
+test("F1 S4 multi-member class-only application", t => {
+  for (const [i, input, expected] of [[0, { tests_run: 1, failures: 0 }, "green"], [1, { tests_run: 1, failures: 1, failure_names: ["a"] }, "real_red"], [2, { error: "timeout" }, "inconclusive"]] as const) {
+    const d = createFakeDrain(); t.after(() => d.close()); const a = entry(d, 20 + i * 2), b = entry(d, 21 + i * 2);
+    const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base-1", at: 1 });
+    const result = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, input), 10);
+    assert.equal(result.batch.qa_class, expected); assert.equal(d.store.mergeQueue.get(a.id)?.state, "testing"); assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");
+    assert.equal(d.store.mergeQueue.get(a.id)?.reason, undefined); assert.equal(d.store.mergeQueue.get(a.id)?.tested_tree, undefined);
+    assert.equal(d.store.mergeQueue.get(b.id)?.reason, undefined); assert.equal(d.store.mergeQueue.get(b.id)?.tested_tree, undefined);
+    const freshA = entry(d, 60 + i * 2), freshB = entry(d, 61 + i * 2);
+    const fresh = d.store.mergeQueue.batches.open({ entry_ids: [freshA.id, freshB.id], base_tree: "base-1", at: 2 });
+    assert.throws(() => recordQaVerdict(d.store, { batchId: fresh.id }, qa(d, input), 11, { state: "reviewing" }), QueueError);
+    assert.equal(d.store.mergeQueue.batches.readOpen({ id: fresh.id })?.qa_class, undefined);
+  }
+});
+
+test("F1 S7 same-run repeat is idempotent and open is not get-or-create", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 30); const q = qa(d, { tests_run: 1, failures: 0 });
+  const first = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, q, 10, { qaRunId: "run-1" });
+  const again = recordQaVerdict(d.store, { entry: e }, q, 20, { qaRunId: "run-1" });
+  assert.equal(again.batch.id, first.batch.id); assert.equal(again.batch.members[0]?.position, 0); assert.equal(again.batch.inconclusive_retries, 0);
+  assert.throws(() => d.store.mergeQueue.batches.open({ entry_ids: [e.id], base_tree: "base-1", at: 30 }), /active membership/);
+  assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: e.id })?.id, first.batch.id);
+});
+
+test("F1 S10 inconclusive retry then consumed-class rejection", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const a = entry(d, 40), b = entry(d, 41);
+  const opened = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base-1", at: 1 });
+  const first = recordQaVerdict(d.store, { batchId: opened.id }, qa(d, { error: "timeout" }), 10, { qaRunId: "run-1", testedTree: "tree-1" });
+  assert.equal(first.batch.qa_class, "inconclusive"); assert.equal(first.batch.qa_run_id, "run-1");
+  assert.equal(first.batch.tested_tree, "tree-1"); assert.equal(first.batch.inconclusive_retries, 0);
+  assert.equal(d.store.mergeQueue.get(a.id)?.state, "testing"); assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");
+  const same = recordQaVerdict(d.store, { batchId: opened.id }, qa(d, { error: "timeout" }), 20, { qaRunId: "run-1" });
+  assert.equal(same.batch.inconclusive_retries, 0); assert.equal(same.batch.tested_tree, "tree-1");
+  const green = recordQaVerdict(d.store, { batchId: opened.id }, qa(d, { tests_run: 1, failures: 0 }), 30, { qaRunId: "run-2" });
+  assert.equal(green.batch.qa_class, "green"); assert.equal(green.batch.qa_run_id, "run-2"); assert.equal(green.batch.inconclusive_retries, 1); assert.equal(green.batch.tested_tree, "tree-1");
+  assert.throws(() => recordQaVerdict(d.store, { batchId: opened.id }, qa(d, { tests_run: 1, failures: 1, failure_names: ["x"] }), 40, { qaRunId: "run-3" }), QueueError);
+  assert.equal(d.store.mergeQueue.batches.readOpen({ id: first.batch.id })?.qa_class, "green");
+  assert.equal(d.store.mergeQueue.get(a.id)?.state, "testing"); assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");
+
+  const c = entry(d, 42), e = entry(d, 43);
+  const secondBatch = d.store.mergeQueue.batches.open({ entry_ids: [c.id, e.id], base_tree: "base-1", at: 1 });
+  recordQaVerdict(d.store, { batchId: secondBatch.id }, qa(d, { error: "timeout" }), 10, { qaRunId: "run-1" });
+  const retry = recordQaVerdict(d.store, { batchId: secondBatch.id }, qa(d, { error: "lease" }), 20, { qaRunId: "run-2" });
+  assert.equal(retry.batch.qa_class, "inconclusive"); assert.equal(retry.batch.qa_run_id, "run-2"); assert.equal(retry.batch.inconclusive_retries, 1);
+});
+
+test("F1 S11 green reviewing records the tested tree", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 50);
+  const result = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, qa(d, { tests_run: 1, failures: 0 }), 10, { state: "reviewing", testedTree: "tree-9" });
+  assert.equal(result.entry.state, "reviewing"); assert.equal(result.entry.tested_tree, "tree-9");
+  assert.equal(result.batch.qa_class, "green"); assert.equal(result.batch.tested_tree, "tree-9");
+});
+
+test("F1 S7 base tree is required and must match an open batch", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 70); const green = qa(d, { tests_run: 1, failures: 0 });
+  for (const baseTree of [undefined, "", "   "]) {
+    assert.throws(() => recordQaVerdict(d.store, { entry: e, ...(baseTree === undefined ? {} : { baseTree }) }, green, 10), (error: unknown) => error instanceof QueueError && error.message === "merge queue: base_tree is required");
+    assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: e.id }), undefined);
+  }
+  const opened = d.store.mergeQueue.batches.open({ entry_ids: [e.id], base_tree: "base-1", at: 1 });
+  assert.throws(() => recordQaVerdict(d.store, { entry: e, baseTree: "base-2" }, green, 20), (error: unknown) => error instanceof QueueError && error.message === "merge queue: base_tree conflicts with the open batch");
+  assert.equal(d.store.mergeQueue.batches.readOpen({ id: opened.id })?.qa_class, undefined);
+});
+
+test("F1 S2 same-run conflicts and a different existing red reason leave the batch unchanged", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 71);
+  const green = qa(d, { tests_run: 1, failures: 0 });
+  const first = recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, green, 10, { qaRunId: "run-1", testedTree: "tree-1" });
+  assert.throws(() => recordQaVerdict(d.store, { entry: e }, green, 20, { qaRunId: "run-1", testedTree: "tree-2" }), QueueError);
+  assert.throws(() => recordQaVerdict(d.store, { entry: e }, qa(d, { error: "timeout" }), 20, { qaRunId: "run-1", testedTree: "tree-1" }), QueueError);
+  assert.equal(d.store.mergeQueue.batches.readOpen({ id: first.batch.id })?.updated_at, 10);
+
+  const bounced = entry(d, 72);
+  transition(d.store, 1, bounced.pr, "bounced", { reason: "different existing reason" });
+  assert.throws(() => recordQaVerdict(d.store, { entry: bounced, baseTree: "base-1" }, qa(d, { tests_run: 1, failures: 1, failure_names: ["a"] }), 20), QueueError);
+  assert.equal(d.store.mergeQueue.get(bounced.id)?.reason, "different existing reason");
+  assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: bounced.id }), undefined);
+});
