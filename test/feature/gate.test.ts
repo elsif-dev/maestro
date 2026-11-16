@@ -43,7 +43,9 @@ for (const runtime of ["codex", "claude"]) test(`S3 ${runtime} runtime evidence 
   assert.equal(answer.action, "approved");
   assert.equal(answer.same_runtime, runtime === "codex");
   assert.equal(events(p).find(e => e.type === "round")?.data.same_runtime, runtime === "codex");
-  assert.equal(/same runtime/i.test(readFileSync(join(p.root, p.path), "utf8")), runtime === "codex");
+  const audit = readFileSync(join(p.root, p.path), "utf8");
+  assert.match(audit, runtime === "codex" ? /Same runtime: yes/ : /Same runtime: no/);
+  if (runtime !== "codex") assert.doesNotMatch(audit, /Same runtime: yes/);
 });
 
 for (const reason of blockingReasons) test(`S4 ${reason} blocks with its original reason`, async () => {
@@ -208,4 +210,106 @@ test("S16 prose edit during review resubmits and stores old verdict only for old
   assert.notEqual(result.revision_hash, waiting.revision_hash);
   assert.equal(result.reason, "document_changed_during_review");
   assert.equal(events(p).find(e => e.type === "round")?.data.revision_hash, waiting.revision_hash);
+});
+
+test("S16 stale failed attempt resubmits without retrying or counting a round", async () => {
+  const p = gateRepo();
+  const first = await step(p);
+  edit(p, "Keep the rollout safe.", "Keep the rollout safer.");
+  p.conclude(first.critic_run_id, "timeout", null);
+  const stale = await step(p);
+  assert.equal(stale.action, "resubmit");
+  assert.equal(stale.previous_revision_hash, first.revision_hash);
+  assert.equal(stale.round_count, 0);
+  assert.equal(p.calls.length, 1);
+  const next = await step(p);
+  assert.equal(next.action, "wait");
+  assert.equal(next.round_count, 0);
+  assert.equal(p.calls.length, 2);
+  assert.equal((await step(p)).critic_run_id, next.critic_run_id);
+  assert.equal(p.calls.length, 2);
+  assert.equal(events(p).filter(e => e.type === "round").length, 0);
+});
+
+test("S16 two stale failures keep an unbroken author revision chain and bounded launches", async () => {
+  const p = gateRepo();
+  const first = await step(p);
+  edit(p, "Keep the rollout safe.", "Keep the rollout safer.");
+  p.conclude(first.critic_run_id, "timeout", null);
+  const secondHash = (await step(p)).revision_hash;
+  const second = await step(p);
+  assert.equal(second.action, "wait");
+  edit(p, "Keep the rollout safer.", "Keep the rollout safest.");
+  p.conclude(second.critic_run_id, "done", gateFixtures.malformed);
+  const thirdHash = (await step(p)).revision_hash;
+  const third = await step(p);
+  assert.equal(third.action, "wait");
+  assert.equal((await step(p)).critic_run_id, third.critic_run_id);
+  assert.equal(p.calls.length, 3);
+  assert.equal(third.round_count, 0);
+  assert.deepEqual(events(p).filter(e => e.type === "author_revision").map(e => [e.data.previous_revision_hash, e.data.revision_hash]),
+    [[first.revision_hash, secondHash], [secondHash, thirdHash]]);
+  p.conclude(third.critic_run_id, "done", approval());
+  assert.equal((await step(p)).action, "approved");
+  assert.equal(events(p).filter(e => e.type === "round").length, 1);
+  assert.equal(p.calls.length, 3);
+});
+
+test("S16 stale retry failure resubmits without counting the abandoned round", async () => {
+  const p = gateRepo();
+  const first = await step(p);
+  p.conclude(first.critic_run_id, "timeout", null);
+  const retry = await step(p);
+  assert.equal(retry.action, "wait");
+  edit(p, "Keep the rollout safe.", "Keep the rollout safer.");
+  p.conclude(retry.critic_run_id, "error", null);
+  const stale = await step(p);
+  assert.equal(stale.action, "resubmit");
+  assert.equal(stale.previous_revision_hash, first.revision_hash);
+  assert.equal(stale.round_count, 0);
+  const next = await step(p);
+  assert.equal(next.action, "wait");
+  assert.equal((await step(p)).critic_run_id, next.critic_run_id);
+  assert.equal(p.calls.length, 3);
+  assert.equal(events(p).filter(e => e.type === "round").length, 0);
+});
+
+test("S16 launch failure after an edit resubmits without retrying the old hash", async () => {
+  const p = gateRepo();
+  const dispatch = p.dispatch;
+  let launches = 0;
+  p.dispatch = async options => {
+    if (++launches === 1) {
+      edit(p, "Keep the rollout safe.", "Keep the rollout safer.");
+      throw new Error("launch failed");
+    }
+    return dispatch(options);
+  };
+  const stale = await step(p);
+  assert.equal(stale.action, "resubmit");
+  assert.equal(stale.round_count, 0);
+  assert.equal(launches, 1);
+  const next = await step(p);
+  assert.equal(next.action, "wait");
+  assert.equal((await step(p)).critic_run_id, next.critic_run_id);
+  assert.equal(launches, 2);
+});
+
+test("S16 restart after stored failure and later edit abandons the old retry", async () => {
+  const p = gateRepo();
+  const first = await step(p);
+  const reservation = events(p).find(e => e.type === "attempt_reserved")!;
+  p.conclude(first.critic_run_id, "timeout", null);
+  p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "attempt_failed",
+    unique_key: `failed-${reservation.data.attempt_key}`, at: Date.now(), revision_hash: first.revision_hash,
+    data: { ...reservation.data, failure_reason: `Critic ${first.critic_run_id} returned incomplete report or runtime evidence.`, stale: false } });
+  edit(p, "Keep the rollout safe.", "Keep the rollout safer.");
+  p.reopen();
+  const stale = await step(p);
+  assert.equal(stale.action, "resubmit");
+  assert.equal(stale.round_count, 0);
+  const next = await step(p);
+  assert.equal(next.action, "wait");
+  assert.equal((await step(p)).critic_run_id, next.critic_run_id);
+  assert.equal(p.calls.length, 2);
 });
