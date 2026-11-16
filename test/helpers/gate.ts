@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Run } from "../../src/store/store.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
+import { GATE_BLOCKING_REASONS } from "../../src/feature/gate-verdict.ts";
 import { CONFIG } from "./project.ts";
 import { initRepo } from "./git.ts";
 import { tempDir } from "./tmp.ts";
@@ -25,7 +26,7 @@ export const gateKey = "demo/F2-gate";
 export const gateDoc = "# Build Plan\n**Status:** Draft\n**Feature:** F2 Gate (#263)\n**PRD:** .maestro/docs/prd/2026-10-20-demo.md@abc1234\n\n## Global constraints\n\nKeep the rollout safe.\n\n## Waves\n\n### Task 1. Build gate\n**Role:** dev\n**Tier:** sol\n**Wave:** 1\n**Depends on:** none\n**Files:** src/feature/gate.ts\n**Covers:** S1\n";
 export const gateRef: FeatureRef = { kind: "feature", prd: "demo", prdPath: ".maestro/docs/prd/2026-10-20-demo.md", id: "F2", title: "Gate", slug: "gate", key: gateKey, folder: ".maestro/docs/features/demo/F2-gate", branch: "feat/demo-f2-gate", issue: "263" };
 export const gateFixtures = JSON.parse(readFileSync(new URL("../fixtures/gate-verdict.json", import.meta.url), "utf8")) as Record<string, unknown>;
-export const blockingReasons = ["correctness", "missing_requirement", "untestable_plan", "prd_hld_contradiction"] as const;
+export const blockingReasons = GATE_BLOCKING_REASONS;
 export const approval = () => structuredClone(gateFixtures.approval) as Record<string, unknown>;
 export const blocking = (reason: string) => structuredClone((gateFixtures.blocking as Record<string, unknown>)[reason]) as Record<string, unknown>;
 
