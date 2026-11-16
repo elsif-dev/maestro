@@ -5,8 +5,8 @@
 
 | Id | Scenario | Mode | User-facing | QA | User | Note |
 |---|---|---|---|---|---|---|
-| S1 | A hybrid review supplies HTML UI screens and `.txt`/`.ansi` success and error frames on one rendered page; `ux.md` remains an index and versions/annotator iteration remain available. | manual | y | Unverified |  |  |
-| S2 | Approval opens `open_page({ ref: slug, kind: 'ux' })`, prints the returned serve-origin `/ux/<slug>/` URL, asks for explicit pane approval, settles only after yes, checks after settle, and returns to iteration through ux-designer on “More changes first” or later drift. | manual | y | Unverified |  |  |
+| S1 | A hybrid review supplies HTML UI screens and `.txt`/`.ansi` success and error frames on one rendered page; `ux.md` remains an index and versions/annotator iteration remain available. | manual | y | Unverified | Works |  |
+| S2 | Approval opens `open_page({ ref: slug, kind: 'ux' })`, prints the returned serve-origin `/ux/<slug>/` URL, asks for explicit pane approval, settles only after yes, checks after settle, and returns to iteration through ux-designer on “More changes first” or later drift. | manual | y | Unverified | Works |  |
 | S3 | Settlement writes deterministic `settled.json` with exact-byte hashes for every renderable file, including unindexed nested files, and commits it together with `ux.md` and `mockups/`; re-settlement replaces the record. | automated | n | Pass |  |  |
 | S4 | Adding, byte-changing, or removing any top-level or nested renderable produces `changed` with one sorted, operation-specific finding per path; a missing hashed file is changed, and an `ux.md`-only edit retains the existing changed-since-approval behavior. | automated | n | Pass |  |  |
 | S5 | An older Approved review without a record reports `unhashed`; malformed, duplicate, unsorted, inconsistent, unreadable, or symlinked records report `invalid` without following the link. | automated | n | Pass |  |  |
