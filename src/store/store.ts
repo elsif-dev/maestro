@@ -194,6 +194,17 @@ export type UxAnnotationInput = Omit<UxAnnotationRow, "seq" | "done" | "done_by"
   done_by?: "agent" | "user" | null;
 };
 
+export type GateEvent = {
+  key: string; stage: string; path: string; version: number; type: string;
+  unique_key: string; at: number; data: unknown; revision_hash?: string | null;
+};
+export type GateEventsReader = { forGate(featureKey: string, stage: string, docPath: string): GateEvent[] };
+export type GateEvents = GateEventsReader & {
+  appendOnce(event: GateEvent): GateEvent;
+  claim(input: { key: string; stage: string; path: string; owner: string; now: number; lease_ms: number }): boolean;
+  releaseClaim(input: { key: string; stage: string; path: string; owner: string }): void;
+};
+
 export class PortConflictError extends Error {
   port: number;
   constructor(port: number) {
@@ -206,6 +217,7 @@ export class PortConflictError extends Error {
 export interface Store {
   /** Runs fn inside BEGIN IMMEDIATE; nested calls join the outer transaction. */
   tx<T>(fn: () => T): T;
+  gateEvents: GateEvents;
   insertRun(r: Run): void;
   getRun(id: string): Run | undefined;
   listRuns(f: { active?: boolean; since?: number; tags?: Record<string, string> }): Run[];

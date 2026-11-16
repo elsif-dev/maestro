@@ -1,14 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
+import { posix } from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 import { BASELINE_MIN_SAMPLES, BASELINE_WINDOW_MS } from "../lease/baseline.ts";
 import type { ThroughputRun, ThroughputSample, ThroughputWindow } from "../lease/throughput-types.ts";
+import { GateError } from "../feature/gate-error.ts";
 
 type Row = Record<string, unknown>;
 type Cell = SQLInputValue;
@@ -188,6 +190,32 @@ function annotationFromRow(row: Row): UxAnnotationRow {
   };
 }
 
+function gateIdentity(key: string, stage: string, path: string): { key: string; stage: string; path: string } {
+  const normalized = posix.normalize(path.replaceAll("\\", "/"));
+  if (!key || !stage || !path || path.startsWith("/") || normalized === "." || normalized === ".." ||
+      normalized.startsWith("../") || normalized !== path) {
+    throw new GateError("gate_evidence", "gate identity requires a normalized repository-relative path", { path });
+  }
+  return { key, stage, path: normalized };
+}
+
+function gateEventFromRow(identity: { key: string; stage: string; path: string }, row: Row): GateEvent {
+  if (row.version !== 1) throw new Error(`unsupported gate event version: ${String(row.version)}`);
+  return {
+    ...identity, version: row.version as number, type: row.type as string,
+    unique_key: row.unique_key as string, at: row.at as number, data: JSON.parse(row.data as string),
+    ...(row.revision_hash == null ? {} : { revision_hash: row.revision_hash as string }),
+  };
+}
+
+function gateStoreError(error: unknown, path: string): unknown {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database is busy/i.test(message)) {
+    return new GateError("store_busy", "gate event store is busy or unavailable", { path });
+  }
+  return error;
+}
+
 // Any build still running the old index-based user_version scheme sees this and
 // treats the database as fully migrated under that scheme, so it never ALTERs a
 // shared database another branch's build has already migrated past it.
@@ -342,6 +370,13 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     }
   };
 
+  const ensureGate = (key: string, stage: string, path: string): number => {
+    db.prepare(`INSERT INTO gate_identities (feature_key, stage, doc_path) VALUES (?, ?, ?)
+      ON CONFLICT (feature_key, stage, doc_path) DO NOTHING`).run(key, stage, path);
+    return (db.prepare("SELECT id FROM gate_identities WHERE feature_key = ? AND stage = ? AND doc_path = ?")
+      .get(key, stage, path) as { id: number }).id;
+  };
+
   function setSessionStep(id: number, step: string, key: string, state: SessionStepState, at: number, reason?: string): void {
     db.prepare(`INSERT INTO session_steps (session_id, step, key, state, started_at, finished_at, reason)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -380,6 +415,59 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
 
   const store: Store = {
     tx,
+    gateEvents: {
+      appendOnce(event: GateEvent): GateEvent {
+        const identity = gateIdentity(event.key, event.stage, event.path);
+        try {
+          return tx(() => {
+            const gateId = ensureGate(identity.key, identity.stage, identity.path);
+            db.prepare(`INSERT INTO gate_events (gate_id, version, type, unique_key, at, revision_hash, data)
+              VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (gate_id, unique_key) DO NOTHING`)
+              .run(gateId, event.version, event.type, event.unique_key, event.at, event.revision_hash ?? null, JSON.stringify(event.data));
+            const row = db.prepare(`SELECT version, type, unique_key, at, revision_hash, data FROM gate_events
+              WHERE gate_id = ? AND unique_key = ?`).get(gateId, event.unique_key) as Row;
+            return gateEventFromRow(identity, row);
+          });
+        } catch (error) { throw gateStoreError(error, event.path); }
+      },
+      forGate(featureKey, stage, docPath): GateEvent[] {
+        const identity = gateIdentity(featureKey, stage, docPath);
+        try {
+          const gate = db.prepare("SELECT id FROM gate_identities WHERE feature_key = ? AND stage = ? AND doc_path = ?")
+            .get(identity.key, identity.stage, identity.path) as { id: number } | undefined;
+          if (!gate) return [];
+          return (db.prepare(`SELECT version, type, unique_key, at, revision_hash, data FROM gate_events
+            WHERE gate_id = ? ORDER BY seq`).all(gate.id) as Row[]).map((row) => {
+            if (row.version !== 1) throw new Error(`unsupported gate event version: ${String(row.version)}`);
+            return gateEventFromRow(identity, row);
+          });
+        } catch (error) { throw gateStoreError(error, docPath); }
+      },
+      claim(input) {
+        const identity = gateIdentity(input.key, input.stage, input.path);
+        const lease = Math.max(1, Math.min(60_000, Math.floor(input.lease_ms)));
+        try {
+          return tx(() => {
+            const gateId = ensureGate(identity.key, identity.stage, identity.path);
+            const current = db.prepare("SELECT owner, expires_at FROM gate_claims WHERE gate_id = ?").get(gateId) as
+              { owner: string; expires_at: number } | undefined;
+            if (current && current.owner !== input.owner && current.expires_at > input.now) return false;
+            db.prepare(`INSERT INTO gate_claims (gate_id, owner, expires_at) VALUES (?, ?, ?)
+              ON CONFLICT (gate_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at`)
+              .run(gateId, input.owner, input.now + lease);
+            return true;
+          });
+        } catch (error) { throw gateStoreError(error, input.path); }
+      },
+      releaseClaim(input) {
+        const identity = gateIdentity(input.key, input.stage, input.path);
+        try {
+          const row = db.prepare("SELECT id FROM gate_identities WHERE feature_key = ? AND stage = ? AND doc_path = ?")
+            .get(identity.key, identity.stage, identity.path) as { id: number } | undefined;
+          if (row) db.prepare("DELETE FROM gate_claims WHERE gate_id = ? AND owner = ?").run(row.id, input.owner);
+        } catch (error) { throw gateStoreError(error, input.path); }
+      },
+    },
     throughput: {
       load({ start, end }): ThroughputWindow {
         const runRows = new Map<string, ThroughputRun>();

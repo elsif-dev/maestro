@@ -551,6 +551,35 @@ export const migrations: Migration[] = [
       CREATE INDEX merge_queue_batch_members_entry ON merge_queue_batch_members (entry_id);
     `,
   },
+  {
+    id: "2026-11-16-feature-gate-events",
+    sql: `
+      CREATE TABLE gate_identities (
+        id INTEGER PRIMARY KEY,
+        feature_key TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        doc_path TEXT NOT NULL,
+        UNIQUE (feature_key, stage, doc_path)
+      );
+      CREATE TABLE gate_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        gate_id INTEGER NOT NULL REFERENCES gate_identities(id),
+        version INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        unique_key TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        revision_hash TEXT,
+        data TEXT NOT NULL,
+        UNIQUE (gate_id, unique_key)
+      );
+      CREATE INDEX gate_events_replay ON gate_events (gate_id, seq);
+      CREATE TABLE gate_claims (
+        gate_id INTEGER PRIMARY KEY REFERENCES gate_identities(id),
+        owner TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 /**

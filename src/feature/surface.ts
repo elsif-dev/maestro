@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve, relative } from "node:path";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve, relative, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig } from "../config/load.ts";
 import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
@@ -16,6 +16,9 @@ import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 import { InboxError, resolveToken } from "../inbox/tokens.ts";
 import { openStore } from "../store/sqlite.ts";
+import { dispatch } from "../dispatch/launch.ts";
+import { stepFeatureGate, recordHumanVerdict } from "./gate.ts";
+import { revisionHash } from "./gate-doc.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -78,7 +81,54 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   let mirror: ReturnType<typeof mirrorFor>;
   try { mirror = ref.issue ? mirrorFor(trackerFor(loadConfig(info.root), { env })) : undefined; }
   catch (error) { mirror = async () => { throw error; }; }
-  return approve({ root: info.root, path: rel, ref, roles, env, mirror });
+  let config: ReturnType<typeof loadConfig> | undefined;
+  try { config = loadConfig(info.root); }
+  catch (error) {
+    if (!existsSync(join(info.root, ".maestro", "config.yml"))) return approve({ root: info.root, path: rel, ref, roles, env, mirror });
+    throw error;
+  }
+  const listed = (type === "architecture" ? "hld" : type) as string;
+  if (!config.workflow.auto_approve.includes(listed as never))
+    return approve({ root: info.root, path: rel, ref, roles, env, mirror });
+  const store = openStore(join(config.dir, "maestro.db"));
+  try {
+    return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+      autoApprove: config.workflow.auto_approve, gateEvents: store.gateEvents });
+  } finally { store.close(); }
+}
+
+function safeFeatureDocPath(root: string, path: string): string {
+  const target = resolve(root, path), rel = relative(root, target);
+  let withinRoot = false;
+  try { withinRoot = relative(realpathSync(root), realpathSync(target)) !== ".." && !relative(realpathSync(root), realpathSync(target)).startsWith(`..${sep}`); }
+  catch { /* The normal path error below reports missing documents. */ }
+  if (!path || rel === ".." || rel.startsWith(`..${sep}`) || !existsSync(target) || !withinRoot)
+    throw new FeatureError("findings", `${path} is not a valid repository document path`);
+  return rel;
+}
+
+/** Shared gate surface used by CLI and MCP adapters. */
+export async function featureGate(ctx: Ctx, cwd: string, path: string, authorRunId?: string) {
+  const info = featureRoot(cwd, ctx.env);
+  const rel = safeFeatureDocPath(info.root, path);
+  const ref = await refFor(info.root, ctx.env, findRefForPath(info.root, rel));
+  return stepFeatureGate({ root: info.root, path: rel, ref, authorRunId, config: ctx.cfg, store: ctx.store,
+    dispatch: async options => {
+      const result = await dispatch(ctx, { ...options, worktree: false, detach: true });
+      return { run_id: result.run_id };
+    }, now: ctx.now, env: ctx.env });
+}
+
+/** Record an explicit human decision; caller text never classifies a pre-opt-in ask. */
+export async function featureGateVerdict(ctx: { store: import("../store/store.ts").Store; env: Record<string, string>; now?: () => number },
+  cwd: string, path: string, verdict: "approve" | "changes-requested", reason: string) {
+  const root = git(cwd, ctx.env, "rev-parse", "--show-toplevel");
+  const rel = safeFeatureDocPath(root, path);
+  const ref = await refFor(root, ctx.env, findRefForPath(root, rel));
+  const event = recordHumanVerdict({ root, path: rel, ref, store: ctx.store, now: ctx.now ?? Date.now, verdict, reason });
+  const stage = event.stage;
+  return { feature_key: ref.key, stage, path: rel, revision_hash: revisionHash(readFileSync(resolve(root, rel), "utf8"), rel),
+    action: "human_verdict" as const, verdict };
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);
