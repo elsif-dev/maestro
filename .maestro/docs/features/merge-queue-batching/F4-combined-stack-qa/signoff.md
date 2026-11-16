@@ -1,7 +1,7 @@
 # Sign-off: F4 Combined-stack qa
 **Feature:** F4 Combined-stack qa (#243)
 **Readiness:** Verified
-**Readiness note:** QA verify mode. Host full suite npm run test:quiet: 2790 tests, 2790 pass, 0 fail, exit 0 (from supplied host log). QA plan setup command ran: 122 tests, 122 pass, 0 fail, exit 0. All F4 tagged S1-S10 scenarios exist and passed in targeted output. No user-facing scenarios.; probe: 
+**Readiness note:** QA verify mode. Host full suite npm run test:quiet: 2790 tests, 2790 pass, 0 fail, exit 0 (from supplied host log). QA plan setup command ran: 122 tests, 122 pass, 0 fail, exit 0. All F4 tagged S1-S10 scenarios exist and passed in targeted output. No user-facing scenarios.; probe:
 
 | Id | Scenario | Mode | User-facing | QA | User | Note |
 |---|---|---|---|---|---|---|

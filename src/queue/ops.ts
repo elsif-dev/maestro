@@ -123,7 +123,15 @@ export async function queueUpdate(
     if (batch && o.base_tree !== undefined && o.base_tree.trim() !== batch.base_tree) {
       throw new QueueError("merge queue: base_tree conflicts with the open batch", "illegal_transition");
     }
-    const target = batch && ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) > 1
+    const multiMemberBatch = batch && ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2;
+    if (multiMemberBatch) {
+      const finalTree = batch.members.at(-1)?.expected_tree;
+      if (batch.members.some(member => !member.expected_tree) || !batch.qa_run_id
+        || o.qa_run_id !== batch.qa_run_id || !finalTree || o.tested_tree !== finalTree) {
+        throw new QueueError("illegal_transition: merge queue: qa run or final expected tree does not match batch", "illegal_transition");
+      }
+    }
+    const target = multiMemberBatch
       ? { batchId: batch.id, entryId: open.id }
       : o.base_tree === undefined ? { entry: open } : { entry: open, baseTree: o.base_tree };
     const result = recordQaVerdict(ctx.store, target, classified, now, fields);
