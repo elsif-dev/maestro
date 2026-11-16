@@ -1,5 +1,5 @@
 # QA Plan: Audit on feature stage and status
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Audit on feature stage and status (#267)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 
