@@ -645,3 +645,15 @@ test("F1 S11 reviewer bounce keeps the green class", async t => {
   const batch = f.p.store.mergeQueue.batches?.readOpen({ entry_id: entry.id });
   assert.equal(batch?.qa_class, "green"); assert.equal(batch?.tested_tree, "tree-9");
 });
+
+test("F4 batch QA rejects a base tree that differs from its open batch", async t => {
+  const f = fixture(t); seedPr(f, 120); seedPr(f, 121); seedRunningLock(f);
+  const members = [120, 121].map((pr, i) => f.p.store.mergeQueue.insert({
+    pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: i + 1,
+    state: "testing", updated_at: i + 1,
+  }));
+  const batch = f.p.store.mergeQueue.batches.open({ entry_ids: members.map(m => m.id), base_tree: "base-1", at: f.clock.now() });
+  await assert.rejects(queueUpdate(f.ctx, { pr: 120, qa: { tests_run: 1, failures: 0 },
+    base_tree: "other-base", session: "queue-session", bin: f.fake.bin }), /base_tree conflicts/);
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.qa_class, undefined);
+});

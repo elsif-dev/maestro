@@ -69,7 +69,9 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
       const result = fake.dispatch({ role: opts.role, brief: opts.brief, cwd: opts.cwd, leasePriority: opts.leasePriority,
         setup: opts.setup, test: opts.test, tags: opts.tags });
       p.store.insertRun(run(result.run_id, { role: opts.role, checkout: p.root, cwd: opts.cwd,
-        tags: { ...(opts.tags ?? {}), queue_child_of: opts.queueChildOf }, lease_priority: opts.leasePriority }));
+        tags: { ...(opts.tags ?? {}), queue_child_of: opts.queueChildOf }, lease_priority: opts.leasePriority ?? 0 }));
+      p.store.insertAttempt({ run_id: result.run_id, n: 1, tier: "free-cloud", runtime: "opencode", model: "m",
+        argv: [], env: {}, mux: "none", log_path: join(p.runsDir, result.run_id, "output.log"), launched_at: 6 });
       return result;
     },
   } as Parameters<typeof createWorkerServer>[0]);
@@ -172,6 +174,22 @@ test("S3/S10: a stack attempt attaches one priority-1 QA child and refuses a dup
   assert.deepEqual(f.fake.calls.filter(c => c.leasePriority === 1).map(c => c.role), ["qa"]);
 });
 
+test("S10: batch child tags identify the owning run and attempt despite caller tags", async t => {
+  const f = await f4WorkerFixture(); t.after(() => f.close());
+  const callerTags = { queue_child_of: "foreign", queue_batch_id: "foreign", queue_attempt: "foreign" };
+  for (const [role, cwd] of [["qa", f.stack], ["reviewer", f.owners[0]]] as const) {
+    const result = await f.call("dispatch", { role, brief: role, cwd, tags: callerTags });
+    assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  }
+  const [qa, reviewer] = f.fake.calls;
+  assert.equal(qa?.tags.queue_batch_id, String(f.batch.id));
+  assert.equal(qa?.tags.queue_attempt, reviewer?.tags.queue_attempt);
+  assert.notEqual(qa?.tags.queue_attempt, "foreign");
+  for (const call of [qa, reviewer]) {
+    assert.equal(f.p.store.getRun(call!.run_id)?.tags.queue_child_of, "f4-queue");
+  }
+});
+
 test("S4/S10: reviewers use each surviving owner cwd without host commands or leases; wait and stop enforce ownership", async t => {
   const f = await f4WorkerFixture(); t.after(() => f.close());
   const ids: string[] = [];
@@ -186,7 +204,8 @@ test("S4/S10: reviewers use each surviving owner cwd without host commands or le
   assert.equal((await f.call("dispatch", { role: "reviewer", brief: "again", cwd: f.owners[0] })).result?.isError, true);
   assert.equal((await f.call("dispatch", { role: "reviewer", brief: "foreign", cwd: f.stack })).result?.isError, true);
   assert.equal(f.fake.dispatchCount("reviewer"), 2);
-  assert.equal((await f.call("wait", { ids: [ids[0]], for: 0 })).result?.isError, undefined);
+  const ownedWait = await f.call("wait", { ids: [ids[0]], for: 0 });
+  assert.equal(ownedWait.result?.isError, undefined, JSON.stringify(ownedWait));
   assert.equal((await f.call("wait", { ids: ["foreign-child"], for: 0 })).result?.isError, true);
   assert.equal((await f.call("stop", { ids: ["foreign-child"] })).result?.isError, true);
 });
