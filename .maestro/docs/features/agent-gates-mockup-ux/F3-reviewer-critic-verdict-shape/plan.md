@@ -1,6 +1,6 @@
 # Plan: Reviewer critic verdict shape
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Reviewer critic verdict shape (#264)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F3-reviewer-critic-verdict-shape/architecture.md@73d66a0
