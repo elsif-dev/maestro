@@ -24,7 +24,10 @@ export function uxIndexPage(slug: string, screens: { file: string; label: string
   }).join('');
   const referenceItems = references.map((file) => `<li><img src="${base}/reference/${encodePath(file)}" alt="${escapeHtml(file)}"></li>`).join('');
   const referenceSection = references.length > 0 ? `<h2>Reference</h2><ul>${referenceItems}</ul>` : '';
-  return page(`Review: ${slug}`, `<h1>Review: ${escapeHtml(slug)}</h1><h2>Screens</h2><ul>${screenItems}</ul><h2>Versions</h2><ul>${roundItems}</ul>${referenceSection}`);
+  const screenSection = screens.length
+    ? `<ul>${screenItems}</ul>`
+    : '<p>No renderables are available. Add a renderable file and rerun the check.</p>';
+  return page(`Review: ${slug}`, `<h1>Review: ${escapeHtml(slug)}</h1><h2>Screens</h2>${screenSection}<h2>Versions</h2><ul>${roundItems}</ul>${referenceSection}`);
 }
 
 function uxFrameSrc(slug: string, file: string, token: string): string {
