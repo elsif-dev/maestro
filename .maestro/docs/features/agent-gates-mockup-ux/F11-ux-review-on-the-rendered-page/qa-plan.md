@@ -1,5 +1,5 @@
 # QA Plan: ux-review on the rendered page
-**Status:** Draft
+**Status:** Approved
 **Feature:** F11 ux-review on the rendered page (#272)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
 
