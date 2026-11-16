@@ -18,7 +18,7 @@ function fixture() {
   const prd = join(docs, 'prd/2026-01-01-shop.md');
   writeFileSync(prd, '# Shop\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Cart | 2 |\n| F2 | Empty | 3 |\n');
   mkdirSync(join(docs, 'features/shop/F2-empty'), { recursive: true });
-  for (const name of ['architecture.md', 'qa-plan.md', 'plan.md', 'mockups/cart.html', 'mockups/data.txt']) writeFileSync(join(feature, name), `# ${name}`);
+  for (const name of ['architecture.md', 'qa-plan.md', 'plan.md', 'mockups/cart.html', 'mockups/data.txt', 'mockups/colour.ansi']) writeFileSync(join(feature, name), `# ${name}`);
   writeFileSync(join(docs, 'notes.txt'), 'notes');
   writeFileSync(join(ux, 'ux.md'), '# Review');
   writeFileSync(join(ux, 'mockups/screen.html'), '<h1>Screen</h1>');
@@ -47,7 +47,8 @@ test('repository docs map to exact routes that resolve back to their files', () 
   assert.equal(repoPathToUrlPath(f.root, join(f.feature, 'mockups/cart.html')), '/mockups/shop/F1-cart/cart.html');
   assert.equal(resolveDocsPath(f.root, '/mockups/shop/F1-cart/cart.html'), join(f.feature, 'mockups/cart.html'));
   assert.equal(repoPathToUrlPath(f.root, join(f.docs, 'notes.txt')), null);
-  assert.equal(repoPathToUrlPath(f.root, join(f.feature, 'mockups/data.txt')), null);
+  assert.equal(repoPathToUrlPath(f.root, join(f.feature, 'mockups/data.txt')), '/mockups/shop/F1-cart/data.txt');
+  assert.equal(repoPathToUrlPath(f.root, join(f.feature, 'mockups/colour.ansi')), '/mockups/shop/F1-cart/colour.ansi');
   assert.equal(repoPathToUrlPath(f.root, '.maestro/docs/../secret.md'), null);
   symlinkSync(join(f.feature, 'architecture.md'), join(f.feature, 'link.md'));
   assert.equal(repoPathToUrlPath(f.root, join(f.feature, 'link.md')), null);
@@ -90,7 +91,8 @@ test('refs use the actual PRD, UX, mockup, and signoff route rules', () => {
   assert.equal(refToUrlPath(f.root, 'review-only', 'ux'), '/ux/review-only/');
   assert.equal(refToUrlPath(f.root, 'review-only', 'mockup', { file: 'screen.html', version: 'v2' }), '/ux/review-only/v2/screen.html');
   assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'cart.html' }), '/mockups/shop/F1-cart/cart.html');
-  assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'data.txt' }), null);
+  assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'data.txt' }), '/mockups/shop/F1-cart/data.txt');
+  assert.equal(refToUrlPath(f.root, shopF1, 'mockup', { file: 'colour.ansi' }), '/mockups/shop/F1-cart/colour.ansi');
   assert.ok(signoffData(f.root, 'shop/F1-cart'));
   assert.equal(refToUrlPath(f.root, shopF1, 'signoff'), '/signoff/shop/F1-cart');
   assert.equal(signoffData(f.root, 'shop/F2-empty'), null);
