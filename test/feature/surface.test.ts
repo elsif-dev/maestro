@@ -1,17 +1,52 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { main } from "../../src/cli/main.ts";
 import { loadConfig } from "../../src/config/load.ts";
+import type { Ctx } from "../../src/dispatch/launch.ts";
+import { featureGate } from "../../src/feature/surface.ts";
 import { createServer } from "../../src/mcp/tools.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import { upProbe } from "../helpers/project.ts";
 import { gateKey, gatePath, gateRepo } from "../helpers/gate.ts";
 
 type P = ReturnType<typeof gateRepo>;
+
+test("S2 S15 featureGate persists one detached reviewer dispatch in the feature checkout", async () => {
+  const p = gateRepo();
+  mkdirSync(join(p.root, ".maestro", "runs"), { recursive: true });
+  const cfg = loadConfig(p.root, p.env);
+  cfg.roles.reviewer = { ...cfg.roles.explorer!, name: "reviewer", default_tier: "sonnet", worktree: true };
+  const hosts: string[] = [];
+  const ctx: Ctx = { cfg, store: p.store, probe: upProbe, now: Date.now, env: p.env,
+    self: [process.execPath, "fake-entry.ts"],
+    mux: { name: "none", capabilities: new Set(), async host(o) { hosts.push(o.runId); return { fake: true }; },
+      async alive() { return true; }, async close() { return "gone"; }, async label() {} } };
+
+  const first = await featureGate(ctx, p.root, gatePath, p.authorId);
+  assert.equal(first.action, "wait");
+  if (first.action !== "wait") return;
+  const run = p.store.getRun(first.critic_run_id)!;
+  assert.equal(run.role, "reviewer");
+  assert.equal(run.tags.reviews, p.authorId);
+  assert.match(run.tags.gate_attempt, /^[0-9a-f-]{36}$/);
+  assert.equal(run.cwd, p.root);
+  assert.equal(run.checkout, p.root);
+  assert.equal(run.worktree, undefined);
+  assert.equal(run.status, "pending");
+  assert.deepEqual(hosts, [run.id]);
+  assert.equal(p.store.attempts(run.id).length, 1);
+
+  const second = await featureGate(ctx, p.root, gatePath, p.authorId);
+  assert.equal(second.action, "wait");
+  if (second.action === "wait") assert.equal(second.critic_run_id, run.id);
+  assert.deepEqual(hosts, [run.id]);
+  assert.equal(p.store.listRuns({}).filter(candidate => candidate.role === "reviewer").length, 1);
+});
+
 async function surfaces(p: P) {
   const cli = async (...args: string[]) => {
     let stdout = "", stderr = "";

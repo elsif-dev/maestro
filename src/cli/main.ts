@@ -132,7 +132,7 @@ const TASKS = 5;
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
 function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
-  const next = result.action === "wait" ? `maestro wait ${result.critic_run_id}, then rerun feature gate ${result.path}`
+  const next = result.action === "wait" ? `maestro wait ${result.critic_run_id}, then run maestro feature gate ${result.path}`
     : result.action === "revise" ? `revise ${result.path}, then call feature gate again`
     : result.action === "approved" ? `maestro feature approve ${result.path}`
     : result.action === "escalate" ? `present the summary to the person, then record their decision with feature gate-verdict ${result.path}`

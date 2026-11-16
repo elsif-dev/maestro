@@ -79,7 +79,7 @@ test("feature gate renders wait with its critic run", async () => {
     at: 100, data: { round_number: 1, attempt_number: 1, attempt_key: attemptKey, author_run_id: p.authorId, revision_hash: hash } });
   const result = await cli(p, "gate", gatePath);
   assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, new RegExp(`^ACTION: wait\\nNEXT: maestro wait ${run.run_id}.*\\n`));
+  assert.match(result.stdout, new RegExp(`^ACTION: wait\\nNEXT: maestro wait ${run.run_id}, then run maestro feature gate ${gatePath}\\n`));
   assert.match(result.stdout, new RegExp(`CRITIC RUN: ${run.run_id}`));
 });
 
