@@ -11,6 +11,8 @@ test('F9 S1 SGR styling and stripping', async () => {
   assert.equal(renderAnsi('\x1b[31mred\x1b[mplain').textHtml, '<span class="ansi-fg-31">red</span>plain');
   assert.equal(renderAnsi('\x1b[0;31mred').textHtml, '<span class="ansi-fg-31">red</span>');
   assert.equal(renderAnsi('\x1b[31;0mplain').textHtml, 'plain');
+  assert.equal(renderAnsi('\x1b[1;31mred\x1b[38:5:196mstill').textHtml, '<span class="ansi-bold ansi-fg-31">red</span><span class="ansi-bold ansi-fg-31">still</span>');
+  assert.equal(renderAnsi('\x1b[1;31mx\x1b[38:2::1:2:3my').textHtml, '<span class="ansi-bold ansi-fg-31">x</span><span class="ansi-bold ansi-fg-31">y</span>');
   for (const code of [30, 31, 32, 33, 34, 35, 36, 37, 39, 90, 91, 92, 93, 94, 95, 96, 97]) {
     assert.equal(renderAnsi(`\x1b[${code}mx`).textHtml, `<span class="ansi-fg-${code}">x</span>`, `foreground ${code}`);
   }
