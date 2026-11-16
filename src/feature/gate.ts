@@ -3,8 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import type { Config } from "../config/schema.ts";
 import type { GateEvent, Run, Store } from "../store/store.ts";
-import type { FeatureRef } from "./ref.ts";
+import { FeatureError, type FeatureRef } from "./ref.ts";
 import { docType } from "./doc.ts";
+import { checkPath } from "./check.ts";
 import { revisionHash, renderGateAudit } from "./gate-doc.ts";
 import { GateError } from "./gate-error.ts";
 import { parseGateVerdict, type GateFinding } from "./gate-verdict.ts";
@@ -56,6 +57,17 @@ function criticRuntime(store: Store, run: Run): string {
   const report = run.report as Data | undefined;
   return string(report?.runtime) || runtime(store, run.id);
 }
+function roundAttempts(o: Input, stage: string, path: string, round: number, hash: string, completeKey?: string) {
+  const events = o.store.gateEvents.forGate(o.ref.key, stage, path);
+  return events.filter(e => e.type === "attempt_reserved" && eventData(e).round_number === round &&
+    eventData(e).revision_hash === hash).map(reserved => {
+    const key = string(eventData(reserved).attempt_key);
+    const run = o.store.listRuns({ tags: { gate_attempt: key } }).find(r => r.checkout === o.root);
+    const failed = events.find(e => e.type === "attempt_failed" && eventData(e).attempt_key === key);
+    return { run_id: run?.id ?? "", outcome: key === completeKey ? "complete" : "failed",
+      ...(failed ? { reason: string(eventData(failed).failure_reason) } : {}) };
+  });
+}
 function resultForRound(base: Envelope, round: Data): GateResult {
   if (round.outcome === "approve") return { ...base, action: "approved", same_runtime: round.same_runtime as boolean,
     strongest_objection: string(round.strongest_objection) };
@@ -105,6 +117,8 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
   const expected = o.ref.folder && join(o.ref.folder, `${stage}.md`);
   if (isAbsolute(path) || path.startsWith(".." + sep) || path === ".." || !expected || path !== normalize(expected))
     throw new GateError("gate_evidence", `${o.path} is outside this feature's ${gateStage} document.`, { path: o.path });
+  const findings = checkPath(o.root, path, Object.keys(o.config.roles));
+  if (findings.length) throw new FeatureError("findings", `${findings.length} findings; run maestro feature check ${path}`);
   const file = join(o.root, path);
   const hash = revisionHash(readFileSync(file, "utf8"), path);
   const owner = randomUUID();
@@ -138,7 +152,8 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
       const reservation = eventData(pending);
       const key = string(reservation.attempt_key);
       const run = o.store.listRuns({ tags: { gate_attempt: key } }).find(r => r.checkout === o.root);
-      const alreadyFailed = events.some(e => e.type === "attempt_failed" && eventData(e).attempt_key === key);
+      const recordedFailure = events.find(e => e.type === "attempt_failed" && eventData(e).attempt_key === key);
+      const alreadyFailed = !!recordedFailure;
       if (alreadyFailed && hash !== reservation.revision_hash) {
         append(o, gateStage, path, "attempt_abandoned", `abandoned-${key}`,
           { attempt_key: key, revision_hash: reservation.revision_hash });
@@ -147,6 +162,14 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
           reason: "document_changed_during_review" };
       }
       if (run && !terminal.has(run.status) && !alreadyFailed) return { ...base(), action: "wait", critic_run_id: run.id };
+      let launchFailed = false;
+      if (!run && !alreadyFailed) {
+        try {
+          const launched = await o.dispatch({ role: "reviewer", brief: brief(o, gateStage, path, string(reservation.revision_hash)),
+            tags: { reviews: string(reservation.author_run_id), gate_attempt: key }, cwd: o.root, worktree: false, detach: true });
+          return { ...base(), action: "wait", critic_run_id: launched.run_id };
+        } catch { launchFailed = true; }
+      }
       if (run && run.status === "done" && run.report && !alreadyFailed) {
         const report = run.report as Data;
         const parsed = parseGateVerdict(report.result);
@@ -159,7 +182,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
             round_number: reservation.round_number, revision_hash: reservation.revision_hash, critic_run_id: run.id,
             author_run_id: reservation.author_run_id, findings: verdict.findings, strongest_objection: verdict.strongest_objection,
             same_runtime: authorRuntime === reviewRuntime, outcome: blocked ? "blocked" : "approve",
-            attempt_run_ids: [run.id],
+            attempts: roundAttempts(o, gateStage, path, Number(reservation.round_number), string(reservation.revision_hash), key),
           });
           refresh(); rounds = events.filter(e => e.type === "round"); lastRound = rounds.at(-1);
           if (hash !== reservation.revision_hash) return { ...base(), action: "resubmit", previous_revision_hash: string(reservation.revision_hash), reason: "document_changed_during_review" };
@@ -167,8 +190,9 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
           return resultForRound(base(), eventData(lastRound!));
         }
       }
-      const failed = append(o, gateStage, path, "attempt_failed", `failed-${key}`, {
-        ...reservation, failure_reason: run ? `Critic ${run.id} returned incomplete report or runtime evidence.` : "Critic launch did not persist a run.",
+      const failed = recordedFailure ?? append(o, gateStage, path, "attempt_failed", `failed-${key}`, {
+        ...reservation, failure_reason: run ? `Critic ${run.id} returned incomplete report or runtime evidence.` :
+          launchFailed ? "Critic launch failed." : "Critic launch did not persist a run.",
         stale: hash !== reservation.revision_hash,
       });
       refresh();
@@ -180,6 +204,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
         append(o, gateStage, path, "round", `round-${reservation.round_number}`, {
           round_number: reservation.round_number, revision_hash: reservation.revision_hash, critic_run_id: run?.id ?? "",
           outcome: "failed", findings: [], failure_reason: string(eventData(failed).failure_reason),
+          attempts: roundAttempts(o, gateStage, path, Number(reservation.round_number), string(reservation.revision_hash)),
         });
         refresh(); rounds = events.filter(e => e.type === "round"); lastRound = rounds.at(-1);
         if (hash !== reservation.revision_hash) return { ...base(), action: "resubmit", previous_revision_hash: string(reservation.revision_hash), reason: "document_changed_during_review" };
@@ -207,6 +232,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     const authorId = o.authorRunId ?? string(prior && eventData(prior).author_run_id);
     const author = authorId && o.store.getRun(authorId);
     if (!author || author.checkout !== o.root) throw new GateError("missing_author_run", `${path} needs a concluded author run in this checkout.`, { path });
+    if (author.status !== "done") throw new GateError("missing_author_run", `${path}: author run has not concluded in this checkout.`, { path });
     const attemptKey = randomUUID();
     const slot = `round-${rounds.length + 1}-attempt-${attemptNumber}`;
     const uniqueKey = events.some(e => e.unique_key === slot) ? `${slot}-${attemptKey}` : slot;
@@ -230,6 +256,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
       if (attemptNumber === 1) return stepAfterLaunchFailure(o, gateStage, path, hash, rounds.length + 1, authorId, base, refresh, events);
       append(o, gateStage, path, "round", `round-${rounds.length + 1}`, {
         round_number: rounds.length + 1, revision_hash: hash, outcome: "failed", findings: [], failure_reason: "Both critic launches failed.",
+        attempts: roundAttempts(o, gateStage, path, rounds.length + 1, hash),
       });
       refresh();
       if (rounds.length + 1 >= 3) { const answer = escalation(o, gateStage, path, events, base()); refresh(); return answer; }
@@ -264,7 +291,7 @@ async function stepAfterLaunchFailure(o: Input, stage: string, path: string, has
         reason: "document_changed_during_review" };
     }
     append(o, stage, path, "round", `round-${round}`, { round_number: round, revision_hash: hash, outcome: "failed",
-      findings: [], failure_reason: "Both critic launches failed." });
+      findings: [], failure_reason: "Both critic launches failed.", attempts: roundAttempts(o, stage, path, round, hash) });
     refresh();
     return { ...base(), action: "revise", blocking_findings: [], failure_reason: "Both critic launches failed." };
   }

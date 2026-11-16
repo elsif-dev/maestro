@@ -214,6 +214,69 @@ test("S15 concurrent and repeated calls recover one reservation and tagged run",
   assert.equal((await step(q)).critic_run_id, "recovered-critic");
   assert.equal(q.calls.length, 0);
 });
+test("S15 reuses an unlaunched reservation after a crash", async () => {
+  const p = gateRepo();
+  const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+  p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "attempt_reserved",
+    unique_key: "round-1-attempt-1", at: 1, data: { attempt_key: "reserved-key", author_run_id: p.authorId,
+      revision_hash: hash, round_number: 1, attempt_number: 1 } });
+  const waiting = await step(p);
+  assert.equal(waiting.action, "wait");
+  assert.equal(p.calls.length, 1);
+  assert.equal((p.calls[0]?.tags as Record<string, string>).gate_attempt, "reserved-key");
+  assert.equal(events(p).filter(e => e.type === "attempt_reserved").length, 1);
+  assert.equal(events(p).filter(e => e.type === "attempt_failed" || e.type === "round").length, 0);
+  assert.equal((await step(p)).critic_run_id, waiting.critic_run_id);
+  assert.equal(p.calls.length, 1);
+});
+
+test("S15 resumes a stored launch failure without replaying it", async () => {
+  const p = gateRepo();
+  const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+  p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "attempt_reserved",
+    unique_key: "round-1-attempt-1", at: 1, data: { attempt_key: "failed-key", author_run_id: p.authorId,
+      revision_hash: hash, round_number: 1, attempt_number: 1 } });
+  p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "attempt_failed",
+    unique_key: "failed-failed-key", at: 2, data: { attempt_key: "failed-key", round_number: 1,
+      revision_hash: hash, failure_reason: "Critic launch failed.", stale: false } });
+  assert.equal((await step(p)).action, "wait");
+  assert.equal(p.calls.length, 1);
+  assert.equal(events(p).filter(e => e.type === "attempt_failed").length, 1);
+});
+
+test("gate requires a concluded author run before reserving a critic", async () => {
+  const p = gateRepo();
+  p.store.insertRun({ ...p.store.getRun(p.authorId)!, id: "pending-author", status: "running" });
+  await assert.rejects(step(p, "pending-author"), { code: "missing_author_run", message: /author run has not concluded/i });
+  assert.equal(p.calls.length, 0);
+  assert.equal(events(p).length, 0);
+});
+
+test("gate rejects document check findings before reserving a critic", async () => {
+  const p = gateRepo();
+  edit(p, "## Waves", "## Missing waves");
+  await assert.rejects(step(p), { code: "findings", message: /findings; run maestro feature check/ });
+  assert.equal(p.calls.length, 0);
+  assert.equal(events(p).length, 0);
+});
+
+test("S8 round and audit retain both attempts and their outcomes", async () => {
+  for (const retrySucceeds of [true, false]) {
+    const p = gateRepo();
+    const first = await step(p);
+    p.conclude(first.critic_run_id, "timeout", null);
+    const retry = await step(p);
+    p.conclude(retry.critic_run_id, retrySucceeds ? "done" : "error", retrySucceeds ? approval() : null);
+    await step(p);
+    const round = events(p).find(e => e.type === "round")!;
+    assert.deepEqual(round.data.attempts, [
+      { run_id: first.critic_run_id, outcome: "failed", reason: `Critic ${first.critic_run_id} returned incomplete report or runtime evidence.` },
+      { run_id: retry.critic_run_id, outcome: retrySucceeds ? "complete" : "failed",
+        ...(retrySucceeds ? {} : { reason: `Critic ${retry.critic_run_id} returned incomplete report or runtime evidence.` }) },
+    ]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), new RegExp(`failed ${first.critic_run_id}; ${retrySucceeds ? "complete" : "failed"} ${retry.critic_run_id}`));
+  }
+});
 test("S16 prose edit during review resubmits and stores old verdict only for old hash", async () => {
   const p = gateRepo();
   const waiting = await step(p);
