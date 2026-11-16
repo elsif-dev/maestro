@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { docType, parseDoc, section, tableIn, type Doc } from './doc.ts';
 import { readReadiness, readinessProblems, scenarios, type Scenario } from './signoff.ts';
+import { validateIndexRefs } from '../ux/renderables.ts';
 
 export type Finding = { path: string; line: number; message: string };
-export type CheckCtx = { exists?: (relToDocDir: string) => boolean; roles?: string[]; scenarios?: Scenario[] };
+export type CheckCtx = { exists?: (relToDocDir: string) => boolean; mockupsDir?: string; roles?: string[]; scenarios?: Scenario[] };
 export type PlanTask = { n: number; name: string; role: string; tier: string; wave: number; dependsOn: number[]; files: string[]; covers: string[]; line: number };
 
 const prdSections = ['Problem', 'Who it serves', 'Outcomes', 'Sub-features', 'Out of scope', 'Risks and open questions'];
@@ -96,6 +97,18 @@ export function checkDoc(d: Doc, c: CheckCtx = {}): Finding[] {
   function checkUx(): void {
     const screens = section(d, 'Screens and states');
     if (!screens) return;
+    if (c.mockupsDir) {
+      const start = screens.line;
+      const body = d.lines.slice(start, screens.end).join('\n');
+      for (const finding of validateIndexRefs(c.mockupsDir, body)) {
+        findings.push({ ...finding, line: finding.line + start });
+      }
+      for (let index = screens.line; index <= screens.end; index += 1) {
+        const line = d.lines[index - 1] ?? '';
+        if (/^\s*[-*+]/.test(line) && !line.includes('mockups/')) add(index, 'screen names missing mockup mockups/<file>');
+      }
+      return;
+    }
     for (let index = screens.line; index <= screens.end; index += 1) {
       const line = d.lines[index - 1] ?? '';
       if (!/^\s*[-*+]/.test(line)) continue;
@@ -198,6 +211,7 @@ export function checkPath(root: string, relPath: string, roles: string[]): Findi
   const path = resolve(root, relPath);
   const d = parseDoc(relPath, readFileSync(path, 'utf8'));
   const ctx: CheckCtx = { roles, exists: (relative) => existsSync(resolve(dirname(path), relative)) };
+  if (type === 'ux' && /^\.maestro\/docs\/features\//.test(relPath)) ctx.mockupsDir = resolve(dirname(path), 'mockups');
   if (type === 'plan') {
     const qaPath = resolve(dirname(path), 'qa-plan.md');
     if (!existsSync(qaPath)) return [{ path: relPath, line: 1, message: 'missing qa-plan.md' }];

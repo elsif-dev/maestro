@@ -99,7 +99,7 @@ test('refs use the actual PRD, UX, mockup, and signoff route rules', () => {
   assert.equal(refToUrlPath(f.root, shopF2, 'signoff'), null);
   assert.equal(refToUrlPath(f.root, 'missing', 'ux'), null);
   assert.equal(refToUrlPath(f.root, 'review-only', 'mockup', { file: '../secret.html' }), null);
-  // 'ux' and a non-slug 'mockup' ref reject a FeatureRef/plain-string mismatch respectively.
-  assert.equal(refToUrlPath(f.root, shopF1, 'ux'), null);
+  // A feature UX ref opens its mockup index; a plain string still cannot be a signoff ref.
+  assert.equal(refToUrlPath(f.root, shopF1, 'ux'), '/mockups/shop/F1-cart/');
   assert.equal(refToUrlPath(f.root, 'shop F1', 'signoff'), null);
 });
