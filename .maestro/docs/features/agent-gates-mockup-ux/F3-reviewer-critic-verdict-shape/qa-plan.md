@@ -1,5 +1,5 @@
 # QA Plan: Reviewer critic verdict shape
-**Status:** Draft
+**Status:** Approved
 **Feature:** F3 Reviewer critic verdict shape (#264)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 
