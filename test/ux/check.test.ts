@@ -52,13 +52,14 @@ test("a complete doc has no findings", () => {
   assert.deepEqual(check(root, "s", { settling: false }), []);
 });
 
-test("F9 S8 named ANSI screen resolves and matcher remains case-sensitive", () => {
+test("F9 S8 named ANSI screen resolves; uppercase extensions fail as non-renderable", () => {
   const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Colour — mockups/colour.ansi"));
   writeFileSync(join(paths.mockups, "colour.ansi"), "\x1b[31mred");
   assert.deepEqual(check(root, "s", { settling: false }), []);
   const uppercase = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Colour — mockups/Colour.ANSI"));
   writeFileSync(join(uppercase.paths.mockups, "colour.ansi"), "red");
-  assert.deepEqual(check(uppercase.root, "s", { settling: false }), []);
+  assert.ok(check(uppercase.root, "s", { settling: false }).some((finding) =>
+    finding.path === "mockups/Colour.ANSI" && finding.message.includes("not renderable")));
 });
 
 test("F9 S8 named text screen resolves", () => {

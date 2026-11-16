@@ -1,26 +1,13 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 import { assertSafeUxDir, uxPaths } from "./paths.ts";
+import { validateIndexRefs } from "./renderables.ts";
 
 export type Finding = { path: string; line: number; message: string };
 
 const REQUIRED_SECTIONS = ["Flows", "Screens and states", "Accessibility", "Changes from current app", "Revisions"];
 /** Matches a `mockups/<path>` reference in `ux.md` prose, with or without backticks; `<path>` may be nested. Shared with `src/serve/server.ts`'s screen listing so both read the same grammar. */
 export const MOCKUP_RE = /`?mockups\/([\w.\-/]+\.(?:html|htm|txt|ansi))`?/g;
-
-/** True when `file`'s path, joined onto `mockupsDir` component by component, passes through a symlink anywhere. A missing component is not a symlink; existsSync's "does not exist" finding covers that case instead. */
-function hasSymlinkComponent(mockupsDir: string, file: string): boolean {
-  let current = mockupsDir;
-  for (const part of file.split("/")) {
-    current = join(current, part);
-    try {
-      if (lstatSync(current).isSymbolicLink()) return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
 
 export function check(root: string, slug: string, o: { settling: boolean }): Finding[] {
   assertSafeUxDir(root, slug);
@@ -64,20 +51,17 @@ export function check(root: string, slug: string, o: { settling: boolean }): Fin
     for (let i = screensStart + 1; i < end; i++) {
       const line = lines[i]!;
       MOCKUP_RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = MOCKUP_RE.exec(line))) {
-        namedCount++;
-        const file = m[1]!;
-        if (file.split("/").some((seg) => seg === "." || seg === "..")) {
-          findings.push({ path, line: i + 1, message: `bad mockup path: mockups/${file}` });
-          continue;
-        }
-        if (hasSymlinkComponent(paths.mockups, file)) {
-          findings.push({ path, line: i + 1, message: `mockup is a symlink: mockups/${file}` });
-          continue;
-        }
-        if (!existsSync(join(paths.mockups, file))) findings.push({ path, line: i + 1, message: `mockups/${file} does not exist` });
-      }
+      namedCount += [...line.matchAll(MOCKUP_RE)].length;
+    }
+    const body = lines.slice(screensStart + 1, end).join("\n");
+    for (const finding of validateIndexRefs(paths.mockups, body)) {
+      // Keep the UX check's existing message wording for callers.
+      const message = finding.message.startsWith("mockup does not exist:")
+        ? `${finding.path} does not exist`
+        : finding.message.startsWith("invalid mockup path:")
+          ? `bad mockup path: ${finding.path}`
+          : finding.message;
+      findings.push({ path: finding.path, line: screensStart + finding.line + 1, message });
     }
     if (namedCount === 0) findings.push({ path, line: screensStart + 1, message: "Screens and states names no mockups" });
   }
