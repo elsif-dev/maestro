@@ -1,4 +1,4 @@
-import type { QueueEntry, QueueState, Store } from "../store/store.ts";
+import type { MergeQueueBatch, QueueEntry, QueueState, Store } from "../store/store.ts";
 
 export class QueueError extends Error {
   code: "no_entry" | "illegal_transition" | "merging";
@@ -69,6 +69,38 @@ export function claimNext(store: Store, now: number, allowlist?: readonly string
     if (!store.mergeQueue.cas(next.id, { state: "queued" }, { state: "integrating", updated_at: now })) return null;
     return store.mergeQueue.get(next.id)!;
   });
+}
+
+class ClaimRace extends Error {}
+
+export function claimBatch(
+  store: Store, now: number, window: readonly QueueEntry[], baseTree: string, allowlist: readonly string[],
+): MergeQueueBatch | null {
+  if (!baseTree.trim()) throw new Error("merge queue: base tree is required");
+  if (window.length < 2 || window.length > 8) return null;
+  try {
+    return store.tx(() => {
+      const entries = store.mergeQueue.list({});
+      if (entries.some((entry) => isActive(entry.state))) return null;
+      const queued = entries.filter((entry) => entry.state === "queued");
+      if (window.some((entry, i) => entry.id !== queued[i]?.id || !allowlist.includes(queued[i]!.worktree))) return null;
+      for (const batch of store.mergeQueue.batches.listOpen()) {
+        if (batch.members.some((member) => {
+          const state = store.mergeQueue.get(member.entry_id)?.state;
+          return state === undefined || !TERMINAL.includes(state);
+        })) return null;
+      }
+      for (const entry of window) {
+        if (!store.mergeQueue.cas(entry.id, { state: "queued" }, { state: "integrating", updated_at: now })) {
+          throw new ClaimRace("merge queue: batch member changed during claim");
+        }
+      }
+      return store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: window.map((entry) => entry.id), at: now });
+    });
+  } catch (error) {
+    if (error instanceof ClaimRace) return null;
+    throw error;
+  }
 }
 
 export function transition(

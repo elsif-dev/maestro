@@ -105,10 +105,26 @@ test("S2 removed membership does not block the next claim", () => {
   const old = store.mergeQueue.insert(row(1, 1));
   const a = store.mergeQueue.insert(row(2, 2)), b = store.mergeQueue.insert(row(3, 3));
   const previous = store.mergeQueue.batches.open({ base_tree: "old-base", entry_ids: [old.id], at: 4 });
+  assert.equal(store.mergeQueue.cas(old.id, { state: "queued" }, { state: "bounced", reason: "dirty" }), true);
   assert.equal(store.mergeQueue.batches.removeMember(previous.id, old.id, 5), true);
   const before = store.mergeQueue.list({ all: true });
   const claim = claimBatch(store, 6, [a, b], "new-base", [a.worktree, b.worktree]);
   assert.ok(claim);
   assert.deepEqual(store.mergeQueue.list({ all: true }).filter(e => e.id === old.id), before.filter(e => e.id === old.id));
   store.close();
+});
+
+test("batch-open store errors propagate and roll back member claims", () => {
+  const store = openStore(join(tempDir("batch-open-error-"), "store.db"));
+  const a = store.mergeQueue.insert(row(1, 1)), b = store.mergeQueue.insert(row(2, 2));
+  const before = store.mergeQueue.list({ all: true });
+  const open = store.mergeQueue.batches.open;
+  store.mergeQueue.batches.open = () => { throw new Error("store failed"); };
+  try {
+    assert.throws(() => claimBatch(store, 3, [a, b], "base", [a.worktree, b.worktree]), /store failed/);
+    assert.deepEqual(store.mergeQueue.list({ all: true }), before);
+  } finally {
+    store.mergeQueue.batches.open = open;
+    store.close();
+  }
 });

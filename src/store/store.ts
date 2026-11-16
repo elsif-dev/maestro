@@ -289,6 +289,11 @@ export interface Store {
     batches: {
       open(input: { base_tree: string; entry_ids: readonly number[]; at: number; stack_worktree?: string }): MergeQueueBatch;
       readOpen(selector: { id: number } | { entry_id: number }): MergeQueueBatch | undefined;
+      listOpen(): MergeQueueBatch[];
+      setStack(id: number, set: { stack_worktree: string; base_tree: string; updated_at: number }): boolean;
+      setExpectedTrees(id: number, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+      removeMember(id: number, entryId: number, at: number): boolean;
+      closeEmpty(id: number, at: number): boolean;
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
     };
     lock(): QueueLock | undefined;
