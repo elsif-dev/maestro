@@ -1,5 +1,5 @@
 # QA Plan: ux-review on the rendered page
-**Status:** Approved
+**Status:** Draft
 **Feature:** F11 ux-review on the rendered page (#272)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
 
@@ -26,8 +26,8 @@
 
 | Scenario | URL | Steps | Login | Data |
 |---|---|---|---|---|
-| S1 | `http://127.0.0.1:${MAESTRO_SERVE_PORT}/ux/f11-rendered-review/` | Inspect the page's exact file list; open each HTML and terminal frame. Confirm nested HTML, visible `.txt` output and `.ansi` error state, CSS omission, readable light/dark presentation, and that the page itself contains no approval control. | none | Seeded `.maestro/docs/ux/f11-rendered-review/` fixture |
-| S2 | `http://127.0.0.1:${MAESTRO_SERVE_PORT}/ux/f11-rendered-review/` | In the controller pane, confirm the URL is printed and the person is asked “Approve this design?” outside the page. Choose yes and verify settle precedes check; in a reset copy choose “More changes first,” then change a renderable after settlement and verify the flow returns to ux-designer, checks, and requests approval again. | none | Seeded `.maestro/docs/ux/f11-rendered-review/` fixture and pane transcript |
+| S1 | `http://127.0.0.1:${MAESTRO_PORT}/ux/f11-rendered-review/` | Inspect the page's exact file list; open each HTML and terminal frame. Confirm nested HTML, visible `.txt` output and `.ansi` error state, CSS omission, readable light/dark presentation, and that the page itself contains no approval control. | none | Seeded `.maestro/docs/ux/f11-rendered-review/` fixture |
+| S2 | `http://127.0.0.1:${MAESTRO_PORT}/ux/f11-rendered-review/` | In the controller pane, confirm the URL is printed and the person is asked “Approve this design?” outside the page. Choose yes and verify settle precedes check; in a reset copy choose “More changes first,” then change a renderable after settlement and verify the flow returns to ux-designer, checks, and requests approval again. | none | Seeded `.maestro/docs/ux/f11-rendered-review/` fixture and pane transcript |
 
 ### Seed data and fixtures
 
@@ -39,11 +39,11 @@ No accounts or external login. Login is `none` for all scenarios.
 
 ### Flags and config
 
-No feature flag, database, or external service is required. Use the current worktree docs root and the configured serve origin. The route URL uses `${MAESTRO_SERVE_PORT}`, populated from the worktree's `node src/cli/bin.ts serve --json` output or `maestro ports` when writable.
+No feature flag, database, or external service is required. Use the current worktree docs root and the configured serve origin. The route URL uses `${MAESTRO_PORT}`, populated from the worktree's `node src/cli/bin.ts serve --json` output or `maestro ports` when writable.
 
 ### Services
 
-Use the current worktree Maestro docs server. Obtain the assigned port from `node src/cli/bin.ts serve --json` or `maestro ports`; the sign-off URL uses `http://127.0.0.1:${MAESTRO_SERVE_PORT}`. No external services are required.
+Use the current worktree Maestro docs server. Obtain the assigned port from `node src/cli/bin.ts serve --json` or `maestro ports`; the sign-off URL uses `http://127.0.0.1:${MAESTRO_PORT}`. No external services are required.
 
 ### Stubs and reset
 
