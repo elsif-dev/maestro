@@ -13,6 +13,7 @@ test('F10 S1 nested hybrid artifacts have a stable exact-byte digest', async () 
   writeFileSync(join(mockups, 'screen.html'), '<h1>é</h1>\n');
   writeFileSync(join(mockups, 'nested', 'success.txt'), 'ok\r\n');
   writeFileSync(join(mockups, 'nested', 'error.ansi'), '\u001b[31mfailed\u001b[0m');
+  mkdirSync(join(root, 'versions'), { recursive: true });
   writeFileSync(join(root, 'versions/v1'), 'snapshot');
   writeFileSync(join(mockups, 'style.css'), 'excluded');
   try {
