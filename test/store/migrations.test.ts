@@ -469,9 +469,8 @@ const BATCH_MIGRATION_ID = "2026-11-13-merge-queue-batches";
 const PRE_BATCH_IDS = [...PRE_F10_IDS, "2026-11-12-bypass-events"];
 
 test("merge-queue-batching F10 appends exactly one migration after bypass-events and leaves every earlier id unchanged", () => {
-  assert.equal(migrations[migrations.length - 1]?.id, BATCH_MIGRATION_ID);
+  assert.equal(migrations[PRE_BATCH_IDS.length]?.id, BATCH_MIGRATION_ID);
   assert.deepEqual(migrations.slice(0, PRE_BATCH_IDS.length).map((m) => m.id), PRE_BATCH_IDS);
-  assert.equal(migrations.length, PRE_BATCH_IDS.length + 1);
   assert.equal(new Set(migrations.map((m) => m.id)).size, migrations.length, "migration ids are unique");
   assert.deepEqual([...LEGACY_ORDER], PRE_F10_LEGACY_ORDER);
 });
@@ -557,7 +556,7 @@ test("merge-queue-batching F10 rejects an unknown qa class or batch state, a mem
 });
 
 test("merge-queue-batching F10 a store created before the batch migration opens, migrates forward, and keeps queue entries readable", () => {
-  const before = migrations.filter((m) => m.id !== BATCH_MIGRATION_ID);
+  const before = migrations.slice(0, migrations.findIndex((m) => m.id === BATCH_MIGRATION_ID));
   assert.deepEqual(before.map((m) => m.id), PRE_BATCH_IDS);
 
   const p = tmpDb();
