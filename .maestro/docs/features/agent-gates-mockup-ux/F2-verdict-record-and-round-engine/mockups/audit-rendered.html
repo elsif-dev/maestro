@@ -1,0 +1,33 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stage document · rendered audit</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Stage document · rendered audit</h1><h2>Plan: phased rollout</h2><p><strong>Status:</strong> Draft</p><h2>Acceptance criteria</h2><p>Rollback is verified by an operator before rollout completion.</p><h2>Gate audit</h2><pre>Generated gate audit · feature agent-gates-mockup-ux · stage plan
+
+Round 1 — blocked
+Revision 7b91…2c10 · critic run_critic_83
+Attempts: timeout run_critic_82; complete run_critic_83
+Finding (blocking: missing_requirement): Plan omits rollback verification.
+Reason: acceptance criterion is not covered.
+Strongest objection: The checklist could be skipped without an observable check.
+Same runtime: no.
+
+Author revision: 7b91…2c10 → c82d…094a — author revised the plan.
+
+Round 2 — blocked
+Revision c82d…094a · critic run_critic_91 · complete
+Finding (blocking: correctness): No operator confirmation is required.
+Reason: rollout can be marked complete while rollback is still running.
+Strongest objection: The plan has no verifiable completion signal.
+Same runtime: yes — critic and author used the same runtime.
+
+Round 3 — blocked
+Revision 39af…0d21 · critic run_critic_98 · complete
+Finding (blocking: untestable_plan): Completion check has no observable result.
+Strongest objection: The operator action cannot be verified during acceptance.
+
+Escalation
+Author position: checklist covers the operator action.
+Critic position: stage plan must make completion observable.
+Open finding: no observable rollback completion check.
+Strongest objection: checklist is outside this stage doc and may not be followed.
+
+Human verdict: changes requested · revision 39af…0d21
+Reason: “Require verification in this plan.”
+Path remains human-controlled after revisions.</pre></main></html>

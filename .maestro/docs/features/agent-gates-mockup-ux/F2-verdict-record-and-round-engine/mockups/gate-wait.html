@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate run · wait for critic</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate run · wait for critic</h1><p>Wait for the named reviewer run, then call the gate again.</p><pre>$ maestro feature gate docs/plan.md --author-run run_author_41
+FEATURE: agent-gates-mockup-ux
+STAGE: plan
+REVISION: sha256:7b91…2c10
+ROUNDS: 0 of 3
+ACTION: wait
+CRITIC RUN: run_critic_82
+NEXT: maestro wait run_critic_82, then rerun feature gate
+
+MCP feature_gate response
+{"feature_key":"agent-gates-mockup-ux","stage":"plan","path":"docs/plan.md","revision_hash":"7b91…2c10","round_count":0,"action":"wait","critic_run_id":"run_critic_82"}</pre></main></html>
