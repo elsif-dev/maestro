@@ -1,0 +1,2 @@
+error: disk full
+The literal marker <missing> stays visible.
