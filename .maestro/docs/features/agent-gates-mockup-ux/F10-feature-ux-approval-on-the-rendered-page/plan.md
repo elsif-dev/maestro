@@ -1,6 +1,6 @@
 # Plan: Feature UX approval on the rendered page
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F10 Feature UX approval on the rendered page (#271)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d54
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/architecture.md@ebe8e4c
