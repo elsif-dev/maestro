@@ -52,13 +52,14 @@ test("a complete doc has no findings", () => {
   assert.deepEqual(check(root, "s", { settling: false }), []);
 });
 
-test("F9 S8 named ANSI screen resolves and matcher remains case-sensitive", () => {
+test("F9 S8 named ANSI screen resolves; uppercase extensions fail as non-renderable", () => {
   const { root, paths } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Colour — mockups/colour.ansi"));
   writeFileSync(join(paths.mockups, "colour.ansi"), "\x1b[31mred");
   assert.deepEqual(check(root, "s", { settling: false }), []);
   const uppercase = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Colour — mockups/Colour.ANSI"));
   writeFileSync(join(uppercase.paths.mockups, "colour.ansi"), "red");
-  assert.deepEqual(check(uppercase.root, "s", { settling: false }), []);
+  assert.ok(check(uppercase.root, "s", { settling: false }).some((finding) =>
+    finding.path === "mockups/Colour.ANSI" && finding.message.includes("not renderable")));
 });
 
 test("F9 S8 named text screen resolves", () => {
@@ -70,6 +71,19 @@ test("F9 S8 named text screen resolves", () => {
 test("F9 S8 missing ANSI screen is reported", () => {
   const { root } = setup(COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/a.html\n- Lost — mockups/missing.ansi"));
   assert.ok(check(root, "s", { settling: false }).some((finding) => finding.message === "mockups/missing.ansi does not exist"));
+});
+
+test('F10 S12 UX check names missing, escaping, absolute, symlinked, and non-renderable index refs', () => {
+  const source = COMPLETE.replace('mockups/a.html', 'mockups/a.html\n- Missing — `mockups/missing.html`\n- Escape — `mockups/../escape.html`\n- Absolute — `mockups//tmp/escape.html`\n- Symlink — `mockups/link.html`\n- Asset — `mockups/logo.png`');
+  const { root, paths } = setup(source);
+  const outside = tempDir('maestro-ux-index-outside-');
+  roots.push(outside);
+  writeFileSync(join(outside, 'secret.html'), 'secret');
+  symlinkSync(join(outside, 'secret.html'), join(paths.mockups, 'link.html'));
+  const findings = check(root, 's', { settling: false });
+  for (const bad of ['mockups/missing.html', 'mockups/../escape.html', 'mockups//tmp/escape.html', 'mockups/link.html', 'mockups/logo.png']) {
+    assert.ok(findings.some((finding) => finding.path === bad || finding.message.includes(bad)), `expected finding for ${bad}`);
+  }
 });
 
 

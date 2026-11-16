@@ -93,6 +93,7 @@ test('openPage resolves document kinds, repo docs, run files, and raw URLs', asy
     [{ ref: 'shop F1', kind: 'architecture' }, '/docs/features/shop/F1-cart/architecture.md'],
     [{ ref: 'shop F1', kind: 'qa-plan' }, '/docs/features/shop/F1-cart/qa-plan.md'],
     [{ ref: 'shop F1', kind: 'plan' }, '/docs/features/shop/F1-cart/plan.md'],
+    [{ ref: 'shop F1', kind: 'ux' }, '/mockups/shop/F1-cart/'],
     [{ ref: 'review-only', kind: 'ux' }, '/ux/review-only/'],
     [{ ref: 'review-only', kind: 'mockup', file: 'screen.html' }, '/ux/review-only/screen.html'],
     [{ ref: 'shop F1', kind: 'mockup', file: 'cart.html' }, '/mockups/shop/F1-cart/cart.html'],

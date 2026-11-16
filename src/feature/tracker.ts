@@ -5,6 +5,9 @@ import type { Mirror } from './approve.ts';
 import { FeatureError, listPrds, resolveRef, slugify, type FeatureRef } from './ref.ts';
 import { featureRoot } from './surface.ts';
 import { deriveStage } from './stage.ts';
+import { gateReaderFromStore } from './ux-gate.ts';
+import { openStore } from '../store/sqlite.ts';
+import { findMainCheckout } from '../config/checkout.ts';
 import { STAGE_LABELS, stageLabel } from './stages.ts';
 import type { FinishHooks } from './finish.ts';
 
@@ -20,7 +23,10 @@ export function mirrorFor(tracker: IssueTracker | null): Mirror | undefined {
   return async ({ root, path, type, commit, ref, env }) => {
     if (!ref.issue || ref.kind === 'prd') return;
     const { base } = featureRoot(root, env);
-    const stage = deriveStage(root, ref, base, env).stage;
+    const store = openStore(join(findMainCheckout(root), '.maestro', 'maestro.db'));
+    let stage: string;
+    try { stage = deriveStage(root, ref, base, env, gateReaderFromStore(store)).stage; }
+    finally { store.close(); }
     const next = stageLabel(stage as Parameters<typeof stageLabel>[0]);
     const ticket = await tracker.get(ref.issue);
     await tracker.update(ticket.ref, { removeLabels: oldStages(ticket.labels, next), addLabels: [next] });

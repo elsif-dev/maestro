@@ -6,6 +6,7 @@ import { removeNamedWorktree } from '../worktree/manage.ts';
 import { git, isDirty } from '../worktree/worktree.ts';
 import { FeatureError, isIssueRef, type FeatureRef } from './ref.ts';
 import { deriveStage } from './stage.ts';
+import { gateReaderFromStore } from './ux-gate.ts';
 import { featureRoot, refFor } from './surface.ts';
 import { finishHooksFor, requireTracker, resolveIssueRef, trackerFor } from './tracker.ts';
 
@@ -23,7 +24,7 @@ export async function finishFeature(ctx: Ctx, o: { cwd: string; ref?: string; ho
     : await refFor(root, ctx.env, o.ref, new Date(ctx.now()).toISOString().slice(0, 10));
   if (root === main || info.branch !== ref.branch) throw new FeatureError('gate', `finish requires the ${ref.branch} worktree`);
 
-  const stage = deriveStage(root, ref, info.base, ctx.env);
+  const stage = deriveStage(root, ref, info.base, ctx.env, gateReaderFromStore(ctx.store));
   const required = ref.kind === 'prd' ? 'merge' : 'finish';
   if (stage.stage !== required) throw new FeatureError('gate', `stage is ${stage.stage}: ${stage.reason}`);
   if (isDirty(root, ctx.env)) {

@@ -1,0 +1,2 @@
+$ maestro feature approve .maestro/docs/features/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/ux.md
+maestro: 3 findings; run maestro feature check .maestro/docs/features/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/ux.md
