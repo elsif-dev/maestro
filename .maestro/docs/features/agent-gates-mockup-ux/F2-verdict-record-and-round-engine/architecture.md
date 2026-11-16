@@ -1,5 +1,5 @@
 # Architecture: Verdict record and round engine
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Verdict record and round engine (#263)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452eec8b275d18b0458274e72e970cb19c8b
 **User-visible:** yes — listed plan gates can finish without a human ask, can escalate to a person, and expose a readable audit in the stage document.
