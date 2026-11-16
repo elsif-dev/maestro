@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "path": "nested/error.ansi",
+      "sha256": "ff7c1c336ff987f1df8dcd86cb74b9a8205d388c7fed4b4771cce48844bcfd40"
+    },
+    {
+      "path": "nested/success.txt",
+      "sha256": "9f2a59a60e65fbcd5a3e1b7248adf92890ce3a32b19e43fb4751c2657196de13"
+    },
+    {
+      "path": "screen.html",
+      "sha256": "5f3f115f51e0eaa072cce3e9e52cc58ec43b1233201bb1def1a5c0f886de7c69"
+    }
+  ],
+  "digest": "59ef9c2e05aca5d9453c614efd7b08ddf70e4ff824baadb2050e460e6f8d490c"
+}

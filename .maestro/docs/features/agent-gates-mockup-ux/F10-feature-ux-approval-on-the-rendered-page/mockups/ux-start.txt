@@ -1,0 +1,2 @@
+$ maestro feature ux-start F10
+{"feature":"agent-gates-mockup-ux F10","stage":"ux","startedAt":"2026-11-16T15:24:08.000Z","created":true}

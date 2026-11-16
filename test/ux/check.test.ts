@@ -72,6 +72,19 @@ test("F9 S8 missing ANSI screen is reported", () => {
   assert.ok(check(root, "s", { settling: false }).some((finding) => finding.message === "mockups/missing.ansi does not exist"));
 });
 
+test('F10 S12 UX check names missing, escaping, absolute, symlinked, and non-renderable index refs', () => {
+  const source = COMPLETE.replace('mockups/a.html', 'mockups/a.html\n- Missing — `mockups/missing.html`\n- Escape — `mockups/../escape.html`\n- Absolute — `mockups//tmp/escape.html`\n- Symlink — `mockups/link.html`\n- Asset — `mockups/logo.png`');
+  const { root, paths } = setup(source);
+  const outside = tempDir('maestro-ux-index-outside-');
+  roots.push(outside);
+  writeFileSync(join(outside, 'secret.html'), 'secret');
+  symlinkSync(join(outside, 'secret.html'), join(paths.mockups, 'link.html'));
+  const findings = check(root, 's', { settling: false });
+  for (const bad of ['mockups/missing.html', 'mockups/../escape.html', 'mockups//tmp/escape.html', 'mockups/link.html', 'mockups/logo.png']) {
+    assert.ok(findings.some((finding) => finding.path === bad || finding.message.includes(bad)), `expected finding for ${bad}`);
+  }
+});
+
 
 test("backtick-wrapped mockups/<file> references also resolve correctly", () => {
   const withBackticks = COMPLETE.replace("- Home — mockups/a.html", "- Home — `mockups/a.html`");

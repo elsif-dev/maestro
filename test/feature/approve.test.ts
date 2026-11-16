@@ -98,6 +98,44 @@ test("approval without a mirror reports skipped", async () => {
   assert.equal((await approve({ root, path: rel, ref, roles: ["dev"], env })).mirror, "skipped");
 });
 
+test('F10 S4-S6 approval records all nested renderables, is idempotent, and refuses digest races', async () => {
+  const { recordUxApproval } = await import('../../src/feature/ux-gate.ts');
+  const events: Record<string, unknown>[] = [];
+  const firstByUnique = new Map<string, Record<string, unknown>>();
+  const calls: unknown[][] = [];
+  const port = {
+    forGate: (...args: unknown[]) => { calls.push(args); return [...events]; },
+    appendOnce: (event: Record<string, unknown>) => {
+      const key = String(event.unique_key);
+      const existing = firstByUnique.get(key);
+      if (existing) return existing;
+      firstByUnique.set(key, event);
+      events.push(event);
+      return event;
+    },
+  };
+  const identity = { events: port, featureKey: 'demo/F1-feature', docPath: './.maestro/docs/features/demo/F1-feature/ux.md' };
+  const exactFiles = [
+    { path: 'nested/unlinked.ansi', sha256: 'a'.repeat(64) },
+    { path: 'nested/screen.html', sha256: 'b'.repeat(64) },
+  ];
+  const first = recordUxApproval({ ...identity, commit: 'abc123', digest: 'digest-one', files: exactFiles, at: '2026-01-01T00:00:00Z' });
+  const replay = recordUxApproval({ ...identity, commit: 'abc123', digest: 'digest-one', files: exactFiles, at: '2026-01-02T00:00:00Z' });
+  assert.equal(first, replay);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.at, '2026-01-01T00:00:00Z');
+  assert.deepEqual(calls[0], ['demo/F1-feature', 'ux', '.maestro/docs/features/demo/F1-feature/ux.md']);
+  assert.deepEqual(events[0]!.data, { digest: 'digest-one', files: exactFiles });
+
+  recordUxApproval({ ...identity, commit: 'def456', digest: 'digest-two', files: [...exactFiles, { path: 'new.txt', sha256: 'c'.repeat(64) }], at: '2026-01-03T00:00:00Z' });
+  assert.equal(events.length, 2);
+  assert.equal(events[1]!.unique_key, 'ux_approval:def456');
+  assert.deepEqual((events[1]!.data as { files: unknown[] }).files.at(-1), { path: 'new.txt', sha256: 'c'.repeat(64) });
+
+  assert.throws(() => recordUxApproval({ ...identity, commit: 'race', digest: 'before', currentDigest: 'after', files: exactFiles, at: '2026-01-04T00:00:00Z' }), /digest changed|drift/i);
+  assert.equal(events.some((event) => event.unique_key === 'ux_approval:race'), false);
+});
+
 test("re-approving an unchanged approved doc is a no-op", async () => {
   const { root } = repo();
   const first = await approve({ root, path: rel, ref, roles: ["dev"], env });
