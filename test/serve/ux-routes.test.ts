@@ -290,6 +290,26 @@ test('serves /ux/ index, versions, assets, reference, nested mockups and compare
   }
 });
 
+test('UX listing contains exactly recursive renderable mockups and omits assets', async () => {
+  const root = setupRoot();
+  const review = join(root, '.maestro/docs/ux/demo-flow');
+  writeFileSync(join(review, 'mockups/output.txt'), 'frame');
+  writeFileSync(join(review, 'mockups/nested.ansi'), '\u001b[31merror');
+  const outside = join(root, 'outside.html');
+  writeFileSync(outside, '<h1>must not be listed</h1>');
+  symlinkSync(outside, join(review, 'mockups/leaked.html'));
+  const server = createDocsServer({ root, env: {} }); const port = await listen(server);
+  try {
+    const index = await get(port, '/ux/demo-flow/');
+    assert.match(index.body, /checkout\.html/);
+    assert.match(index.body, /profile\.html/);
+    assert.match(index.body, /output\.txt/);
+    assert.match(index.body, /nested\.ansi/);
+    assert.doesNotMatch(index.body, /tokens\.css/);
+    assert.doesNotMatch(index.body, /leaked\.html/);
+  } finally { await close(server); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a symlinked .maestro or .maestro/docs refuses a /ux file route', async () => {
   const roots: string[] = [];
   for (const symlinkedComponent of ['.maestro', '.maestro/docs'] as const) {

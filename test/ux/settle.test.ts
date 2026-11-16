@@ -68,6 +68,63 @@ test("settle commits ux.md and mockups, sets Approved", () => {
   assert.ok(readFileSync(paths.ux, "utf8").includes("**Status:** Approved"));
 });
 
+test("settle writes deterministic exact-byte hashes for the full nested renderable tree and commits the manifest", async () => {
+  const { root, paths, env } = setup(COMPLETE);
+  mkdirSync(join(paths.mockups, "nested"), { recursive: true });
+  writeFileSync(join(paths.mockups, "nested", "unindexed.txt"), Buffer.from([0, 1, 255]));
+  const helper = await import("../../src/ux/renderables.ts");
+  const expected = helper.hashRenderables(paths.mockups);
+  settle(root, "s", { env });
+  const manifestPath = join(paths.dir, "settled.json");
+  const firstManifestBytes = readFileSync(manifestPath);
+  assert.deepEqual(JSON.parse(firstManifestBytes.toString()), expected);
+  assert.ok(firstManifestBytes.toString().endsWith("\n"));
+  assert.ok(!firstManifestBytes.toString().endsWith("\n\n"));
+  assert.deepEqual(expected.files.map((file) => file.path), ["a.html", "nested/unindexed.txt"]);
+  const committed = execFileSync("git", ["-C", root, "show", "--pretty=", "--name-only", "HEAD"], { env, encoding: "utf8" });
+  assert.match(committed, /settled\.json/);
+  assert.match(committed, /ux\.md/);
+  assert.match(committed, /mockups\/nested\/unindexed\.txt/);
+  settle(root, "s", { env });
+  assert.deepEqual(readFileSync(manifestPath), firstManifestBytes);
+});
+
+test("re-settlement replaces the manifest with the current renderable bytes", async () => {
+  const { root, paths, env } = setup(COMPLETE);
+  settle(root, "s", { env });
+  const previous = readFileSync(join(paths.dir, "settled.json"), "utf8");
+  writeFileSync(join(paths.mockups, "a.html"), "changed bytes");
+  settle(root, "s", { env });
+  assert.notEqual(readFileSync(join(paths.dir, "settled.json"), "utf8"), previous);
+  const helper = await import("../../src/ux/renderables.ts");
+  assert.deepEqual(JSON.parse(readFileSync(join(paths.dir, "settled.json"), "utf8")), helper.hashRenderables(paths.mockups));
+});
+
+test("settlement refuses missing and empty renderable trees before mutation", () => {
+  for (const tree of ["missing", "empty"]) {
+    const { root, paths, env } = setup(COMPLETE);
+    if (tree === "missing") rmSync(paths.mockups, { recursive: true, force: true });
+    else rmSync(join(paths.mockups, "a.html"));
+    const before = readFileSync(paths.ux, "utf8");
+    assert.throws(() => settle(root, "s", { env }));
+    assert.equal(readFileSync(paths.ux, "utf8"), before);
+    assert.equal(readdirSync(paths.dir).includes("settled.json"), false);
+  }
+});
+
+test("settlement restores status and prior manifest bytes when git commit fails", () => {
+  const { root, paths, env } = setup(COMPLETE);
+  const manifestPath = join(paths.dir, "settled.json");
+  writeFileSync(manifestPath, "prior manifest bytes\n");
+  const uxBefore = readFileSync(paths.ux, "utf8");
+  const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const shim = join(root, "git-bin"); mkdirSync(shim);
+  writeFileSync(join(shim, "git"), `#!/bin/sh\nif [ "$1" = -C ] && [ "$3" = commit ]; then echo injected-commit-failure >&2; exit 73; fi\nexec "${git}" "$@"\n`, { mode: 0o755 });
+  assert.throws(() => settle(root, "s", { env: { ...env, PATH: `${shim}:${env.PATH}` } }), /injected-commit-failure/);
+  assert.equal(readFileSync(paths.ux, "utf8"), uxBefore);
+  assert.equal(readFileSync(manifestPath, "utf8"), "prior manifest bytes\n");
+});
+
 test("settle leaves unrelated changes unstaged and uncommitted", () => {
   const { root, env } = setup(COMPLETE);
   writeFileSync(join(root, "unrelated.txt"), "scratch");

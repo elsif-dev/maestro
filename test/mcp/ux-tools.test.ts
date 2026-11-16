@@ -96,7 +96,10 @@ test("ux_init then ux_snapshot then ux_versions round-trip", async () => {
     assert.equal(versions.structuredContent.rounds[0].round, 0);
 
     const checked = await c.call("ux_check", { slug: "mcp-flow" });
+    assert.deepEqual(Object.keys(checked.structuredContent).sort(), ["findings", "settled"]);
     assert.ok(Array.isArray(checked.structuredContent.findings));
+    assert.equal(checked.isError, undefined);
+    assert.equal(checked.structuredContent.settled, "draft");
   } finally {
     await c.close();
   }

@@ -110,6 +110,17 @@ test("a mockup path with .. is a finding and is never treated as existing", () =
   assert.ok(findings.some((f) => f.line === lineOfEscape && f.message.includes("bad mockup path")));
 });
 
+test("index validation names missing, escaping, and unsupported mockup references", () => {
+  const listed = COMPLETE.replace("- Home — mockups/a.html", "- Home — mockups/gone.html\n- Escape — mockups/../outside.html\n- Asset — mockups/style.css");
+  const { root, paths } = setup(listed);
+  writeFileSync(join(paths.dir, "outside.html"), "outside");
+  writeFileSync(join(paths.mockups, "style.css"), "asset");
+  const findings = check(root, "s", { settling: false });
+  for (const path of ["mockups/gone.html", "mockups/../outside.html", "mockups/style.css"]) {
+    assert.ok(findings.some((finding) => finding.message.includes(path)), `missing named finding for ${path}`);
+  }
+});
+
 test("settling with Changes from current app left as none is a finding", () => {
   const withNone = COMPLETE.replace("- added a button", "none");
   const { root } = setup(withNone);

@@ -179,8 +179,18 @@ test("ux check --json wraps findings in {findings} and still exits 1", async () 
   await maestro(p, ["ux", "init", "check-test-json", "--json"]);
   const out = await maestro(p, ["ux", "check", "check-test-json", "--json"]);
   assert.equal(out.code, 1);
-  assert.ok(Array.isArray(out.json.findings), JSON.stringify(out.json));
+  assert.deepEqual(Object.keys(out.json).sort(), ["findings", "settled"]);
+  assert.equal(out.json.settled, "draft");
+  assert.equal(out.stdout.includes("settled:"), false);
   assert.ok(out.json.findings.length > 0);
+});
+
+test("ux check human output ends with its settlement state", async () => {
+  const p = makeProject(); commitInit(p.root);
+  await maestro(p, ["ux", "init", "state-line", "--json"]);
+  const out = await maestro(p, ["ux", "check", "state-line"]);
+  assert.equal(out.code, 1);
+  assert.match(out.stdout, /settled: draft\n$/);
 });
 
 test("CLI --json and MCP structuredContent agree on shape for versions and check", async () => {
