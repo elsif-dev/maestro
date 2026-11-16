@@ -1,0 +1,2 @@
+$ maestro feature ux-start F10
+maestro: feature UX start unavailable: shared store could not be opened: database is locked

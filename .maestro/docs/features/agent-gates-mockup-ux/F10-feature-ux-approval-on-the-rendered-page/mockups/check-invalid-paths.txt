@@ -1,0 +1,8 @@
+$ maestro feature check .maestro/docs/features/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/ux.md
+{
+  "findings": [
+    {"path":"mockups/missing-screen.html","line":23,"message":"missing renderable mockup: mockups/missing-screen.html"},
+    {"path":"mockups/../secret.html","line":24,"message":"mockup path escapes mockups/: mockups/../secret.html"},
+    {"path":"mockups/logo.png","line":25,"message":"non-renderable mockup extension: mockups/logo.png"}
+  ]
+}
