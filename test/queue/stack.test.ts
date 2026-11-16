@@ -57,8 +57,7 @@ test("S5 conflict bounces only its member, removes membership, and stores surviv
   assert.equal(f.store.mergeQueue.get(a.id)?.state, "bounced");
   assert.equal(f.store.mergeQueue.get(a.id)?.reason, "conflict: a.ts, b.ts; resolve the conflict, then merge_queue_enqueue again");
   const persisted = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
-  assert.ok(persisted.members.find(m => m.entry_id === a.id)?.removed_at);
-  assert.equal(persisted.members.find(m => m.entry_id === a.id)?.expected_tree, undefined);
+  assert.equal(persisted.members.some(m => m.entry_id === a.id), false);
   assert.equal(persisted.members.find(m => m.entry_id === b.id)?.expected_tree, "new-b");
   f.close();
 });
@@ -74,7 +73,9 @@ test("S5 injected trivial result retains its tree; missing trivial tree fails wi
   const result = buildStack(f.store, batch.id, f, { run_id: "run", generation: 1 });
   assert.deepEqual(result.expectedTrees, [{ entry_id: a.id, expected_tree: "trivial-tree" }, { entry_id: b.id, expected_tree: "clean-tree" }]);
 
-  const next = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id, b.id], at: 5 });
+  const c = f.store.mergeQueue.insert({ pr: 22, branch: "c", worktree: "/w/c", report_to: "o", enqueued_at: 5, state: "integrating", updated_at: 5 });
+  const d = f.store.mergeQueue.insert({ pr: 23, branch: "d", worktree: "/w/d", report_to: "o", enqueued_at: 6, state: "integrating", updated_at: 6 });
+  const next = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [c.id, d.id], at: 7 });
   f.scriptStack({ apply: { class: "trivial", paths: ["broken.ts"] } });
   assert.throws(() => buildStack(f.store, next.id, f, { run_id: "run", generation: 1 }));
   assert.equal(f.store.mergeQueue.batches.readOpen({ id: next.id })?.members.some(m => m.expected_tree !== undefined), false);
