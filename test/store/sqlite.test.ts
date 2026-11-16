@@ -46,6 +46,27 @@ test("run and attempt round-trip JSON columns", () => {
   assert.equal(s.getAttempt("r1", 9), undefined);
 });
 
+test("S14 gate events survive reopening the isolated store and accept an F10 ux stage", () => {
+  const path = tmpDb();
+  const first = openStore(path);
+  const event = {
+    key: "demo/F2", stage: "ux", path: ".maestro/docs/features/demo/F2-demo/ux.md",
+    version: 1, type: "gate_start", unique_key: "ux-ready-abc", at: 100, data: { revision_hash: "abc" },
+  };
+  first.gateEvents.appendOnce(event);
+  first.gateEvents.appendOnce(event);
+  assert.equal(first.gateEvents.forGate(event.key, event.stage, event.path).length, 1);
+  first.close();
+  const reopened = openStore(path);
+  assert.deepEqual(reopened.gateEvents.forGate(event.key, event.stage, event.path), [event]);
+  reopened.gateEvents.appendOnce(event);
+  assert.equal(reopened.gateEvents.forGate(event.key, event.stage, event.path).length, 1);
+  const next = { ...event, unique_key: "ux-approved-abc", type: "ux_approval", at: 101 };
+  reopened.gateEvents.appendOnce(next);
+  assert.deepEqual(reopened.gateEvents.forGate(event.key, event.stage, event.path), [event, next]);
+  reopened.close();
+});
+
 test("attempt tree and head round-trip through sqlite", () => {
   const s = openStore(tmpDb());
   s.insertRun(run("reviewed"));

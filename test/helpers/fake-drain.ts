@@ -10,6 +10,7 @@ export class FakeDrainError extends Error {
 type QaScript = QaInput & { pending?: boolean; waiting_lease?: boolean; lease_position?: number; duration_ms?: number; setup_duration_ms?: number; diff_paths?: string[] };
 type RestackDiff = { pr: number; before: string; after: string };
 type MergeLog = { pr: number; merged: boolean; ci_wait_ms?: number; tree?: string };
+type StackScript = { owner?: { dirty: boolean; paths: string[] }; apply?: { class: "clean" | "trivial" | "non_trivial"; paths: string[]; tree?: string }; error?: Error };
 
 export function createFakeDrain() {
   const file = openQueueFileStore();
@@ -21,6 +22,9 @@ export function createFakeDrain() {
   const held = new Map<string, { role: string; script: QaScript }>();
   const diffRows: RestackDiff[] = [];
   const merges: MergeLog[] = [];
+  const stackCalls: Array<{ op: string; batchId?: number; path?: string; baseTree?: string; entryId?: number }> = [];
+  const stackScripts: StackScript[] = [];
+  const ownerPaths = new Map<number, string[]>();
   let nextId = 1;
   let currentMain: string | null = null;
   let lastVerifiedTree: string | null = null;
@@ -39,6 +43,7 @@ export function createFakeDrain() {
     dbPath: file.dbPath,
     calls,
     merges,
+    stackCalls,
     get currentMain() { return currentMain; },
     get lastVerifiedTree() { return lastVerifiedTree; },
     get externalMove() { return currentMain !== lastVerifiedTree; },
@@ -135,5 +140,18 @@ export function createFakeDrain() {
       return { ...row, changed: row.before !== row.after };
     },
     conflict(fixture: ConflictFixture) { return { class: fixture.class, paths: [...fixture.paths] }; },
+    scriptOwnerDirty(entryId: number, paths: string[]) { ownerPaths.set(entryId, [...paths]); },
+    scriptStack(script: StackScript) { stackScripts.push(script); },
+    mainTree() { return currentMain ?? "main-tree"; },
+    prepareStack(batchId: number, path: string, baseTree: string) { stackCalls.push({ op: "prepare", batchId, path, baseTree }); },
+    ownerDirty(entry: { id: number }) { stackCalls.push({ op: "ownerDirty", entryId: entry.id }); return { dirty: (ownerPaths.get(entry.id)?.length ?? 0) > 0, paths: [...(ownerPaths.get(entry.id) ?? [])] }; },
+    apply(entry: { id: number; pr?: number }, stackPath: string) {
+      stackCalls.push({ op: "apply", entryId: entry.id, path: stackPath });
+      const script = stackScripts.shift();
+      if (script?.error) throw script.error;
+      return script?.apply ?? { class: "clean" as const, paths: [], tree: `tree-${entry.id}` };
+    },
+    resetStack(batchId: number, path: string, baseTree: string) { stackCalls.push({ op: "reset", batchId, path, baseTree }); },
+    removeStack(batchId: number, path: string) { stackCalls.push({ op: "remove", batchId, path }); },
   };
 }

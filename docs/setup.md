@@ -389,6 +389,8 @@ Two tracks:
 
 ```
 maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--readiness Verified|Unverified] [--by qa|user] [--note T] | finish [REF]
+maestro feature gate DOC [--author-run RUN_ID] [--json]
+maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json]
 maestro serve [--stop]
 maestro serve --foreground <worktree>
 ```
@@ -416,7 +418,9 @@ For a UX review, `maestro ux check <slug>` validates `ux.md`, its named mockup f
 
 Open a review with `maestro open --ref <slug> --kind ux` (or MCP `open_page` with `{ ref: slug, kind: "ux" }`); this resolves to the worktree serve URL at `/ux/<slug>/`. Review that rendered page and give explicit approval in the controller pane before calling `maestro ux settle <slug>` or MCP `ux_settle`. Settlement marks `ux.md` Approved and commits it with `settled.json` and the complete renderable tree, including nested and unindexed files. The manifest records exact-byte hashes, so added, changed, or removed renderables are reported by path on the next check. HTML screens and `.txt`/`.ansi` command, success, and error frames appear together on the served UX review page.
 
-For feature UX, the planned `maestro feature ux-start [REF]` command records entry into the UX stage before the designer starts. The controller opens the rendered `/mockups/<prd>/<feature>/` page, prints its URL, then asks for approval in the pane. The page displays `.html`, `.htm`, `.txt`, and `.ansi` files under `mockups/`; the page itself does not approve UX. `ux.md` remains the checked index of those screens and states. Adding, changing the bytes of, or removing any renderable file reopens UX for approval.
+For feature UX, `maestro feature ux-start [REF]` (MCP: `feature_ux_start {ref}`) records entry into the UX stage before the designer starts. It returns the feature name, `stage: "ux"`, an ISO `startedAt`, and `created` (`false` when the start was already recorded). If the shared store is unavailable, the CLI writes `maestro: feature UX start unavailable: <reason>` to stderr and returns `{error: "store_unavailable", stage: "ux", started: false}`; stop before dispatching UX work. (CLI/MCP: `src/cli/main.ts`, `src/mcp/tools.ts`, `src/feature/surface.ts`, `src/feature/ux-gate.ts`.)
+
+The controller opens the rendered `/mockups/<prd>/<feature>/` page with `open_page` and `kind: "ux"`, prints its URL, then asks for approval in the pane. The page lists every recursive `.html`, `.htm`, `.txt`, and `.ansi` file under `mockups/`; the page itself does not approve UX. `ux.md` remains the checked index: each named path must exist under `mockups/` and use one of those renderable extensions. Adding, changing the bytes of, or removing any renderable file reopens UX for approval. (URL and listing: `src/serve/doc-url.ts`, `src/serve/server.ts`, `src/ux/renderables.ts`; index checks: `src/feature/check.ts`, `src/ux/check.ts`; drift: `src/feature/stage.ts`.)
 
 Use `maestro open` or the `open_page` MCP tool to resolve a document or URL and open it. A document path or `--ref` target starts or reuses the worktree docs server. For example, `maestro open docs/setup.md` opens a file under `docs_paths`, while `maestro open --ref F12 --kind plan` opens a feature plan. Raw HTTP(S) URLs are accepted too: `maestro open https://example.test/guide`. For a running app, use `maestro open --app-service web --app-slug signoff-12` or `maestro open --app-port 3000 --app-slug signoff-12`; both go through the live proxy annotator, never directly to the app port. The slug names the annotation stream that `ux_annotations` reads; it defaults to the service name.
 
@@ -438,6 +442,25 @@ workflow:
 `workflow.auto_approve` lists the plan gates a critic may approve. The only legal names are `hld`, `qa-plan`, and `plan`. Omit the key, or set `[]`, and no stage is opted in; that empty list is the default. The sample above opts in all three. Any other name, including `ux`, `signoff`, `merge`, `prd`, and `idea`, fails config load, and the error names that entry. A repeated legal name is stored once, in the order first written. `auto_approve` in `.maestro/config.local.yml` replaces the committed list and does not append. Loading this list does not change approval or the feature-start prompts; later slices read the loaded value.
 
 `${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
+
+### Critic-approved plan gates
+
+When `workflow.auto_approve` lists `hld`, `qa-plan`, or `plan`, those listed stage documents can be approved by the critic gate flow instead of the ordinary human approval path. Unlisted stages keep the existing check, stamp, and commit approval behavior.
+
+CLI: `maestro feature gate DOC [--author-run RUN_ID] [--json]` starts or advances the gate for the document's current revision. Supply the concluded author run in this checkout to start a critic attempt; after an attempt is reserved, later calls can omit it. `--json` prints the structured result. MCP: `feature_gate {path, author_run_id?}` returns that result.
+
+Call flow:
+- `wait`: wait for the returned critic run, then call `feature gate` again.
+- `revise`: give the blocking findings to the author, revise the document, then call `feature gate` again. A failed round may return `revise` with no blocking findings (plus a failure reason). A document changed during review returns `resubmit` with the previous and current revision hashes; submit the current revision (subject to the round cap), and starting a new critic attempt for it needs the current revision’s author run id (`--author-run`).
+- `approved`: the current revision has a complete matching approval, then call `maestro feature approve DOC`.
+- `escalate`: present the author/critic positions, open blocking findings, and strongest objection to a person and record an explicit decision.
+- `human_path`: present the current revision to a person; no further critic launch runs for that path until a matching human approval is recorded.
+
+Record a person’s explicit decision with `maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json]` (MCP `feature_gate_verdict {path, verdict, reason}`). `--verdict` accepts exactly `approve` or `changes-requested`; `--reason` is required, and must be nonempty for `changes-requested`. `--json` prints the structured result. A changes-requested verdict keeps the gate on the human path across revisions until a matching human approval for the current revision is recorded. Human verdicts are refused on a fresh critic-path gate and stale-hash evidence is refused.
+
+Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document.
+
+Gate refusals use these error codes: `unlisted_stage` (document is not an opted-in gate), `invalid_audit` (gate-audit markers are malformed, duplicated, or unmatched), `missing_status` (document has zero or several **Status:** lines), `missing_author_run` (no concluded author run in this checkout), `verdict_not_eligible` (the gate has not entered the human path, or a change request has no reason), `stale_hash` (verdict evidence is for another revision), `gate_evidence` (no eligible matching approval evidence), and `store_busy` (another controller holds the gate or an event conflicts). CLI errors print `ERROR [code]: message`; with `--json` the shape is `{ "error": { "code", "message", "path?", "current_revision_hash?", "verdict_revision_hash?" } }`. MCP gate errors use the same object and retain the error code.
 
 The built-in `qa` agent (Quinn) writes `qa-plan.md` in plan mode. In verify mode it runs `workflow.test_command` and records verdicts with `maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa`. Its access is `docs`, so on Codex its writes are confined to doc paths — a test command that writes caches or coverage outside them can fail. Patch the role with `roles: {qa: {access: write}}` or narrow `test_command`; the `maestro:configure` skill says the same.
 

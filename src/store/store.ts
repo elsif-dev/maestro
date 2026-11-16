@@ -194,6 +194,17 @@ export type UxAnnotationInput = Omit<UxAnnotationRow, "seq" | "done" | "done_by"
   done_by?: "agent" | "user" | null;
 };
 
+export type GateEvent = {
+  key: string; stage: string; path: string; version: number; type: string;
+  unique_key: string; at: number; data: unknown; revision_hash?: string | null;
+};
+export type GateEventsReader = { forGate(featureKey: string, stage: string, docPath: string): GateEvent[] };
+export type GateEvents = GateEventsReader & {
+  appendOnce(event: GateEvent): GateEvent;
+  claim(input: { key: string; stage: string; path: string; owner: string; now: number; lease_ms: number }): boolean;
+  releaseClaim(input: { key: string; stage: string; path: string; owner: string }): void;
+};
+
 export class PortConflictError extends Error {
   port: number;
   constructor(port: number) {
@@ -206,6 +217,7 @@ export class PortConflictError extends Error {
 export interface Store {
   /** Runs fn inside BEGIN IMMEDIATE; nested calls join the outer transaction. */
   tx<T>(fn: () => T): T;
+  gateEvents: GateEvents;
   insertRun(r: Run): void;
   getRun(id: string): Run | undefined;
   listRuns(f: { active?: boolean; since?: number; tags?: Record<string, string> }): Run[];
@@ -289,6 +301,11 @@ export interface Store {
     batches: {
       open(input: { base_tree: string; entry_ids: readonly number[]; at: number; stack_worktree?: string }): MergeQueueBatch;
       readOpen(selector: { id: number } | { entry_id: number }): MergeQueueBatch | undefined;
+      listOpen(): MergeQueueBatch[];
+      setStack(id: number, set: { stack_worktree: string; base_tree: string; updated_at: number }): boolean;
+      setExpectedTrees(id: number, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+      removeMember(id: number, entryId: number, at: number): boolean;
+      closeEmpty(id: number, at: number): boolean;
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
     };
     lock(): QueueLock | undefined;

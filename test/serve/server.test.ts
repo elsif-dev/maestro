@@ -43,6 +43,28 @@ test('F10 S8-S9 both indexes list recursive renderables and .htm has HTML protec
   assert.equal(page.headers.get('content-security-policy'), csp);
 });
 
+test('serve status keeps the legacy stage for an approved UX doc before gateEvents exists', async (t) => {
+  const project = makeProject();
+  const folder = '.maestro/docs/features/demo/F1-feature';
+  mkdirSync(join(project.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(project.root, '.maestro/docs/prd/2026-11-01-demo.md'), '# Demo\n\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Feature | |\n');
+  commitInit(project.root);
+  mkdirSync(join(project.root, folder), { recursive: true });
+  writeFileSync(join(project.root, folder, 'architecture.md'), '# Architecture\n**Status:** Approved\n**User-visible:** yes\n');
+  execFileSync('git', ['-C', project.root, 'add', '-A']);
+  execFileSync('git', ['-C', project.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'architecture: approve demo/F1-feature']);
+  writeFileSync(join(project.root, folder, 'ux.md'), '# UX\n**Status:** Approved\n');
+  execFileSync('git', ['-C', project.root, 'add', '-A']);
+  execFileSync('git', ['-C', project.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ux: approve demo/F1-feature']);
+  const server = createDocsServer({ root: project.root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); project.store.close(); });
+  const port = (server.address() as AddressInfo).port;
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /<span>qa-plan<\/span>/);
+});
+
 test('serves docs and mockups with live reload but no legacy feedback controls', async () => {
   const root = tempDir('maestro-serve-');
   const docs = join(root, '.maestro/docs');

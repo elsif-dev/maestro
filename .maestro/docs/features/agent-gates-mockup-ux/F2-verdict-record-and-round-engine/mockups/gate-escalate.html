@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate run · escalate after round three</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate run · escalate after round three</h1><p>Critic rounds have stopped. Present both positions and open findings to a person.</p><pre>$ maestro feature gate docs/plan.md
+ROUNDS: 3 of 3
+ACTION: escalate
+AUTHOR POSITION: Rollback verification is in deployment checklist §4.
+CRITIC POSITION: The plan does not require an operator to verify rollback.
+OPEN BLOCKING FINDING: No observable rollback completion check.
+STRONGEST OBJECTION: The checklist is outside this stage doc and may not be followed.
+
+MCP feature_gate response
+{"feature_key":"agent-gates-mockup-ux","stage":"plan","path":"docs/plan.md","revision_hash":"c82d…094a","round_count":3,"action":"escalate","author_position":"Rollback verification is in deployment checklist §4.","critic_position":"The plan does not require an operator to verify rollback.","open_blocking_findings":["No observable rollback completion check."],"strongest_objection":"The checklist is outside this stage doc and may not be followed."}
+
+After the person decides:
+maestro feature gate-verdict docs/plan.md --verdict changes-requested --reason "Require verification in this plan."</pre></main></html>

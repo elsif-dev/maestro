@@ -76,6 +76,11 @@ test("F2 S6 effective window stays one while BATCH_ENABLED is false", () => {
   assert.deepEqual(effectiveWindow([], 8, () => { throw new Error("empty queue"); }), []);
 });
 
+test("S7 release gate keeps the live effective window at one", () => {
+  assert.equal(BATCH_ENABLED, false);
+  assert.deepEqual(effectiveWindow(queued(10, 11, 12), 8, () => false).map(entry => entry.pr), [10]);
+});
+
 test("F2 S7 docs-like entry without solo stays eligible", () => {
   const entries: QueuedEntry[] = [
     { pr: 5, state: "queued", branch: "docs/update-guide" },

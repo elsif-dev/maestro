@@ -52,3 +52,18 @@ test('F10 S7 hashing refuses symlinked roots, nested directories, and files', as
     assert.deepEqual(listRenderables(mockups), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('F10 S12 index refs through a symlinked mockups root are unsafe', async () => {
+  const { validateIndexRefs } = await import('../../src/ux/renderables.ts');
+  const root = tempDir('maestro-f10-index-root-symlink-');
+  const realMockups = join(root, 'real-mockups');
+  mkdirSync(realMockups);
+  writeFileSync(join(realMockups, 'screen.html'), '<h1>screen</h1>');
+  const mockups = join(root, 'mockups');
+  symlinkSync(realMockups, mockups);
+  try {
+    assert.deepEqual(validateIndexRefs(mockups, '- Screen — `mockups/screen.html`'), [
+      { path: 'mockups/screen.html', line: 1, message: 'mockup is a symlink: mockups/screen.html' },
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

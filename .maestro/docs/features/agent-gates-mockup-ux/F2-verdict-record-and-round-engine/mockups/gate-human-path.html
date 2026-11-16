@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate run · human path after change request</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate run · human path after change request</h1><p>The author revised the document. The gate returns to the person and launches no more critic rounds.</p><pre>$ maestro feature gate-verdict docs/plan.md --verdict changes-requested --reason "Require verification in this plan."
+VERDICT: changes-requested
+REVISION: c82d…094a
+PATH: human_path
+
+# Author revises; new hash 39af…0d21
+$ maestro feature gate docs/plan.md
+ACTION: human_path
+ENTRY REASON: person requested changes after escalation
+NEXT: present revised document to the person; do not launch a critic
+
+$ maestro feature gate-verdict docs/plan.md --verdict approve --reason "Reviewed revised rollback step."
+VERDICT: approve
+REVISION: 39af…0d21
+
+$ maestro feature approve docs/plan.md
+GATE: matching human verdict
+STATUS: Approved
+RESULT: stage approved and committed</pre></main></html>

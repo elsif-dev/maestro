@@ -72,7 +72,11 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { subscriptions } from "../routing/rotate.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage, featureUxStart } from "../feature/surface.ts";
+import { GateError, serializeGateError } from "../feature/gate-error.ts";
+import { revisionHash } from "../feature/gate-doc.ts";
+import { docType } from "../feature/doc.ts";
+
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
 import { restart } from "../session/restart.ts";
@@ -127,6 +131,31 @@ const QUESTIONS = 4;
 const TASKS = 5;
 
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
+
+function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
+  const next = result.action === "wait" ? `maestro wait ${result.critic_run_id}, then run maestro feature gate ${result.path}`
+    : result.action === "revise" ? `revise ${result.path}, then call feature gate again`
+    : result.action === "approved" ? `maestro feature approve ${result.path}`
+    : result.action === "escalate" ? `present the summary to the person, then record their decision with feature gate-verdict ${result.path}`
+    : result.action === "human_path" ? "present the revised document to the person; do not launch a critic"
+    : `resubmit ${result.path} for review`;
+  const lines = [`ACTION: ${result.action}`, `NEXT: ${next}`, `FEATURE: ${result.feature_key}`, `STAGE: ${result.stage}`,
+    `REVISION: sha256:${result.revision_hash}`, `ROUNDS: ${result.round_count} of 3`];
+  if (result.action === "wait") lines.push(`CRITIC RUN: ${result.critic_run_id}`);
+  if (result.action === "revise") {
+    lines.push("BLOCKING FINDINGS:", ...result.blocking_findings.map(f => `  - [blocking: ${f.reason}] ${f.text}`));
+    if (result.failure_reason) lines.push(`FAILURE REASON: ${result.failure_reason}`);
+  }
+  if (result.action === "approved") {
+    if (result.strongest_objection) lines.push(`STRONGEST OBJECTION: ${result.strongest_objection}`);
+    if (result.same_runtime) lines.push("SAME RUNTIME: yes — critic and author used the same runtime");
+  }
+  if (result.action === "escalate") lines.push(`AUTHOR POSITION: ${result.author_position}`, `CRITIC POSITION: ${result.critic_position}`,
+    ...result.open_blocking_findings.map(f => `OPEN BLOCKING FINDING: ${f}`), `STRONGEST OBJECTION: ${result.strongest_objection}`);
+  if (result.action === "human_path") lines.push(`ENTRY REASON: ${result.entry_reason}`);
+  if (result.action === "resubmit") lines.push(`PREVIOUS REVISION: sha256:${result.previous_revision_hash}`);
+  return lines.join("\n") + "\n";
+}
 
 function leaseBusyDiagnostic(io: IO): void {
   const dbPath = leaseDbPath(io.env, homedir);
@@ -414,11 +443,25 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "feature": {
         const sub = pos[0];
+        if (sub !== "gate" && sub !== "gate-verdict") {
+          for (const flag of ["author-run", "verdict", "reason", ...(sub === "approve" ? [] : ["json"])]) {
+            if (v[flag] !== undefined) throw new UsageError(`--${flag} is not valid for feature ${sub ?? "command"}`);
+          }
+        }
         const roles = Object.keys(loadConfig(cwd, io.env).roles);
         let out: unknown;
         if (sub === "start" && pos.length === 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await startFeature(ctx, { cwd, ref: pos[1]!, ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}) });
+        }
+        else if (sub === "ux-start" && pos.length <= 2) {
+          const result = await featureUxStart(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
+          if ('result' in result) {
+            io.stderr.write(`${result.stderr}\n`);
+            json(io, result.result);
+            return ERROR;
+          }
+          out = result;
         }
         else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
         else if (sub === "stage" && pos.length <= 2) out = await featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
@@ -427,7 +470,34 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           json(io, out);
           return (out as { findings: unknown[] }).findings.length ? ERROR : OK;
         } else if (sub === "new" && (pos.length === 2 || pos.length === 3)) out = await featureNew(cwd, io.env, pos[1]!, pos[2], new Date().toISOString().slice(0, 10));
-        else if (sub === "approve" && pos.length === 2) out = await featureApprove(cwd, io.env, pos[1]!, roles);
+        else if (sub === "gate" && pos.length === 2) {
+          for (const flag of Object.keys(v)) if (flag !== "author-run" && flag !== "json") throw new UsageError(`--${flag} is not valid for feature gate`);
+          ctx = buildCtx(cwd, io.env, io.mux, io.ports);
+          const result = await featureGate(ctx, cwd, pos[1]!, v["author-run"] as string | undefined);
+          if (v.json) json(io, result); else io.stdout.write(renderGate(result));
+          return OK;
+        } else if (sub === "gate-verdict" && pos.length === 2) {
+          for (const flag of Object.keys(v)) if (flag !== "verdict" && flag !== "reason" && flag !== "json") throw new UsageError(`--${flag} is not valid for feature gate-verdict`);
+          if (v.verdict !== "approve" && v.verdict !== "changes-requested") throw new UsageError("--verdict must be approve or changes-requested");
+          if (typeof v.reason !== "string") throw new UsageError("--reason TEXT is required");
+          ctx = buildCtx(cwd, io.env, io.mux, io.ports);
+          const result = await featureGateVerdict(ctx, cwd, pos[1]!, v.verdict, v.reason);
+          if (v.json) json(io, result);
+          else io.stdout.write(`VERDICT: ${result.verdict}\nREVISION: sha256:${result.revision_hash}\n${result.verdict === "changes-requested" ? "PATH: human_path\n" : ""}`);
+          return OK;
+        }
+        else if (sub === "approve" && pos.length === 2) {
+          const type = docType(pos[1]!);
+          const stage = type === "architecture" ? "hld" : type;
+          const listed = loadConfig(cwd, io.env).workflow.auto_approve.includes(stage as "hld" | "qa-plan" | "plan");
+          out = await featureApprove(cwd, io.env, pos[1]!, roles);
+          const approval = out as Awaited<ReturnType<typeof featureApprove>>;
+          if (listed && !v.json) {
+            const hash = revisionHash(readFileSync(resolve(cwd, pos[1]!), "utf8"), pos[1]!);
+            io.stdout.write(`CHECK: passed\nGATE: approved for sha256:${hash}\nSTATUS: Approved\nCOMMIT: ${approval.commit}\n`);
+            return OK;
+          }
+        }
         else if (sub === "signoff" && pos.length <= 2) {
           if (v.by !== undefined && v.by !== "qa" && v.by !== "user") throw new UsageError("--by must be qa or user");
           out = await featureSignoff(cwd, io.env, pos[1], (v.set as string[] | undefined) ?? [], (v.by as "qa" | "user" | undefined) ?? "qa", v.note as string | undefined, v.readiness as "Verified" | "Unverified" | undefined);
@@ -440,7 +510,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
-        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
+        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] | finish [REF]");
+
         json(io, out);
         return OK;
       }
@@ -1203,6 +1274,11 @@ export async function main(argv: string[], io: IO): Promise<number> {
     if (!isCommand(cmd)) throw new UsageError(`unknown command ${cmd}`);
     return await runCommand(cmd, rest, io, commandTail);
   } catch (e) {
+    if (e instanceof GateError) {
+      if (cmd === "feature" && rest.includes("--json")) json(io, serializeGateError(e));
+      else io.stderr.write(`ERROR [${e.code}]: ${e.message}\n${e.path ? `PATH: ${e.path}\n` : ""}${e.current_revision_hash ? `CURRENT REVISION: sha256:${e.current_revision_hash}\n` : ""}${e.verdict_revision_hash ? `VERDICT REVISION: sha256:${e.verdict_revision_hash}\n` : ""}`);
+      return ERROR;
+    }
     if (e instanceof TaskError) {
       io.stderr.write(`maestro: ${e.message}\n`);
       return USAGE_ERR;
