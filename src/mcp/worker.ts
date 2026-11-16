@@ -445,14 +445,20 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   server.registerTool("merge_queue_update", {
     description: `${FRAMING_PREAMBLE} Record a queue entry transition for this run, including tested tree, reason, or merge SHA.`,
     inputSchema: z.object({
-      pr: z.number(), state: queueState, session: z.string(),
+      pr: z.number(), state: queueState.optional(), session: z.string(),
       tested_tree: z.string().optional(), reason: z.string().optional(), merge_sha: z.string().optional(),
+      qa: z.object({ tests_run: z.unknown().optional(), failures: z.unknown().optional(), failure_names: z.unknown().optional(), error: z.unknown().optional() }).strict().optional(),
+      base_tree: z.string().optional(), qa_run_id: z.string().optional(),
     }),
   }, (a) => queueGuarded(async () => {
     const { runId } = whoFor(d, "queue");
     if (a.session !== runId) throw new QueueDenied("stale_queue_run: session does not match this token's run");
     return queueUpdate(hostCtx(d), {
-      pr: a.pr, state: a.state, session: a.session, tested_tree: a.tested_tree, reason: a.reason, merge_sha: a.merge_sha,
+      pr: a.pr, session: a.session, tested_tree: a.tested_tree, reason: a.reason, merge_sha: a.merge_sha,
+      ...(a.state !== undefined ? { state: a.state } : {}),
+      ...(a.qa !== undefined ? { qa: a.qa } : {}),
+      ...(a.base_tree !== undefined ? { base_tree: a.base_tree } : {}),
+      ...(a.qa_run_id !== undefined ? { qa_run_id: a.qa_run_id } : {}),
     });
   }));
 

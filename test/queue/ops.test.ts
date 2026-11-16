@@ -604,6 +604,26 @@ test("F1 S8 strict qa object, conflicts, and accepted verdict", async t => {
   assert.equal(f.p.store.mergeQueue.lock()!.heartbeat_at, f.clock.now());
 });
 
+test("F1 S10 retry with explicit state on a multi-member batch rejects", async t => {
+  const f = fixture(t); seedRunningLock(f);
+  const members = [110, 111].map(pr => {
+    seedPr(f, pr);
+    return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: pr, state: "testing", updated_at: pr });
+  });
+  const batch = f.p.store.mergeQueue.batches!.open({ entry_ids: members.map(e => e.id), base_tree: "base-1", at: f.clock.now() });
+  f.clock.advance(1);
+  await queueUpdate(f.ctx, { pr: 110, qa: { error: "timeout" }, base_tree: "base-1", qa_run_id: "run-1", tested_tree: "tree-1", session: "queue-session", bin: f.fake.bin } as never);
+  const before = f.p.store.mergeQueue.batches!.readOpen({ id: batch.id })!;
+  assert.equal(before.qa_class, "inconclusive"); assert.equal(before.qa_run_id, "run-1"); assert.equal(before.inconclusive_retries, 0); assert.equal(before.tested_tree, "tree-1");
+  const heartbeat = f.p.store.mergeQueue.lock()!.heartbeat_at; f.clock.advance(1);
+  await assert.rejects(queueUpdate(f.ctx, { pr: 110, qa: { tests_run: 1, failures: 0 }, qa_run_id: "run-2", state: "reviewing", session: "queue-session", bin: f.fake.bin } as never), /illegal_transition/);
+  const after = f.p.store.mergeQueue.batches!.readOpen({ id: batch.id })!;
+  assert.equal(after.qa_class, before.qa_class); assert.equal(after.qa_run_id, before.qa_run_id);
+  assert.equal(after.inconclusive_retries, before.inconclusive_retries); assert.equal(after.tested_tree, before.tested_tree); assert.equal(after.updated_at, before.updated_at);
+  assert.equal(f.p.store.mergeQueue.get(members[0]!.id)?.state, "testing"); assert.equal(f.p.store.mergeQueue.get(members[1]!.id)?.state, "testing");
+  assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, heartbeat);
+});
+
 test("F1 S11 reviewer bounce keeps the green class", async t => {
   const f = fixture(t); seedPr(f, 100); seedRunningLock(f);
   const entry = f.p.store.mergeQueue.insert({ pr: 100, branch: "b100", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });

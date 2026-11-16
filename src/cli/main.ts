@@ -799,12 +799,26 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           return OK;
         }
         if (typeof v.pr !== "string") throw new UsageError("maestro queue update needs --pr N");
-        if (typeof v.state !== "string") throw new UsageError("maestro queue update needs --state S");
-        json(io, await queueUpdate(ctx, {
-          pr: Number(v.pr), state: v.state as QueueState,
+        let qa: Record<string, unknown> | undefined;
+        if (typeof v.qa === "string") {
+          let parsed: unknown;
+          try { parsed = JSON.parse(v.qa); } catch { throw new UsageError("maestro queue update --qa is not valid JSON"); }
+          if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") throw new UsageError("maestro queue update --qa must be a JSON object");
+          qa = parsed as Record<string, unknown>;
+        } else if (v.qa === undefined) {
+          if (typeof v.state !== "string") throw new UsageError("maestro queue update needs --state S");
+        }
+        const o: Parameters<typeof queueUpdate>[1] = {
+          pr: Number(v.pr),
+          ...(typeof v.session === "string" ? { session: v.session } : {}),
+          ...(typeof v.state === "string" ? { state: v.state as QueueState } : {}),
           ...(typeof v["tested-tree"] === "string" ? { tested_tree: v["tested-tree"] } : {}),
           ...(typeof v.reason === "string" ? { reason: v.reason } : {}),
-        }));
+          ...(typeof v["base-tree"] === "string" ? { base_tree: v["base-tree"] } : {}),
+          ...(typeof v["qa-run-id"] === "string" ? { qa_run_id: v["qa-run-id"] } : {}),
+          ...(qa !== undefined ? { qa } : {}),
+        };
+        json(io, await queueUpdate(ctx, o));
         return OK;
       }
       case "_pr-poll": {
