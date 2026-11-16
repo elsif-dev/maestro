@@ -7,10 +7,12 @@ import { commitInit } from '../helpers/project.ts';
 import { initRepo } from '../helpers/git.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
 import { deriveStage } from '../../src/feature/stage.ts';
+import { featureStage } from '../../src/feature/surface.ts';
 import { approvalCommit } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { makeProject } from '../helpers/project.ts';
 import { hashRenderables } from '../../src/ux/renderables.ts';
 import type { GateEvent } from '../../src/feature/ux-gate.ts';
 
@@ -217,6 +219,20 @@ test('F10 S10-S11 deriveStage reopens UX for artifact drift and incomplete gate 
     assert.deepEqual(report.mockupDrift, { added: ['mockups/a.html'], changed: ['mockups/z.txt'], removed: ['mockups/gone.ansi'] });
     assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
   } finally { f.cleanup(); }
+});
+
+test('production featureStage preserves legacy approval when the store has no gateEvents capability', async () => {
+  const p = makeProject();
+  try {
+    mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+    writeFileSync(join(p.root, prdPath), prd());
+    commitInit(p.root);
+    const ref = resolveRef(p.root, 'foo F1');
+    approve(p.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    approve(p.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    const report = await featureStage(p.root, p.ctx().env, 'foo F1');
+    assert.equal(report.stage, 'qa-plan');
+  } finally { p.store.close(); }
 });
 
 test('F10 UX readiness fails closed for unsupported or malformed approval evidence', async () => {

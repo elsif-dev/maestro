@@ -175,6 +175,19 @@ test('F10 S4-S6 approve records the committed UX document and exact renderable s
   assert.equal(later.ux_approval?.digest, hashRenderables(mockups).digest);
 });
 
+test('featureApprove preserves legacy UX approval when Store has no gateEvents capability', async () => {
+  const { root } = repo();
+  const path = '.maestro/docs/features/demo/F1-demo/ux.md';
+  const mockups = join(root, '.maestro/docs/features/demo/F1-demo/mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n');
+  const result = await featureApprove(root, env, path, ['dev']);
+  assert.equal(result.type, 'ux');
+  assert.equal(result.ux_approval, undefined);
+  assert.match(readFileSync(join(root, path), 'utf8'), /\*\*Status:\*\* Approved/);
+});
+
 test('F10 S6 approve refuses a renderable change before writing Approved or approval evidence', async () => {
   const { root } = repo();
   const path = '.maestro/docs/features/demo/F1-demo/ux.md';

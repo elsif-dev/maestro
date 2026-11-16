@@ -18,6 +18,25 @@ export type UxGateEvents = {
   appendOnce(event: GateEvent): GateEvent;
 };
 
+function gateEventsCapability(store: unknown): UxGateEvents | undefined {
+  if (!store || typeof store !== 'object' || !('gateEvents' in store)) return undefined;
+  const events = (store as { gateEvents?: UxGateEvents }).gateEvents;
+  if (events === undefined || events === null) return undefined;
+  if (typeof events !== 'object' || typeof events.forGate !== 'function' || typeof events.appendOnce !== 'function') {
+    throw new Error('UX gate event store capability is invalid');
+  }
+  return events;
+}
+
+export function gateReaderFromStore(store: unknown): Pick<UxGateEvents, 'forGate'> | undefined {
+  const events = gateEventsCapability(store);
+  return events ? { forGate: (featureKey, stage, docPath) => events.forGate(featureKey, stage, docPath) } : undefined;
+}
+
+export function gateEventsFromStore(store: unknown): UxGateEvents | undefined {
+  return gateEventsCapability(store);
+}
+
 function gatePath(path: string): string {
   if (path.includes('\\') || posix.isAbsolute(path)) throw new Error(`invalid UX gate path: ${path}`);
   const normalized = posix.normalize(path);

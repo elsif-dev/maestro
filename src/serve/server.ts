@@ -11,6 +11,8 @@ import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type Doc
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
+import { gateReaderFromStore } from '../feature/ux-gate.ts';
+import { openStore } from '../store/sqlite.ts';
 import { featureRoot } from '../feature/surface.ts';
 import { featureCredentialsKey, readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
 import { branchSignoffPath, readCredentials, readReadiness, readReadinessState, readinessFor, signoffKey } from '../feature/signoff.ts';
@@ -338,6 +340,8 @@ export function resolveRunsPath(main: string, urlPath: string): string | null {
 
 export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
+  let stageStore: ReturnType<typeof openStore> | undefined;
+  try { stageStore = openStore(join(findMainCheckout(o.root), '.maestro', 'maestro.db')); } catch { /* Status displays unknown if the shared store cannot open. */ }
   const streams = new Set<import('node:http').ServerResponse>();
   const navigateWaiters = new Map<string, { settle: (acked: boolean) => void; timeout: ReturnType<typeof setTimeout> }>();
   let watcher: FSWatcher | undefined;
@@ -498,7 +502,10 @@ export function createDocsServer(o: ServerOpts): Server {
         const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...listFeatures(o.root)];
         const entries = refs.map((ref) => {
           let stage = 'unknown';
-          try { stage = deriveStage(o.root, ref, info.base, o.env).stage; } catch { /* unresolved workflow state is shown as unknown */ }
+          try {
+            if (!stageStore) throw new Error('shared store unavailable');
+            stage = deriveStage(o.root, ref, info.base, o.env, gateReaderFromStore(stageStore)).stage;
+          } catch { /* unresolved workflow state or unavailable gate store is shown as unknown */ }
           const folder = ref.folder;
           const featurePath = folder?.replace(/^\.maestro\/docs\/features\//, '') ?? '';
           const docHref = ref.kind === 'prd' ? `/docs/prd/${basename(ref.prdPath)}` : `/docs/${folder!.replace(/^\.maestro\/docs\//, '')}/architecture.md`;
@@ -679,6 +686,8 @@ export function createDocsServer(o: ServerOpts): Server {
   });
   const close = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
+    stageStore?.close();
+    stageStore = undefined;
     watcher?.close();
     watcher = undefined;
     for (const repoWatcher of repoWatchers.values()) repoWatcher.close();

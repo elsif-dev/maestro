@@ -72,7 +72,7 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { subscriptions } from "../routing/rotate.ts";
-import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage, featureUxStart } from "../feature/surface.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
 import { restart } from "../session/restart.ts";
@@ -420,6 +420,15 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await startFeature(ctx, { cwd, ref: pos[1]!, ...(typeof v["report-to"] === "string" ? { reportTo: v["report-to"] } : {}) });
         }
+        else if (sub === "ux-start" && pos.length <= 2) {
+          const result = await featureUxStart(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
+          if ('result' in result) {
+            io.stderr.write(`${result.stderr}\n`);
+            json(io, result.result);
+            return ERROR;
+          }
+          out = result;
+        }
         else if (sub === "resolve" && pos.length === 2) out = await featureResolve(cwd, io.env, pos[1]!);
         else if (sub === "stage" && pos.length <= 2) out = await featureStage(cwd, io.env, pos[1], new Date().toISOString().slice(0, 10));
         else if (sub === "check" && pos.length === 2) {
@@ -440,7 +449,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
-        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
+        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] | finish [REF]");
         json(io, out);
         return OK;
       }

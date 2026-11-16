@@ -6,6 +6,7 @@ import { parseDoc } from "../feature/doc.ts";
 import type { FeatureRef } from "../feature/ref.ts";
 import { branchSignoffPath, readReadiness, readinessProblems, readReadinessState, scenarios, readSignoff } from "../feature/signoff.ts";
 import { deriveStage } from "../feature/stage.ts";
+import { gateReaderFromStore } from "../feature/ux-gate.ts";
 import type { Store, Run, Attempt } from "../store/store.ts";
 import type { IssueTracker as Tracker } from "../tracker/tracker.ts";
 import { judge } from "./checks.ts";
@@ -134,7 +135,7 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
   });
   await add("docs-approved", () => {
     if (!d.feature) return na();
-    const stage = deriveStage(d.feature.root, d.feature.ref, d.feature.base, d.env);
+    const stage = deriveStage(d.feature.root, d.feature.ref, d.feature.base, d.env, gateReaderFromStore(d.store));
     return stage.stage === "finish" ? pass("feature docs approved") : fail(stage.reason);
   });
   await add("qa", () => {

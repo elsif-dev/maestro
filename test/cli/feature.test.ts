@@ -26,6 +26,10 @@ test("feature CLI surfaces resolve, stage, check, new and signoff as JSON", asyn
   try {
     assert.deepEqual(JSON.parse((await invoke("resolve", "F9")).stdout).id, "F9");
     assert.equal(JSON.parse((await invoke("stage", "F9")).stdout).stage, "design");
+    const uxStart = await invoke("ux-start", "F9");
+    assert.equal(uxStart.code, 1);
+    assert.deepEqual(JSON.parse(uxStart.stdout), { error: "store_unavailable", stage: "ux", started: false });
+    assert.match(uxStart.stderr, /maestro: feature UX start unavailable:/);
     assert.deepEqual(JSON.parse((await invoke("check", ".maestro/docs/prd/2026-10-20-demo.md")).stdout), { findings: [] });
     const created = await invoke("new", "architecture", "F9");
     assert.equal(JSON.parse(created.stdout).path.endsWith("architecture.md"), true);

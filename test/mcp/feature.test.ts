@@ -24,6 +24,9 @@ test("feature MCP tools round-trip and FeatureError is a tool error", async () =
     for (const [tool, args] of [["feature_resolve", { ref: "F9" }], ["feature_stage", { ref: "F9" }], ["feature_check", { target: ".maestro/docs/prd/2026-10-20-demo.md" }], ["feature_new", { type: "architecture", ref: "F9" }], ["feature_approve", { path: ".maestro/docs/prd/2026-10-20-demo.md" }], ["feature_signoff", { ref: "F9" }]] as const) {
       const result = await c.call(tool, args); assert.equal(result.result.isError, undefined, tool);
     }
+    const uxStart = await c.call("feature_ux_start", { ref: "F9" });
+    assert.equal(uxStart.result.isError, undefined);
+    assert.deepEqual(uxStart.result.structuredContent, { error: "store_unavailable", stage: "ux", started: false });
     const brokenPath = ".maestro/docs/prd/2026-10-20-broken.md";
     writeFileSync(join(p.root, brokenPath), "# Broken\n");
     const broken = await c.call("feature_check", { target: brokenPath });

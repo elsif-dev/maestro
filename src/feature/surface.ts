@@ -16,6 +16,8 @@ import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 import { InboxError, resolveToken } from "../inbox/tokens.ts";
 import { openStore } from "../store/sqlite.ts";
+import { gateEventsFromStore, gateReaderFromStore, startUx, type UxGateEvents } from "./ux-gate.ts";
+import type { GateEventsReader } from "./stage.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -52,8 +54,36 @@ export async function refFor(cwd: string, env: Record<string, string>, ref?: str
 export async function featureResolve(cwd: string, env: Record<string, string>, ref: string) {
   return refFor(cwd, env, ref);
 }
-export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
-  const info = featureRoot(cwd, env); return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env);
+export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string, reader?: GateEventsReader) {
+  const info = featureRoot(cwd, env);
+  if (reader) return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env, reader);
+  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  try { return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env, gateReaderFromStore(store)); }
+  finally { store.close(); }
+}
+export async function featureUxStart(cwd: string, env: Record<string, string>, ref?: string, today?: string,
+  events?: UxGateEvents, now: () => number = Date.now) {
+  const feature = await refFor(cwd, env, ref, today);
+  if (feature.kind !== 'feature' || !feature.folder) throw new FeatureError('not_found', 'UX start requires a feature ref');
+  if (!existsSync(join(featureRoot(cwd, env).root, feature.folder))) throw new FeatureError('not_found', `missing feature folder ${feature.folder}`);
+  const docPath = join(feature.folder, 'ux.md').replaceAll('\\', '/');
+  let result: ReturnType<typeof startUx>;
+  if (events) result = startUx({ events, featureKey: feature.key, docPath, now });
+  else {
+    let store: ReturnType<typeof openStore> | undefined;
+    try {
+      store = openStore(join(findMainCheckout(featureRoot(cwd, env).root), '.maestro', 'maestro.db'));
+      const availableEvents = gateEventsFromStore(store);
+      result = availableEvents
+        ? startUx({ events: availableEvents, featureKey: feature.key, docPath, now })
+        : { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: 'maestro: feature UX start unavailable: UX gate event store is unavailable' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result = { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: `maestro: feature UX start unavailable: ${message}` };
+    } finally { store?.close(); }
+  }
+  if ('result' in result) return result;
+  return { feature, stage: 'ux' as const, startedAt: new Date(result.startedAt).toISOString(), created: result.created };
 }
 export async function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): Promise<{ findings: Finding[] }> {
   const info = featureRoot(cwd, env);
@@ -70,7 +100,7 @@ export async function featureNew(cwd: string, env: Record<string, string>, type:
   if (!allowed.includes(type as typeof allowed[number])) throw new UsageError(`unknown feature doc type ${type}`);
   return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], await refFor(cwd, env, ref, today), today, undefined, env) };
 }
-export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[]) {
+export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[], events?: UxGateEvents) {
   const info = featureRoot(cwd, env); const target = resolve(info.root, path); const rel = relative(info.root, target);
   const type = docType(rel);
   if (!type) throw new FeatureError("findings", `${rel} is not a workflow doc`);
@@ -78,7 +108,18 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   let mirror: ReturnType<typeof mirrorFor>;
   try { mirror = ref.issue ? mirrorFor(trackerFor(loadConfig(info.root), { env })) : undefined; }
   catch (error) { mirror = async () => { throw error; }; }
-  return approve({ root: info.root, path: rel, ref, roles, env, mirror });
+  let approvalEvents = events;
+  let approvalStore: ReturnType<typeof openStore> | undefined;
+  if (type === 'ux' && ref.kind === 'feature' && !approvalEvents) {
+    const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+    approvalStore = store;
+    try {
+      approvalEvents = gateEventsFromStore(store);
+      if (!approvalEvents) { store.close(); approvalStore = undefined; }
+    } catch (error) { store.close(); throw error; }
+  }
+  try { return await approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(approvalEvents ? { events: approvalEvents } : {}) }); }
+  finally { approvalStore?.close(); }
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);
