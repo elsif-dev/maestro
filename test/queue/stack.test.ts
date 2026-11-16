@@ -4,6 +4,40 @@ import { test } from "node:test";
 import { buildStack, addStackToRunAllowlist } from "../../src/queue/stack.ts";
 import { claimBatch } from "../../src/queue/queue.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { isAbsolute, join } from "node:path";
+import { tempDir } from "../helpers/tmp.ts";
+import { mkdirSync } from "node:fs";
+
+test("S8: buildStack uses the checkout root for an absolute allowlisted path and injected timestamps", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const root = tempDir("f4-stack-root-");
+  const a = f.store.mergeQueue.insert({ pr: 801, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id], at: 3 });
+  f.store.mergeQueue.setLock({ heartbeat_at: 3, generation: 1, state: "running", run_id: "run", run_allowlist: [] });
+  const expected = join(root, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
+  const buildWithClock = buildStack as unknown as (...args: unknown[]) => ReturnType<typeof buildStack>;
+  const result = buildWithClock(f.store, batch.id, f, { run_id: "run", generation: 1 }, root, () => 8_888);
+  assert.equal(isAbsolute(result.path), true);
+  assert.equal(result.path, expected);
+  assert.equal(f.stackCalls.find(c => c.op === "prepare")?.path, expected);
+  assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.stack_worktree, expected);
+  assert.deepEqual(f.store.mergeQueue.lock()?.run_allowlist, [expected]);
+  assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.updated_at, 8_888);
+});
+
+test("S8: a suffix-shaped path outside the checkout cannot gain stack authority", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const checkout = tempDir("f4-owned-checkout-");
+  const a = f.store.mergeQueue.insert({ pr: 802, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id], at: 3 });
+  const foreign = join(tempDir("f4-foreign-checkout-"), ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
+  mkdirSync(foreign, { recursive: true });
+  f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: foreign, base_tree: "main-tree", updated_at: 4 });
+  f.store.mergeQueue.setLock({ heartbeat_at: 4, generation: 1, state: "running", run_id: "run", run_allowlist: [] });
+  const addWithRoot = addStackToRunAllowlist as unknown as (...args: unknown[]) => boolean;
+  assert.equal(addWithRoot(f.store, batch.id, foreign, { run_id: "run", generation: 1 }, checkout), false);
+  assert.deepEqual(f.store.mergeQueue.lock()?.run_allowlist, []);
+});
 
 test("S3 stacks in FIFO order and persists the complete expected tree set", () => {
   const f = createFakeDrain();
