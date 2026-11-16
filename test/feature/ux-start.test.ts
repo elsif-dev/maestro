@@ -48,7 +48,7 @@ test('store adapters distinguish absent gateEvents from failures of an available
   assert.throws(() => gateEventsFromStore({ gateEvents: { forGate: () => [] } }), /capability is invalid/);
 });
 
-test('F10 S15 feature UX start returns the unavailable-store contract without a gate store', async () => {
+test('F10 S15 feature UX start records in the shared store and maps a failing capability', async () => {
   const p = await import('../helpers/project.ts').then(({ makeProject, commitInit }) => {
     const project = makeProject();
     mkdirSync(join(project.root, '.maestro/docs/prd'), { recursive: true });
@@ -57,17 +57,17 @@ test('F10 S15 feature UX start returns the unavailable-store contract without a 
     return { ...project, sha: commitInit(project.root) };
   });
   try {
-    const unavailable = await featureUxStart(p.root, p.ctx().env, 'F1');
+    const unavailable = await featureUxStart(p.root, p.ctx().env, 'F1', undefined,
+      { forGate: () => { throw new Error('database locked'); }, appendOnce: (event) => event });
     assert.deepEqual(unavailable.result, { error: 'store_unavailable', stage: 'ux', started: false });
     assert.match(unavailable.stderr, /^maestro: feature UX start unavailable:/);
-    const events = {
-      forGate: () => [],
-      appendOnce: (event: Record<string, unknown>) => event,
-    };
-    const started = await featureUxStart(p.root, p.ctx().env, 'F1', undefined, events, () => 1_767_225_600_000);
+    const started = await featureUxStart(p.root, p.ctx().env, 'F1', undefined, undefined, () => 1_767_225_600_000);
     assert.equal(started.feature.id, 'F1');
     assert.equal(started.stage, 'ux');
     assert.equal(started.startedAt, new Date(1_767_225_600_000).toISOString());
     assert.equal(started.created, true);
+    const repeated = await featureUxStart(p.root, p.ctx().env, 'F1', undefined, undefined, () => 1_767_312_000_000);
+    assert.equal(repeated.created, false);
+    assert.equal(repeated.startedAt, started.startedAt);
   } finally { p.store.close(); }
 });

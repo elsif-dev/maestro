@@ -26,7 +26,15 @@ test("feature MCP tools round-trip and FeatureError is a tool error", async () =
     }
     const uxStart = await c.call("feature_ux_start", { ref: "F9" });
     assert.equal(uxStart.result.isError, undefined);
-    assert.deepEqual(uxStart.result.structuredContent, { error: "store_unavailable", stage: "ux", started: false });
+    const started = uxStart.result.structuredContent;
+    assert.equal(started.feature.key, "demo/F9-demo");
+    assert.equal(started.stage, "ux");
+    assert.equal(started.created, true);
+    assert.equal(new Date(started.startedAt).toISOString(), started.startedAt);
+    const repeat = await c.call("feature_ux_start", { ref: "F9" });
+    assert.equal(repeat.result.structuredContent.created, false);
+    assert.equal(repeat.result.structuredContent.startedAt, started.startedAt);
+    assert.deepEqual(p.store.gateEvents.forGate("demo/F9-demo", "ux", ".maestro/docs/features/demo/F9-demo/ux.md").map((row) => row.type), ["gate_start"]);
     const brokenPath = ".maestro/docs/prd/2026-10-20-broken.md";
     writeFileSync(join(p.root, brokenPath), "# Broken\n");
     const broken = await c.call("feature_check", { target: brokenPath });

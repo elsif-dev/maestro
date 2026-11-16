@@ -1,22 +1,10 @@
 import { posix } from 'node:path';
+import type { GateEvent, GateEvents } from '../store/store.ts';
 import { diffRenderables, type RenderableFile } from '../ux/renderables.ts';
 
-export type GateEvent = {
-  key: string;
-  stage: string;
-  path: string;
-  version: 1;
-  type: string;
-  unique_key: string;
-  at: number;
-  data: unknown;
-  revision_hash?: string | null;
-};
+export type { GateEvent } from '../store/store.ts';
 
-export type UxGateEvents = {
-  forGate(featureKey: string, stage: string, docPath: string): GateEvent[];
-  appendOnce(event: GateEvent): GateEvent;
-};
+export type UxGateEvents = Pick<GateEvents, 'forGate' | 'appendOnce'>;
 
 function gateEventsCapability(store: unknown): UxGateEvents | undefined {
   if (!store || typeof store !== 'object' || !('gateEvents' in store)) return undefined;
@@ -64,7 +52,7 @@ export function startUx(input: {
       unique_key: 'gate_start', at: input.now(), revision_hash: null, data: {},
     };
     const stored = input.events.appendOnce(event);
-    return { created: stored === event, startedAt: stored.at };
+    return { created: stored.at === event.at, startedAt: stored.at };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: `maestro: feature UX start unavailable: ${message}` };

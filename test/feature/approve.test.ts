@@ -175,7 +175,9 @@ test('F10 S4-S6 approve records the committed UX document and exact renderable s
   assert.equal(later.ux_approval?.digest, hashRenderables(mockups).digest);
 });
 
-test('featureApprove preserves legacy UX approval when Store has no gateEvents capability', async () => {
+test('featureApprove records UX approval with the shared store while a legacy adapter has no events', async () => {
+  const { gateEventsFromStore } = await import('../../src/feature/ux-gate.ts');
+  assert.equal(gateEventsFromStore({}), undefined);
   const { root } = repo();
   const path = '.maestro/docs/features/demo/F1-demo/ux.md';
   const mockups = join(root, '.maestro/docs/features/demo/F1-demo/mockups');
@@ -184,7 +186,12 @@ test('featureApprove preserves legacy UX approval when Store has no gateEvents c
   writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n');
   const result = await featureApprove(root, env, path, ['dev']);
   assert.equal(result.type, 'ux');
-  assert.equal(result.ux_approval, undefined);
+  assert.equal(result.ux_approval?.files, 1);
+  const { openStore } = await import('../../src/store/sqlite.ts');
+  const store = openStore(join(root, '.maestro/maestro.db'));
+  try {
+    assert.deepEqual(store.gateEvents.forGate('demo/F1-demo', 'ux', path).map((row) => row.type), ['gate_start', 'ux_approval']);
+  } finally { store.close(); }
   assert.match(readFileSync(join(root, path), 'utf8'), /\*\*Status:\*\* Approved/);
 });
 
