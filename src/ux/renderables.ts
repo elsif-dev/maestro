@@ -111,6 +111,11 @@ export function diffRenderables(recorded: RenderableFile[], current: RenderableF
 /** Validate each mockups reference in the supplied index without following symlinks. */
 export function validateIndexRefs(mockupsDir: string, index: string): IndexFinding[] {
   const findings: IndexFinding[] = [];
+  let rootIsSymlink = false;
+  try { rootIsSymlink = lstatSync(mockupsDir).isSymbolicLink(); }
+  catch (error) {
+    if (!(error instanceof Error && 'code' in error && ['ENOENT', 'ENOTDIR'].includes(String(error.code)))) throw error;
+  }
   const lines = index.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -123,7 +128,7 @@ export function validateIndexRefs(mockupsDir: string, index: string): IndexFindi
         message = `invalid mockup path: ${path}`;
       } else if (!isRenderable(relativePath)) {
         message = `mockup is not renderable: ${path}`;
-      } else if (symlinkedComponent(mockupsDir, parts)) {
+      } else if (rootIsSymlink || symlinkedComponent(mockupsDir, parts)) {
         message = `mockup is a symlink: ${path}`;
       } else {
         try {
