@@ -52,7 +52,7 @@ test('serves docs and mockups with live reload but no legacy feedback controls',
     const index = await get('/mockups/demo/F1-x/');
     assert.equal(index.status, 200);
     assert.match(index.type, /text\/html/);
-    assert.match(index.body, /<a href="\/mockups\/demo\/F1-x\/checkout\.html">Checkout Screen<\/a>/);
+    assert.match(index.body, /<a href="\/mockups\/demo\/F1-x\/checkout\.html">Checkout Screen checkout\.html<\/a>/);
     assert.match(index.body, /plain\.html/);
     assert.doesNotMatch(index.body, /folder\.html/);
 
@@ -128,6 +128,58 @@ test('serves docs and mockups with live reload but no legacy feedback controls',
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('F9 S7 feature index lists frames with filename extensions', async (t) => {
+  const root = tempDir('maestro-f9-feature-index-');
+  const feature = join(root, '.maestro/docs/features/demo/F1-x');
+  const mockups = join(feature, 'mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(feature, 'ux.md'), '## Checkout Screen\nMockup: checkout.html\n\n## Plain Output\nMockup: plain.txt\n\n## Coloured Output\nMockup: colour.ansi\n');
+  for (const file of ['checkout.html', 'plain.txt', 'colour.ansi', 'style.css', 'Page.HTML', 'Notes.TXT']) writeFileSync(join(mockups, file), file);
+  mkdirSync(join(mockups, 'folder.ansi'));
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const body = await (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mockups/demo/F1-x/`)).text();
+  for (const [file, label] of [['checkout.html', 'Checkout Screen'], ['plain.txt', 'Plain Output'], ['colour.ansi', 'Coloured Output']]) {
+    assert.match(body, new RegExp(`<a href="[^"]*${file.replace('.', '\\.')}">${label} ${file.replace('.', '\\.')}<\\/a>`), file);
+  }
+  for (const file of ['style.css', 'Page.HTML', 'Notes.TXT', 'folder.ansi']) assert.ok(!body.includes(file), file);
+});
+
+test('F9 S7 feature frame routes preserve HTML and raw assets', async (t) => {
+  const root = tempDir('maestro-f9-feature-routes-');
+  const mockups = join(root, '.maestro/docs/features/demo/F1-x/mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(mockups, 'checkout.html'), '<html><body>Checkout</body></html>');
+  writeFileSync(join(mockups, 'plain.txt'), 'error: disk full <missing>');
+  writeFileSync(join(mockups, 'colour.ansi'), '\x1b[1;31merror: disk full\x1b[0m');
+  writeFileSync(join(mockups, 'Notes.TXT'), 'notes');
+  writeFileSync(join(mockups, 'style.css'), 'body { color: red }');
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mockups/demo/F1-x/`;
+  for (const [file, coloured] of [['plain.txt', false], ['colour.ansi', true], ['Notes.TXT', false]] as const) {
+    const response = await fetch(base + file);
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8', file);
+    assert.equal(response.headers.get('content-security-policy'), csp, file);
+    const body = await response.text();
+    assert.ok(body.includes('<pre class="terminal" tabindex="0">'), file);
+    if (coloured) assert.ok(body.includes('<span class="ansi-bold ansi-fg-31">error: disk full</span>'), file);
+    else assert.doesNotMatch(body, /<span class="ansi-/, file);
+    assert.ok(!body.includes('id="maestro-ux-bar"'), file);
+  }
+  const html = await fetch(base + 'checkout.html');
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get('content-security-policy'), csp);
+  assert.match(await html.text(), /new EventSource\("\/events"\)/);
+  const css = await fetch(base + 'style.css');
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get('content-type') ?? '', /text\/css/);
+  assert.equal(await css.text(), 'body { color: red }');
 });
 
 test('repo-doc URL is served and run files are scoped to the main checkout', async (t) => {
