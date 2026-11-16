@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate errors · refusal and recovery</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate errors · refusal and recovery</h1><p>Each state says why it stopped and what can safely happen next.</p><pre>UNLISTED STAGE
+ERROR [unlisted_stage]: docs/design.md is not in workflow.auto_approve.
+No critic started. feature approve retains existing behavior for unlisted stages.
+
+AMBIGUOUS AUDIT MARKERS
+ERROR [invalid_audit]: docs/plan.md has duplicate gate-audit:start markers.
+No hash or approval accepted. Repair markers, then retry.
+
+MISSING STATUS
+ERROR [missing_status]: docs/plan.md must contain exactly one **Status:** line.
+No critic launched. Restore one Status line.
+
+MISSING AUTHOR RUN ID
+ERROR [missing_author_run]: starting a critic requires --author-run RUN_ID.
+Existing reserved attempts can be resumed without it.
+
+STORE BUSY
+ERROR [store_busy]: gate record is being updated by another controller.
+No approval written. Retry; the reserved attempt will be reused.
+
+HUMAN VERDICT ON FRESH CRITIC PATH
+ERROR [verdict_not_eligible]: a human verdict requires escalation, human_path, or pre-opt-in classification.
+No verdict recorded; continue the critic path.
+
+STALE HUMAN VERDICT
+ERROR [stale_hash]: current revision 39af…0d21 differs from verdict revision c82d…094a.
+The person must review this revision.
+
+APPROVE WITHOUT MATCHING VERDICT / HAND EDIT
+ERROR [gate_evidence]: no complete verdict matches current revision 91be…a420.
+Document remains unapproved. Run feature gate for this revision.
+Prose edits outside audit and Status invalidate the old hash; no Status write or commit was made.
+
+RETRY AND RECOVERY
+Attempt 1 timed out; retry once with a new critic run id.
+Attempt 2 malformed; record a failed round, never approval.
+Rerun feature gate to resume; stored events rebuild an audit write that failed.</pre></main></html>

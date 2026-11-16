@@ -45,6 +45,20 @@ export type ConflictClass = "clean" | "trivial" | "non_trivial";
 export type ConflictFixture = { class: ConflictClass; paths: string[] };
 export type TreeRef = { commit: string; tree: string };
 
+export type StackApplyResult =
+  | { class: "clean"; paths: []; tree: string }
+  | { class: "trivial"; paths: string[]; tree: string }
+  | { class: "non_trivial"; paths: string[]; tree?: never };
+
+export interface StackBoundary<Entry = { id: number; branch: string; worktree: string }> {
+  mainTree(): string;
+  prepareStack(batchId: number, path: string, baseTree: string): void;
+  ownerDirty(entry: Entry): { dirty: boolean; paths: string[] };
+  apply(entry: Entry, stackPath: string): StackApplyResult;
+  resetStack(batchId: number, path: string, baseTree: string): void;
+  removeStack(batchId: number, path: string): void;
+}
+
 export function compareTrees(actual: TreeRef, expected: TreeRef): { match: boolean; actualTree: string; expectedTree: string } {
   return { match: actual.tree === expected.tree, actualTree: actual.tree, expectedTree: expected.tree };
 }

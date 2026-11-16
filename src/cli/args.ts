@@ -7,7 +7,8 @@ export const USAGE = `usage: maestro <command> [options]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]] | --foreground [<root>]
   open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
-  feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
+  feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
+
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--setup] [--test] [--task T] [--detach]
   wait <run>... [--for SEC]
@@ -69,7 +70,7 @@ const SPECS: Record<string, Spec> = {
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
   serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" }, foreground: { type: "boolean" } },
   open: { ref: { type: "string" }, kind: { type: "string" }, file: { type: "string" }, version: { type: "string" }, "app-service": { type: "string" }, "app-port": { type: "string" }, "app-path": { type: "string" }, "app-slug": { type: "string" } },
-  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, readiness: { type: "string" }, "report-to": { type: "string" } },
+  feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, readiness: { type: "string" }, "report-to": { type: "string" }, "author-run": { type: "string" }, verdict: { type: "string" }, reason: { type: "string" }, json: { type: "boolean" } },
   dispatch: {
     tier: { type: "string" },
     brief: { type: "string" },

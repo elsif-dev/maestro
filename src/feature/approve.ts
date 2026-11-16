@@ -8,15 +8,57 @@ import { approvalMessage } from "./stages.ts";
 import { FeatureError, type FeatureRef } from "./ref.ts";
 import { hashRenderables, type RenderableHashes } from "../ux/renderables.ts";
 import { recordUxApproval, startUx, type UxGateEvents } from "./ux-gate.ts";
+import { GateError } from "./gate-error.ts";
+import { revisionHash, renderGateAudit } from "./gate-doc.ts";
+import type { GateEvent, GateEventsReader } from "../store/store.ts";
 
 export type Approval = { root: string; path: string; type: DocType; key: string; commit: string; ref: FeatureRef; env: Record<string, string> };
 export type Mirror = (a: Approval) => Promise<void>;
 
 type ApprovalResult = { commit: string; type: DocType; key: string; mirror: "done" | "skipped" | { error: string }; warning?: string; ux_approval?: { digest: string; files: number } };
-type ApproveInput = { root: string; path: string; ref: FeatureRef; roles: string[]; env: Record<string, string>; mirror?: Mirror; events?: UxGateEvents; now?: () => number };
+type ApproveInput = { root: string; path: string; ref: FeatureRef; roles: string[]; env: Record<string, string>; mirror?: Mirror; events?: UxGateEvents; now?: () => number;
+  autoApprove?: string[]; gateEvents?: GateEventsReader; preOptInClassification?: (events: GateEvent[]) => boolean };
 
 function git(root: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+type GateStage = "hld" | "qa-plan" | "plan";
+type GateData = Record<string, unknown>;
+const data = (event: GateEvent): GateData => event.data as GateData;
+const gateStage = (type: DocType): GateStage | undefined => type === "architecture" ? "hld" : type === "qa-plan" || type === "plan" ? type : undefined;
+
+function requireGateEvidence(o: { root: string; path: string; ref: FeatureRef; type: DocType; events: GateEventsReader;
+  preOptInClassification?: (events: GateEvent[]) => boolean }): { text: string; hash: string; events: GateEvent[] } {
+  const stage = gateStage(o.type)!;
+  const text = readFileSync(`${o.root}/${o.path}`, "utf8");
+  const hash = revisionHash(text, o.path);
+  const events = o.events.forGate(o.ref.key, stage, o.path);
+  const verdicts = events.filter(event => event.type === "human_verdict");
+  const latestHuman = verdicts.at(-1);
+  const changedRequest = latestHuman && (data(latestHuman).verdict === "changes-requested" || data(latestHuman).verdict === "changes_requested");
+  const pathEntered = events.some(event => event.type === "escalation" || event.type === "human_path") ||
+    (o.preOptInClassification?.(events) ?? false);
+  const humanApproval = latestHuman && data(latestHuman).verdict === "approve" && data(latestHuman).revision_hash === hash &&
+    (pathEntered || data(latestHuman).source === "pre-opt-in ask");
+  const critic = events.findLast(event => {
+    if (event.type !== "round" || data(event).outcome !== "approve") return false;
+    const round = data(event);
+    return Array.isArray(round.findings) && typeof round.strongest_objection === "string" && !!round.strongest_objection.trim() &&
+      typeof round.same_runtime === "boolean" && (round.findings as GateData[]).every(f => typeof f.text === "string" &&
+        typeof f.blocking === "boolean" && f.blocking === false);
+  });
+  const criticHash = critic ? String(data(critic).revision_hash ?? "") : "";
+  if (humanApproval) return { text, hash, events };
+  if (changedRequest || latestHuman && data(latestHuman).verdict === "approve") {
+    const verdictHash = String(data(latestHuman!).revision_hash ?? "");
+    if (verdictHash !== hash) throw new GateError("stale_hash", `Human verdict for ${o.path} is stale.`, { path: o.path, current_revision_hash: hash, verdict_revision_hash: verdictHash });
+    throw new GateError("gate_evidence", `No eligible matching approval evidence for ${o.path}.`, { path: o.path });
+  }
+  if (criticHash && criticHash !== hash)
+    throw new GateError("stale_hash", `Critic approval for ${o.path} is stale.`, { path: o.path, current_revision_hash: hash, verdict_revision_hash: criticHash });
+  if (!critic || criticHash !== hash) throw new GateError("gate_evidence", `No complete matching approval evidence for ${o.path}.`, { path: o.path });
+  return { text, hash, events };
 }
 
 export async function approve(o: ApproveInput): Promise<ApprovalResult> {
@@ -31,8 +73,11 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
     const start = startUx({ events: o.events, featureKey: o.ref.key, docPath: o.path, now: o.now ?? Date.now });
     if ('result' in start) throw new Error(start.stderr);
   }
+  const listed = gateStage(type) && o.autoApprove?.includes(gateStage(type)!);
+  if (listed && !o.gateEvents) throw new GateError("gate_evidence", `Gate store is unavailable for ${o.path}.`, { path: o.path });
+  const gate = listed ? requireGateEvidence({ root: o.root, path: o.path, ref: o.ref, type, events: o.gateEvents!, preOptInClassification: o.preOptInClassification }) : undefined;
 
-  const text = readFileSync(`${o.root}/${o.path}`, "utf8");
+  const text = gate?.text ?? readFileSync(`${o.root}/${o.path}`, "utf8");
   const parsed = parseDoc(o.path, text);
   const message = approvalMessage(type, o.ref.key);
   if (parsed.status === "Approved" && git(o.root, o.env, "status", "--porcelain", "--", o.path) === "") {
@@ -41,7 +86,19 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
       const prior = ux && o.events?.forGate(o.ref.key, 'ux', posix.normalize(o.path))
         .find((row) => row.unique_key === `ux_approval:${existing}`);
       const priorDigest = prior?.data && typeof prior.data === 'object' && 'digest' in prior.data ? prior.data.digest : undefined;
-      if (!ux || !prior || priorDigest === ux.digest) return finishApproval(o, type, existing, ux);
+      if (!gate && (!ux || priorDigest === ux.digest)) return finishApproval(o, type, existing, ux);
+    }
+    if (gate) {
+      const current = readFileSync(`${o.root}/${o.path}`, "utf8");
+      const checked = requireGateEvidence({ root: o.root, path: o.path, ref: o.ref, type, events: o.gateEvents!, preOptInClassification: o.preOptInClassification });
+      if (checked.hash !== gate.hash) throw new GateError("stale_hash", `Document changed during approval for ${o.path}.`, { path: o.path, current_revision_hash: checked.hash, verdict_revision_hash: gate.hash });
+      const refreshed = renderGateAudit(current, checked.events);
+      if (existing && !changedSinceApproval(o.root, o.path, type, o.ref.key, o.env) && refreshed === current)
+        return mirrorResult(o, type, existing);
+      writeFileSync(`${o.root}/${o.path}`, setStatus(refreshed, "Approved"));
+      git(o.root, o.env, "add", "--", o.path);
+      git(o.root, o.env, "commit", "--only", "-m", message, "--", o.path);
+      return mirrorResult(o, type, git(o.root, o.env, "rev-parse", "HEAD"));
     }
     // The approved content is already committed, so record approval with an empty marker commit.
     if (ux) verifyDigest(o, ux.digest);
@@ -50,7 +107,13 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
   }
 
   if (ux) verifyDigest(o, ux.digest);
-  writeFileSync(`${o.root}/${o.path}`, setStatus(text, "Approved"));
+  if (gate) {
+    const fresh = readFileSync(`${o.root}/${o.path}`, "utf8");
+    const checked = requireGateEvidence({ root: o.root, path: o.path, ref: o.ref, type, events: o.gateEvents!, preOptInClassification: o.preOptInClassification });
+    if (checked.hash !== gate.hash) throw new GateError("stale_hash", `Document changed during approval for ${o.path}.`, { path: o.path, current_revision_hash: checked.hash, verdict_revision_hash: gate.hash });
+    const refreshed = renderGateAudit(fresh, checked.events);
+    writeFileSync(`${o.root}/${o.path}`, setStatus(refreshed, "Approved"));
+  } else writeFileSync(`${o.root}/${o.path}`, setStatus(text, "Approved"));
   git(o.root, o.env, "add", "--", o.path);
   git(o.root, o.env, "commit", "--only", "-m", message, "--", o.path);
   const commit = git(o.root, o.env, "rev-parse", "HEAD");

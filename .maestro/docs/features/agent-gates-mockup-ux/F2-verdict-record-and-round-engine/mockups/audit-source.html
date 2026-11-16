@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stage document · audit source</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Stage document · audit source</h1><p>The generated block is bounded; stage sections remain outside it.</p><pre>## Acceptance criteria
+
+Rollback is verified by an operator before rollout completion.
+
+&lt;!-- maestro:gate-audit:start --&gt;
+## Gate audit
+Generated from stored events. Feature agent-gates-mockup-ux, stage plan.
+
+### Round 1 — blocked
+- Revision: 7b91…2c10; critic run_critic_83.
+- Attempts: timeout run_critic_82; complete run_critic_83.
+- Finding (blocking: missing_requirement): Plan omits rollback verification. Reason: acceptance criterion is not covered.
+- Strongest objection: The checklist could be skipped without an observable check.
+- Same runtime: no.
+
+### Author revision
+7b91…2c10 → c82d…094a — author revised the plan.
+
+### Round 2 — blocked
+- Revision: c82d…094a; critic run_critic_91; complete.
+- Finding (blocking: correctness): No operator confirmation is required.
+- Strongest objection: The plan has no verifiable completion signal.
+- Same runtime: yes — critic and author used the same runtime.
+
+### Round 3 — blocked
+- Revision: 39af…0d21; critic run_critic_98; complete.
+- Finding (blocking: untestable_plan): Completion has no observable result.
+- Strongest objection: The operator action cannot be verified during acceptance.
+
+### Escalation
+- Author position: checklist covers the operator action.
+- Critic position: plan must make completion observable.
+- Open blocking finding: no observable rollback completion check.
+- Strongest objection: checklist is outside this stage doc and may not be followed.
+
+### Human verdict
+- Changes requested; revision: 39af…0d21.
+- Reason: “Require verification in this plan.”
+- Path: human controlled after later revisions.
+&lt;!-- maestro:gate-audit:end --&gt;
+
+## Risks
+Unrelated author content remains outside the generated block.</pre></main></html>

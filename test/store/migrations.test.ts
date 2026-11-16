@@ -42,6 +42,21 @@ test("branch A merges first, then main (base+b-y+a-x) merges the same db", () =>
   db.close();
 });
 
+test("S14 gate event schema is appended and stage accepts future free-text values", () => {
+  assert.equal(migrations.at(-1)?.id, "2026-11-16-feature-gate-events");
+  const gateSql = migrations.at(-1)?.sql ?? "";
+  assert.match(gateSql, /gate_events/i);
+  assert.doesNotMatch(gateSql, /stage\s+TEXT[^,]*CHECK/i);
+  assert.equal(migrations.filter(m => m.id === "2026-11-16-feature-gate-events").length, 1);
+  const before = migrations.slice(0, -1).map(m => m.id);
+  assert.equal(before.at(-1), "2026-11-13-merge-queue-batches");
+  assert.deepEqual(before.slice(0, LEGACY_ORDER.length), LEGACY_ORDER);
+  const db = new DatabaseSync(":memory:");
+  migrate(db);
+  assert.equal(hasTable(db, "gate_events"), true);
+  db.close();
+});
+
 test("branch A merges first, then main (base+a-x+b-y) merges the same db", () => {
   const p = tmpDb();
   const db = new DatabaseSync(p);

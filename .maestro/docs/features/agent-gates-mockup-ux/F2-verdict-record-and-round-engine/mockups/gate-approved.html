@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate run · approved</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate run · approved</h1><p>Complete critic approval matches the current revision. Run feature approve to stamp and commit.</p><pre>$ maestro feature gate docs/plan.md
+REVISION: sha256:7b91…2c10
+ROUNDS: 1 of 3
+ACTION: approved
+STRONGEST OBJECTION: The rollout may omit an operator rollback check.
+
+$ maestro feature approve docs/plan.md
+CHECK: passed
+GATE: approved for sha256:7b91…2c10
+STATUS: Approved
+COMMIT: 6a21bd4
+
+MCP feature_gate response
+{"feature_key":"agent-gates-mockup-ux","stage":"plan","path":"docs/plan.md","revision_hash":"7b91…2c10","round_count":1,"action":"approved"}</pre></main></html>

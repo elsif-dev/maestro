@@ -1,0 +1,15 @@
+{
+  "approval": { "version": 1, "findings": [], "strongest_objection": "The rollout depends on operator follow-through.", "recommendation": "approve" },
+  "blocking": {
+    "correctness": { "version": 1, "findings": [{ "text": "The result is incorrect.", "blocking": true, "reason": "correctness" }], "strongest_objection": "The result can be wrong.", "recommendation": "changes_requested" },
+    "missing_requirement": { "version": 1, "findings": [{ "text": "A requirement is missing.", "blocking": true, "reason": "missing_requirement" }], "strongest_objection": "The requirement is absent.", "recommendation": "changes_requested" },
+    "untestable_plan": { "version": 1, "findings": [{ "text": "The plan cannot be tested.", "blocking": true, "reason": "untestable_plan" }], "strongest_objection": "The outcome cannot be verified.", "recommendation": "changes_requested" },
+    "prd_hld_contradiction": { "version": 1, "findings": [{ "text": "The plan contradicts the design.", "blocking": true, "reason": "prd_hld_contradiction" }], "strongest_objection": "The designs conflict.", "recommendation": "changes_requested" }
+  },
+  "nit": { "version": 1, "findings": [{ "text": "Polish wording.", "blocking": false }], "strongest_objection": "Wording is imprecise.", "recommendation": "approve" },
+  "malformed": { "version": 1, "findings": "not a list", "strongest_objection": "Bad shape.", "recommendation": "approve" },
+  "missing_findings": { "version": 1, "strongest_objection": "Missing evidence.", "recommendation": "approve" },
+  "missing_objection": { "version": 1, "findings": [], "recommendation": "approve" },
+  "missing_reason": { "version": 1, "findings": [{ "text": "Blocked with no reason.", "blocking": true }], "strongest_objection": "Unexplained blocker.", "recommendation": "changes_requested" },
+  "invalid_reason": { "version": 1, "findings": [{ "text": "Blocked for style.", "blocking": true, "reason": "style" }], "strongest_objection": "Unsupported blocker.", "recommendation": "changes_requested" }
+}
