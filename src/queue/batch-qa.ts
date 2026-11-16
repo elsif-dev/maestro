@@ -1,4 +1,4 @@
-const setupFiles = new Set([
+export const SETUP_FILES: readonly string[] = [
   "mix.lock",
   "package-lock.json",
   "yarn.lock",
@@ -14,7 +14,9 @@ const setupFiles = new Set([
   "Cargo.toml",
   "pyproject.toml",
   "go.mod",
-]);
+];
+
+const setupFiles = new Set(SETUP_FILES);
 
 export function batchSetupNeeded(paths: readonly string[]): boolean {
   return paths.some(path => setupFiles.has(path.slice(path.lastIndexOf("/") + 1)));
