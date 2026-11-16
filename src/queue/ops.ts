@@ -5,9 +5,11 @@ import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
 import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
+import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
 import { driverProcessAlive, ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { recordQaVerdict } from "./verdict.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -92,13 +94,35 @@ export async function queueNext(
 }
 
 export async function queueUpdate(
-  ctx: Ctx, o: { pr: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; session?: string; bin?: string },
+  ctx: Ctx, o: { pr: number; state?: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; session?: string; bin?: string; qa?: { tests_run?: unknown; failures?: unknown; failure_names?: unknown; error?: unknown }; base_tree?: string; qa_run_id?: string },
 ): Promise<{ entry: QueueEntry; warnings: string[] }> {
+  if (o.qa !== undefined) {
+    for (const key of Object.keys(o.qa)) {
+      if (!["tests_run", "failures", "failure_names", "error"].includes(key)) throw new UsageError(`qa has unknown key ${key}`);
+    }
+  }
   const entry = withQueueErrors(() => ctx.store.tx(() => {
     const lock = requireRun(ctx, o.session);
-    const updated = transition(ctx.store, ctx.now(), o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
-    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: ctx.now() });
-    return updated;
+    const now = ctx.now();
+    if (o.qa === undefined) {
+      if (!o.state) throw new QueueError("illegal_transition: merge queue: state required", "illegal_transition");
+      const updated = transition(ctx.store, now, o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
+      ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
+      return updated;
+    }
+    const classified = classifyQa(o.qa);
+    if (o.merge_sha !== undefined) throw new QueueError("illegal_transition: merge queue: qa cannot be combined with merge_sha", "illegal_transition");
+    const open = ctx.store.mergeQueue.open(o.pr);
+    if (!open) throw new QueueError(`merge queue: no open entry for pr ${o.pr}`, "no_entry");
+    const fields: { testedTree?: string; qaRunId?: string; state?: QueueState; reason?: string } = {};
+    if (o.tested_tree !== undefined) fields.testedTree = o.tested_tree;
+    if (o.qa_run_id !== undefined) fields.qaRunId = o.qa_run_id;
+    if (o.state !== undefined) fields.state = o.state;
+    if (o.reason !== undefined) fields.reason = o.reason;
+    const target = o.base_tree === undefined ? { entry: open } : { entry: open, baseTree: o.base_tree };
+    const result = recordQaVerdict(ctx.store, target, classified, now, fields);
+    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
+    return result.entry;
   }));
   const client = clientFor(ctx, entry.worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
