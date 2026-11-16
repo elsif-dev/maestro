@@ -75,10 +75,7 @@ $ maestro checkout
 Order ready: #F11-104
 Total: $42.00
 EOF
-cat > "$target/mockups/errors/failure.ansi" <<'EOF'
-\x1b[1;31merror: payment declined\x1b[0m
-Try another payment method.
-EOF
+printf '\033[1;31merror: payment declined\033[0m\nTry another payment method.\n' > "$target/mockups/errors/failure.ansi"
 printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmation</title><main><h1>Order confirmed</h1></main></html>' > "$target/mockups/nested/confirmation.htm"
 printf '%s\n' '/* Nonrenderable asset: must not appear in the page listing. */' > "$target/mockups/style.css"
 printf '*\n' > "$target/.gitignore"
