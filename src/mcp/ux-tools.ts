@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { z } from "zod";
 import type { Ctx } from "../dispatch/launch.ts";
-import { check } from "../ux/check.ts";
+import { checkReview } from "../ux/settled.ts";
 import { init } from "../ux/init.ts";
 import { UxError } from "../ux/paths.ts";
 import { settle } from "../ux/settle.ts";
@@ -73,16 +73,16 @@ export function registerUxTools(
   }));
 
   server.registerTool("ux_check", {
-    description: "Validate ux.md structure (required sections) and that every named mockup file exists.",
+    description: "Validate the review and report its settlement state, including changes to approved mockups.",
     inputSchema: z.object({ slug: z.string() }),
   }, (a) => guarded(() => {
     const c = getCtx();
     const root = gitRoot(cwd, c.env);
-    return { findings: check(root, a.slug, { settling: false }) };
+    return checkReview(root, a.slug);
   }));
 
   server.registerTool("ux_settle", {
-    description: "Check the review for completeness (as settling), mark it Approved, and commit ux.md and mockups/.",
+    description: "Approve and settle the review, committing ux.md, mockups/, and their exact-byte settlement record.",
     inputSchema: z.object({ slug: z.string() }),
   }, (a) => guarded(() => {
     const c = getCtx();
