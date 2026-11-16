@@ -10,6 +10,8 @@ import { deriveStage } from "../../src/feature/stage.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { initRepo } from "../helpers/git.ts";
+import { hashRenderables } from "../../src/ux/renderables.ts";
+import type { GateEvent } from "../../src/feature/ux-gate.ts";
 
 const env = { ...process.env } as Record<string, string>;
 const rel = ".maestro/docs/prd/2026-10-20-demo.md";
@@ -134,6 +136,67 @@ test('F10 S4-S6 approval records all nested renderables, is idempotent, and refu
 
   assert.throws(() => recordUxApproval({ ...identity, commit: 'race', digest: 'before', currentDigest: 'after', files: exactFiles, at: 1_767_484_800_000 }), /digest changed|drift/i);
   assert.equal(events.some((event) => event.unique_key === 'ux_approval:race'), false);
+});
+
+test('F10 S4-S6 approve records the committed UX document and exact renderable set', async () => {
+  const { root } = repo();
+  const path = '.maestro/docs/features/demo/F1-demo/ux.md';
+  const mockups = join(root, '.maestro/docs/features/demo/F1-demo/mockups');
+  mkdirSync(join(mockups, 'nested'), { recursive: true });
+  writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(mockups, 'nested/unlinked.ansi'), '\u001b[31merror\u001b[0m');
+  writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n');
+  const rows: GateEvent[] = [];
+  const events = {
+    forGate: () => [...rows],
+    appendOnce: (event: GateEvent) => {
+      const prior = rows.find((row) => row.unique_key === event.unique_key);
+      if (prior) return prior;
+      rows.push(event);
+      return event;
+    },
+  };
+  const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  const expected = hashRenderables(mockups);
+  const result = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_225_600_000 });
+  assert.deepEqual(result.ux_approval, { digest: expected.digest, files: 2 });
+  assert.equal(rows.find((row) => row.type === 'ux_approval')?.revision_hash, result.commit);
+  assert.deepEqual(rows.find((row) => row.type === 'ux_approval')?.data, expected);
+  assert.equal(rows.filter((row) => row.type === 'gate_start').length, 1);
+  assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'ux: approve demo/F1-demo');
+  const again = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_312_000_000 });
+  assert.equal(again.commit, result.commit);
+  assert.equal(rows.filter((row) => row.type === 'ux_approval').length, 1);
+  writeFileSync(join(mockups, 'nested/unlinked.ansi'), '\u001b[33mchanged\u001b[0m');
+  const later = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_398_400_000 });
+  assert.notEqual(later.commit, result.commit);
+  assert.equal(rows.filter((row) => row.type === 'ux_approval').length, 2);
+  assert.equal(rows.at(-1)?.revision_hash, later.commit);
+  assert.equal(later.ux_approval?.digest, hashRenderables(mockups).digest);
+});
+
+test('F10 S6 approve refuses a renderable change before writing Approved or approval evidence', async () => {
+  const { root } = repo();
+  const path = '.maestro/docs/features/demo/F1-demo/ux.md';
+  const mockups = join(root, '.maestro/docs/features/demo/F1-demo/mockups');
+  mkdirSync(mockups, { recursive: true });
+  const frame = join(mockups, 'frame.txt');
+  writeFileSync(frame, 'before');
+  const draft = '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Frame: `mockups/frame.txt`\n\n## Accessibility\nKeyboard.\n';
+  writeFileSync(join(root, path), draft);
+  const rows: GateEvent[] = [];
+  const events = {
+    forGate: () => [...rows],
+    appendOnce: (event: GateEvent) => {
+      rows.push(event);
+      if (event.type === 'gate_start') writeFileSync(frame, 'after');
+      return event;
+    },
+  };
+  const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  await assert.rejects(approve({ root, path, ref: featureRef, roles: ['dev'], env, events }), /mockup drift during UX approval/);
+  assert.equal(readFileSync(join(root, path), 'utf8'), draft);
+  assert.equal(rows.some((row) => row.type === 'ux_approval'), false);
 });
 
 test("re-approving an unchanged approved doc is a no-op", async () => {

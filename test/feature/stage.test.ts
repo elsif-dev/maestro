@@ -11,6 +11,8 @@ import { approvalCommit } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { hashRenderables } from '../../src/ux/renderables.ts';
+import type { GateEvent } from '../../src/feature/ux-gate.ts';
 
 const env = { PATH: process.env.PATH ?? '' };
 const trailer = '\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d';
@@ -183,6 +185,38 @@ test('F10 S11 legacy prose remains accepted and started gate without approval is
   const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
   assert.equal(uxReadiness({ events: { forGate: () => [], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', legacyApproved: true, currentDigest: 'd', files: [] }).ready, true);
   assert.equal(uxReadiness({ events: { forGate: () => [{ type: 'gate_start' }], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', currentDigest: 'd', files: [] }).ready, false);
+});
+
+test('F10 S10-S11 deriveStage reopens UX for artifact drift and incomplete gate while legacy calls advance', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const mockups = join(f.root, folder, 'mockups');
+    write(f.root, `${folder}/mockups/z.txt`, 'old');
+    write(f.root, `${folder}/mockups/gone.ansi`, 'gone');
+    const initial = hashRenderables(mockups);
+    const docPath = `${folder}/ux.md`;
+    const rows: GateEvent[] = [{ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} }];
+    const reader = { forGate: (_key: string, _stage: string, path: string) => {
+      assert.equal(path, docPath);
+      return rows;
+    } };
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'ux');
+    rows.push({ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: 2, revision_hash: 'abc', data: initial });
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'qa-plan');
+    write(f.root, `${folder}/mockups/z.txt`, 'new');
+    write(f.root, `${folder}/mockups/a.html`, '<p>added</p>');
+    rmSync(join(mockups, 'gone.ansi'));
+    const report = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(report.stage, 'ux');
+    assert.equal(report.ready, false);
+    assert.match(report.reason, /^mockup drift/);
+    assert.deepEqual(report.mockupDrift, { added: ['mockups/a.html'], changed: ['mockups/z.txt'], removed: ['mockups/gone.ansi'] });
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
+  } finally { f.cleanup(); }
 });
 
 test('F10 UX readiness fails closed for unsupported or malformed approval evidence', async () => {
