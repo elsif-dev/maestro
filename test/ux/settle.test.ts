@@ -100,6 +100,42 @@ test("re-settlement replaces the manifest with the current renderable bytes", as
   assert.deepEqual(JSON.parse(readFileSync(join(paths.dir, "settled.json"), "utf8")), helper.hashRenderables(paths.mockups));
 });
 
+test("re-settlement commits removed mockups and drops them from the manifest", () => {
+  const { root, paths, env } = setup(COMPLETE);
+  const removedPath = join(paths.mockups, "nested", "removed.html");
+  mkdirSync(join(paths.mockups, "nested"), { recursive: true });
+  writeFileSync(removedPath, "<html>temporary</html>");
+  settle(root, "s", { env });
+
+  rmSync(removedPath);
+  const result = settle(root, "s", { env });
+
+  const committed = execFileSync("git", ["-C", root, "show", "--pretty=", "--name-status", result.commit], { env, encoding: "utf8" });
+  assert.match(committed, /D\t\.maestro\/docs\/ux\/s\/mockups\/nested\/removed\.html/);
+  assert.deepEqual(JSON.parse(readFileSync(paths.settled, "utf8")).files.map((file: { path: string }) => file.path), ["a.html"]);
+});
+
+test("post-commit mockup drift preserves the approved commit and reports re-review", () => {
+  const { root, paths, env } = setup(COMPLETE);
+  const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const shim = join(root, "git-bin"); mkdirSync(shim);
+  writeFileSync(join(shim, "git"), `#!/bin/sh\nif [ "$1" = -C ] && [ "$3" = rev-parse ] && [ "$4" = HEAD ]; then\n  "${git}" "$@"\n  printf '<html>changed after commit</html>' > "${paths.mockups}/a.html"\n  exit $?\nfi\nexec "${git}" "$@"\n`, { mode: 0o755 });
+
+  assert.throws(() => settle(root, "s", { env: { ...env, PATH: `${shim}:${env.PATH}` } }), (error: unknown) => {
+    assert.ok(error instanceof UxError);
+    assert.match(error.message, /commit [0-9a-f]+ was created/);
+    assert.match(error.message, /mockups changed during settlement/);
+    assert.match(error.message, /ux check will report the review changed and it must be re-reviewed/);
+    return true;
+  });
+  const status = readFileSync(paths.ux, "utf8");
+  assert.match(status, /\*\*Status:\*\* Approved/);
+  const head = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { env, encoding: "utf8" }).trim();
+  const committedStatus = execFileSync("git", ["-C", root, "show", `${head}:.maestro/docs/ux/s/ux.md`], { env, encoding: "utf8" });
+  assert.match(committedStatus, /\*\*Status:\*\* Approved/);
+  assert.notEqual(readFileSync(paths.settled, "utf8"), "");
+});
+
 test("settlement refuses missing and empty renderable trees before mutation", () => {
   for (const tree of ["missing", "empty"]) {
     const { root, paths, env } = setup(COMPLETE);
