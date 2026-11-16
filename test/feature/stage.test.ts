@@ -161,8 +161,8 @@ test('non-user-visible feature skips UX; stale or unrecorded approval falls back
 test('F10 S10 renderable drift reopens UX with sorted paths while ux.md drift stays document based', async () => {
   const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
   const calls: unknown[][] = [];
-  const rows = [{ key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'gate_start', unique_key: 'gate_start', at: '2026-01-01T00:00:00Z', revision_hash: null, data: {} },
-    { key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: '2026-01-02T00:00:00Z', revision_hash: 'abc', data: { digest: 'old', files: [
+  const rows = [{ key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1_767_225_600_000, revision_hash: null, data: {} },
+    { key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: 1_767_312_000_000, revision_hash: 'abc', data: { digest: 'old', files: [
       { path: 'a.html', sha256: 'old' }, { path: 'keep.txt', sha256: 'same' }, { path: 'gone.ansi', sha256: 'gone' },
     ] } }];
   const events = { forGate: (...args: unknown[]) => { calls.push(args); return rows; }, appendOnce: (event: unknown) => event };
@@ -183,6 +183,18 @@ test('F10 S11 legacy prose remains accepted and started gate without approval is
   const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
   assert.equal(uxReadiness({ events: { forGate: () => [], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', legacyApproved: true, currentDigest: 'd', files: [] }).ready, true);
   assert.equal(uxReadiness({ events: { forGate: () => [{ type: 'gate_start' }], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', currentDigest: 'd', files: [] }).ready, false);
+});
+
+test('F10 UX readiness fails closed for unsupported or malformed approval evidence', async () => {
+  const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
+  const base = { key: 'demo', stage: 'ux', path: 'ux.md', unique_key: 'ux_approval:abc', at: 1_767_225_600_000, type: 'ux_approval' };
+  for (const event of [
+    { ...base, version: 2, data: { digest: 'd', files: [] } },
+    { ...base, version: 1, data: { digest: 'd', files: 'not-an-array' } },
+  ]) {
+    const result = uxReadiness({ events: { forGate: () => [event], appendOnce: (row: unknown) => row }, featureKey: 'demo', docPath: 'ux.md', currentDigest: 'd', files: [], legacyApproved: true });
+    assert.equal(result.ready, false);
+  }
 });
 
 test('a longer approval key does not approve this feature document', () => {

@@ -17,13 +17,13 @@ test('F10 S15 UX start reuses first timestamp and refuses unavailable store', as
       return event;
     },
   };
-  const args = { events, featureKey: 'demo/F1-feature', docPath: './.maestro/docs/features/demo/F1-feature/ux.md', now: () => '2026-01-01T00:00:00Z' };
+  const args = { events, featureKey: 'demo/F1-feature', docPath: './.maestro/docs/features/demo/F1-feature/ux.md', now: () => 1_767_225_600_000 };
   const first = startUx(args);
-  const repeated = startUx({ ...args, now: () => '2026-01-02T00:00:00Z' });
+  const repeated = startUx({ ...args, now: () => 1_767_312_000_000 });
   assert.deepEqual(seen[0], ['demo/F1-feature', 'ux', '.maestro/docs/features/demo/F1-feature/ux.md']);
   assert.equal(first.created, true);
   assert.equal(repeated.created, false);
-  assert.equal(repeated.startedAt, '2026-01-01T00:00:00Z');
+  assert.equal(repeated.startedAt, 1_767_225_600_000);
   assert.equal(firstRows.length, 1);
   assert.equal(firstRows[0]!.type, 'gate_start');
   assert.equal(firstRows[0]!.revision_hash, null);
