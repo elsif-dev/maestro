@@ -389,8 +389,8 @@ Two tracks:
 
 ```
 maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--readiness Verified|Unverified] [--by qa|user] [--note T] | finish [REF]
-maestro feature gate DOC --author-run RUN_ID
-maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT
+maestro feature gate DOC [--author-run RUN_ID] [--json]
+maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json]
 maestro serve [--stop]
 maestro serve --foreground <worktree>
 ```
@@ -439,7 +439,7 @@ workflow:
 
 When `workflow.auto_approve` lists `hld`, `qa-plan`, or `plan`, those listed stage documents can be approved by the critic gate flow instead of the ordinary human approval path. Unlisted stages keep the existing check, stamp, and commit approval behavior.
 
-CLI: `maestro feature gate DOC --author-run RUN_ID` starts or advances the gate for the document's current revision. `author-run` is the author run whose revision is being reviewed; after a critic attempt is reserved it may be omitted on later calls. MCP: `feature_gate {path, author_run_id?}` returns the same action.
+CLI: `maestro feature gate DOC [--author-run RUN_ID] [--json]` starts or advances the gate for the document's current revision. Supply the concluded author run in this checkout to start a critic attempt; after an attempt is reserved, later calls can omit it. `--json` prints the structured result. MCP: `feature_gate {path, author_run_id?}` returns that result.
 
 Call flow:
 - `wait`: wait for the returned critic run, then call `feature gate` again.
@@ -448,9 +448,11 @@ Call flow:
 - `escalate`: present the author/critic positions, open blocking findings, and strongest objection to a person and record an explicit decision.
 - `human_path`: present the current revision to a person; no further critic launch runs for that path until a matching human approval is recorded.
 
-Record a person’s explicit decision with `maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT` (MCP `feature_gate_verdict {path, verdict, reason}`). A changes-requested verdict keeps the gate on the human path across revisions until a matching human approval for the current revision is recorded. Human verdicts are refused on a fresh critic-path gate and stale-hash evidence is refused.
+Record a person’s explicit decision with `maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json]` (MCP `feature_gate_verdict {path, verdict, reason}`). `--verdict` accepts exactly `approve` or `changes-requested`; `--reason` is required, and must be nonempty for `changes-requested`. `--json` prints the structured result. A changes-requested verdict keeps the gate on the human path across revisions until a matching human approval for the current revision is recorded. Human verdicts are refused on a fresh critic-path gate and stale-hash evidence is refused.
 
-Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document. Commands are not implemented yet in this worktree; this section documents the approved F2 contract.
+Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document.
+
+Gate refusals use these error codes: `unlisted_stage` (document is not an opted-in gate), `invalid_audit` (gate-audit markers are malformed, duplicated, or unmatched), `missing_status` (document has zero or several **Status:** lines), `missing_author_run` (no concluded author run in this checkout), `verdict_not_eligible` (the gate has not entered the human path, or a change request has no reason), `stale_hash` (verdict evidence is for another revision), `gate_evidence` (no eligible matching approval evidence), and `store_busy` (another controller holds the gate or an event conflicts). CLI errors print `ERROR [code]: message`; with `--json` the shape is `{ "error": { "code", "message", "path?", "current_revision_hash?", "verdict_revision_hash?" } }`. MCP gate errors use the same object and retain the error code.
 
 The built-in `qa` agent (Quinn) writes `qa-plan.md` in plan mode. In verify mode it runs `workflow.test_command` and records verdicts with `maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa`. Its access is `docs`, so on Codex its writes are confined to doc paths — a test command that writes caches or coverage outside them can fail. Patch the role with `roles: {qa: {access: write}}` or narrow `test_command`; the `maestro:configure` skill says the same.
 
