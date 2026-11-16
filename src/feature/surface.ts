@@ -56,9 +56,11 @@ export async function featureResolve(cwd: string, env: Record<string, string>, r
 }
 export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string, reader?: GateEventsReader) {
   const info = featureRoot(cwd, env);
-  if (reader) return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env, reader);
+  const feature = await refFor(cwd, env, ref, today);
+  if (reader || feature.kind !== 'feature' || !feature.folder || feature.id?.toUpperCase().startsWith('T'))
+    return deriveStage(info.root, feature, info.base, env, reader);
   const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
-  try { return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env, gateReaderFromStore(store)); }
+  try { return deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store)); }
   finally { store.close(); }
 }
 export async function featureUxStart(cwd: string, env: Record<string, string>, ref?: string, today?: string,
@@ -110,7 +112,7 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   catch (error) { mirror = async () => { throw error; }; }
   let approvalEvents = events;
   let approvalStore: ReturnType<typeof openStore> | undefined;
-  if (type === 'ux' && ref.kind === 'feature' && !approvalEvents) {
+  if (type === 'ux' && ref.kind === 'feature' && ref.folder && !ref.id?.toUpperCase().startsWith('T') && !approvalEvents) {
     const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
     approvalStore = store;
     try {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
@@ -43,6 +43,15 @@ test("approval commits only the doc and preserves unrelated staged and unstaged 
   assert.equal(git(root, "diff", "--cached", "--name-only"), "staged.txt");
   assert.equal(git(root, "status", "--porcelain", "modified.txt"), "?? modified.txt");
   assert.match(readFileSync(path, "utf8"), /\*\*Status:\*\* Approved/);
+});
+
+test('featureApprove leaves the UX gate store unopened for a PRD', async () => {
+  const { root } = repo();
+  const db = join(root, '.maestro/maestro.db');
+  assert.equal(existsSync(db), false);
+  const result = await featureApprove(root, env, rel, ['dev']);
+  assert.equal(result.type, 'prd');
+  assert.equal(existsSync(db), false);
 });
 
 test('approval commits a newly scaffolded untracked doc without disturbing other work', async () => {
