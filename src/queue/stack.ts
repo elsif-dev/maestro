@@ -12,7 +12,7 @@ export type StackResult = {
   expectedTrees: { entry_id: number; expected_tree: string }[];
 };
 
-function canonicalPath(batchId: number, checkoutRoot: string): string {
+export function canonicalPath(batchId: number, checkoutRoot: string): string {
   return join(realpathSync(checkoutRoot), ".maestro", "worktrees", `merge-queue-stack-${batchId}`);
 }
 

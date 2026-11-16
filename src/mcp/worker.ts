@@ -26,6 +26,7 @@ import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { batchSetupNeeded } from "../queue/batch-qa.ts";
 import { combinedDiffPaths, stackTipTree } from "../queue/combined-diff.ts";
+import { canonicalPath } from "../queue/stack.ts";
 import { realProbe } from "../routing/probe.ts";
 import { isEmptyStub, queueStubsPath } from "../runtimes/claude-stubs.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -481,9 +482,18 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     if (!QUEUE_CHILD_ROLES.has(a.role)) {
       throw new QueueDenied(`queue dispatch may only start qa or reviewer, not ${a.role}`);
     }
-    const batch = ctx.store.mergeQueue.batches.listOpen().find(b =>
-      ctx.store.mergeQueue.batches.claimedMemberCount(b.id) >= 2 &&
-      b.members.some(m => CLAIMED_STATES.has(ctx.store.mergeQueue.get(m.entry_id)?.state ?? "queued")));
+    let snapshot: string[];
+    try { snapshot = queueWorktreesOf(run, ctx.cfg.mainCheckout) ?? []; }
+    catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
+    const batches = ctx.store.mergeQueue.batches.listOpen().filter(b =>
+      ctx.store.mergeQueue.batches.claimedMemberCount(b.id) >= 2 && b.members.some(m => {
+        const entry = ctx.store.mergeQueue.get(m.entry_id);
+        if (!entry || !CLAIMED_STATES.has(entry.state)) return false;
+        try { return snapshot.includes(realpathSync(entry.worktree)); }
+        catch { return false; }
+      }));
+    if (batches.length > 1) throw new QueueDenied("ambiguous open batches for this queue run");
+    const batch = batches[0];
     if (batch) {
       const lock = ctx.store.mergeQueue.lock();
       let root: string;
@@ -497,6 +507,23 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       const cwd = real(a.cwd);
       const inside = (path: string) => path.startsWith(root + sep);
       const trees = batch.members.map(m => ({ entry_id: m.entry_id, expected_tree: m.expected_tree ?? "" }));
+      const preparedStack = (): { stack: string; tip: string } => {
+        if (!batch.stack_worktree || !isAbsolute(batch.stack_worktree) || !batch.base_tree || !batch.members.length) {
+          throw new QueueDenied("batch stack is incomplete or not absolute");
+        }
+        const stack = real(batch.stack_worktree);
+        const canonical = real(canonicalPath(batch.id, ctx.cfg.mainCheckout));
+        if (stack !== canonical || !inside(stack) || !allowed.has(stack)) {
+          throw new QueueDenied("batch stack worktree is not canonical and allowlisted");
+        }
+        if (trees.some(t => !t.expected_tree)) throw new QueueDenied("batch expected-tree sequence is incomplete");
+        let tip: string;
+        try { tip = (d.stackTipTree ?? stackTipTree)(stack); }
+        catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
+        if (tip !== trees.at(-1)!.expected_tree) throw new QueueDenied("stack tip tree is stale against the final expected tree");
+        return { stack, tip };
+      };
+      const { stack, tip } = preparedStack();
       const fingerprint = createHash("sha256").update(JSON.stringify([batch.id, batch.base_tree, trees])).digest("hex");
       const tags = { ...a.tags, queue_batch_id: String(batch.id), queue_attempt: fingerprint };
       const opts: Parameters<typeof dispatch>[1] = {
@@ -507,17 +534,11 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       let key: string;
       let reviewerEntryId: number | undefined;
       if (a.role === "qa") {
-        if (!batch.stack_worktree || !isAbsolute(batch.stack_worktree) || !batch.base_tree || !batch.members.length) throw new QueueDenied("batch stack is incomplete or not absolute");
-        const stack = real(batch.stack_worktree);
-        if (cwd !== stack || !inside(stack) || !allowed.has(stack)) throw new QueueDenied("cwd must be the registered, allowlisted batch stack worktree");
-        if (trees.some(t => !t.expected_tree)) throw new QueueDenied("batch expected-tree sequence is incomplete");
+        if (cwd !== stack) throw new QueueDenied("cwd must be the registered, allowlisted batch stack worktree");
         if (batch.qa_run_id) throw new QueueDenied("batch QA run already dispatched");
         if (!ctx.cfg.workflow.test_command?.trim()) throw new QueueDenied("workflow.test_command is required for full suite QA");
-        let tip: string;
         let paths: readonly string[];
         try {
-          tip = (d.stackTipTree ?? stackTipTree)(stack);
-          if (tip !== trees.at(-1)!.expected_tree) throw new QueueDenied("stack tip tree is stale against the final expected tree");
           paths = (d.combinedDiffPaths ?? combinedDiffPaths)(batch.base_tree, tip, stack);
           if (!Array.isArray(paths) || !paths.every(p => typeof p === "string")) throw new QueueDenied("combined diff paths are invalid");
         } catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
@@ -526,16 +547,13 @@ function registerQueueTools(server: McpServer, d: Deps): void {
         opts.leasePriority = MERGE_QUEUE_LEASE_PRIORITY;
         key = `qa:${batch.id}:${fingerprint}`;
       } else {
-        let owners: string[];
-        try { owners = queueWorktreesOf(run, ctx.cfg.mainCheckout) ?? []; }
-        catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
         const matches = batch.members.filter(m => {
           const owner = ctx.store.mergeQueue.get(m.entry_id)?.worktree;
           if (!owner) return false;
           try { return realpathSync(owner) === cwd; }
           catch { return false; }
         });
-        if (matches.length !== 1 || !inside(cwd) || !owners.includes(cwd) || !allowed.has(cwd)) {
+        if (matches.length !== 1 || !inside(cwd) || !snapshot.includes(cwd) || !allowed.has(cwd)) {
           throw new QueueDenied("cwd must be exactly one unremoved, allowlisted batch member owner worktree");
         }
         const member = matches[0]!;

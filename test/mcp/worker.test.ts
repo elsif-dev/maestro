@@ -26,14 +26,14 @@ import { readPr, writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 
-async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: boolean; diffPaths?: string[]; diffError?: Error; testCommand?: boolean; skipTrees?: boolean } = {}) {
+async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: boolean; diffPaths?: string[]; diffError?: Error; testCommand?: boolean; skipTrees?: boolean; skipStack?: boolean; olderBatch?: boolean; ownerAsStack?: boolean; ambiguousBatches?: boolean } = {}) {
   const config = CONFIG.replace("roles:\n", `${options.testCommand === false ? "" : 'workflow:\n  test_command: "true"\n'}roles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n`);
   const p = makeProject(config);
   const fake = createFakeDrain();
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   const ownerRoot = join(p.root, ".maestro", "worktrees");
   mkdirSync(ownerRoot, { recursive: true });
-  const owners = ["owner-a", "owner-b"].map((name) => {
+  const owners = ["owner-a", "owner-b", ...(options.ambiguousBatches ? ["owner-c", "owner-d"] : [])].map((name) => {
     const path = join(ownerRoot, name);
     execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", name, path]);
     return realpathSync(path);
@@ -42,16 +42,30 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
   p.store.insertRun(run("f4-queue", { role: "merge-queue", checkout: p.root, cwd: p.root, tags: {
     queue_worktrees: JSON.stringify(snapshot.worktrees), queue_git_paths: JSON.stringify(snapshot.gitPaths),
   } }));
+  if (options.olderBatch) {
+    const olderOwner = join(ownerRoot, "older-owner");
+    execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", "older-owner", olderOwner]);
+    const oldMembers = [2398, 2399].map(pr => p.store.mergeQueue.insert({
+      pr, branch: "older-owner", worktree: olderOwner, report_to: "owner", enqueued_at: 0, state: "testing", updated_at: 0,
+    }));
+    p.store.mergeQueue.batches.open({ base_tree: "older-base", entry_ids: oldMembers.map(m => m.id), at: 1 });
+  }
   const members = owners.slice(0, options.oneEntry ? 1 : 2).map((worktree, i) => p.store.mergeQueue.insert({
     pr: 2401 + i, branch: `owner-${i}`, worktree, report_to: "owner", enqueued_at: i + 1, state: "testing", updated_at: i + 1,
   }));
   const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: members.map(m => m.id), at: 3 });
+  if (options.ambiguousBatches) {
+    const otherMembers = owners.slice(2).map((worktree, i) => p.store.mergeQueue.insert({
+      pr: 2403 + i, branch: `owner-${i + 2}`, worktree, report_to: "owner", enqueued_at: i + 3, state: "testing", updated_at: i + 3,
+    }));
+    p.store.mergeQueue.batches.open({ base_tree: "other-base", entry_ids: otherMembers.map(m => m.id), at: 4 });
+  }
   if (options.removeFirst && members.length > 1) p.store.mergeQueue.batches.removeMember(batch.id, members[0]!.id, 4);
   const survivors = options.removeFirst ? members.slice(1) : members;
   const trees = survivors.map((m, i) => ({ entry_id: m.id, expected_tree: i === survivors.length - 1 ? "tip" : "prefix" }));
   const stack = join(ownerRoot, `merge-queue-stack-${batch.id}`);
   mkdirSync(stack);
-  p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stack, base_tree: "base", updated_at: 5 });
+  if (!options.skipStack) p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: options.ownerAsStack ? owners[0]! : stack, base_tree: "base", updated_at: 5 });
   if (!options.skipTrees) p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 5);
   p.store.mergeQueue.setLock({ driver_id: "f4-driver", generation: 1, state: "running", run_id: "f4-queue", heartbeat_at: 5, run_allowlist: [...owners, stack] });
   fake.scriptCombinedDiff({ baseTree: "base", tipTree: "tip", paths: options.diffPaths ?? ["src/index.ts"], error: options.diffError });
@@ -103,6 +117,43 @@ test("S1: batch QA accepts only its registered realpath with complete current tr
   assert.equal(foreign.result?.isError, true);
   assert.match(foreign.result?.content?.[0]?.text ?? "", /stack|cwd|registered/i);
   assert.equal(f.fake.dispatchCount("qa"), 1);
+});
+
+test("S1: batch dispatch selects the open batch owned by this run's frozen worktrees", async t => {
+  const f = await f4WorkerFixture({ olderBatch: true }); t.after(() => f.close());
+  const result = await f.call("dispatch", { role: "qa", brief: "current stack", cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.equal(f.fake.calls[0]?.cwd, f.stack);
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: f.batch.id })?.qa_run_id, result.result.structuredContent.run_id);
+});
+
+test("S1/S4: ambiguous open multi-member batches refuse both child roles before launch", async t => {
+  const f = await f4WorkerFixture({ ambiguousBatches: true }); t.after(() => f.close());
+  for (const [role, cwd] of [["qa", f.stack], ["reviewer", f.owners[0]]] as const) {
+    const result = await f.call("dispatch", { role, brief: role, cwd });
+    assert.equal(result.result?.isError, true, `${role}: ${JSON.stringify(result)}`);
+    assert.match(result.result?.content?.[0]?.text ?? "", /ambiguous open batches/i, role);
+  }
+  assert.equal(f.fake.launchAttempts.length, 0);
+});
+
+test("S1: an owner worktree registered as a batch stack cannot receive QA", async t => {
+  const f = await f4WorkerFixture({ ownerAsStack: true }); t.after(() => f.close());
+  const result = await f.call("dispatch", { role: "qa", brief: "false stack", cwd: f.owners[0] });
+  assert.equal(result.result?.isError, true, JSON.stringify(result));
+  assert.equal(f.fake.launchAttempts.length, 0);
+});
+
+test("S4: reviewer dispatch requires a canonical, complete, current stack attempt", async t => {
+  for (const kind of ["missing-stack", "incomplete-trees", "stale-tip"] as const) {
+    const f = await f4WorkerFixture({ skipStack: kind === "missing-stack", skipTrees: kind === "incomplete-trees" });
+    t.after(() => f.close());
+    if (kind === "stale-tip") f.p.store.mergeQueue.batches.setExpectedTrees(f.batch.id,
+      f.trees.map((tree, i) => ({ ...tree, expected_tree: i === f.trees.length - 1 ? "stale-tip" : tree.expected_tree })), 7);
+    const result = await f.call("dispatch", { role: "reviewer", brief: "review", cwd: f.owners[0] });
+    assert.equal(result.result?.isError, true, `${kind}: ${JSON.stringify(result)}`);
+    assert.equal(f.fake.launchAttempts.length, 0, kind);
+  }
 });
 
 test("S1: incomplete, stale, and no-longer-allowlisted stacks refuse QA before launch", async t => {
