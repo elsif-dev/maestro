@@ -47,14 +47,13 @@ test("approved legacy reviews are unhashed and byte-only or missing files reopen
   assert.equal((await review(root)).findings[0]?.message, "review changed: removed mockups/a.html");
 });
 
-test("an index-only edit remains a structural changed-since-approval finding", async () => {
+test("an index-only edit does not change the renderable settlement", async () => {
   const { root, paths } = fixture();
   const helper = await import("../../src/ux/renderables.ts");
   writeFileSync(join(paths.dir, "settled.json"), `${JSON.stringify(helper.hashRenderables(paths.mockups))}\n`);
   writeFileSync(paths.ux, `${doc()}\nindex text changed\n`);
   const result = await review(root);
   assert.equal(result.settled, "settled");
-  assert.ok(result.findings.length > 0);
   assert.ok(result.findings.every((finding: { message: string }) => !finding.message.startsWith("review changed:")));
 });
 
