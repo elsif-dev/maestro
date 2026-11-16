@@ -389,6 +389,8 @@ Two tracks:
 
 ```
 maestro feature start REF | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--readiness Verified|Unverified] [--by qa|user] [--note T] | finish [REF]
+maestro feature gate DOC --author-run RUN_ID
+maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT
 maestro serve [--stop]
 maestro serve --foreground <worktree>
 ```
@@ -432,6 +434,23 @@ workflow:
 `workflow.auto_approve` lists the plan gates a critic may approve. The only legal names are `hld`, `qa-plan`, and `plan`. Omit the key, or set `[]`, and no stage is opted in; that empty list is the default. The sample above opts in all three. Any other name, including `ux`, `signoff`, `merge`, `prd`, and `idea`, fails config load, and the error names that entry. A repeated legal name is stored once, in the order first written. `auto_approve` in `.maestro/config.local.yml` replaces the committed list and does not append. Loading this list does not change approval or the feature-start prompts; later slices read the loaded value.
 
 `${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
+
+### Critic-approved plan gates
+
+When `workflow.auto_approve` lists `hld`, `qa-plan`, or `plan`, those listed stage documents can be approved by the critic gate flow instead of the ordinary human approval path. Unlisted stages keep the existing check, stamp, and commit approval behavior.
+
+CLI: `maestro feature gate DOC --author-run RUN_ID` starts or advances the gate for the document's current revision. `author-run` is the author run whose revision is being reviewed; after a critic attempt is reserved it may be omitted on later calls. MCP: `feature_gate {path, author_run_id?}` returns the same action.
+
+Call flow:
+- `wait`: wait for the returned critic run, then call `feature gate` again.
+- `revise`: give the blocking findings to the author, revise the document, then call `feature gate` again. A failed round may return `revise` with no blocking findings (plus a failure reason). A document changed during review returns `resubmit` with the previous and current revision hashes; submit the current revision (subject to the round cap), and starting a new critic attempt for it needs the current revision’s author run id (`--author-run`).
+- `approved`: the current revision has a complete matching approval, then call `maestro feature approve DOC`.
+- `escalate`: present the author/critic positions, open blocking findings, and strongest objection to a person and record an explicit decision.
+- `human_path`: present the current revision to a person; no further critic launch runs for that path until a matching human approval is recorded.
+
+Record a person’s explicit decision with `maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT` (MCP `feature_gate_verdict {path, verdict, reason}`). A changes-requested verdict keeps the gate on the human path across revisions until a matching human approval for the current revision is recorded. Human verdicts are refused on a fresh critic-path gate and stale-hash evidence is refused.
+
+Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document. Commands are not implemented yet in this worktree; this section documents the approved F2 contract.
 
 The built-in `qa` agent (Quinn) writes `qa-plan.md` in plan mode. In verify mode it runs `workflow.test_command` and records verdicts with `maestro feature signoff --set S<n>=<Pass|Fail|Unverified> --by qa`. Its access is `docs`, so on Codex its writes are confined to doc paths — a test command that writes caches or coverage outside them can fail. Patch the role with `roles: {qa: {access: write}}` or narrow `test_command`; the `maestro:configure` skill says the same.
 
