@@ -132,6 +132,18 @@ test("F2 S6 one-entry drain claim", async t => {
   assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
 });
 
+test("S7 release gate keeps queueNext on one-entry claimNext", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 8;
+  seedPr(f, 430); seedPr(f, 431);
+  const first = f.p.store.mergeQueue.insert({ pr: 430, branch: "b430", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const second = f.p.store.mergeQueue.insert({ pr: 431, branch: "b431", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
+  seedRunningLock(f);
+  const result = await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin });
+  assert.equal(result.entry?.id, first.id);
+  assert.equal(f.p.store.mergeQueue.get(second.id)?.state, "queued");
+});
+
 test("driver recovery requeues a stale active entry before the fenced run claims it", async t => {
   const f = fixture(t);
   seedPr(f, 1);

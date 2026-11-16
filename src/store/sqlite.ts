@@ -780,6 +780,46 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           }
           return b as unknown as import("./store.ts").MergeQueueBatch;
         },
+        listOpen() {
+          const ids = db.prepare("SELECT id FROM merge_queue_batches WHERE state = 'open' ORDER BY id").all() as { id: number }[];
+          return ids.map(({ id }) => store.mergeQueue.batches.readOpen({ id })!);
+        },
+        setStack(id, set) {
+          if (!set.stack_worktree.trim() || !set.base_tree.trim()) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batches SET stack_worktree = ?, updated_at = ?
+            WHERE id = ? AND state = 'open' AND base_tree = ? AND (stack_worktree IS NULL OR stack_worktree = ?)`)
+            .run(set.stack_worktree, set.updated_at, id, set.base_tree, set.stack_worktree).changes) > 0;
+        },
+        setExpectedTrees(id, trees, at) {
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch || trees.length !== batch.members.length) return false;
+            for (let i = 0; i < trees.length; i++) {
+              if (trees[i]!.entry_id !== batch.members[i]!.entry_id || !trees[i]!.expected_tree.trim()) return false;
+            }
+            const update = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = ? WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            for (const tree of trees) update.run(tree.expected_tree, id, tree.entry_id);
+            db.prepare(`UPDATE merge_queue_batches SET qa_class = NULL, tested_tree = NULL, qa_run_id = NULL,
+              inconclusive_retries = 0, resolve_cursor = NULL, updated_at = ? WHERE id = ? AND state = 'open'`).run(at, id);
+            return true;
+          });
+        },
+        removeMember(id, entryId, at) {
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET removed_at = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(at, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        closeEmpty(id, at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
+            duration_ms = ? - claimed_at, updated_at = ? WHERE id = ? AND state = 'open'
+            AND NOT EXISTS (SELECT 1 FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL)`)
+            .run(at, at, at, id, id).changes) > 0;
+        },
         recordQa(id, set) {
           if (set.inconclusive_retries === undefined) {
             const cols = ["qa_class = ?", "updated_at = ?"];
