@@ -1,6 +1,6 @@
 # Plan: Verdict record and round engine
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F2 Verdict record and round engine (#263)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F2-verdict-record-and-round-engine/architecture.md@cbe8d26
