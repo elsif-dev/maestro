@@ -1,0 +1,8 @@
+Controller pane
+ux_check({ slug: "checkout-review" })
+Finding: review changed: changed mockups/output.ansi
+Result: settled: changed; exit code 1
+
+Return to U2 iteration through ux-designer.
+Revise the frame, check again, reopen the rendered page, and ask for approval.
+After explicit approval: ux_settle, then ux_check.

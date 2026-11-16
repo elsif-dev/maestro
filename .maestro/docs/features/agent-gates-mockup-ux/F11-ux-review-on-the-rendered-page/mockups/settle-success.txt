@@ -1,0 +1,6 @@
+$ maestro ux settle checkout-review
+Approved review committed: 4a81d2f
+$ maestro ux check checkout-review
+No findings.
+settled: settled
+exit code: 0

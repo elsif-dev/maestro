@@ -1,0 +1,4 @@
+$ maestro ux check checkout-review
+settled.json:1: invalid settlement record: settled.json
+settled: invalid
+exit code: 1

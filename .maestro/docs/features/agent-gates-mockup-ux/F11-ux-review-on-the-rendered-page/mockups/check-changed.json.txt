@@ -1,0 +1,9 @@
+{
+  "findings": [
+    { "path": "settled.json", "line": 1, "message": "review changed: added mockups/errors/new.txt" },
+    { "path": "settled.json", "line": 1, "message": "review changed: changed mockups/output.ansi" },
+    { "path": "settled.json", "line": 1, "message": "review changed: removed mockups/old.html" }
+  ],
+  "settled": "changed"
+}
+exit code: 1
