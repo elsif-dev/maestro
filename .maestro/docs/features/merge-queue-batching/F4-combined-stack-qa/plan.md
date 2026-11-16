@@ -12,7 +12,7 @@
 - Work test first. Task 1 writes failing automated tests for all approved S1–S10 scenarios before production changes. Preserve the approved PRD, architecture, and QA contracts. The controller reviews each diff with `git diff` and the `reviewer` role.
 - Follow AGENTS.md: Node `>=24.16`, ESM, erasable TypeScript only (no `enum`, `namespace`, or parameter properties), `.ts` suffixes on relative imports, no new dependencies or native modules. Only `src/config/` and `src/runner/` read `process.env`, except the existing out-of-process OpenCode plugin; inject environment, clock, and probe elsewhere.
 - Keep `src/store/migrations.ts` append-only and untouched: F10 already added the required batch columns. Do not change `leases.db` schema or major version. Use the existing SQLite store for file-backed and in-memory fixtures; there is no separate in-memory store implementation to update.
-- Keep `BATCH_ENABLED = false` and the live one-entry `queueNext → claimNext` path unchanged. F4 does not merge members, change the drain procedure, or implement F5–F8 recovery and isolation. F11 owns batch procedure text; the skill edit here only points its manifest list at the code-owned source.
+- Keep `BATCH_ENABLED = false` and the live one-entry `queueNext → claimNext` path unchanged. F4 does not merge members, change the drain procedure, or implement F5–F8 recovery and isolation. F11 owns batch procedure text; the skill edit here preserves its explicit manifest list and adds a drift check against the code-owned set.
 - Use F13's `createFakeDrain`, temporary local stores and git repositories, injected combined-diff and clock boundaries, and host dispatch/lease fakes. Never start a model CLI, GitHub request, or real cmux/herdr session. Clean up temporary fixtures. No seed script, account, flag, service, port, or sign-off setup is required.
 - Run targeted files with `npm run test:file -- <files>`, never bare `node --test`. Run `npm run test:quiet` after integration, acquiring and releasing the heavy-command lease if available. The controller schedules the cheapest-cloud-tier qa run before the PR. `Tier: pool` means no explicit tier override.
 
@@ -75,18 +75,18 @@ Own the exact manifest/lockfile basename list from the approved architecture in 
 **Files:** src/queue/verdict.ts, src/queue/ops.ts
 **Covers:** S5, S7, S9
 
-Keep F1's `classifyQa` and `recordQaVerdict`. For an explicit batch target, validate the recorded QA run, live member, complete expected trees, and exact final expected tree against the captured stack tip within the same store transaction as verdict recording. Preserve idempotent identical reports. Guard the solo bounce/fail effect by original claim semantics, so an originally multi-member batch with one survivor stays batch-scoped. Keep true one-entry behavior and public `merge_queue_update` schema unchanged. Do not merge members or copy a red result to each member. Run targeted verdict tests and report results.
+Keep F1's `classifyQa` and `recordQaVerdict`. In `recordQaVerdict`, apply strict prepared-attempt validation only when the original claim had at least two members and expected trees were recorded: require the recorded QA run, a live member, the complete expected-tree sequence, and the exact final expected tree against the captured stack tip in the same store transaction as verdict recording. Otherwise preserve F1's class-only and inconclusive-retry semantics (F1 S4/S10). At the public `merge_queue_update` boundary in `src/queue/ops.ts`, refuse any QA verdict for a batch originally claimed with at least two members unless its expected-tree sequence is complete, `qa_run_id` matches the recorded run, and `tested_tree` is the final expected tree. Preserve idempotent identical reports. Key the solo bounce/fail effect on original claim size, so an originally multi-member batch with one survivor stays batch-scoped. Keep true one-entry behavior and the public schema unchanged. Do not merge members or copy a red result to each member. Run targeted verdict tests and report results.
 
-### Task 6. Point the skill's setup list to code
+### Task 6. Keep the skill's setup list synchronized with code
 
 **Role:** dev
 **Tier:** pool
 **Wave:** 3
 **Depends on:** Task 1, Task 4
-**Files:** plugin/skills/merge-queue/SKILL.md
+**Files:** plugin/skills/merge-queue/SKILL.md, src/queue/batch-qa.ts, test/skills/merge-queue.test.ts
 **Covers:** S2
 
-Replace the duplicated manifest/lockfile enumeration in the existing solo setup instruction with a reference to the code-owned list in `src/queue/batch-qa.ts`. Leave the batch procedure for F11. Run the targeted skill test if this edit changes its contract, and report results.
+Keep the explicit manifest/lockfile enumeration in the existing solo setup instruction: this skill ships with the plugin and runs in other projects where `src/queue/batch-qa.ts` does not exist. Export `SETUP_FILES` from `src/queue/batch-qa.ts` and add a drift check in `test/skills/merge-queue.test.ts` asserting that the skill lists exactly that set. Leave the batch procedure for F11. Run the targeted skill test and report results.
 
 ### Task 7. Route batch children through the existing worker tools
 
