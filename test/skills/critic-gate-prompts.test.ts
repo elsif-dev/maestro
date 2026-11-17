@@ -115,11 +115,21 @@ test("F4 S7 critic-gate.md covers every GateResult action and GateError code rea
   for (const literal of [...actions, ...codes]) assert.match(body, new RegExp(`\\b${literal}\\b`), `critic-gate.md: missing ${literal}`);
 });
 
+function actionEntry(body: string, action: string): string {
+  const actionLine = (name: string): RegExp =>
+    new RegExp(`^(?:[-*]\\s*|#{2,4}\\s*|\\|\\s*)(?:\\*\\*|\\x60)?${name}(?:\\*\\*|\\x60)?(?:\\s|:|\\||—|-)`, "m");
+  const start = body.search(actionLine(action));
+  assert.ok(start >= 0, `critic-gate.md: missing ${action} action entry`);
+  const rest = body.slice(start + 1);
+  const next = ["wait", "revise", "resubmit", "approved", "escalate", "human_path"]
+    .map((other) => rest.search(actionLine(other))).filter((at) => at >= 0);
+  const heading = rest.search(/^#{1,6}\s/m);
+  if (heading >= 0) next.push(heading);
+  return body.slice(start, next.length ? start + 1 + Math.min(...next) : undefined);
+}
+
 function reviseParagraph(): string {
-  const body = critic();
-  const paragraph = body.split(/\n\s*\n/).find((part) => /(?:^|\n)\s*(?:[-*]\s*)?`?revise`?(?:\s|:|\b)/i.test(part));
-  assert.ok(paragraph, "critic-gate.md: missing revise paragraph");
-  return paragraph;
+  return actionEntry(critic(), "revise");
 }
 
 test("F4 S8 critic-gate.md treats a failure_reason-only revise exactly like a blocking revise", () => {
@@ -138,18 +148,8 @@ test("F4 S10 critic-gate.md's escalate and human_path steps reuse the stage's op
   const body = critic();
   for (const field of ["author_position", "critic_position", "open_blocking_findings", "strongest_objection", "entry_reason"])
     assert.match(body, new RegExp(`\\b${field}\\b`), `critic-gate.md: missing ${field}`);
-  const actionLine = (action: string): RegExp =>
-    new RegExp(`^(?:[-*]\\s*|#{2,4}\\s*|\\|\\s*)(?:\\*\\*|\\x60)?${action}(?:\\*\\*|\\x60)?(?:\\s|:|\\||—|-)`, "m");
-  const entry = (action: string): string => {
-    const start = body.search(actionLine(action));
-    assert.ok(start >= 0, `critic-gate.md: missing ${action} action entry`);
-    const rest = body.slice(start + 1);
-    const next = ["wait", "revise", "resubmit", "approved", "escalate", "human_path"]
-      .map((other) => rest.search(actionLine(other))).filter((at) => at >= 0);
-    return body.slice(start, next.length ? start + 1 + Math.min(...next) : undefined);
-  };
-  const escalation = entry("escalate");
-  const human = entry("human_path");
+  const escalation = actionEntry(body, "escalate");
+  const human = actionEntry(body, "human_path");
   for (const [action, text, question] of [
     ["escalate", escalation, "Approve this document after the critic escalation?"],
     ["human_path", human, "Approve this document on the human path?"],
