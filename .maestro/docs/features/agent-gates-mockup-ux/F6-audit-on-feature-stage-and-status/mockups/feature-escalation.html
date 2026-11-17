@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Feature stage · escalation and same-runtime mark</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:1050px;margin:auto}h1{font-size:1.5rem}p{max-width:80ch}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Feature stage · escalation and same-runtime mark</h1><p>The round array preserves history and its order. The final blocked round remains blocked; escalation and human path are explicit evidence.</p><pre>$ maestro feature stage agent-gates-mockup-ux
+{
+  "ref": {"kind":"feature","prd":"agent-gates-mockup-ux","prdPath":".maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md","id":"F6","title":"Audit on feature stage and status","slug":"audit-on-feature-stage-and-status","key":"agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status","folder":".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status","branch":"feat/agent-gates-mockup-ux-f6-audit-on-feature-stage-and-status","issue":"#267"},
+  "track":"feature",
+  "stage": "plan",
+  "docs": [{"type":"architecture","path":".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status/architecture.md","status":"Draft","changed":false}],
+  "userVisible": true,
+  "openTasks": [],
+  "blocking": [],
+  "reason": "plan.md is not Approved.",
+  "audit": {
+    "feature_key": "agent-gates-mockup-ux",
+    "gates": [
+      {
+        "stage": "plan",
+        "path": "plan.md",
+        "rounds": [
+          {
+            "round_number": 1,
+            "findings": [{"text":"No operator confirmation is required.","blocking":true,"reason":"correctness"}],
+            "strongest_objection": "The plan has no verifiable completion signal.",
+            "verdict": "blocked",
+            "same_runtime": true
+          },
+          {
+            "round_number": 2,
+            "findings": [{"text":"Rollback completion has no observable check.","blocking":true,"reason":"untestable_plan"}],
+            "strongest_objection": "The operator action cannot be verified during acceptance.",
+            "verdict": "blocked",
+            "same_runtime": false
+          },
+          {
+            "round_number": 3,
+            "findings": [{"text":"The operator action cannot be verified during acceptance.","blocking":true,"reason":"untestable_plan"}],
+            "strongest_objection": "The operator action cannot be verified during acceptance.",
+            "verdict": "blocked",
+            "same_runtime": false
+          }
+        ],
+        "escalation": {
+          "author_position": "The deployment checklist covers rollback.",
+          "critic_position": "This plan must make completion observable.",
+          "open_blocking_findings": ["Rollback completion has no observable check."],
+          "strongest_objection": "The checklist may not be followed."
+        },
+        "verdict": "changes-requested",
+        "human_verdict": "changes-requested",
+        "human_reason": "Please require an observable check.",
+        "human_path": true
+      }
+    ]
+  }
+}</pre></main></html>

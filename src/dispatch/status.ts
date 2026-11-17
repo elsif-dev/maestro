@@ -17,8 +17,12 @@ import { importAttemptSamples } from "../runner/sample-import.ts";
 import { realHostProbe } from "../routing/probe.ts";
 import { resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import { reportThroughput, type ThroughputReport } from "../lease/throughput.ts";
+import { featureAudit } from "../feature/audit.ts";
+import type { FeatureAudit } from "../feature/gate-audit-events.ts";
+import type { FeatureRef } from "../feature/ref.ts";
+import { refFor } from "../feature/surface.ts";
 
-export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string };
+export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string; audit?: FeatureAudit };
 
 export type MachineSummary = LeaseSummary & {
   load: { load1: number | null; freeMemBytes: number | null; cores: number | null; threshold: number | null; thresholdSource: "override" | "auto" | "unavailable" };
@@ -63,11 +67,45 @@ const parse = (a: Attempt): Parsed =>
   runtimeFor(a.runtime).parse(existsSync(a.log_path) ? readFileSync(a.log_path, "utf8") : "");
 
 /**
+ * Best-effort feature audit enrichment. Ref resolution is cached by a run's
+ * cwd and projection by feature key for one call. A cwd that does not resolve
+ * to a feature, or an unreadable audit store, only omits the optional field;
+ * it never drops a base status row.
+ */
+async function attachAudits(ctx: Ctx, rows: StatusRow[], cwds: string[], filtered: boolean): Promise<FeatureAudit[]> {
+  const refs = new Map<string, Promise<FeatureRef | undefined>>();
+  const projections = new Map<string, Promise<FeatureAudit | undefined>>();
+  const found: FeatureAudit[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < rows.length; i++) {
+    const cwd = cwds[i]!;
+    let refPromise = refs.get(cwd);
+    if (!refPromise) {
+      refPromise = refFor(cwd, ctx.env).catch(() => undefined);
+      refs.set(cwd, refPromise);
+    }
+    const ref = await refPromise;
+    if (!ref || ref.kind !== "feature") continue;
+    let projection = projections.get(ref.key);
+    if (!projection) {
+      projection = Promise.resolve().then(() => featureAudit(ctx.store, ref)).catch(() => undefined);
+      projections.set(ref.key, projection);
+    }
+    const audit = await projection;
+    if (!audit || seen.has(ref.key)) continue;
+    seen.add(ref.key);
+    found.push(audit);
+    if (filtered) rows[i] = { ...rows[i]!, audit };
+  }
+  return found;
+}
+
+/**
  * Where runs stand, without waiting: a concluded run's stored report (minus
  * `result`), else one built from its attempts so far with the live status.
- * Unknown ids throw; with no ids, all runs (or the active ones).
+ * Unknown ids reject; with no ids, all runs (or the active ones).
  */
-export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): StatusRow[] | { runs: StatusRow[]; machine: MachineSummary; throughput: ThroughputReport } {
+export async function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Promise<StatusRow[] | { runs: StatusRow[]; machine: MachineSummary; throughput: ThroughputReport; audits?: FeatureAudit[] }> {
   const { store, cfg } = ctx;
   const leasePath = leaseDbPath(ctx.env, homedir);
   let leaseSnapshot: LeaseSummary = { holders: [], queue: [] };
@@ -84,9 +122,11 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
         return r;
       })
     : store.listRuns({ active: o.active });
+  const rowCwds: string[] = [];
   const result: StatusRow[] = runs.flatMap((run): StatusRow[] => {
     const attempts = store.attempts(run.id);
     if (!attempts.length) return [];
+    rowCwds.push(run.cwd); // one row per run with attempts, in returned-run order
     for (const attempt of attempts) importAttemptSamples(store, run, attempt);
     let report: Report;
     if (run.concluded_at !== undefined && run.report !== undefined) report = run.report as Report;
@@ -139,8 +179,10 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
     return [ending ? { ...rest, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }
       : { ...rest, status: live, open_questions, ...leaseWait, ...leaseFields, ...(docs_url ? { docs_url } : {}), ...(task ? { task } : {}) }];
   });
-  if (o.ids !== undefined && o.ids.length > 0) return result;
-  if (o.active === true) return result;
+  if ((o.ids !== undefined && o.ids.length > 0) || o.active === true) {
+    await attachAudits(ctx, result, rowCwds, true);
+    return result;
+  }
 
   let throughput: ThroughputReport;
   try {
@@ -155,5 +197,6 @@ export function status(ctx: Ctx, o: { ids?: string[]; active?: boolean }): Statu
       error: error instanceof Error ? error.message : String(error),
     };
   }
-  return { runs: result, machine: machineSummary(ctx, leaseSnapshot, leaseError), throughput };
+  const audits = await attachAudits(ctx, result, rowCwds, false);
+  return { runs: result, machine: machineSummary(ctx, leaseSnapshot, leaseError), throughput, ...(audits.length ? { audits } : {}) };
 }
