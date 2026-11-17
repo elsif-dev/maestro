@@ -16,12 +16,13 @@ export type Approval = { root: string; path: string; type: DocType; key: string;
 export type Mirror = (a: Approval) => Promise<void>;
 
 type ApprovalResult = { commit: string; type: DocType; key: string; mirror: "done" | "skipped" | { error: string }; warning?: string; ux_approval?: { digest: string; files: number } }
-  | { error: 'store_unavailable'; stage: 'ux' };
+  | { error: 'store_unavailable'; stage: 'ux' }
+  | { error: 'ux_mockups_unavailable'; stage: 'ux'; reason: string };
 type ApproveInput = { root: string; path: string; ref: FeatureRef; roles: string[]; env: Record<string, string>; mirror?: Mirror; events?: UxGateEvents; now?: () => number;
   autoApprove?: string[]; gateEvents?: GateEventsReader; preOptInClassification?: (events: GateEvent[]) => boolean };
 
-/** Returns undefined only when the gate event read fails; an unsafe renderable tree throws. */
-function classifyForApproval(o: ApproveInput, events: UxGateEvents): 'rendered' | 'prose' | 'new' | undefined {
+/** Returns undefined for store failures and a structured result for unsafe mockups. */
+function classifyForApproval(o: ApproveInput, events: UxGateEvents): 'rendered' | 'prose' | 'new' | undefined | { error: 'ux_mockups_unavailable'; stage: 'ux'; reason: string } {
   let readFailed = false;
   const reader: Pick<UxGateEvents, 'forGate'> = {
     forGate: (...args) => {
@@ -30,7 +31,10 @@ function classifyForApproval(o: ApproveInput, events: UxGateEvents): 'rendered' 
     },
   };
   try { return classifyUxPath({ root: o.root, ref: o.ref, docPath: o.path, reader }).path; }
-  catch (error) { if (readFailed) return undefined; throw error; }
+  catch (error) {
+    if (readFailed) return undefined;
+    return { error: 'ux_mockups_unavailable', stage: 'ux', reason: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function git(root: string, env: Record<string, string>, ...args: string[]): string {
@@ -85,6 +89,7 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
   if (type === 'ux' && o.ref.kind === 'feature' && o.events) {
     const path = classifyForApproval(o, o.events);
     if (path === undefined) return { error: 'store_unavailable', stage: 'ux' };
+    if (typeof path === 'object') return path;
     if (path !== 'prose') {
       ux = hashRenderables(join(o.root, o.ref.folder!, 'mockups'));
       const start = startUx({ events: o.events, featureKey: o.ref.key, docPath: o.path, now: o.now ?? Date.now });

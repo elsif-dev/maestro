@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
@@ -456,6 +456,26 @@ test('F13 S6 approval with a throwing reader returns store_unavailable without m
   assert.deepEqual(result, { error: 'store_unavailable', stage: 'ux' });
   assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), before);
   assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+});
+
+test('F13 unsafe mockups root blocks UX approval before any mutation', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder), { recursive: true });
+  mkdirSync(join(root, 'outside'));
+  symlinkSync(join(root, 'outside'), join(root, f13Folder, 'mockups'));
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const before = readFileSync(join(root, f13UxPath), 'utf8');
+  const head = git(root, 'rev-parse', 'HEAD');
+  const { rows, port } = f13Port();
+
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+
+  assert.equal(result.error, 'ux_mockups_unavailable');
+  assert.equal(result.stage, 'ux');
+  assert.match(result.reason, /mockups/);
+  assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), before);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+  assert.deepEqual(rows, []);
 });
 
 test('F13 S7 approval commits for UX and another stage keep their SHAs', async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +97,45 @@ test('F13 S2 CLI ux-start reports rendered with ISO startedAt for a new feature'
     assert.equal(started.path, 'rendered');
     assert.equal(started.created, true);
     assert.equal(new Date(started.startedAt).toISOString(), started.startedAt);
+  } finally { p.store.close(); }
+});
+
+test('F13 unsafe mockups root blocks CLI ux-start without recording gate_start', async () => {
+  const p = f13Setup();
+  const folder = '.maestro/docs/features/demo/F10-rendered';
+  try {
+    mkdirSync(join(p.root, 'outside'));
+    symlinkSync(join(p.root, 'outside'), join(p.root, folder, 'mockups'));
+    const result = await invoke(p, 'ux-start', 'demo F10');
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /blocked:.*mockups/i);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.error, 'ux_mockups_unavailable');
+    assert.equal(parsed.stage, 'ux');
+    assert.equal(parsed.started, false);
+    assert.match(parsed.reason, /mockups/);
+    assert.deepEqual(p.store.gateEvents.forGate('demo/F10-rendered', 'ux', `${folder}/ux.md`), []);
+  } finally { p.store.close(); }
+});
+
+test('F13 CLI approve reports unsafe mockups as structured UX failure', async () => {
+  const p = f13Setup();
+  const folder = '.maestro/docs/features/demo/F9-prose';
+  const uxPath = `${folder}/ux.md`;
+  try {
+    mkdirSync(join(p.root, 'outside'));
+    symlinkSync(join(p.root, 'outside'), join(p.root, folder, 'mockups'));
+    writeFileSync(join(p.root, uxPath), f13ProseUx);
+    const head = execFileSync('git', ['-C', p.root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const result = await invoke(p, 'approve', uxPath);
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /maestro: feature UX approval blocked: .*mockups/);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.error, 'ux_mockups_unavailable');
+    assert.equal(parsed.stage, 'ux');
+    assert.match(parsed.reason, /mockups/);
+    assert.equal(readFileSync(join(p.root, uxPath), 'utf8'), f13ProseUx);
+    assert.equal(execFileSync('git', ['-C', p.root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), head);
   } finally { p.store.close(); }
 });
 

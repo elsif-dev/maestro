@@ -493,6 +493,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           out = await featureApprove(cwd, io.env, pos[1]!, roles);
           const approval = out as Awaited<ReturnType<typeof featureApprove>>;
           if ('error' in approval) {
+            if (approval.error === 'ux_mockups_unavailable')
+              io.stderr.write(`maestro: feature UX approval blocked: ${approval.reason}\n`);
             json(io, approval);
             return ERROR;
           }
