@@ -6,6 +6,7 @@ import { namedWorktreePath, startWork } from "../worktree/manage.ts";
 import { serve } from "../serve/lifecycle.ts";
 import { featureRoot } from "./surface.ts";
 import { deriveStage } from "./stage.ts";
+import { gateReaderFromStore } from './ux-gate.ts';
 import { FeatureError, isIssueRef, resolveRef, type FeatureRef } from "./ref.ts";
 import { requireTracker, resolveIssueRef, TrackerError, TrackerUnavailable } from "./tracker.ts";
 
@@ -40,7 +41,7 @@ export async function startFeature(ctx: Ctx, o: { cwd: string; ref: string; hook
   const path = namedWorktreePath(main, ref.branch);
   if (existsSync(path)) {
     const info = featureRoot(path, ctx.env);
-    const stage = deriveStage(path, ref, info.base, ctx.env).stage;
+    const stage = deriveStage(path, ref, info.base, ctx.env, gateReaderFromStore(ctx.store)).stage;
     let url: string | null = null;
     try { url = (await startDeps.serve(ctx, { cwd: path })).url; } catch { /* Leave url null if serve fails. */ }
     const hint = `if no controller is running there, start one with maestro start ${ref.branch} --reopen`;

@@ -6,6 +6,18 @@ import { test } from "node:test";
 import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
+test("S8: git stack adapter rejects a relative worktree before creating it", t => {
+  const root = tempDir("f4-stack-absolute-");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  assert.throws(() => boundary.prepareStack(1, ".maestro/worktrees/merge-queue-stack-1", git(root, "rev-parse", "HEAD^{tree}")));
+  assert.equal(git(root, "worktree", "list", "--porcelain").includes("merge-queue-stack-1"), false);
+});
+
 function git(root: string, ...args: string[]): string { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim(); }
 
 test("S3/S5 local adapter records real clean trees, reports conflicts, resets and removes its stack", t => {

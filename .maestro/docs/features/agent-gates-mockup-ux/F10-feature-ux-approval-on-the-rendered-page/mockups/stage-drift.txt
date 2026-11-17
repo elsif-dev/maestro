@@ -1,0 +1,11 @@
+$ maestro feature stage F10
+{
+  "stage": "ux",
+  "ready": false,
+  "reason": "mockup drift: renderable set differs from UX approval",
+  "mockupDrift": {
+    "added": ["mockups/new-screen.html"],
+    "changed": ["mockups/cli/stage-drift.ansi"],
+    "removed": ["mockups/old-frame.txt"]
+  }
+}

@@ -15,6 +15,64 @@ function qa(d: ReturnType<typeof createFakeDrain>, input: Record<string, unknown
   return d.wait({ ids: [run] }).reports[0]!.qa!;
 }
 
+test("S5: batch verdict records only the final expected tree for the attached QA run", t => {
+  for (const [i, report, expectedClass] of [
+    [0, { tests_run: 2, failures: 0 }, "green"],
+    [1, { tests_run: 2, failures: 1, failure_names: ["spec"] }, "real_red"],
+    [2, { error: "timeout" }, "inconclusive"],
+  ] as const) {
+    const d = createFakeDrain(); t.after(() => d.close());
+    const a = entry(d, 500 + i * 2), b = entry(d, 501 + i * 2);
+    const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 1 });
+    const trees = [{ entry_id: a.id, expected_tree: "prefix" }, { entry_id: b.id, expected_tree: "tip" }];
+    d.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: "/repo/.maestro/worktrees/stack", base_tree: "base", updated_at: 2 });
+    d.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 2);
+    const attach = d.store.mergeQueue.batches as typeof d.store.mergeQueue.batches & { attachQaRun(id: number, trees: readonly { entry_id: number; expected_tree: string }[], runId: string, at: number): boolean };
+    assert.equal(typeof attach.attachQaRun, "function", "F4 QA attachment is required before verdict recording");
+    assert.equal(attach.attachQaRun(batch.id, trees, "qa-1", 3), true);
+    const result = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, report), 4, { qaRunId: "qa-1", testedTree: "tip" });
+    assert.equal(result.batch.qa_class, expectedClass);
+    assert.equal(result.batch.tested_tree, "tip");
+    assert.equal(result.batch.qa_run_id, "qa-1");
+    assert.equal(d.store.mergeQueue.get(a.id)?.state, "testing");
+    assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");
+    assert.deepEqual(d.merges, []);
+    const repeated = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, report), 5, { qaRunId: "qa-1", testedTree: "tip" });
+    assert.equal(repeated.batch.updated_at, result.batch.updated_at);
+  }
+});
+
+test("S5: batch verdict refuses an unrecorded run and a shorter or stale tree", t => {
+  const d = createFakeDrain(); t.after(() => d.close());
+  const a = entry(d, 510), b = entry(d, 511);
+  const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 1 });
+  d.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: a.id, expected_tree: "prefix" }, { entry_id: b.id, expected_tree: "tip" }], 2);
+  const green = qa(d, { tests_run: 1, failures: 0 });
+  for (const fields of [
+    { qaRunId: "foreign", testedTree: "tip" },
+    { qaRunId: "qa-1", testedTree: "prefix" },
+    { qaRunId: "qa-1", testedTree: "stale-tip" },
+  ]) {
+    assert.throws(() => recordQaVerdict(d.store, { batchId: batch.id }, green, 4, fields), QueueError);
+    assert.equal(d.store.mergeQueue.batches.readOpen({ id: batch.id })?.qa_class, undefined);
+  }
+});
+
+test("S7: a survivor of an original multi-member claim keeps batch red semantics", t => {
+  const d = createFakeDrain(); t.after(() => d.close());
+  const a = entry(d, 520), b = entry(d, 521);
+  const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 1 });
+  d.store.mergeQueue.batches.removeMember(batch.id, a.id, 2);
+  const trees = [{ entry_id: b.id, expected_tree: "survivor-tip" }];
+  d.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3);
+  assert.equal(d.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", 3), true);
+  const result = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, { tests_run: 1, failures: 1, failure_names: ["spec"] }), 4, { qaRunId: "qa-1", testedTree: "survivor-tip" });
+  assert.equal(result.batch.qa_class, "real_red");
+  assert.equal(d.store.mergeQueue.get(b.id)?.state, "testing");
+  assert.equal(d.store.mergeQueue.get(b.id)?.reason, undefined);
+  assert.deepEqual(d.merges, []);
+});
+
 test("F1 S1 green verdict persists and reviewing still follows", t => {
   const d = createFakeDrain(); t.after(() => d.close());
   const e = entry(d, 1); const report = qa(d, { tests_run: 4, failures: 0 });

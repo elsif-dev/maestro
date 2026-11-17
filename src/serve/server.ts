@@ -11,16 +11,18 @@ import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type Doc
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
 import { deriveStage } from '../feature/stage.ts';
+import { gateReaderFromStore } from '../feature/ux-gate.ts';
+import { openStore } from '../store/sqlite.ts';
 import { featureRoot } from '../feature/surface.ts';
 import { featureCredentialsKey, readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
 import { branchSignoffPath, readCredentials, readReadiness, readReadinessState, readinessFor, signoffKey } from '../feature/signoff.ts';
 import { expandEnvFile } from './expand.ts';
-import { MOCKUP_RE } from '../ux/check.ts';
 import { assertSafeUxDir, uxPaths, validSlug } from '../ux/paths.ts';
 import { readRounds } from '../ux/versions.ts';
 import { findMainCheckout } from '../config/checkout.ts';
 import { UsageError } from '../dispatch/launch.ts';
 import { checkNavigate, checkNavigated } from './navigate.ts';
+import { listRenderables } from '../ux/renderables.ts';
 
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[]; navigateAckTimeoutMs?: number };
 
@@ -153,33 +155,13 @@ function mockupTitles(ux: string): Map<string, string> {
   for (const line of ux.split(/\r?\n/)) {
     const match = line.match(/^\s*#{1,6}\s+(.+)/);
     if (match) heading = match[1]?.trim() ?? '';
-    for (const file of line.matchAll(/([\w.-]+\.(?:html|txt|ansi))\b/g)) {
-      const sameLine = line.replace(file[0], '').replace(/^\s*#+\s*/, '').replace(/\b(?:mockup|file)\s*:\s*/i, '').trim().replace(/[-:–]\s*$/, '').trim();
-      titles.set(file[1] ?? '', sameLine || heading || file[1] || '');
+    for (const file of line.matchAll(/((?:mockups\/)?[\w./-]+\.(?:html|htm|txt|ansi))\b/g)) {
+      const sameLine = line.slice(0, file.index).replace(/^\s*#+\s*/, '').replace(/^\s*[-*>]+\s*/, '').replace(/\b(?:mockup|file)\s*:\s*/i, '').replace(/[`:\s]+$/, '').trim();
+      const path = (file[1] ?? '').replace(/^mockups\//, '');
+      titles.set(path, sameLine || heading || path);
     }
   }
   return titles;
-}
-
-function uxScreens(ux: string): { file: string; label: string }[] {
-  const lines = ux.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.trim() === '## Screens and states');
-  if (start === -1) return [];
-  const screens: { file: string; label: string }[] = [];
-  const seen = new Set<string>();
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (/^#{1,6}\s/.test(line)) break;
-    MOCKUP_RE.lastIndex = 0;
-    const match = MOCKUP_RE.exec(line);
-    if (!match) continue;
-    const file = match[1]!;
-    if (seen.has(file)) continue;
-    seen.add(file);
-    const label = line.slice(0, match.index).replace(/^[\s*>-]+/, '').replace(/[`:\-–]\s*$/, '').trim();
-    screens.push({ file, label: label || file });
-  }
-  return screens;
 }
 
 /** A well-formed `tasks/T<n>-<slug>` key for a standalone task folder that `listFeatures` can't see — it only walks PRD "Sub-features" tables, never bare task folders with no PRD. */
@@ -298,7 +280,7 @@ export function resolveUxFile(root: string, urlPath: string): ServedPage | null 
   const path = resolveDocsPath(root, urlPath);
   if (!path || !statSync(path).isFile()) return null;
   const extension = extname(path).toLowerCase();
-  if (extension !== '.html' && extension !== '.txt' && extension !== '.ansi' && !contentTypes[extension]) return null;
+  if (extension !== '.html' && extension !== '.htm' && extension !== '.txt' && extension !== '.ansi' && !contentTypes[extension]) return null;
   let rest: string[];
   try { rest = decodeURIComponent(match[2]!).split('/'); } catch { return null; }
   const version: 'current' | `v${number}` | 'reference' =
@@ -318,7 +300,7 @@ export function resolveServedPage(root: string, urlPath: string): ServedPage | n
     const path = resolveDocsPath(root, urlPath);
     if (!path || !statSync(path).isFile()) return null;
     const extension = extname(path).toLowerCase();
-    return extension === '.html' || extension === '.txt' || extension === '.ansi' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
+    return extension === '.html' || extension === '.htm' || extension === '.txt' || extension === '.ansi' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
   }
   if (/^\/docs\/.+\.md$/.test(urlPath)) {
     const path = resolveDocsPath(root, urlPath);
@@ -358,6 +340,8 @@ export function resolveRunsPath(main: string, urlPath: string): string | null {
 
 export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
+  let stageStore: ReturnType<typeof openStore> | undefined;
+  try { stageStore = openStore(join(findMainCheckout(o.root), '.maestro', 'maestro.db')); } catch { /* Status displays unknown if the shared store cannot open. */ }
   const streams = new Set<import('node:http').ServerResponse>();
   const navigateWaiters = new Map<string, { settle: (acked: boolean) => void; timeout: ReturnType<typeof setTimeout> }>();
   let watcher: FSWatcher | undefined;
@@ -518,7 +502,10 @@ export function createDocsServer(o: ServerOpts): Server {
         const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...listFeatures(o.root)];
         const entries = refs.map((ref) => {
           let stage = 'unknown';
-          try { stage = deriveStage(o.root, ref, info.base, o.env).stage; } catch { /* unresolved workflow state is shown as unknown */ }
+          try {
+            if (!stageStore) throw new Error('shared store unavailable');
+            stage = deriveStage(o.root, ref, info.base, o.env, gateReaderFromStore(stageStore)).stage;
+          } catch { /* unresolved workflow state or unavailable gate store is shown as unknown */ }
           const folder = ref.folder;
           const featurePath = folder?.replace(/^\.maestro\/docs\/features\//, '') ?? '';
           const docHref = ref.kind === 'prd' ? `/docs/prd/${basename(ref.prdPath)}` : `/docs/${folder!.replace(/^\.maestro\/docs\//, '')}/architecture.md`;
@@ -608,20 +595,20 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       const target = resolveServedPage(o.root, urlPath);
       if (target?.kind === 'mockup-index') {
-        const files = readdirSync(target.path, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && ['.html', '.txt', '.ansi'].includes(extname(entry.name)) && resolveServedPage(o.root, `/mockups/${target.feature}/${encodeURIComponent(entry.name)}`)?.kind === 'mockup')
-          .map((entry) => entry.name);
+        const files = listRenderables(target.path).filter((file) =>
+          resolveServedPage(o.root, `/mockups/${target.feature}/${file.split('/').map(encodeURIComponent).join('/')}`)?.kind === 'mockup');
         let ux = '';
         const uxPath = resolveDocsPath(o.root, `/docs/features/${target.feature}/ux.md`);
         if (uxPath) ux = readFileSync(uxPath, 'utf8');
         const labels = mockupTitles(ux);
-        const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${encodeURIComponent(file)}">${labels.get(file) ? `${escapeHtml(labels.get(file)!)} ${escapeHtml(file)}` : escapeHtml(file)}</a></li>`).join('');
+        const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${file.split('/').map(encodeURIComponent).join('/')}">${labels.get(file) ? `${escapeHtml(labels.get(file)!)} ${escapeHtml(file)}` : escapeHtml(file)}</a></li>`).join('');
+        const listing = files.length ? `<ul>${links}</ul>` : '<p>No renderables are available. Add a renderable file and rerun the check.</p>';
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
-        res.end(overlay(page('Mockups', `<h1>Mockups</h1><ul>${links}</ul>`)));
+        res.end(overlay(page('Mockups', `<h1>Mockups</h1>${listing}`)));
         return;
       }
       if (target?.kind === 'mockup') {
-        if (target.extension === '.html') {
+        if (target.extension === '.html' || target.extension === '.htm') {
           const body = overlay(readFileSync(target.path, 'utf8'));
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
@@ -658,7 +645,8 @@ export function createDocsServer(o: ServerOpts): Server {
       if (target?.kind === 'ux-index') {
         const paths = uxPaths(o.root, target.slug);
         const ux = readFileSync(paths.ux, 'utf8');
-        const screens = uxScreens(ux);
+        const labels = mockupTitles(ux);
+        const screens = listRenderables(paths.mockups).map((file) => ({ file, label: labels.get(file) ?? file }));
         // rounds.jsonl is supplementary metadata; a symlinked file is refused
         // (never followed) rather than failing the whole index page.
         const rounds = isSymlinkPath(paths.rounds) ? [] : readRounds(o.root, target.slug);
@@ -670,7 +658,7 @@ export function createDocsServer(o: ServerOpts): Server {
         return;
       }
       if (target?.kind === 'ux-file') {
-        if (target.extension === '.html') {
+        if (target.extension === '.html' || target.extension === '.htm') {
           const paths = uxPaths(o.root, target.slug);
           const versions = existingVersions(paths.versions);
           const body = overlay(readFileSync(target.path, 'utf8'), { ux: { slug: target.slug, version: target.version, versions } });
@@ -698,6 +686,8 @@ export function createDocsServer(o: ServerOpts): Server {
   });
   const close = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
+    stageStore?.close();
+    stageStore = undefined;
     watcher?.close();
     watcher = undefined;
     for (const repoWatcher of repoWatchers.values()) repoWatcher.close();

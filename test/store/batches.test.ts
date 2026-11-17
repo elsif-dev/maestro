@@ -4,6 +4,60 @@ import { test } from "node:test";
 import { openStore } from "../../src/store/sqlite.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { join } from "node:path";
+import { createFakeDrain } from "../helpers/fake-drain.ts";
+
+test("S10: child ids attach only to an unchanged open attempt and one live member", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 101, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 102, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" }];
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  const batches = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+    claimedMemberCount(id: number): number;
+    attachQaRun(id: number, trees: readonly typeof trees[number][], runId: string, at: number): boolean;
+    attachReviewRun(id: number, entryId: number, runId: string, at: number): boolean;
+  };
+  assert.equal(typeof batches.claimedMemberCount, "function", "F4 original-claim-count accessor is required");
+  assert.equal(batches.claimedMemberCount(batch.id), 2);
+  assert.equal(batches.attachQaRun(batch.id, trees.slice(0, 1), "short", 5), false);
+  assert.equal(batches.attachQaRun(batch.id, [...trees].reverse(), "reordered", 5), false);
+  assert.equal(batches.attachQaRun(batch.id, trees, "qa-1", 5), true);
+  assert.equal(batches.attachQaRun(batch.id, trees, "qa-2", 6), false);
+  assert.equal(batches.attachReviewRun(batch.id, a.id, "review-a", 5), true);
+  assert.equal(batches.attachReviewRun(batch.id, a.id, "review-again", 6), false);
+  assert.equal(batches.attachReviewRun(batch.id, 999999, "foreign", 6), false);
+  assert.equal(f.store.mergeQueue.batches.removeMember(batch.id, a.id, 7), true);
+  assert.equal(batches.claimedMemberCount(batch.id), 2, "removed original member still counts");
+  assert.equal(batches.attachReviewRun(batch.id, a.id, "removed", 8), false);
+  assert.equal(batches.attachQaRun(batch.id, trees, "stale", 8), false);
+});
+
+test("S9: attached QA and reviewer ids persist across reopen; restack clears QA metadata", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 111, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 112, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "a" }, { entry_id: b.id, expected_tree: "b" }];
+  f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4);
+  const batches = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+    attachQaRun(id: number, trees: readonly typeof trees[number][], runId: string, at: number): boolean;
+    attachReviewRun(id: number, entryId: number, runId: string, at: number): boolean;
+  };
+  assert.equal(typeof batches.attachQaRun, "function", "F4 conditional child attachment is required");
+  assert.equal(batches.attachQaRun(batch.id, trees, "qa-1", 5), true);
+  assert.equal(batches.attachReviewRun(batch.id, a.id, "review-a", 5), true);
+  assert.equal(batches.attachReviewRun(batch.id, b.id, "review-b", 5), true);
+  f.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "b", qa_run_id: "qa-1", updated_at: 6 });
+  const reopened = f.reopen().mergeQueue.batches;
+  const saved = reopened.readOpen({ id: batch.id })!;
+  assert.deepEqual([saved.qa_run_id, saved.qa_class, saved.tested_tree], ["qa-1", "green", "b"]);
+  assert.deepEqual(saved.members.map(m => m.review_run_id), ["review-a", "review-b"]);
+  assert.equal(reopened.setExpectedTrees(batch.id, [{ entry_id: a.id, expected_tree: "a2" }, { entry_id: b.id, expected_tree: "b2" }], 7), true);
+  const restacked = reopened.readOpen({ id: batch.id })!;
+  assert.deepEqual([restacked.qa_run_id, restacked.qa_class, restacked.tested_tree], [undefined, undefined, undefined]);
+  assert.deepEqual(restacked.members.map(m => m.review_run_id), ["review-a", "review-b"]);
+});
 
 test("batch accessors conditionally set stack, replace exact trees, remove members and close empty", () => {
   const store = openStore(join(tempDir("batch-store-"), "store.db"));

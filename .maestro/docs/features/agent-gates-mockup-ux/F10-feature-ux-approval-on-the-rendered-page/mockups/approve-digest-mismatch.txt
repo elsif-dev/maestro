@@ -1,0 +1,2 @@
+$ maestro feature approve .maestro/docs/features/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/ux.md
+maestro: mockup drift during UX approval: renderable digest changed before approval evidence was recorded

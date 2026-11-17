@@ -34,7 +34,8 @@ import { FeatureError } from "../feature/ref.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage, featureUxStart } from "../feature/surface.ts";
+
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { buildDeps } from "../session/deps.ts";
 import { kickoff } from "../session/kickoff.ts";
@@ -153,6 +154,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("feature_start", { description: "Start a feature worktree and its controller.", inputSchema: z.object({ ref: z.string(), report_to: z.string().optional().describe("Claude session name of the session that started this work") }) }, (a) => guarded(() => startFeature(getCtx(), { cwd, ref: a.ref, ...(a.report_to !== undefined ? { reportTo: a.report_to } : {}) })));
   server.registerTool("feature_finish", { description: "Merge a completed feature into the main checkout and remove its worktree.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => finishFeature(getCtx(), { cwd, ref: a.ref })));
   server.registerTool("feature_stage", { description: "Derive the current feature workflow stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureStage(cwd, c.env, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
+  server.registerTool("feature_ux_start", { description: "Record entry into the feature UX approval stage.", inputSchema: z.object({ ref: z.string().optional() }) }, (a) => guarded(() => {
+    const c = getCtx();
+    return featureUxStart(cwd, c.env, a.ref, new Date(c.now()).toISOString().slice(0, 10), undefined, c.now)
+      .then((result) => 'result' in result ? result.result : result);
+  }));
   server.registerTool("feature_check", { description: "Check a workflow document or all existing docs for a feature.", inputSchema: z.object({ target: z.string() }) }, (a) => guarded(() => featureCheck(cwd, getCtx().env, a.target, Object.keys(getCtx().cfg.roles))));
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureApprove(cwd, getCtx().env, a.path, Object.keys(getCtx().cfg.roles))));
