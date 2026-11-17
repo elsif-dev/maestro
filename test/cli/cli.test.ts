@@ -5,6 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync,
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, runMaestro, seedBeta, seedComplete, seedRuns } from "../helpers/audit-fixture.ts";
 import { commitInit, CONFIG, fixture, makeProject, seedFullCohort, until, type Project } from "../helpers/project.ts";
 import { fakeCmux } from "../helpers/fake-cmux.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
@@ -1552,4 +1553,94 @@ test("F9 S13 CLI unfiltered status carries throughput and filtered status stays 
   } finally {
     p.store.close();
   }
+});
+
+type CliAuditBody = {
+  runs?: { run_id?: string; cwd?: unknown }[];
+  machine?: unknown;
+  throughput?: unknown;
+  audits?: FeatureAudit[];
+};
+
+test("F6 audit S4 S8 CLI status awaits unfiltered audits in first-seen order and still rejects an unknown run", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const out = await runMaestro(world, ["status"]);
+    assert.equal(out.code, 0, out.stderr);
+    const body = out.json as CliAuditBody;
+    assert.ok(body && typeof body === "object" && !Array.isArray(body), "unfiltered CLI status must stay an object");
+    assert.deepEqual(Object.keys(body).filter((key) => key !== "audits").sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(body.runs?.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(body.runs?.every((row) => !Object.hasOwn(row, "audit") && !Object.hasOwn(row, "cwd")), true);
+    assert.ok(body.machine);
+    assert.ok(body.throughput);
+    assert.equal(Object.keys(body).at(-1), "audits", "unfiltered CLI status must append audits last");
+    assert.deepEqual(body.audits, [expectedComplete(world.alpha), expectedBeta(world.beta)]);
+    const missing = await runMaestro(world, ["status", "missing-audit-run"]);
+    assert.equal(missing.code, 2, missing.stderr);
+    assert.match(missing.stderr, /unknown run missing-audit-run/);
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 S8 CLI status ids keep an array and attach audit only to the first returned row", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const ids = [RUNS.alpha2, RUNS.plain, RUNS.beta1, RUNS.alpha1, RUNS.numbered];
+    const out = await runMaestro(world, ["status", ...ids]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(Array.isArray(out.json), "filtered CLI status must stay an array");
+    const rows = out.json as { run_id?: string; audit?: FeatureAudit; cwd?: unknown; throughput?: unknown }[];
+    assert.deepEqual(rows.map((row) => row.run_id), ids);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.equal(Object.hasOwn(rows[1] ?? {}, "audit"), false);
+    assert.deepEqual(rows[2]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+    assert.equal(rows.every((row) => !Object.hasOwn(row, "cwd") && !Object.hasOwn(row, "throughput")), true);
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 S8 CLI status --active keeps an array and attaches audit only to the first row of each feature", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const out = await runMaestro(world, ["status", "--active"]);
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(Array.isArray(out.json), "active CLI status must stay an array");
+    const rows = out.json as { run_id?: string; audit?: FeatureAudit }[];
+    assert.deepEqual(rows.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.deepEqual(rows[1]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[2] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+  } finally { world.close(); }
+});
+
+test("F6 audit S6 CLI no-record status keeps runs, machine, and throughput with no audit keys", async () => {
+  const world = auditWorld();
+  try {
+    seedRuns(world);
+    const out = await runMaestro(world, ["status"]);
+    assert.equal(out.code, 0, out.stderr);
+    const body = out.json as CliAuditBody;
+    assert.deepEqual(Object.keys(body).sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(body.runs?.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(JSON.stringify(body).includes('"audit"'), false);
+    assert.ok(body.machine);
+    assert.ok(body.throughput);
+    const active = await runMaestro(world, ["status", "--active"]);
+    assert.equal(active.code, 0, active.stderr);
+    assert.ok(Array.isArray(active.json));
+    assert.equal(JSON.stringify(active.json).includes('"audit"'), false);
+    assert.deepEqual((active.json as { run_id?: string }[]).map((row) => row.run_id), [...RUN_ORDER]);
+  } finally { world.close(); }
 });

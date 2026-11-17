@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -7,10 +8,17 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { main } from "../../src/cli/main.ts";
 import { loadConfig } from "../../src/config/load.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
-import { featureGate } from "../../src/feature/surface.ts";
+import { currentRef, FeatureError } from "../../src/feature/ref.ts";
+import { deriveStage } from "../../src/feature/stage.ts";
+import { featureGate, featureStage, refFor } from "../../src/feature/surface.ts";
 import { createServer } from "../../src/mcp/tools.ts";
 import { noneMux } from "../../src/mux/none.ts";
+import {
+  type FeatureAudit, auditWorld, checkoutBase, expectedComplete, seedComplete, seedCorrupt,
+} from "../helpers/audit-fixture.ts";
+import { initRepo } from "../helpers/git.ts";
 import { upProbe } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { gateKey, gatePath, gateRepo } from "../helpers/gate.ts";
 
 type P = ReturnType<typeof gateRepo>;
@@ -115,4 +123,135 @@ for (const code of ["unlisted_stage", "invalid_audit", "stale_hash", "gate_evide
       assert.match(mcp.structuredContent.error.current_revision_hash, /^[0-9a-f]{64}$/);
     }
   } finally { await s.close(); }
+});
+
+function withoutAudit<T extends object>(report: T): Omit<T, "audit"> {
+  const copy = { ...report } as T & { audit?: unknown };
+  delete copy.audit;
+  return copy;
+}
+
+test("F6 audit S1 a canonical feature cwd resolves through refFor and feature stage includes its audit", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const resolved = await refFor(world.alpha.cwd, world.env);
+    assert.equal(resolved.key, world.alpha.ref.key);
+    assert.equal(resolved.branch, world.alpha.ref.branch);
+    const report = await featureStage(world.alpha.cwd, world.env) as { ref: { key: string }; audit?: FeatureAudit };
+    assert.equal(report.ref.key, world.alpha.ref.key);
+    assert.equal(Object.hasOwn(report, "audit"), true, "feature stage must append audit for a canonical feature cwd with F2 records");
+    assert.equal(Object.keys(report).at(-1), "audit");
+    assert.deepEqual(report.audit, expectedComplete(world.alpha));
+  } finally { world.close(); }
+});
+
+test("F6 audit S1 a plain repository cwd keeps the existing not_found resolution and adds no audit", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    await assert.rejects(() => featureStage(world.plain, world.env), (error: unknown) => {
+      assert.ok(error instanceof FeatureError);
+      assert.equal(error.code, "not_found");
+      assert.match(error.message, /not in a PRD or feature worktree/);
+      return true;
+    });
+  } finally { world.close(); }
+});
+
+test("F6 audit S1 S3 a PRD ref in a fresh repository without config.yml stays the discover report, opens no store, and emits no audit", async () => {
+  const root = tempDir("maestro-audit-prd-");
+  initRepo(root);
+  execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
+  execFileSync("git", ["-C", root, "checkout", "-qb", "prd/fresh-idea"]);
+  const env = { PATH: process.env.PATH ?? "", HOME: root, MAESTRO_HOME: root };
+  const today = "2026-11-17";
+  const report = await featureStage(root, env, undefined, today);
+  const ref = currentRef(root, "prd/fresh-idea", today);
+  assert.ok(ref);
+  const base = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.equal(report.stage, "discover");
+  assert.equal(report.track, "prd");
+  assert.equal(Object.hasOwn(report, "audit"), false);
+  assert.equal(JSON.stringify(report).includes('"audit"'), false);
+  assert.equal(JSON.stringify(report), JSON.stringify(deriveStage(root, ref, base, env)));
+  assert.equal(existsSync(join(root, ".maestro", "maestro.db")), false);
+  assert.equal(existsSync(join(root, ".maestro", "config.yml")), false);
+});
+
+test("F6 audit S2 feature stage appends the complete audit as the last field", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const ref = await refFor(world.alpha.cwd, world.env);
+    const report = await featureStage(world.alpha.cwd, world.env) as ReturnType<typeof deriveStage> & { audit?: FeatureAudit };
+    const baseline = deriveStage(world.alpha.cwd, ref, checkoutBase(world.alpha.cwd, world.env), world.env);
+    assert.equal(Object.keys(report).at(-1), "audit", "audit must be the last stage field");
+    assert.deepEqual(withoutAudit(report), baseline);
+    assert.deepEqual(report.audit, expectedComplete(world.alpha));
+  } finally { world.close(); }
+});
+
+test("F6 audit S3 a feature stage with no reportable records is byte-for-byte the existing envelope", async () => {
+  const world = auditWorld();
+  try {
+    const ref = await refFor(world.alpha.cwd, world.env);
+    const report = await featureStage(world.alpha.cwd, world.env);
+    const baseline = deriveStage(world.alpha.cwd, ref, checkoutBase(world.alpha.cwd, world.env), world.env);
+    assert.equal(Object.hasOwn(report, "audit"), false);
+    assert.equal(JSON.stringify(report).includes('"audit"'), false);
+    assert.equal(JSON.stringify(report), JSON.stringify(baseline));
+  } finally { world.close(); }
+});
+
+test("F6 audit S8 CLI and MCP feature stage return the same enriched audit and preserve the envelope", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const today = new Date().toISOString().slice(0, 10);
+    const direct = await featureStage(world.alpha.cwd, world.env, undefined, today) as ReturnType<typeof deriveStage> & { audit?: FeatureAudit };
+    let stdout = "", stderr = "";
+    const stream = (save: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { save(chunk.toString()); done(); } });
+    const code = await main(["feature", "stage"], {
+      cwd: world.alpha.cwd, env: world.env, stdout: stream((value) => { stdout += value; }), stderr: stream((value) => { stderr += value; }),
+    });
+    assert.equal(code, 0, stderr);
+    const cli = JSON.parse(stdout) as { audit?: FeatureAudit };
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createServer(() => world.ctx(), world.alpha.cwd, world.env);
+    const pending = new Map<number, (message: { id?: number; result?: { structuredContent?: FeatureAudit & Record<string, unknown>; isError?: boolean } }) => void>();
+    clientTransport.onmessage = (message) => {
+      if (message && typeof message === "object" && "id" in message) pending.get(Number(message.id))?.(message as { id?: number; result?: { structuredContent?: FeatureAudit & Record<string, unknown> } });
+    };
+    await server.connect(serverTransport);
+    await clientTransport.start();
+    let id = 0;
+    const request = (method: string, params: unknown) => new Promise<{ result?: { structuredContent?: { audit?: FeatureAudit } & Record<string, unknown>; isError?: boolean } }>((resolve) => {
+      const next = ++id;
+      pending.set(next, resolve);
+      void clientTransport.send({ jsonrpc: "2.0", id: next, method, params });
+    });
+    assert.ok((await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } })).result);
+    await clientTransport.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const mcp = (await request("tools/call", { name: "feature_stage", arguments: {} })).result;
+    assert.equal(mcp?.isError, undefined);
+    assert.deepEqual(cli, direct);
+    assert.deepEqual(mcp?.structuredContent, direct);
+    assert.equal(Object.keys(direct).at(-1), "audit");
+    assert.deepEqual(direct.audit, expectedComplete(world.alpha));
+    assert.deepEqual(withoutAudit(direct), withoutAudit(cli));
+    await clientTransport.close();
+  } finally { world.close(); }
+});
+
+test("F6 audit store failure: feature stage surfaces an unsupported event version instead of a partial audit", async () => {
+  const world = auditWorld();
+  try {
+    seedCorrupt(world);
+    await assert.rejects(
+      () => featureStage(world.alpha.cwd, world.env),
+      /unsupported gate event version/,
+      "feature stage must surface the audit store failure",
+    );
+  } finally { world.close(); }
 });

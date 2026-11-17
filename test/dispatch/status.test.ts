@@ -5,6 +5,9 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { status } from "../../src/dispatch/status.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
+import {
+  type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, seedBeta, seedComplete, seedCorrupt, seedRuns,
+} from "../helpers/audit-fixture.ts";
 import { recordPath } from "../../src/serve/lifecycle.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { fakeClock, makeProject, type Project } from "../helpers/project.ts";
@@ -527,4 +530,137 @@ test("F6 S7 unreadable and newer lease databases preserve runs and load", () => 
     assert.ok(unsupported.machine.load);
     assert.equal(unsupported.runs.length, 1);
   } finally { p.store.close(); }
+});
+
+type AuditRow = { run_id: string; audit?: FeatureAudit };
+type Unfiltered = { runs: AuditRow[]; machine: { holders?: unknown; load?: unknown }; throughput: { unit?: string; error?: string }; audits?: FeatureAudit[] };
+
+async function callStatus(ctx: Ctx, query: { ids?: string[]; active?: boolean }): Promise<unknown> {
+  return await Promise.resolve(status(ctx, query));
+}
+
+function asUnfiltered(value: unknown): Unfiltered {
+  assert.ok(value && typeof value === "object" && !Array.isArray(value), "unfiltered status must return the runs, machine, and throughput object");
+  return value as Unfiltered;
+}
+
+function asRows(value: unknown): AuditRow[] {
+  assert.ok(Array.isArray(value), "filtered status must keep the array response");
+  return value as AuditRow[];
+}
+
+function withoutLiveLoad(value: Unfiltered): Unfiltered {
+  assert.ok(value.machine.load);
+  const machine = { ...value.machine };
+  delete machine.load;
+  return { ...value, machine };
+}
+
+test("F6 audit S1 S4 unfiltered status emits one audit per feature in first-seen order and omits plain and non-canonical cwds", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const expected = [expectedComplete(world.alpha), expectedBeta(world.beta)];
+    for (const query of [{}, { ids: [] as string[] }]) {
+      const result = asUnfiltered(await callStatus(world.ctx(), query));
+      assert.deepEqual(result.runs.map((row) => row.run_id), [...RUN_ORDER]);
+      assert.equal(result.runs.every((row) => !Object.hasOwn(row, "audit") && !Object.hasOwn(row, "cwd")), true);
+      assert.ok(result.machine);
+      assert.ok(result.throughput);
+      assert.deepEqual(result.audits, expected, "unfiltered status must append one audit per feature in first-seen run order");
+      assert.deepEqual(Object.keys(result).at(-1), "audits");
+    }
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 filtered ids keep an array and attach audit only to the first returned row of each feature", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const ids = [RUNS.alpha2, RUNS.plain, RUNS.beta1, RUNS.alpha1, RUNS.numbered];
+    const rows = asRows(await callStatus(world.ctx(), { ids }));
+    assert.deepEqual(rows.map((row) => row.run_id), ids);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.equal(Object.hasOwn(rows[1] ?? {}, "audit"), false);
+    assert.deepEqual(rows[2]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+    assert.equal(rows.every((row) => !Object.hasOwn(row, "cwd") && !("throughput" in row)), true);
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 active status keeps an array and attaches audit only to the first row of each feature", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const rows = asRows(await callStatus(world.ctx(), { active: true }));
+    assert.deepEqual(rows.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.deepEqual(rows[1]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[2] ?? {}, "audit"), false, "a later sibling row must not repeat the feature audit");
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+  } finally { world.close(); }
+});
+
+test("F6 audit S6 no-record status serialization keeps runs, machine, and throughput with no audit keys", async () => {
+  const world = auditWorld();
+  try {
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    const serialized = JSON.stringify(unfiltered);
+    assert.deepEqual(Object.keys(unfiltered).sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(serialized.includes('"audit"'), false);
+    assert.ok(unfiltered.machine.holders);
+    assert.ok(unfiltered.machine.load);
+    assert.ok(unfiltered.throughput.unit || unfiltered.throughput.error);
+    const emptyIds = asUnfiltered(await callStatus(world.ctx(), { ids: [] }));
+    assert.deepEqual(withoutLiveLoad(emptyIds), withoutLiveLoad(unfiltered));
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.plain] }));
+    assert.equal(JSON.stringify(filtered).includes('"audit"'), false);
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.plain]);
+    const active = asRows(await callStatus(world.ctx(), { active: true }));
+    assert.equal(JSON.stringify(active).includes('"audit"'), false);
+    assert.deepEqual(active.map((row) => row.run_id), [...RUN_ORDER]);
+  } finally { world.close(); }
+});
+
+test("F6 audit S8 status returns a promise that rejects an unknown run id", async () => {
+  const world = auditWorld();
+  try {
+    seedRuns(world);
+    const ctx = world.ctx();
+    let value: unknown;
+    try {
+      value = status(ctx, { ids: ["missing-audit-run"] });
+    } catch (error) {
+      assert.fail(`status threw synchronously (${error instanceof Error ? error.message : error}); S8 requires a rejecting promise`);
+    }
+    assert.ok(value instanceof Promise, "status must return a promise");
+    await assert.rejects(value, /unknown run missing-audit-run/);
+  } finally { world.close(); }
+});
+
+test("F6 audit store failure: status keeps the base row and omits a partial audit when events are unreadable", async () => {
+  const world = auditWorld();
+  try {
+    seedCorrupt(world);
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(Object.hasOwn(unfiltered, "audits"), false);
+    assert.equal(JSON.stringify(unfiltered).includes('"audit"'), false);
+    assert.ok(unfiltered.machine);
+    assert.ok(unfiltered.throughput);
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.alpha2] }));
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.alpha2]);
+    assert.equal(filtered.every((row) => !Object.hasOwn(row, "audit")), true);
+  } finally { world.close(); }
 });
