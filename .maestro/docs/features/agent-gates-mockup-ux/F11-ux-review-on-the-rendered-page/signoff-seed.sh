@@ -3,10 +3,79 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(git -C "$script_dir" rev-parse --show-toplevel)"
-target_path="$repo_root/.maestro/docs/ux/f11-rendered-review"
+git_common="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+state_file="$git_common/f11-signoff-seed-worktree"
+slug="f11-rendered-review"
+marker=".f11-signoff-seed-worktree"
+marker_token="f11-signoff-seed throwaway worktree"
+
+usage() {
+  printf 'Usage: %s [--reset]\n' "$0" >&2
+}
+
+refuse_reset() {
+  printf 'Refusing F11 seed reset: %s\n' "$1" >&2
+  exit 1
+}
+
+# Only ever remove a detached worktree that this script recorded and marked.
+remove_throwaway() {
+  [[ -f "$state_file" ]] || return 0
+  local recorded physical current_root top common
+  IFS= read -r recorded < "$state_file" || true
+  if [[ -z "$recorded" ]]; then
+    rm -f -- "$state_file"
+    return 0
+  fi
+  if [[ ! -d "$recorded" ]]; then
+    # The directory is already gone; forget the stale record without touching anything else.
+    git -C "$repo_root" worktree prune >/dev/null 2>&1 || true
+    rm -f -- "$state_file"
+    return 0
+  fi
+  physical="$(cd -- "$recorded" && pwd -P)"
+  current_root="$(cd -- "$repo_root" && pwd -P)"
+  [[ -f "$physical/$marker" ]] || refuse_reset "no seed marker in $physical"
+  [[ "$(cat -- "$physical/$marker")" == "$marker_token" ]] || refuse_reset "unexpected seed marker in $physical"
+  [[ "$physical" != "$current_root" ]] || refuse_reset "recorded path is the current checkout"
+  top="$(git -C "$physical" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ "$top" == "$physical" ]] || refuse_reset "$physical is not a worktree root"
+  common="$(git -C "$physical" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  [[ "$common" == "$git_common" ]] || refuse_reset "$physical is not a worktree of this repository"
+  if git -C "$physical" symbolic-ref -q HEAD >/dev/null 2>&1; then
+    refuse_reset "$physical is not a detached worktree"
+  fi
+  git -C "$repo_root" worktree remove --force "$physical"
+  git -C "$repo_root" worktree prune
+  rm -f -- "$state_file"
+}
+
+if [[ "${1:-}" == "--reset" ]]; then
+  if [[ $# -ne 1 ]]; then
+    usage
+    exit 2
+  fi
+  remove_throwaway
+  exit 0
+fi
+
+if [[ $# -ne 0 ]]; then
+  usage
+  exit 2
+fi
+
+remove_throwaway
+
+dir="$(mktemp -d "${TMPDIR:-/tmp}/maestro-f11-signoff-XXXXXX")"
+throwaway="$(cd -- "$dir" && pwd -P)"
+git -C "$repo_root" worktree add --detach --quiet "$throwaway" HEAD
+printf '%s\n' "$marker_token" > "$throwaway/$marker"
+printf '%s\n' "$throwaway" > "$state_file"
+
+target_path="$throwaway/.maestro/docs/ux/$slug"
 target="$(realpath -m -- "$target_path")"
 
-for path in "$repo_root/.maestro" "$repo_root/.maestro/docs" "$repo_root/.maestro/docs/ux" "$target_path"; do
+for path in "$throwaway/.maestro" "$throwaway/.maestro/docs" "$throwaway/.maestro/docs/ux" "$target_path"; do
   if [[ -L "$path" ]]; then
     printf 'Refusing unsafe ux seed path (symlink): %s\n' "$path" >&2
     exit 1
@@ -21,20 +90,6 @@ fi
 if [[ -e "$target_path" && ! -d "$target_path" ]]; then
   printf 'Refusing unsafe ux seed target (not a directory): %s\n' "$target_path" >&2
   exit 1
-fi
-
-if [[ "${1:-}" == "--reset" ]]; then
-  if [[ $# -ne 1 ]]; then
-    printf 'Usage: %s [--reset]\n' "$0" >&2
-    exit 2
-  fi
-  rm -rf -- "$target"
-  exit 0
-fi
-
-if [[ $# -ne 0 ]]; then
-  printf 'Usage: %s [--reset]\n' "$0" >&2
-  exit 2
 fi
 
 rm -rf -- "$target"
@@ -78,4 +133,8 @@ EOF
 printf '\033[1;31merror: payment declined\033[0m\nTry another payment method.\n' > "$target/mockups/errors/failure.ansi"
 printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmation</title><main><h1>Order confirmed</h1></main></html>' > "$target/mockups/nested/confirmation.htm"
 printf '%s\n' '/* Nonrenderable asset: must not appear in the page listing. */' > "$target/mockups/style.css"
-printf '*\n' > "$target/.gitignore"
+
+printf 'Seeded F11 UX review in throwaway worktree: %s\n' "$throwaway"
+printf 'Serve: cd %q && node src/cli/bin.ts serve\n' "$throwaway"
+printf 'Review: open /ux/%s/ on the printed serve origin\n' "$slug"
+printf 'Reset: bash %q --reset\n' "$0"
