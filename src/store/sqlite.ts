@@ -872,6 +872,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const ids = db.prepare("SELECT id FROM merge_queue_batches WHERE state = 'open' ORDER BY id").all() as { id: number }[];
           return ids.map(({ id }) => store.mergeQueue.batches.readOpen({ id })!);
         },
+        claimedMemberCount(id) {
+          const row = db.prepare("SELECT COUNT(*) AS count FROM merge_queue_batch_members WHERE batch_id = ?").get(id) as { count: number };
+          return row.count;
+        },
         setStack(id, set) {
           if (!set.stack_worktree.trim() || !set.base_tree.trim()) return false;
           return Number(db.prepare(`UPDATE merge_queue_batches SET stack_worktree = ?, updated_at = ?
@@ -890,6 +894,31 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             db.prepare(`UPDATE merge_queue_batches SET qa_class = NULL, tested_tree = NULL, qa_run_id = NULL,
               inconclusive_retries = 0, resolve_cursor = NULL, updated_at = ? WHERE id = ? AND state = 'open'`).run(at, id);
             return true;
+          });
+        },
+        attachQaRun(id, trees, runId, at) {
+          if (!runId.trim()) return false;
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch || batch.qa_run_id || trees.length === 0 || trees.length !== batch.members.length) return false;
+            for (let i = 0; i < trees.length; i++) {
+              const expected = trees[i]!;
+              const member = batch.members[i]!;
+              if (expected.entry_id !== member.entry_id || !expected.expected_tree.trim() || expected.expected_tree !== member.expected_tree) return false;
+            }
+            return Number(db.prepare(`UPDATE merge_queue_batches SET qa_run_id = ?, updated_at = ?
+              WHERE id = ? AND state = 'open' AND qa_run_id IS NULL`).run(runId, at, id).changes) > 0;
+          });
+        },
+        attachReviewRun(id, entryId, runId, at) {
+          if (!runId.trim()) return false;
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET review_run_id = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND review_run_id IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(runId, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
           });
         },
         removeMember(id, entryId, at) {

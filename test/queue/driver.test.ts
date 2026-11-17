@@ -12,6 +12,24 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
+import { createFakeDrain } from "../helpers/fake-drain.ts";
+
+test("S3/S5/S6: the scripted batch attempt has one QA, no merge, and no merged-state write", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 601, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 602, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "testing", updated_at: 2 });
+  f.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 3 });
+  f.scriptQa({ tests_run: 3, failures: 0 });
+  f.scriptReviewer("approve"); f.scriptReviewer("approve");
+  const qa = f.dispatch({ role: "qa", brief: "full stack", cwd: "/w/stack", test: true, leasePriority: 1 });
+  f.dispatch({ role: "reviewer", brief: "a", cwd: "/w/a" });
+  f.dispatch({ role: "reviewer", brief: "b", cwd: "/w/b" });
+  assert.equal(f.wait({ ids: [qa.run_id] }).reports[0]?.qa?.class, "green");
+  assert.equal(f.dispatchCount("qa"), 1);
+  assert.deepEqual(f.calls.map(c => c.leasePriority), [1, undefined, undefined]);
+  assert.deepEqual(f.merges, []);
+  assert.equal(f.store.mergeQueue.list({ all: true }).some(e => e.state === "merged"), false);
+});
 
 const WORKER_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "worker-mcp-entry.ts");
 

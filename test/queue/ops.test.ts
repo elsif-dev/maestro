@@ -623,6 +623,9 @@ test("F1 S10 retry with explicit state on a multi-member batch rejects", async t
     return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: pr, state: "testing", updated_at: pr });
   });
   const batch = f.p.store.mergeQueue.batches!.open({ entry_ids: members.map(e => e.id), base_tree: "base-1", at: f.clock.now() });
+  const trees = [{ entry_id: members[0]!.id, expected_tree: "prefix" }, { entry_id: members[1]!.id, expected_tree: "tree-1" }];
+  assert.equal(f.p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, f.clock.now()), true);
+  assert.equal(f.p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "run-1", f.clock.now()), true);
   f.clock.advance(1);
   await queueUpdate(f.ctx, { pr: 110, qa: { error: "timeout" }, base_tree: "base-1", qa_run_id: "run-1", tested_tree: "tree-1", session: "queue-session", bin: f.fake.bin } as never);
   const before = f.p.store.mergeQueue.batches!.readOpen({ id: batch.id })!;
@@ -644,4 +647,59 @@ test("F1 S11 reviewer bounce keeps the green class", async t => {
   assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "bounced");
   const batch = f.p.store.mergeQueue.batches?.readOpen({ entry_id: entry.id });
   assert.equal(batch?.qa_class, "green"); assert.equal(batch?.tested_tree, "tree-9");
+});
+
+test("F4 batch QA rejects a base tree that differs from its open batch", async t => {
+  const f = fixture(t); seedPr(f, 120); seedPr(f, 121); seedRunningLock(f);
+  const members = [120, 121].map((pr, i) => f.p.store.mergeQueue.insert({
+    pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: i + 1,
+    state: "testing", updated_at: i + 1,
+  }));
+  const batch = f.p.store.mergeQueue.batches.open({ entry_ids: members.map(m => m.id), base_tree: "base-1", at: f.clock.now() });
+  await assert.rejects(queueUpdate(f.ctx, { pr: 120, qa: { tests_run: 1, failures: 0 },
+    base_tree: "other-base", session: "queue-session", bin: f.fake.bin }), /base_tree conflicts/);
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.qa_class, undefined);
+});
+
+test("F4 batch QA update requires complete expected trees and its attached run", async t => {
+  for (const preparation of ["no trees", "no run", "wrong tree"] as const) {
+    const f = fixture(t); seedRunningLock(f);
+    const prs = preparation === "no trees" ? [130, 131] : preparation === "no run" ? [132, 133] : [134, 135];
+    const members = prs.map((pr, i) => {
+      seedPr(f, pr);
+      return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner",
+        enqueued_at: i + 1, state: "testing", updated_at: i + 1 });
+    });
+    const batch = f.p.store.mergeQueue.batches.open({ entry_ids: members.map(m => m.id), base_tree: "base-1", at: f.clock.now() });
+    const trees = [{ entry_id: members[0]!.id, expected_tree: "prefix" }, { entry_id: members[1]!.id, expected_tree: "tip" }];
+    if (preparation !== "no trees") assert.equal(f.p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, f.clock.now()), true);
+    if (preparation === "wrong tree") assert.equal(f.p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", f.clock.now()), true);
+    const before = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
+    const heartbeat = f.p.store.mergeQueue.lock()?.heartbeat_at;
+    await assert.rejects(queueUpdate(f.ctx, { pr: prs[0]!, qa: { tests_run: 1, failures: 0 },
+      qa_run_id: "qa-1", tested_tree: preparation === "wrong tree" ? "prefix" : "tip",
+      session: "queue-session", bin: f.fake.bin }), /illegal_transition/, preparation);
+    assert.deepEqual(f.p.store.mergeQueue.batches.readOpen({ id: batch.id }), before, preparation);
+    assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, heartbeat, preparation);
+  }
+});
+
+test("F4 batch QA update accepts its attached run and final expected tree", async t => {
+  const f = fixture(t); seedRunningLock(f);
+  const members = [136, 137].map((pr, i) => {
+    seedPr(f, pr);
+    return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner",
+      enqueued_at: i + 1, state: "testing", updated_at: i + 1 });
+  });
+  const batch = f.p.store.mergeQueue.batches.open({ entry_ids: members.map(m => m.id), base_tree: "base-1", at: f.clock.now() });
+  const trees = [{ entry_id: members[0]!.id, expected_tree: "prefix" }, { entry_id: members[1]!.id, expected_tree: "tip" }];
+  assert.equal(f.p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, f.clock.now()), true);
+  assert.equal(f.p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", f.clock.now()), true);
+  await queueUpdate(f.ctx, { pr: 136, qa: { tests_run: 1, failures: 0 }, qa_run_id: "qa-1",
+    tested_tree: "tip", session: "queue-session", bin: f.fake.bin });
+  const updated = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
+  assert.equal(updated?.qa_class, "green");
+  assert.equal(updated?.qa_run_id, "qa-1");
+  assert.equal(updated?.tested_tree, "tip");
+  assert.deepEqual(members.map(m => f.p.store.mergeQueue.get(m.id)?.state), ["testing", "testing"]);
 });
