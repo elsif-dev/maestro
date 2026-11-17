@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Status · filtered, audit on first row</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:1050px;margin:auto}h1{font-size:1.5rem}p{max-width:80ch}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Status · filtered, audit on first row</h1><p>Filtered results attach the feature audit to its first returned row only. Sibling rows remain unchanged; audit is not repeated.</p><pre>$ maestro status run_101 run_104
+[
+  {
+    "id": "run_101",
+    "state": "running",
+    "audit": {
+      "feature_key": "feature-a",
+      "gates": [
+        {
+          "stage": "hld",
+          "path": "architecture.md",
+          "rounds": [{"round_number":1,"findings":[],"strongest_objection":"The retry path could be clearer.","verdict":"approved","same_runtime":false}],
+          "verdict": "approved"
+        }
+      ]
+    }
+  },
+  {"id":"run_104","state":"running"}
+]</pre></main></html>

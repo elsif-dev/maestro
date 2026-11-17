@@ -6,6 +6,7 @@ import { loadConfig } from "../config/load.ts";
 import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { shQuote } from "../mux/herdr.ts";
 import { approve } from "./approve.ts";
+import { featureAudit } from "./audit.ts";
 import { checkPath, type Finding } from "./check.ts";
 import { docType, parseDoc } from "./doc.ts";
 import { FeatureError, currentRef, isIssueRef, resolveRef, type FeatureRef } from "./ref.ts";
@@ -62,8 +63,15 @@ export async function featureStage(cwd: string, env: Record<string, string>, ref
   const feature = await refFor(cwd, env, ref, today);
   if (reader || feature.kind !== 'feature' || !feature.folder || feature.id?.toUpperCase().startsWith('T'))
     return deriveStage(info.root, feature, info.base, env, reader);
-  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
-  try { return deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store)); }
+  const storePath = join(findMainCheckout(info.root), '.maestro', 'maestro.db');
+  if (!existsSync(storePath))
+    return deriveStage(info.root, feature, info.base, env);
+  const store = openStore(storePath);
+  try {
+    const report = deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store));
+    const audit = featureAudit(store, feature);
+    return audit ? { ...report, audit } : report;
+  }
   finally { store.close(); }
 }
 export async function featureUxStart(cwd: string, env: Record<string, string>, ref?: string, today?: string,

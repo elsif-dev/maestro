@@ -172,7 +172,11 @@ Unfiltered `maestro status` and MCP `status` (without ids or `active: true`) ret
 
 `throughput` is a sibling of `machine`, not a field inside it. It compares the `baseline` and `brokered` cohorts in heavy commands completed per hour for this checkout database. The example above is the empty report, not the full schema: a report with qualifying identities fills `identities`, and every successful report keeps the same key set. Hours are UTC. An identity qualifies with five complete samples in each cohort in the inclusive 14-day window ending at `asOf`. An identity below that floor is omitted from `identities` and excluded from both aggregates; `omitted` gives its reason and sample counts. Each arm's aggregate is the sum of the qualified completions divided by the sum of the busy hours across qualified identities. Median wall time and load-failure rate: lower is better. Completions per busy hour: higher is better.
 
-With an open session, the session window is `[startedAt, asOf]`. `session` adds per-identity session completions, busy hours, and load-attributable failures, plus session totals and a session rate. Lease wait in milliseconds and bypass counts are session-wide and include all leased runs and bypass events in that window. Codex, OpenCode, and Grok stay `unobserved`, so their counts are unknown rather than zero. Without an open session, `session` and Claude's `counts` are `null`. Filtered status is unchanged. `maestro status <run>` and `maestro status --active` remain run arrays without a `throughput` key.
+With an open session, the session window is `[startedAt, asOf]`. `session` adds per-identity session completions, busy hours, and load-attributable failures, plus session totals and a session rate. Lease wait in milliseconds and bypass counts are session-wide and include all leased runs and bypass events in that window. Codex, OpenCode, and Grok stay `unobserved`, so their counts are unknown rather than zero. Without an open session, `session` and Claude's `counts` are `null`. Filtered status is unchanged. `maestro status <run>` and `maestro status --active` remain run arrays without a `throughput` key; their only addition is the optional feature `audit` described below.
+
+Stored plan-gate audits are appended last when a returned run resolves to a feature with reportable records. Unfiltered status adds a top-level `audits` array after `throughput`, with one entry per feature, unique by `feature_key`, in first-seen run order; each entry has the same `feature_key` and `gates` shape as the `audit` on `feature stage` (see [Feature workflow](#feature-workflow)). Features are resolved from each run's cwd, so only canonical feature worktrees contribute. A run outside a feature, or a feature with no reportable records, adds no entry; with none at all the `audits` key is absent and the output is unchanged. If the audit store cannot be read, only the audit is omitted; the base rows, `machine` and `throughput` stay as they are.
+
+Filtered status gains only an optional `audit` on the first returned row for each feature with reportable records; later rows for that feature are unchanged.
 
 ### Throughput in session wrapup
 
@@ -196,9 +200,26 @@ Filtered status preserves the existing array response and does not request a mac
 ]
 ```
 
+When the first row's run resolves to a feature with reportable records, that row gains `audit` using the same object as `feature stage`; sibling rows for the feature stay unchanged:
+
+```json
+[
+  {
+    "run_id": "run-a14", "status": "running", "checkout": "/work/maestro/feat/agent-gates-mockup-ux-f6-audit-on-feature-stage-and-status",
+    "audit": {
+      "feature_key": "agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status",
+      "gates": [
+        { "stage": "hld", "path": ".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status/architecture.md", "rounds": [ { "round_number": 1, "findings": [], "verdict": "approved" } ], "verdict": "approved" }
+      ]
+    }
+  },
+  { "run_id": "run-a15", "status": "running", "checkout": "/work/maestro/feat/agent-gates-mockup-ux-f6-audit-on-feature-stage-and-status" }
+]
+```
+
 Scripts that consume unfiltered status as an array must migrate to `result.runs`; machine-wide data is available at `result.machine`. Scripts that filter by ids or `--active` can continue to consume the array.
 
-Implemented in `src/dispatch/status.ts`, `src/lease/db.ts`, `src/cli/main.ts` and `src/mcp/tools.ts`.
+Implemented in `src/dispatch/status.ts`, `src/feature/audit.ts`, `src/feature/gate-audit-events.ts`, `src/feature/surface.ts`, `src/lease/db.ts`, `src/cli/main.ts` and `src/mcp/tools.ts`.
 
 Set the optional positive integer `lease_max_wait_s` at the top level of `.maestro/config.yml`, or override it in `.maestro/config.local.yml`, to conclude a queued run after that many seconds. When the limit is reached, the run concludes with status `error` and result `lease wait exceeded`.
 
@@ -397,6 +418,34 @@ maestro serve --foreground <worktree>
 
 `stage` is derived, never stored: the first required document that is missing or not Approved, then `build` while a plan task has no commit, then `verify` until readiness and signoff are complete, then `finish`. `check` reports findings as `path:line` and exits 1; `new` scaffolds `prd`, `notes`, `architecture`, `ux`, `qa-plan`, `plan` or `signoff` from `workflow/templates/` and refuses to overwrite. `approve` refuses on findings, sets `**Status:** Approved`, commits only that document, and mirrors the next `stage:*` label plus a comment onto the feature's issue (skipped when the tracker is `none`; a tracker failure is reported but keeps the commit). A document edited after approval is reported as changed since approval and its stage falls back until it is approved again — never skip a gate. `finish` merges `--no-ff` into the branch the main checkout has checked out, stops the server, removes the worktree, closes the issue with `stage:done` and comments the merge commit; for a PRD branch it requires an Approved PRD with an Issue in every Sub-features row.
 
+`feature stage [REF]` (MCP `feature_stage`) returns that stage report and, when the feature has stored plan-gate audit records, appends `audit` as its last property. `audit` is a read-only projection of the stored gate events (`src/feature/audit.ts`, `src/feature/gate-audit-events.ts`); it does not grant approval, which still checks the current document revision. It has `feature_key` and `gates`, ordered `hld`, `qa-plan`, `plan`. Each gate has `stage`, a repository-relative `path` (`hld` uses `architecture.md`), `rounds` in event order and its current `verdict`, plus optional `escalation`, `human_verdict`, `human_reason` and `human_path`. A round has `round_number`, `findings` (`text`, `blocking`, optional `reason`), `verdict`, and optional `strongest_objection`, `same_runtime` or `failure_reason`. A failed round keeps `failure_reason` and omits critic-only evidence; a later human verdict becomes the gate's current `verdict` while earlier rounds stay visible. With no reportable records the response is unchanged and has no `audit` key.
+
+The `audit` property, for example:
+
+```json
+{
+  "audit": {
+    "feature_key": "agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status",
+    "gates": [
+      {
+        "stage": "hld",
+        "path": ".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status/architecture.md",
+        "rounds": [
+          {
+            "round_number": 1,
+            "findings": [],
+            "strongest_objection": "The rollout boundary could be underspecified.",
+            "verdict": "approved",
+            "same_runtime": false
+          }
+        ],
+        "verdict": "approved"
+      }
+    ]
+  }
+}
+```
+
 Documents live beside the planning artifacts:
 
 ```
@@ -458,7 +507,7 @@ Call flow:
 
 Record a person’s explicit decision with `maestro feature gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json]` (MCP `feature_gate_verdict {path, verdict, reason}`). `--verdict` accepts exactly `approve` or `changes-requested`; `--reason` is required, and must be nonempty for `changes-requested`. `--json` prints the structured result. A changes-requested verdict keeps the gate on the human path across revisions until a matching human approval for the current revision is recorded. Human verdicts are refused on a fresh critic-path gate and stale-hash evidence is refused.
 
-Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document.
+Gate rounds are stored durably: each round is one complete critic verdict on one revision, or a failed round when critic attempts fail. The engine does one retry after a failed attempt, so at most two critic attempts run per round; a round fails only when both fail. It escalates after at most three stored rounds. A critic approval records a strongest objection and marks whether critic and author used the same runtime. The authoritative gate record is the durable record in the checkout’s shared SQLite store; the stage document’s marked gate-audit block is a readable projection rebuilt from stored events. Approval checks stored evidence for the current revision hash before mutating the document. Those stored events are also projected read-only as the `audit` on `feature stage` and the `audits` on `status` (see [Host-side command leases](#host-side-command-leases)); the projection is informational and never grants approval.
 
 Gate refusals use these error codes: `unlisted_stage` (document is not an opted-in gate), `invalid_audit` (gate-audit markers are malformed, duplicated, or unmatched), `missing_status` (document has zero or several **Status:** lines), `missing_author_run` (no concluded author run in this checkout), `verdict_not_eligible` (the gate has not entered the human path, or a change request has no reason), `stale_hash` (verdict evidence is for another revision), `gate_evidence` (no eligible matching approval evidence), and `store_busy` (another controller holds the gate or an event conflicts). CLI errors print `ERROR [code]: message`; with `--json` the shape is `{ "error": { "code", "message", "path?", "current_revision_hash?", "verdict_revision_hash?" } }`. MCP gate errors use the same object and retain the error code.
 

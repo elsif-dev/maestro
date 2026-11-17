@@ -7,6 +7,25 @@ import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
 import type { Run } from "../../src/store/store.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import { openLease } from "../../src/lease/db.ts";
+
+test("S3: project batch migrations do not change the lease database major version or tables", () => {
+  const leasePath = join(tempDir("f4-lease-schema-"), "leases.db");
+  openLease(leasePath, {
+    env: {}, homedir: () => "/tmp", now: () => 1, procStart: () => null, bootId: () => null,
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 8 },
+  });
+  const db = new DatabaseSync(leasePath, { readOnly: true });
+  try {
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta"]);
+    const columns = (db.prepare("PRAGMA table_info(lease)").all() as { name: string }[]).map(r => r.name);
+    assert.equal(columns.includes("priority"), true);
+    assert.equal(columns.some(name => name.startsWith("batch_") || name === "qa_run_id" || name === "review_run_id"), false);
+  } finally { db.close(); }
+});
 
 function tmpDb(): string {
   return join(tempDir("maestro-migrations-"), "maestro.db");

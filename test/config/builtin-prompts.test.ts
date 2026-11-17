@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BUILTIN_DIR } from "../../src/config/builtin.ts";
+import { loadConfig } from "../../src/config/load.ts";
+import { stepFeatureGate } from "../../src/feature/gate.ts";
+import { blockingReasons, gateRepo } from "../helpers/gate.ts";
 
 function prompt(name: string): string {
   return readFileSync(join(BUILTIN_DIR, `${name}.md`), "utf8");
@@ -78,4 +81,36 @@ test("reviewer prompt reads its plan task and covered scenarios", () => {
   const text = prompt("reviewer");
   assert.match(text, /plan\.md/);
   assert.match(text, /Covers/);
+});
+
+test("reviewer critic contract follows the dispatched gate opener and blocking reasons", async () => {
+  const p = gateRepo();
+  const result = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+    config: loadConfig(p.root), store: p.store, dispatch: p.dispatch, now: () => Date.now(), env: p.env });
+  assert.equal(result.action, "wait");
+  const brief = String(p.calls[0]?.brief);
+  const opener = brief.match(/^(Review stage )(hld|qa-plan|plan)( at repository-relative path )/);
+  assert.ok(opener, "gate dispatch must begin with the stage review opener");
+  const trigger = `${opener[1]}<hld|qa-plan|plan>${opener[3]}`;
+  assert.equal("Review this diff against its brief and project rules.".startsWith(opener[0]), false);
+
+  const text = prompt("reviewer");
+  assert.ok(text.includes("Plan-gate critic"));
+  assert.ok(text.includes(trigger), "critic trigger must match the dispatched gate opener");
+  assert.match(text, /(?:only|solely) when[^\n]*(?:starts|begins|opens)/i);
+  for (const token of ["version", "1", "findings", "recommendation", "strongest_objection", "approve", "changes_requested"]) {
+    assert.ok(text.includes(token), `critic contract missing ${token}`);
+  }
+  assert.match(text, /(?:nonempty|non-empty|not empty)[^\n]*strongest_objection|strongest_objection[^\n]*(?:nonempty|non-empty|not empty)/i);
+  assert.match(text, /(?:approval|approv(?:e|ing))[^\n]*strongest_objection|strongest_objection[^\n]*(?:approval|approv(?:e|ing))/i);
+  for (const reason of blockingReasons) assert.ok(text.includes(reason), `critic contract missing ${reason}`);
+  assert.match(text, /blocking["` ]*:["` ]*false/);
+  assert.match(text, /(?:critic mode|plan-gate critic)[^\n]*(?:no|do not|must not)[^\n]*verdict:|(?:no|do not|must not)[^\n]*verdict:[^\n]*(?:critic mode|plan-gate critic)/i);
+});
+
+test("ordinary diff review keeps its instructions and final verdict", () => {
+  const text = prompt("reviewer");
+  assert.match(text, /Inspect the diff/);
+  assert.match(text, /For every finding, give `path:line`/);
+  assert.match(text, /verdict: approve, or verdict: changes/);
 });

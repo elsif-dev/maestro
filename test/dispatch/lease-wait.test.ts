@@ -125,7 +125,7 @@ test("F2 S22 status and wait keep the F1 waiting shape", async () => {
   const f = await fixture("f2-s22-wait", clock);
   const rows = await occupyAndQueue(f, "f2-s22-wait", process.pid, f.p.store.getRun("f2-s22-wait")!.lease_wait_until!);
 
-  const [row] = status(f.ctx, { ids: ["f2-s22-wait"] });
+  const [row] = await status(f.ctx, { ids: ["f2-s22-wait"] });
   assert.equal(row?.status, "waiting_lease");
   assert.equal(row?.lease_position, 1);
   assert.equal(typeof row?.lease_wait_s, "number");

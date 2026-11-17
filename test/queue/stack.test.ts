@@ -1,9 +1,53 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { buildStack, addStackToRunAllowlist } from "../../src/queue/stack.ts";
+import { buildStack as buildStackWithDependencies, addStackToRunAllowlist as addStackWithDependencies, type Clock } from "../../src/queue/stack.ts";
 import { claimBatch } from "../../src/queue/queue.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { isAbsolute, join } from "node:path";
+import { tempDir } from "../helpers/tmp.ts";
+import { mkdirSync } from "node:fs";
+
+const checkoutRoot = tempDir("f4-stack-checkout-");
+const fixedClock: Clock = { now: () => 8_888 };
+
+function buildStack(store: Parameters<typeof buildStackWithDependencies>[0], batchId: number, boundary: Parameters<typeof buildStackWithDependencies>[2], identity: Parameters<typeof buildStackWithDependencies>[3], root = checkoutRoot, clock = fixedClock) {
+  return buildStackWithDependencies(store, batchId, boundary, identity, root, clock);
+}
+
+function addStackToRunAllowlist(store: Parameters<typeof addStackWithDependencies>[0], batchId: number, path: string, identity: Parameters<typeof addStackWithDependencies>[3], root = checkoutRoot, clock = fixedClock) {
+  return addStackWithDependencies(store, batchId, path, identity, root, clock);
+}
+
+test("S8: buildStack uses the checkout root for an absolute allowlisted path and injected timestamps", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const root = tempDir("f4-stack-root-");
+  const a = f.store.mergeQueue.insert({ pr: 801, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id], at: 3 });
+  f.store.mergeQueue.setLock({ heartbeat_at: 3, generation: 1, state: "running", run_id: "run", run_allowlist: [] });
+  const expected = join(root, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
+  const clock: Clock = { now: () => 8_888 };
+  const result = buildStackWithDependencies(f.store, batch.id, f, { run_id: "run", generation: 1 }, root, clock);
+  assert.equal(isAbsolute(result.path), true);
+  assert.equal(result.path, expected);
+  assert.equal(f.stackCalls.find(c => c.op === "prepare")?.path, expected);
+  assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.stack_worktree, expected);
+  assert.deepEqual(f.store.mergeQueue.lock()?.run_allowlist, [expected]);
+  assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.updated_at, 8_888);
+});
+
+test("S8: a suffix-shaped path outside the checkout cannot gain stack authority", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const checkout = tempDir("f4-owned-checkout-");
+  const a = f.store.mergeQueue.insert({ pr: 802, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id], at: 3 });
+  const foreign = join(tempDir("f4-foreign-checkout-"), ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
+  mkdirSync(foreign, { recursive: true });
+  f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: foreign, base_tree: "main-tree", updated_at: 4 });
+  f.store.mergeQueue.setLock({ heartbeat_at: 4, generation: 1, state: "running", run_id: "run", run_allowlist: [] });
+  assert.equal(addStackWithDependencies(f.store, batch.id, foreign, { run_id: "run", generation: 1 }, checkout, fixedClock), false);
+  assert.deepEqual(f.store.mergeQueue.lock()?.run_allowlist, []);
+});
 
 test("S3 stacks in FIFO order and persists the complete expected tree set", () => {
   const f = createFakeDrain();
@@ -24,8 +68,9 @@ test("S3 stacks in FIFO order and persists the complete expected tree set", () =
 test("S4 stale run identity and generation reject allowlist insertion", () => {
   const f = createFakeDrain();
   f.store.mergeQueue.setLock({ heartbeat_at: 1, generation: 2, state: "running", run_id: "current", run_allowlist: [] });
-  assert.equal(addStackToRunAllowlist(f.store, 7, "/repo/.maestro/worktrees/merge-queue-stack-7", { run_id: "stale", generation: 2 }), false);
-  assert.equal(addStackToRunAllowlist(f.store, 7, "/repo/.maestro/worktrees/merge-queue-stack-7", { run_id: "current", generation: 1 }), false);
+  const stackPath = join(checkoutRoot, ".maestro", "worktrees", "merge-queue-stack-7");
+  assert.equal(addStackToRunAllowlist(f.store, 7, stackPath, { run_id: "stale", generation: 2 }), false);
+  assert.equal(addStackToRunAllowlist(f.store, 7, stackPath, { run_id: "current", generation: 1 }), false);
   f.close();
 });
 
@@ -48,7 +93,7 @@ test("S5 conflict bounces only its member, removes membership, and stores surviv
   const a = f.store.mergeQueue.insert({ pr: 10, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const b = f.store.mergeQueue.insert({ pr: 11, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
   const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id, b.id], at: 3 });
-  f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: "/repo/.maestro/worktrees/merge-queue-stack-1", base_tree: "main-tree", updated_at: 3 });
+  f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: join(checkoutRoot, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`), base_tree: "main-tree", updated_at: 3 });
   f.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: a.id, expected_tree: "old-a" }, { entry_id: b.id, expected_tree: "old-b" }], 4);
   f.scriptStack({ apply: { class: "non_trivial", paths: ["b.ts", "a.ts", "a.ts"] } });
   f.scriptStack({ apply: { class: "clean", paths: [], tree: "new-b" } });
@@ -106,7 +151,7 @@ test("S3 canonical stack path is persisted and allowlist insertion deduplicates 
   const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: [a.id, b.id], at: 3 });
   f.store.mergeQueue.setLock({ heartbeat_at: 3, generation: 1, state: "running", run_id: "run", run_allowlist: ["/repo/base", "/repo/base"] });
   const result = buildStack(f.store, batch.id, f, { run_id: "run", generation: 1 });
-  assert.equal(result.path, `.maestro/worktrees/merge-queue-stack-${batch.id}`);
+  assert.equal(result.path, join(checkoutRoot, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`));
   assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.stack_worktree, result.path);
   assert.deepEqual(f.store.mergeQueue.lock()?.run_allowlist, ["/repo/base", result.path]);
   assert.equal(addStackToRunAllowlist(f.store, batch.id, result.path, { run_id: "run", generation: 1 }), true);
@@ -117,7 +162,7 @@ test("S3 canonical stack path is persisted and allowlist insertion deduplicates 
 test("S4 a non-running lock rejects stack allowlist insertion", () => {
   const f = createFakeDrain();
   f.store.mergeQueue.setLock({ heartbeat_at: 1, generation: 1, state: "launching", run_id: "run", run_allowlist: [] });
-  assert.equal(addStackToRunAllowlist(f.store, 5, "/repo/.maestro/worktrees/merge-queue-stack-5", { run_id: "run", generation: 1 }), false);
+  assert.equal(addStackToRunAllowlist(f.store, 5, join(checkoutRoot, ".maestro", "worktrees", "merge-queue-stack-5"), { run_id: "run", generation: 1 }), false);
   f.close();
 });
 
