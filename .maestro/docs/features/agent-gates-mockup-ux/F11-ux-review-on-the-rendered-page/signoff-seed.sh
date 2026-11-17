@@ -135,6 +135,16 @@ printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Confi
 printf '%s\n' '/* Nonrenderable asset: must not appear in the page listing. */' > "$target/mockups/style.css"
 
 printf 'Seeded F11 UX review in throwaway worktree: %s\n' "$throwaway"
-printf 'Serve: cd %q && node src/cli/bin.ts serve\n' "$throwaway"
-printf 'Review: open /ux/%s/ on the printed serve origin\n' "$slug"
+printf 'Manual review (run every command from the throwaway worktree):\n'
+printf '  cd %q\n' "$throwaway"
+printf '  node src/cli/bin.ts serve --foreground\n'
+printf 'In another pane in that same worktree, run:\n'
+printf '  cd %q\n' "$throwaway"
+printf '  node src/cli/bin.ts open --kind ux --ref %s\n' "$slug"
+printf 'Use the URL printed by open (it ends in /ux/%s/); approve in your pane. Then run:\n' "$slug"
+printf '  node src/cli/bin.ts ux settle %s\n' "$slug"
+printf '  node src/cli/bin.ts ux check %s\n' "$slug"
+printf 'Expect: settled: settled. For drift, edit .maestro/docs/ux/%s/mockups/output.txt and rerun ux check (expect changed).\n' "$slug"
+printf 'Stop the foreground serve with Ctrl-C, then reset from the original checkout:\n'
 printf 'Reset: bash %q --reset\n' "$0"
+printf 'Controller MCP tools must not be used for this fixture; open_page/ux_settle/ux_check target the controller checkout.\n'

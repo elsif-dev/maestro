@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { settle } from "../../src/ux/settle.ts";
+import { createDocsServer } from "../../src/serve/server.ts";
 import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -63,13 +65,17 @@ function readThrowaway(f: ReturnType<typeof fixture>): string {
   return path;
 }
 
-test("the F11 seed settles in a detached worktree without moving the original checkout", () => {
+test("the F11 seed settles in a detached worktree without moving the original checkout", async () => {
   const f = fixture();
   const output = f.run();
   const throwaway = readThrowaway(f);
   assert.ok(output.includes(throwaway), `output should show the throwaway path: ${output}`);
   assert.match(output, /node src\/cli\/bin\.ts serve/);
   assert.match(output, new RegExp(`/ux/${SLUG}/`));
+  assert.match(output, /ux settle f11-rendered-review/);
+  assert.match(output, /ux check f11-rendered-review/);
+  assert.match(output, new RegExp(`cd .*${throwaway.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(output, /controller MCP tools must not be used/i);
   assert.notEqual(throwaway, f.root);
   assert.equal(existsSync(throwaway), true);
 
@@ -84,6 +90,19 @@ test("the F11 seed settles in a detached worktree without moving the original ch
   assert.equal(f.git(throwaway, "rev-parse", "--abbrev-ref", "HEAD"), "HEAD", "the throwaway must be detached");
   assert.equal(existsSync(join(f.root, ".maestro/docs/ux", SLUG)), false, "the original checkout must stay clean");
 
+  const server = createDocsServer({ root: throwaway, env: {} });
+  const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/ux/${SLUG}/`);
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    const listed = [...html.matchAll(new RegExp(`href="/ux/${SLUG}/([^"?#]+)"`, "g"))].map((match) => decodeURIComponent(match[1]!)).sort();
+    assert.deepEqual(listed, ["checkout.html", "errors/failure.ansi", "nested/confirmation.htm", "output.txt"]);
+    assert.doesNotMatch(html, /style\.css|\.f11-signoff-seed-worktree/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+
   const originalHead = f.git(f.root, "rev-parse", "HEAD");
   const originalBranch = f.git(f.root, "rev-parse", "--abbrev-ref", "HEAD");
   const result = settle(throwaway, SLUG, { env: { ...f.env, HOME: throwaway } });
@@ -93,6 +112,7 @@ test("the F11 seed settles in a detached worktree without moving the original ch
   assert.notEqual(settledHead, originalHead);
   assert.equal(f.git(throwaway, "log", "-1", "--format=%s"), `ux: approve ${SLUG}`);
   const committed = f.git(throwaway, "show", "--pretty=", "--name-only", "HEAD").split("\n").filter(Boolean);
+  assert.equal(committed.includes(MARKER), false, "seed marker must not be committed");
   for (const path of COMMITTED_FILES) assert.ok(committed.includes(path), `${path} not committed:\n${committed.join("\n")}`);
   assert.equal(existsSync(join(review, "settled.json")), true);
   assert.match(readFileSync(join(review, "ux.md"), "utf8"), /\*\*Status:\*\* Approved/);
@@ -150,4 +170,42 @@ test("the F11 --reset refuses records that do not name a worktree it created", (
   const reset = f.reset("--reset");
   assert.equal(reset.status, 0, reset.stderr);
   assert.equal(existsSync(throwaway), false);
+});
+
+test("the F11 --reset refuses a validly marked non-detached worktree", () => {
+  const f = fixture();
+  const branchWorktree = join(f.tmp, "branch-worktree");
+  f.git(f.root, "worktree", "add", "-b", "seed-reset-test", branchWorktree, "HEAD");
+  writeFileSync(join(branchWorktree, MARKER), "f11-signoff-seed throwaway worktree\n");
+  writeFileSync(f.stateFile, `${branchWorktree}\n`);
+  const result = f.reset("--reset");
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /not a detached worktree/);
+  assert.equal(existsSync(branchWorktree), true);
+  assert.equal(readFileSync(join(branchWorktree, MARKER), "utf8"), "f11-signoff-seed throwaway worktree\n");
+});
+
+test("the F11 --reset clears a missing recorded path and is harmless without state", () => {
+  const f = fixture();
+  writeFileSync(f.stateFile, `${join(f.tmp, "already-gone")}\n`);
+  assert.equal(f.reset("--reset").status, 0);
+  assert.equal(existsSync(f.stateFile), false);
+
+  const head = f.git(f.root, "rev-parse", "HEAD");
+  const readme = readFileSync(join(f.root, "README.md"), "utf8");
+  assert.equal(f.reset("--reset").status, 0);
+  assert.equal(existsSync(f.stateFile), false);
+  assert.equal(f.git(f.root, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(join(f.root, "README.md"), "utf8"), readme);
+});
+
+test("the F11 --reset refuses the current checkout even with its valid marker", () => {
+  const f = fixture();
+  writeFileSync(join(f.root, MARKER), "f11-signoff-seed throwaway worktree\n");
+  writeFileSync(f.stateFile, `${f.root}\n`);
+  const result = f.reset("--reset");
+  assert.notEqual(result.status, 0, result.stderr);
+  assert.match(result.stderr, /current checkout/);
+  assert.equal(existsSync(join(f.root, MARKER)), true);
+  assert.equal(existsSync(f.stateFile), true);
 });
