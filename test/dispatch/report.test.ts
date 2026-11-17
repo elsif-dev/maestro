@@ -84,8 +84,8 @@ test("F8 S13 verdict stays byte-identical across live status, repeated status, a
     ended_at: 10, stop_reason: "timeout", stop_requested_at: 10, failure_at: 10, failure_reading_valid: true, failure_load1: 3, load_threshold: 2,
     log_path: `${p.runsDir}/stable.jsonl` };
   p.store.insertAttempt(attempt as any);
-  const first = status(ctx, { ids: [run.id] })[0] as any;
-  const second = status(ctx, { ids: [run.id] })[0] as any;
+  const first = (await status(ctx, { ids: [run.id] }))[0] as any;
+  const second = (await status(ctx, { ids: [run.id] }))[0] as any;
   const waited = (await wait(ctx, [run.id], 0, { tasks: false })).reports[0] as any;
   assert.equal(typeof first.load_failure, "object");
   assert.deepEqual(Buffer.from(JSON.stringify(second.load_failure)), Buffer.from(JSON.stringify(first.load_failure)));
@@ -103,7 +103,7 @@ test("F8 S13 never_started status finalizes the same verdict as wait", async () 
     launched_at: 1, stop_reason: "never started", stop_requested_at: 10, failure_at: 10, failure_reading_valid: true,
     failure_load1: 3, load_threshold: 2, log_path: `${p.runsDir}/never-started-status.jsonl` } as any);
 
-  const statusReport = status(ctx, { ids: [run.id] })[0] as any;
+  const statusReport = (await status(ctx, { ids: [run.id] }))[0] as any;
   const waitReport = (await wait(ctx, [run.id], 0, { tasks: false })).reports[0] as any;
   assert.equal(typeof statusReport.load_failure, "object");
   assert.deepEqual(Buffer.from(JSON.stringify(waitReport.load_failure)), Buffer.from(JSON.stringify(statusReport.load_failure)));
@@ -137,7 +137,7 @@ test("F8 S13 stop and lease-waiter conclusions preserve their finalized verdict"
   p.store.insertAttempt({ run_id: stopped.id, n: 1, tier: "sonnet", runtime: "codex", model: "m", argv: [], env: {}, mux: "none",
     log_path: `${p.runsDir}/stop.jsonl` });
   await stop(ctx, [stopped.id]);
-  const stoppedStatus = status(ctx, { ids: [stopped.id] })[0] as any;
+  const stoppedStatus = (await status(ctx, { ids: [stopped.id] }))[0] as any;
   assert.deepEqual(stoppedStatus.load_failure, { attributable: false, reason: "ineligible_outcome", failureAt: null });
   p.store.close();
 });

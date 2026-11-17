@@ -176,7 +176,7 @@ async function main(): Promise<void> {
       store.casRun(runId, {}, { status: isDone ? "done" : name === "stopped" ? "stopped" : name === "host-failed" ? "error" : name === "never-started" ? "never_started" : "timeout" });
     }
     const dispatched = rawDispatch;
-    const statusReport = status(ctx, { ids: [runId] })[0];
+    const statusReport = (await status(ctx, { ids: [runId] }))[0];
     const waited = await wait(ctx, [runId], 0, { tasks: false });
     const leases = leaseSummary(runId);
     const windowStart = now - 14 * 24 * 60 * 60 * 1000;

@@ -4,14 +4,18 @@ import { appendFileSync, existsSync, readdirSync, readlinkSync, rmSync } from "n
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, seedBeta, seedComplete, seedCorrupt, seedRuns } from "../helpers/audit-fixture.ts";
 import { commitInit, fixture, makeProject } from "../helpers/project.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
+import { featureStage } from "../../src/feature/surface.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
 
 /** A minimal JSON-RPC client over an `maestro mcp` child process's stdio. */
-function mcpClient(p: ReturnType<typeof makeProject>, env = p.ctx().env) {
-  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd: p.root, env, stdio: ["pipe", "pipe", "pipe"] });
+function mcpClient(p: { root: string; ctx(): { env: Record<string, string> } }, env = p.ctx().env, cwd = p.root) {
+  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+  let stderr = "";
+  c.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
   const pending = new Map<number, (m: any) => void>();
   let buf = "";
   c.stdout.on("data", (d: Buffer) => {
@@ -37,7 +41,7 @@ function mcpClient(p: ReturnType<typeof makeProject>, env = p.ctx().env) {
     c.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
   };
   const close = () => new Promise<void>((r) => { c.once("exit", () => r()); c.stdin.end(); });
-  return { child: c, req, call, init, close };
+  return { child: c, req, call, init, close, stderr: () => stderr };
 }
 
 test("maestro mcp serves bug-report tools without config and preserves config errors for other tools", async () => {
@@ -234,4 +238,131 @@ test("Important 2: MCP dispatch's mux argument keeps a rerun on none even when t
   } finally {
     await client.close();
   }
+});
+
+function withoutAudit<T extends object>(report: T): Omit<T, "audit"> {
+  const copy = { ...report } as T & { audit?: unknown };
+  delete copy.audit;
+  return copy;
+}
+
+type McpBody = { audits?: FeatureAudit[]; runs?: { run_id?: string }[]; machine?: unknown; throughput?: unknown; items?: { run_id?: string; audit?: FeatureAudit; cwd?: unknown; throughput?: unknown }[] };
+
+test("F6 audit S2 S8 MCP feature_stage returns the same enriched audit as feature stage", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env, world.alpha.cwd);
+  try {
+    seedComplete(world.store, world.alpha);
+    await client.init();
+    const response = await client.call("feature_stage", {});
+    assert.equal(response.result?.isError, undefined, `${client.stderr()}${JSON.stringify(response)}`);
+    const report = response.result.structuredContent as { ref?: { key?: string }; audit?: FeatureAudit };
+    assert.equal(report.ref?.key, world.alpha.ref.key);
+    const direct = await featureStage(world.alpha.cwd, world.env);
+    assert.deepEqual(withoutAudit(report), withoutAudit(direct));
+    assert.equal(Object.keys(report).at(-1), "audit", "MCP feature_stage must append audit last");
+    assert.deepEqual(report.audit, expectedComplete(world.alpha));
+  } finally { await client.close(); world.close(); }
+});
+
+test("F6 audit S4 S8 MCP status awaits unfiltered audits in first-seen order and still rejects an unknown run", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env);
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    await client.init();
+    const response = await client.call("status", {});
+    assert.equal(response.result?.isError, undefined, `${client.stderr()}${JSON.stringify(response)}`);
+    const body = response.result.structuredContent as McpBody;
+    assert.deepEqual(Object.keys(body).filter((key) => key !== "audits").sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(body.runs?.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(body.runs?.every((row) => !Object.hasOwn(row, "audit") && !Object.hasOwn(row, "cwd")), true);
+    assert.equal(Object.keys(body).at(-1), "audits", "unfiltered MCP status must append audits last");
+    assert.deepEqual(body.audits, [expectedComplete(world.alpha), expectedBeta(world.beta)]);
+    const missing = await client.call("status", { ids: ["missing-audit-run"] });
+    assert.equal(missing.result?.isError, true, JSON.stringify(missing));
+    assert.match(missing.result.content[0].text, /unknown run missing-audit-run/);
+  } finally { await client.close(); world.close(); }
+});
+
+test("F6 audit S5 S8 MCP status ids keep an items array and attach audit only to the first returned row", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env);
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    await client.init();
+    const ids = [RUNS.alpha2, RUNS.plain, RUNS.beta1, RUNS.alpha1, RUNS.numbered];
+    const response = await client.call("status", { ids });
+    assert.equal(response.result?.isError, undefined, `${client.stderr()}${JSON.stringify(response)}`);
+    const rows = (response.result.structuredContent as McpBody).items;
+    assert.ok(Array.isArray(rows), "filtered MCP status must stay wrapped as { items }");
+    assert.deepEqual(rows?.map((row) => row.run_id), ids);
+    assert.deepEqual(rows?.[0]?.audit, expectedComplete(world.alpha));
+    assert.equal(Object.hasOwn(rows?.[1] ?? {}, "audit"), false);
+    assert.deepEqual(rows?.[2]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows?.[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows?.[4] ?? {}, "audit"), false);
+    assert.equal(rows?.every((row) => !Object.hasOwn(row, "cwd") && !Object.hasOwn(row, "throughput")), true);
+  } finally { await client.close(); world.close(); }
+});
+
+test("F6 audit S5 S8 MCP status active keeps an items array and attaches audit only to the first row of each feature", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env);
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    await client.init();
+    const response = await client.call("status", { active: true });
+    assert.equal(response.result?.isError, undefined, `${client.stderr()}${JSON.stringify(response)}`);
+    const rows = (response.result.structuredContent as McpBody).items;
+    assert.ok(Array.isArray(rows), "active MCP status must stay wrapped as { items }");
+    assert.deepEqual(rows?.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.deepEqual(rows?.[0]?.audit, expectedComplete(world.alpha));
+    assert.deepEqual(rows?.[1]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows?.[2] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows?.[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows?.[4] ?? {}, "audit"), false);
+  } finally { await client.close(); world.close(); }
+});
+
+test("F6 audit S6 MCP no-record status keeps runs, machine, and throughput with no audit keys", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env);
+  try {
+    seedRuns(world);
+    await client.init();
+    const response = await client.call("status", {});
+    assert.equal(response.result?.isError, undefined, `${client.stderr()}${JSON.stringify(response)}`);
+    const body = response.result.structuredContent as McpBody;
+    assert.deepEqual(Object.keys(body).sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(body.runs?.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(JSON.stringify(body).includes('"audit"'), false);
+    const active = await client.call("status", { active: true });
+    assert.equal(active.result?.isError, undefined, JSON.stringify(active));
+    const rows = (active.result.structuredContent as McpBody).items;
+    assert.ok(Array.isArray(rows));
+    assert.equal(JSON.stringify(rows).includes('"audit"'), false);
+    assert.deepEqual(rows?.map((row) => row.run_id), [...RUN_ORDER]);
+  } finally { await client.close(); world.close(); }
+});
+
+test("F6 audit store failure: MCP feature_stage surfaces the audit store error", async () => {
+  const world = auditWorld();
+  const client = mcpClient(world, world.env, world.alpha.cwd);
+  try {
+    seedCorrupt(world);
+    await client.init();
+    const response = await client.call("feature_stage", {});
+    const blob = JSON.stringify(response);
+    assert.ok(/unsupported gate event version/.test(blob), `MCP feature_stage returned a report instead of the audit store error: ${blob.slice(0, 500)} ${client.stderr()}`);
+    const failed = Boolean(response.error) || response.result?.isError === true;
+    assert.equal(failed, true, blob);
+    assert.equal(blob.includes("feature_key"), false, "a store failure must not return a partial audit");
+  } finally { await client.close(); world.close(); }
 });

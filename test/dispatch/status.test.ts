@@ -5,6 +5,9 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { status } from "../../src/dispatch/status.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
+import {
+  type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, seedBeta, seedComplete, seedCorrupt, seedRuns,
+} from "../helpers/audit-fixture.ts";
 import { recordPath } from "../../src/serve/lifecycle.ts";
 import { procStart } from "../../src/runner/procs.ts";
 import { fakeClock, makeProject, type Project } from "../helpers/project.ts";
@@ -49,7 +52,7 @@ function queuedRun(p: Project, id: string, now: number, waitStartedAt: number): 
   });
 }
 
-test("status adds the docs URL from the matching worktree serve record", () => {
+test("status adds the docs URL from the matching worktree serve record", async () => {
   const p = makeProject();
   const path = join(p.root, ".maestro/worktrees/feat-docs");
   const branch = "feat/docs";
@@ -61,9 +64,9 @@ test("status adds the docs URL from the matching worktree serve record", () => {
   mkdirSync(join(p.root, ".maestro/runs/serve"), { recursive: true });
   writeFileSync(record, JSON.stringify({ port: 3456, pid: 123, root: path }));
   try {
-    assert.equal(status(p.ctx(), { ids: ["r"] })[0]?.docs_url, "http://127.0.0.1:3456/docs/");
+    assert.equal((await status(p.ctx(), { ids: ["r"] }))[0]?.docs_url, "http://127.0.0.1:3456/docs/");
     writeFileSync(record, JSON.stringify({ port: 3456, pid: 123, root: join(p.root, "other") }));
-    assert.equal(status(p.ctx(), { ids: ["r"] })[0]?.docs_url, undefined);
+    assert.equal((await status(p.ctx(), { ids: ["r"] }))[0]?.docs_url, undefined);
   } finally { p.store.close(); }
 });
 
@@ -98,7 +101,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
     proof: "live-proof", waitUntil: null,
   }, 1);
   assert.equal(liveAdmit.ok, "queued");
-  const live = status(ctx, { ids: ["live-run"] })[0] as unknown as {
+  const live = (await status(ctx, { ids: ["live-run"] }))[0] as unknown as {
     status: string; lease_wait_s?: number; lease_position?: number; lease_waiter?: string; lease_error?: string;
   };
   assert.equal(live.status, "waiting_lease");
@@ -117,7 +120,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
     proof: "dead-proof", waitUntil: null,
   }, 2);
   assert.equal(deadAdmit.ok, "queued");
-  const dead = status(ctx, { ids: ["dead-run"] })[0] as unknown as {
+  const dead = (await status(ctx, { ids: ["dead-run"] }))[0] as unknown as {
     status: string; lease_wait_s?: number; lease_position?: number; lease_waiter?: string; lease_error?: string;
   };
   assert.equal(dead.status, "waiting_lease");
@@ -129,7 +132,7 @@ test("F1 S18 waiting status JSON live, dead, and DB error shapes", async () => {
   // DB error: a corrupt lease file fails every read closed.
   queuedRun(p, "error-run", fixtureNow, fixtureNow - 7_000);
   writeFileSync(dbPath, "not a sqlite database");
-  const errored = status(ctx, { ids: ["error-run"] })[0] as unknown as {
+  const errored = (await status(ctx, { ids: ["error-run"] }))[0] as unknown as {
     status: string; lease_wait_s?: number; lease_position?: number; lease_waiter?: string; lease_error?: string;
   };
   assert.equal(errored.status, "waiting_lease");
@@ -210,13 +213,13 @@ function f7ExplicitRow(id: number, runId: string | null, enqueuedAt: number, opt
     enqueued_at: enqueuedAt, ...opts });
 }
 
-test("F7 S1 explicit queued row overlays a hosted run without changing persisted status", () => {
+test("F7 S1 explicit queued row overlays a hosted run without changing persisted status", async () => {
   const p = makeProject();
   const { ctx, clock } = f6Ctx(p);
   try {
     f7HostedRun(p, "f7-s1");
     f6LeaseDb(f6DbPath(ctx), [f7ExplicitRow(1, "f7-s1", clock.now() - 12_400)]);
-    const [row] = status(ctx, { ids: ["f7-s1"] });
+    const [row] = await status(ctx, { ids: ["f7-s1"] });
     assert.equal(row?.status, "waiting_lease");
     assert.equal(row?.lease_waiter, "live");
     assert.equal(row?.lease_position, 1);
@@ -225,7 +228,7 @@ test("F7 S1 explicit queued row overlays a hosted run without changing persisted
   } finally { p.store.close(); }
 });
 
-test("F7 S4 prefix waiting_lease stays on the F1 path", () => {
+test("F7 S4 prefix waiting_lease stays on the F1 path", async () => {
   const p = makeProject();
   const { ctx, clock } = f6Ctx(p);
   try {
@@ -236,15 +239,15 @@ test("F7 S4 prefix waiting_lease stays on the F1 path", () => {
       f7ExplicitRow(2, "f7-s4-prefix", clock.now() - 1_500),
       f7ExplicitRow(3, "f7-s4-hosted", clock.now() - 3_000),
     ]);
-    const [prefix] = status(ctx, { ids: ["f7-s4-prefix"] });
+    const [prefix] = await status(ctx, { ids: ["f7-s4-prefix"] });
     assert.equal(prefix?.status, "waiting_lease");
     assert.equal(prefix?.lease_wait_s, 1);
-    const [hosted] = status(ctx, { ids: ["f7-s4-hosted"] });
+    const [hosted] = await status(ctx, { ids: ["f7-s4-hosted"] });
     assert.equal(hosted?.status, "waiting_lease", "hosted explicit-row positive control");
   } finally { p.store.close(); }
 });
 
-test("F7 S6 controller and dead holder leave the hosted run alone", () => {
+test("F7 S6 controller and dead holder leave the hosted run alone", async () => {
   const p = makeProject();
   const { ctx, clock } = f6Ctx(p, { procStart: (pid) => pid === 101 ? "start-live" : null });
   try {
@@ -254,26 +257,26 @@ test("F7 S6 controller and dead holder leave the hosted run alone", () => {
       f7ExplicitRow(2, "f7-s6-dead", clock.now() - 3_000, { holder_pid: 202 }),
       f7ExplicitRow(3, "f7-s6-hosted", clock.now() - 4_000),
     ]);
-    const summary = status(ctx, {}) as unknown as F6Summary;
+    const summary = await status(ctx, {}) as unknown as F6Summary;
     assert.equal(summary.runs[0] && (summary.runs[0] as { status: string }).status, "waiting_lease");
     assert.ok(summary.machine.queue.some((row) => (row as { run_id?: string | null }).run_id === null));
     f7HostedRun(p, "f7-s6-dead");
-    const [dead] = status(ctx, { ids: ["f7-s6-dead"] });
+    const [dead] = await status(ctx, { ids: ["f7-s6-dead"] });
     assert.equal(dead?.status, "running");
     assert.equal(dead?.lease_position, undefined);
-    const [hosted] = status(ctx, { ids: ["f7-s6-hosted"] });
+    const [hosted] = await status(ctx, { ids: ["f7-s6-hosted"] });
     assert.equal(hosted?.status, "waiting_lease", "hosted explicit-row positive control");
   } finally { p.store.close(); }
 });
 
-test("F7 S7 input_required keeps questions and gains explicit lease fields", () => {
+test("F7 S7 input_required keeps questions and gains explicit lease fields", async () => {
   const p = makeProject();
   const { ctx, clock } = f6Ctx(p);
   try {
     f7HostedRun(p, "f7-s7", "input_required");
     askQuestion(p.store, { kind: "worker", runId: "f7-s7" }, "please clarify", undefined, clock.now(), p.runsDir);
     f6LeaseDb(f6DbPath(ctx), [f7ExplicitRow(1, "f7-s7", clock.now() - 2_300)]);
-    const [row] = status(ctx, { ids: ["f7-s7"] });
+    const [row] = await status(ctx, { ids: ["f7-s7"] });
     assert.equal(row?.status, "input_required");
     assert.equal(row?.open_questions, 1);
     assert.equal(row?.lease_waiter, "live");
@@ -281,7 +284,7 @@ test("F7 S7 input_required keeps questions and gains explicit lease fields", () 
   } finally { p.store.close(); }
 });
 
-test("F7 S8 lease snapshot error preserves hosted status and reports lease_error", () => {
+test("F7 S8 lease snapshot error preserves hosted status and reports lease_error", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p);
   try {
@@ -289,14 +292,14 @@ test("F7 S8 lease snapshot error preserves hosted status and reports lease_error
     const dbPath = f6DbPath(ctx);
     mkdirSync(dirname(dbPath), { recursive: true });
     writeFileSync(dbPath, "corrupt lease database");
-    const [row] = status(ctx, { ids: ["f7-s8"] });
+    const [row] = await status(ctx, { ids: ["f7-s8"] });
     assert.equal(row?.status, "running");
     assert.equal(typeof row?.lease_error, "string");
     assert.equal(row?.lease_waiter, undefined);
   } finally { p.store.close(); }
 });
 
-test("F7 S5 another queued explicit row keeps the overlay after grant", () => {
+test("F7 S5 another queued explicit row keeps the overlay after grant", async () => {
   const p = makeProject();
   const { ctx, clock } = f6Ctx(p);
   try {
@@ -305,7 +308,7 @@ test("F7 S5 another queued explicit row keeps the overlay after grant", () => {
       f7ExplicitRow(1, "f7-s5", clock.now() - 4_000, { state: "granted", granted_at: clock.now() - 1_000 }),
       f7ExplicitRow(2, "f7-s5", clock.now() - 2_000),
     ]);
-    const [row] = status(ctx, { ids: ["f7-s5"] });
+    const [row] = await status(ctx, { ids: ["f7-s5"] });
     assert.equal(row?.status, "waiting_lease");
     assert.equal(row?.lease_wait_s, 2);
     assert.equal("explicit_receipt" in (row ?? {}), false);
@@ -337,7 +340,7 @@ test("F7 S5 grant, release, cancel, expiry, and reclaim remove explicit status o
     }, 1);
     assert.equal(queued.ok, "queued");
 
-    const [initial] = status(ctx, { ids: [id] });
+    const [initial] = await status(ctx, { ids: [id] });
     assert.equal(initial?.status, "waiting_lease", "queued explicit rows overlay before their terminal transition");
 
     if (action === "grant" || action === "release") {
@@ -354,7 +357,7 @@ test("F7 S5 grant, release, cancel, expiry, and reclaim remove explicit status o
       assert.deepEqual(lease.pollExplicit(path, dead, queued.id, `${id}-owner`, 1), { ok: "receipt", id: queued.id, state: "reclaimed" });
     }
 
-    const [row] = status(ctx, { ids: [id] });
+    const [row] = await status(ctx, { ids: [id] });
     assert.equal(row?.status, "running");
     assert.equal(row?.lease_position, undefined);
     assert.equal(row?.lease_waiter, undefined);
@@ -367,13 +370,13 @@ test("F7 S5 grant, release, cancel, expiry, and reclaim remove explicit status o
   }
 });
 
-test("F6 S1 unfiltered and empty ids status return the machine summary envelope", () => {
+test("F6 S1 unfiltered and empty ids status return the machine summary envelope", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p);
   try {
     const path = f6DbPath(ctx);
     f6LeaseDb(path);
-    for (const result of [status(ctx, {}), status(ctx, { ids: [], active: false })]) {
+    for (const result of [await status(ctx, {}), await status(ctx, { ids: [], active: false })]) {
       const summary = result as unknown as F6Summary;
       assert.deepEqual(Object.keys(summary).sort(), ["machine", "runs", "throughput"]);
       assert.deepEqual(summary.runs, []);
@@ -386,7 +389,7 @@ test("F6 S1 unfiltered and empty ids status return the machine summary envelope"
   } finally { p.store.close(); }
 });
 
-test("F6 S2 id and active filters keep arrays and unknown-id behavior", () => {
+test("F6 S2 id and active filters keep arrays and unknown-id behavior", async () => {
   const p = makeProject();
   let probeCalls = 0;
   const { ctx } = f6Ctx(p, { probe: {
@@ -398,11 +401,11 @@ test("F6 S2 id and active filters keep arrays and unknown-id behavior", () => {
     const now = ctx.now();
     queuedRun(p, "filtered-one", now, now - 1_000);
     queuedRun(p, "filtered-two", now, now - 2_000);
-    assert.equal(status(ctx, { ids: ["filtered-one"] }).length, 1);
-    assert.equal(status(ctx, { ids: ["filtered-one", "filtered-two"] }).length, 2);
-    assert.equal(status(ctx, { active: true }).length, 2);
-    assert.throws(() => status(ctx, { ids: ["missing"] }), /unknown run missing/);
-    assert.ok(Array.isArray(status(ctx, { active: true })));
+    assert.equal((await status(ctx, { ids: ["filtered-one"] })).length, 1);
+    assert.equal((await status(ctx, { ids: ["filtered-one", "filtered-two"] })).length, 2);
+    assert.equal((await status(ctx, { active: true })).length, 2);
+    await assert.rejects(status(ctx, { ids: ["missing"] }), /unknown run missing/);
+    assert.ok(Array.isArray(await status(ctx, { active: true })));
     assert.equal(probeCalls, 0, "filtered status must not sample machine load");
   } finally { p.store.close(); }
 });
@@ -420,7 +423,7 @@ test("F6 S3 machine summary orders F4 queue and redacts explicit lease internals
       f6Lease(5, "queued", { run_id: "tie-b", priority: 1, enqueued_at: 5 }),
       f6Lease(6, "queued", { run_id: null, attempt_n: null, kind: "explicit", priority: 1, command_key: "workflow.test_command", enqueued_at: 6, owner_key: "private-controller-owner" }),
     ]);
-    const summary = f6Summary(status(ctx, {}));
+    const summary = f6Summary(await status(ctx, {}));
     assert.deepEqual(summary.machine.holders.map(row => row.run_id), ["holder"]);
     assert.deepEqual(summary.machine.queue.map(row => row.run_id), ["priority", "tie-a", "tie-b", null, "routine"]);
     assert.deepEqual(summary.machine.queue.map(row => row.position), [1, 2, 3, 4, 5]);
@@ -435,7 +438,7 @@ test("F6 S3 machine summary orders F4 queue and redacts explicit lease internals
   } finally { p.store.close(); }
 });
 
-test("F6 S4 dead leases are released in place without changing lease rows or the main file", () => {
+test("F6 S4 dead leases are released in place without changing lease rows or the main file", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p, { procStart: pid => pid === 101 ? "start-live" : null });
   try {
@@ -451,7 +454,7 @@ test("F6 S4 dead leases are released in place without changing lease rows or the
     const beforeDb = new DatabaseSync(path, { readOnly: true });
     const beforeRows = beforeDb.prepare("SELECT * FROM lease ORDER BY id").all();
     beforeDb.close();
-    const summary = f6Summary(status(ctx, {}));
+    const summary = f6Summary(await status(ctx, {}));
     const liveHolder = summary.machine.holders.find(row => row.run_id === "run-1")!;
     const deadHolder = summary.machine.holders.find(row => row.run_id === "dead-holder")!;
     assert.equal(liveHolder.state, "granted");
@@ -468,13 +471,13 @@ test("F6 S4 dead leases are released in place without changing lease rows or the
   } finally { p.store.close(); }
 });
 
-test("F6 S5 missing lease database returns empty groups without creating its home", () => {
+test("F6 S5 missing lease database returns empty groups without creating its home", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p);
   try {
     const path = f6DbPath(ctx);
     const home = dirname(path);
-    const summary = f6Summary(status(ctx, {}));
+    const summary = f6Summary(await status(ctx, {}));
     assert.deepEqual(summary.machine.holders, []);
     assert.deepEqual(summary.machine.queue, []);
     assert.equal(summary.machine.error, undefined);
@@ -485,7 +488,7 @@ test("F6 S5 missing lease database returns empty groups without creating its hom
   } finally { p.store.close(); }
 });
 
-test("F6 S6 null probe readings and threshold provenance stay explicit", () => {
+test("F6 S6 null probe readings and threshold provenance stay explicit", async () => {
   const p = makeProject();
   const cases = [
     { probe: { load1: () => null, freeMemBytes: () => { throw new Error("unavailable"); }, cores: () => 0 }, env: {}, expected: { load1: null, freeMemBytes: null, cores: null, threshold: null, thresholdSource: "unavailable" } },
@@ -498,13 +501,13 @@ test("F6 S6 null probe readings and threshold provenance stay explicit", () => {
       const ctx = entry.env.MAESTRO_LEASE_CAPACITY
         ? { ...base, cfg: { ...base.cfg, leaseCapacity: 3 } }
         : base;
-      const summary = f6Summary(status(ctx, {}));
+      const summary = f6Summary(await status(ctx, {}));
       assert.deepEqual(summary.machine.load, entry.expected);
     }
   } finally { p.store.close(); }
 });
 
-test("F6 S7 unreadable and newer lease databases preserve runs and load", () => {
+test("F6 S7 unreadable and newer lease databases preserve runs and load", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p);
   try {
@@ -512,7 +515,7 @@ test("F6 S7 unreadable and newer lease databases preserve runs and load", () => 
     const path = f6DbPath(ctx);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "corrupt database");
-    const corrupt = f6Summary(status(ctx, {}));
+    const corrupt = f6Summary(await status(ctx, {}));
     assert.match(corrupt.machine.error ?? "", new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.deepEqual(corrupt.machine.holders, []);
     assert.equal(corrupt.runs.length, 1);
@@ -522,9 +525,158 @@ test("F6 S7 unreadable and newer lease databases preserve runs and load", () => 
     const newer = new DatabaseSync(path);
     newer.exec("PRAGMA user_version = 99");
     newer.close();
-    const unsupported = f6Summary(status(ctx, {}));
+    const unsupported = f6Summary(await status(ctx, {}));
     assert.match(unsupported.machine.error ?? "", /version 99/);
     assert.ok(unsupported.machine.load);
     assert.equal(unsupported.runs.length, 1);
   } finally { p.store.close(); }
+});
+
+type AuditRow = { run_id: string; audit?: FeatureAudit };
+type Unfiltered = { runs: AuditRow[]; machine: { holders?: unknown; load?: unknown }; throughput: { unit?: string; error?: string }; audits?: FeatureAudit[] };
+
+async function callStatus(ctx: Ctx, query: { ids?: string[]; active?: boolean }): Promise<unknown> {
+  return await Promise.resolve(status(ctx, query));
+}
+
+function asUnfiltered(value: unknown): Unfiltered {
+  assert.ok(value && typeof value === "object" && !Array.isArray(value), "unfiltered status must return the runs, machine, and throughput object");
+  return value as Unfiltered;
+}
+
+function asRows(value: unknown): AuditRow[] {
+  assert.ok(Array.isArray(value), "filtered status must keep the array response");
+  return value as AuditRow[];
+}
+
+function withoutLiveLoad(value: Unfiltered): Unfiltered {
+  assert.ok(value.machine.load);
+  const machine = { ...value.machine };
+  delete machine.load;
+  return { ...value, machine };
+}
+
+test("F6 audit S1 S4 unfiltered status emits one audit per feature in first-seen order and omits plain and non-canonical cwds", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const expected = [expectedComplete(world.alpha), expectedBeta(world.beta)];
+    for (const query of [{}, { ids: [] as string[] }]) {
+      const result = asUnfiltered(await callStatus(world.ctx(), query));
+      assert.deepEqual(result.runs.map((row) => row.run_id), [...RUN_ORDER]);
+      assert.equal(result.runs.every((row) => !Object.hasOwn(row, "audit") && !Object.hasOwn(row, "cwd")), true);
+      assert.ok(result.machine);
+      assert.ok(result.throughput);
+      assert.deepEqual(result.audits, expected, "unfiltered status must append one audit per feature in first-seen run order");
+      assert.deepEqual(Object.keys(result).at(-1), "audits");
+    }
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 filtered ids keep an array and attach audit only to the first returned row of each feature", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const ids = [RUNS.alpha2, RUNS.plain, RUNS.beta1, RUNS.alpha1, RUNS.numbered];
+    const rows = asRows(await callStatus(world.ctx(), { ids }));
+    assert.deepEqual(rows.map((row) => row.run_id), ids);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.equal(Object.hasOwn(rows[1] ?? {}, "audit"), false);
+    assert.deepEqual(rows[2]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+    assert.equal(rows.every((row) => !Object.hasOwn(row, "cwd") && !("throughput" in row)), true);
+  } finally { world.close(); }
+});
+
+test("F6 audit S5 active status keeps an array and attaches audit only to the first row of each feature", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    seedRuns(world);
+    const rows = asRows(await callStatus(world.ctx(), { active: true }));
+    assert.deepEqual(rows.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.deepEqual(rows[0]?.audit, expectedComplete(world.alpha));
+    assert.deepEqual(rows[1]?.audit, expectedBeta(world.beta));
+    assert.equal(Object.hasOwn(rows[2] ?? {}, "audit"), false, "a later sibling row must not repeat the feature audit");
+    assert.equal(Object.hasOwn(rows[3] ?? {}, "audit"), false);
+    assert.equal(Object.hasOwn(rows[4] ?? {}, "audit"), false);
+  } finally { world.close(); }
+});
+
+test("F6 audit S6 no-record status serialization keeps runs, machine, and throughput with no audit keys", async () => {
+  const world = auditWorld();
+  try {
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    const serialized = JSON.stringify(unfiltered);
+    assert.deepEqual(Object.keys(unfiltered).sort(), ["machine", "runs", "throughput"]);
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(serialized.includes('"audit"'), false);
+    assert.ok(unfiltered.machine.holders);
+    assert.ok(unfiltered.machine.load);
+    assert.ok(unfiltered.throughput.unit || unfiltered.throughput.error);
+    const emptyIds = asUnfiltered(await callStatus(world.ctx(), { ids: [] }));
+    assert.deepEqual(withoutLiveLoad(emptyIds), withoutLiveLoad(unfiltered));
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.plain] }));
+    assert.equal(JSON.stringify(filtered).includes('"audit"'), false);
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.plain]);
+    const active = asRows(await callStatus(world.ctx(), { active: true }));
+    assert.equal(JSON.stringify(active).includes('"audit"'), false);
+    assert.deepEqual(active.map((row) => row.run_id), [...RUN_ORDER]);
+  } finally { world.close(); }
+});
+
+test("F6 audit S8 status returns a promise that rejects an unknown run id", async () => {
+  const world = auditWorld();
+  try {
+    seedRuns(world);
+    const ctx = world.ctx();
+    let value: unknown;
+    try {
+      value = status(ctx, { ids: ["missing-audit-run"] });
+    } catch (error) {
+      assert.fail(`status threw synchronously (${error instanceof Error ? error.message : error}); S8 requires a rejecting promise`);
+    }
+    assert.ok(value instanceof Promise, "status must return a promise");
+    await assert.rejects(value, /unknown run missing-audit-run/);
+  } finally { world.close(); }
+});
+
+test("F6 audit store failure: status keeps the base row and omits a partial audit when events are unreadable", async () => {
+  const world = auditWorld();
+  try {
+    seedCorrupt(world);
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(Object.hasOwn(unfiltered, "audits"), false);
+    assert.equal(JSON.stringify(unfiltered).includes('"audit"'), false);
+    assert.ok(unfiltered.machine);
+    assert.ok(unfiltered.throughput);
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.alpha2] }));
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.alpha2]);
+    assert.equal(filtered.every((row) => !Object.hasOwn(row, "audit")), true);
+  } finally { world.close(); }
+});
+
+test("F6 audit invalid round outcome: status keeps base rows and omits the audit", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: "plan", path: world.alpha.plan,
+      version: 1, type: "round", unique_key: "missing-outcome", at: 100, data: {} });
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(Object.hasOwn(unfiltered, "audits"), false);
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.alpha2] }));
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.alpha2]);
+    assert.equal(filtered.every((row) => !Object.hasOwn(row, "audit")), true);
+  } finally { world.close(); }
 });
