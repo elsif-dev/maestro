@@ -1,6 +1,6 @@
 # Plan: Audit on feature stage and status
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Audit on feature stage and status (#267)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status/architecture.md@3da8cbb
