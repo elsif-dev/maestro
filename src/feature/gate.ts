@@ -8,7 +8,7 @@ import { docType } from "./doc.ts";
 import { checkPath } from "./check.ts";
 import { revisionHash, renderGateAudit } from "./gate-doc.ts";
 import { GateError } from "./gate-error.ts";
-import { parseGateVerdict, type GateFinding } from "./gate-verdict.ts";
+import { GATE_BLOCKING_REASONS, parseGateVerdict, type GateFinding } from "./gate-verdict.ts";
 
 type Dispatch = (options: { role: string; brief: string; tags: Record<string, string>; cwd: string; worktree: false; detach: true }) => Promise<{ run_id: string }>;
 type Input = { root: string; path: string; ref: FeatureRef; authorRunId?: string; config: Config; store: Store;
@@ -99,11 +99,13 @@ function brief(o: Input, stage: string, path: string, hash: string): string {
   const doc = readFileSync(join(o.root, path), "utf8");
   const prd = doc.match(/^\*\*PRD:\*\*\s*(.+)$/m)?.[1] ?? o.ref.prdPath;
   const architecture = doc.match(/^\*\*Architecture:\*\*\s*(.+)$/m)?.[1] ?? (o.ref.folder ? `${o.ref.folder}/architecture.md` : "architecture.md");
+  const lastReason = GATE_BLOCKING_REASONS.at(-1) ?? "";
+  const reasons = `${GATE_BLOCKING_REASONS.slice(0, -1).join(", ")}, or ${lastReason}`;
   return `Review stage ${stage} at repository-relative path ${path}. Current revision hash: ${hash}. Evaluate against PRD ${prd} and architecture ${architecture}.\n` +
     `Return version 1 JSON in Report.result, shaped like test/fixtures/gate-verdict.json: ` +
     `{"version":1,"findings":[{"text":"...","blocking":true,"reason":"correctness"}],` +
     `"recommendation":"approve|changes_requested","strongest_objection":"..."}. ` +
-    `Every finding needs text and a boolean blocking flag. Blocking reasons are correctness, missing_requirement, untestable_plan, or prd_hld_contradiction. ` +
+    `Every finding needs text and a boolean blocking flag. Blocking reasons are ${reasons}. ` +
     `A blocking finding needs one of those reasons; a nit has blocking:false. Include findings even when empty, an explicit recommendation, and a nonempty strongest_objection.`;
 }
 
