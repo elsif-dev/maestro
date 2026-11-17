@@ -69,7 +69,6 @@ export async function featureStage(cwd: string, env: Record<string, string>, ref
   const store = openStore(storePath);
   try {
     const report = deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store));
-    if (!existsSync(join(info.root, '.maestro', 'config.yml'))) return report;
     const audit = featureAudit(store, feature);
     return audit ? { ...report, audit } : report;
   }

@@ -136,3 +136,15 @@ test("F6 audit store failure: featureAudit rejects an unsupported event version 
     assert.throws(() => featureAudit(world.store, world.alpha.ref), /unsupported gate event version/);
   } finally { world.close(); }
 });
+
+for (const [label, data] of [["missing", {}], ["unknown", { outcome: "surprise" }]] as const) {
+  test(`F6 audit rejects a round with ${label} outcome instead of approving it`, async () => {
+    const world = auditWorld();
+    try {
+      world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: "plan", path: world.alpha.plan,
+        version: 1, type: "round", unique_key: `invalid-${label}`, at: 100, data });
+      const { featureAudit } = await loadFeatureAudit();
+      assert.throws(() => featureAudit(world.store, world.alpha.ref), /unsupported gate round outcome/);
+    } finally { world.close(); }
+  });
+}

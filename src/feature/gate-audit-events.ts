@@ -72,6 +72,17 @@ export function gateOutcome(data: Record<string, unknown>): string {
   return stored === "approve" ? "approved" : text(stored);
 }
 
+/** Audit projections require an explicit outcome; Markdown rendering preserves its fallback. */
+export function assertAuditRoundOutcomes(events: GateEvent[]): void {
+  for (const event of events) {
+    if (event.type !== "round") continue;
+    const outcome = record(event.data).outcome;
+    if (outcome !== "approve" && outcome !== "approved" && outcome !== "blocked" && outcome !== "failed") {
+      throw new Error(`unsupported gate round outcome: ${outcome === undefined ? "missing" : String(outcome)}`);
+    }
+  }
+}
+
 function roundVerdict(data: Record<string, unknown>): RoundVerdict {
   const outcome = gateOutcome(data);
   return outcome === "blocked" ? "blocked" : outcome === "failed" ? "failed" : "approved";

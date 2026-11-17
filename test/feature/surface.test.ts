@@ -180,7 +180,7 @@ test("F6 audit S1 S3 a PRD ref in a fresh repository without config.yml stays th
   assert.equal(existsSync(join(root, ".maestro", "config.yml")), false);
 });
 
-test("F6 audit S1 S3 a feature ref without config.yml keeps the existing report and emits no audit despite reportable events", async () => {
+test("F6 audit S1 S3 a feature ref without config.yml includes reportable stored events", async () => {
   const world = auditWorld();
   try {
     seedComplete(world.store, world.alpha);
@@ -193,9 +193,9 @@ test("F6 audit S1 S3 a feature ref without config.yml keeps the existing report 
     const report = await featureStage(world.alpha.cwd, world.env);
     const baseline = deriveStage(world.alpha.cwd, ref, checkoutBase(world.alpha.cwd, world.env), world.env);
     assert.equal(report.ref.key, world.alpha.ref.key);
-    assert.equal(Object.hasOwn(report, "audit"), false, "a feature ref without config.yml must not add an audit");
-    assert.equal(JSON.stringify(report).includes('"audit"'), false);
-    assert.deepEqual(report, baseline);
+    assert.equal(Object.hasOwn(report, "audit"), true);
+    assert.equal(Object.keys(report).at(-1), "audit");
+    assert.deepEqual(report, { ...baseline, audit: expectedComplete(world.alpha) });
     assert.equal(existsSync(join(world.root, ".maestro", "maestro.db")), true);
   } finally { world.close(); }
 });

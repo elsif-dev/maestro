@@ -664,3 +664,19 @@ test("F6 audit store failure: status keeps the base row and omits a partial audi
     assert.equal(filtered.every((row) => !Object.hasOwn(row, "audit")), true);
   } finally { world.close(); }
 });
+
+test("F6 audit invalid round outcome: status keeps base rows and omits the audit", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: "plan", path: world.alpha.plan,
+      version: 1, type: "round", unique_key: "missing-outcome", at: 100, data: {} });
+    seedRuns(world);
+    const unfiltered = asUnfiltered(await callStatus(world.ctx(), {}));
+    assert.deepEqual(unfiltered.runs.map((row) => row.run_id), [...RUN_ORDER]);
+    assert.equal(Object.hasOwn(unfiltered, "audits"), false);
+    const filtered = asRows(await callStatus(world.ctx(), { ids: [RUNS.alpha1, RUNS.alpha2] }));
+    assert.deepEqual(filtered.map((row) => row.run_id), [RUNS.alpha1, RUNS.alpha2]);
+    assert.equal(filtered.every((row) => !Object.hasOwn(row, "audit")), true);
+  } finally { world.close(); }
+});

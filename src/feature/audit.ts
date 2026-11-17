@@ -1,6 +1,6 @@
 import type { Store } from "../store/store.ts";
 import type { AuditGate, FeatureAudit } from "./gate-audit-events.ts";
-import { normalizeGateEvents } from "./gate-audit-events.ts";
+import { assertAuditRoundOutcomes, normalizeGateEvents } from "./gate-audit-events.ts";
 import type { FeatureRef } from "./ref.ts";
 
 const GATE_DOCS: ReadonlyArray<{ stage: AuditGate["stage"]; file: string }> = [
@@ -17,6 +17,7 @@ export function featureAudit(store: Store, ref: FeatureRef): FeatureAudit | unde
   for (const { stage, file } of GATE_DOCS) {
     const path = `${ref.folder}/${file}`;
     const events = store.gateEvents.forGate(ref.key, stage, path);
+    assertAuditRoundOutcomes(events);
     const normalized = normalizeGateEvents(events);
     if (!normalized.reportable) continue;
     gates.push({
