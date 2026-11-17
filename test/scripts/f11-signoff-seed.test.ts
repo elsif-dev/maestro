@@ -175,7 +175,7 @@ test("the F11 --reset refuses records that do not name a worktree it created", (
 test("the F11 --reset refuses a validly marked non-detached worktree", () => {
   const f = fixture();
   const branchWorktree = join(f.tmp, "branch-worktree");
-  f.git(f.root, "worktree", "add", "-b", "seed-reset-test", branchWorktree, "HEAD");
+  f.git(f.root, "worktree", "add", "-b", "f11-nondetached", branchWorktree, "HEAD");
   writeFileSync(join(branchWorktree, MARKER), "f11-signoff-seed throwaway worktree\n");
   writeFileSync(f.stateFile, `${branchWorktree}\n`);
   const result = f.reset("--reset");
