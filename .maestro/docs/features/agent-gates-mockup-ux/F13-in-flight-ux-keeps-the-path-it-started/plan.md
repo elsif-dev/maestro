@@ -1,0 +1,132 @@
+# Plan: In-flight UX keeps the path it started
+
+**Status:** Draft
+**Feature:** F13 In-flight UX keeps the path it started (#274)
+**PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
+**Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F13-in-flight-ux-keeps-the-path-it-started/architecture.md@40978795b6a1df014425fe21b7837c2ce93ceb58
+**QA plan:** .maestro/docs/features/agent-gates-mockup-ux/F13-in-flight-ux-keeps-the-path-it-started/qa-plan.md@e6b9078ebf04e06aa67c095d04983ee5c2d4ab60
+
+## Global constraints
+
+- Work test first. Task 1 alone adds the automated assertions for S1–S9. Later tasks make their own scenarios pass without weakening those assertions or existing F10 coverage. This feature has no `ux.md`. User-visible is no, so there is no sign-off seed, account, flag, or service. Setup is `npm install`. Tests use temporary feature folders, the existing fake gate-event store, and temporary Git repositories. Do not add a seed script.
+- Preserve the approved PRD, architecture, and QA plan. Do not edit them. Follow AGENTS.md: Node `>=24.16`, ESM, erasable TypeScript only (no `enum`, `namespace`, or parameter properties), relative imports ending in `.ts`, and no new dependencies or native modules. Do not read `process.env` outside `src/config/` and `src/runner/`. Tests never call a real model CLI or a real cmux session, and never pass approval or sandbox bypass flags. No database migration and no new schema. The classifier applies only to feature UX, not the F11 ux-review settlement path or plan gates.
+- Use `npm run test:file -- <files>` for targeted runs, never bare `node --test`. Run `npm run typecheck` after each source task. The controller dispatches `qa` to run `npm run test:quiet` once before the PR, under a CPU lease, and reads the output. The controller reviews each diff with `git diff` and the reviewer role. `Tier: pool` means no tier override. Commits use the two trailers required by AGENTS.md.
+- Keep F10's rendered contract for a feature classified `rendered` or `new`: `gate_start`, `ux_approval` with the exact renderable digest and file set, idempotent first start timestamp, incomplete-approval blocking, and mockup drift. A prose approval never writes those events and never hashes renderables. Do not rewrite or reconstruct an existing approval commit for UX or any other stage.
+- Wave peers are file-disjoint and do not depend on each other. No task may edit another task's Files. Reuse `listRenderables` and `hashRenderables` from `src/ux/renderables.ts`, `store.gateEvents.forGate`, and the existing `startUx`, `recordUxApproval`, and `uxReadiness` functions. Do not edit `src/ux/renderables.ts`.
+
+## Waves
+
+Wave 1 is Task 1 alone. Wave 2 lands the pure classifier, the feature-start branch, and the setup note in disjoint files. Wave 3 wires the three callers that must share that classifier: UX start, approval, and `deriveStage`. Those callers are file-disjoint and depend only on the classifier.
+
+### Task 1. Write failing tests for every automated scenario
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 1
+**Depends on:** none
+**Files:** test/feature/ux-gate-store.test.ts, test/feature/stage.test.ts, test/feature/approve.test.ts, test/feature/feature-approval.test.ts, test/feature/ux-prompt.test.ts
+**Covers:** S1, S2, S3, S4, S5, S6, S7, S8, S9
+
+`test/skills/f2-ux.test.ts` is not in the tree. The feature UX prompt test is `test/feature/ux-prompt.test.ts`, which reads `plugin/skills/feature-start/stages/f2-ux.md`. Extend that file for S8. Do not add `test/skills/f2-ux.test.ts`. CLI UX start already has a new-feature case in `test/cli/feature.test.ts`, and MCP has one in `test/mcp/feature.test.ts`. Leave those files alone. Put the new CLI and MCP `path` assertions in `test/feature/feature-approval.test.ts`, as the QA plan names.
+
+Add separate `F13 S<n>` tests so one scenario can fail without hiding another. Import symbols that do not exist yet, including pure `uxPath`, with a dynamic `import()` inside the test callback. Keep existing top-level imports. Do not change production code or docs.
+
+Cover S1 and S9 in `test/feature/ux-gate-store.test.ts`: `gate_start` and a lone `ux_approval` each classify `rendered` even with a stray mockup; with no event, `ux.md` classifies `prose` in Draft or Approved; a nested lowercase `.html`, `.htm`, `.txt`, or `.ansi` under `mockups/` classifies `prose`; `logo.png` alone and an empty feature classify `new`. A missing `mockups/` directory is an empty set. An unreadable or symlinked mockups tree is an error, not `new` or `prose`. The pure decision performs no writes. The adapter uses the normalized repository-relative `ux.md` path and the folder from `FeatureRef`. Event rows outrank artifacts. A throwing event reader is not classified from files.
+
+Cover S2 in that same file and in `test/feature/feature-approval.test.ts`. Prose UX start returns `{feature, stage:'ux', path:'prose', created:false}` with no `startedAt` key, writes no event, and repeats with that same shape. A new feature writes `gate_start` and returns `path:'rendered'` with ISO `startedAt`; a repeat keeps the first timestamp. A lone prior `ux_approval` stays `rendered` and gains the idempotent start marker. Drive the CLI through `src/cli/main.ts` and the MCP tool through the existing test client pattern, and assert the same prose and rendered objects, including omitted `startedAt` on prose.
+
+Cover S3, S4, S6's approval case, and S7 in `test/feature/approve.test.ts`, with S7's commit identity also in `test/feature/feature-approval.test.ts`. Prose approval checks and commits `ux.md` without hashing, `gate_start`, or `ux_approval`. Reopening that document and approving it again creates only a new plain approval commit. An unchanged valid prose approval stays on its existing commit. Rendered approval, including a feature that entered through UX start and therefore has `gate_start`, still records the exact digest and file set. An event-free existing `ux.md` is prose, not new. A throwing reader returns `{error:'store_unavailable', stage:'ux'}` before any document write, commit, or event. Record approval SHAs for a prose `ux.md` and for another stage document, run stage derivation and approval, and assert those SHAs are unchanged.
+
+Cover S5 and the throwing-reader half of S6 in `test/feature/stage.test.ts`. An unchanged Approved prose `ux.md` is ready without a hash record. Draft or changed prose returns to UX. Rendered paths still block incomplete approval and changed renderable bytes. A feature with no `ux.md`, no renderables, and no events stays at UX. A successful `[]` read is empty history, not an outage. A throwing reader returns stage `ux`, `ready:false`, and reason `UX gate store unavailable`.
+
+Cover S8 in `test/feature/ux-prompt.test.ts`. The skill calls UX start once and branches on the returned `path`. Prose keeps the document, check, pane, and `feature approve` flow and does not require a rendered page. Rendered keeps F10's `open_page` URL, pane ask, `ux-designer`, and live annotator. A failed start stops before dispatch and before the approval ask. The skill does not choose a path by inspecting `ux.md` or mockup filenames. Keep the existing F10 rendered-path obligations, scoped to the rendered branch so a prose approval need not mention `open_page` first.
+
+S1–S6, S8, and S9 must fail on current code. S7 may already pass because commits are not rewritten today; keep the assertion and record its actual result. Run `npm run test:file -- test/feature/ux-gate-store.test.ts test/feature/stage.test.ts test/feature/approve.test.ts test/feature/feature-approval.test.ts test/feature/ux-prompt.test.ts` and record the failures. Do not weaken existing F10 tests.
+
+### Task 2. Add the pure UX path classifier and read-only adapter
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 2
+**Depends on:** Task 1
+**Files:** src/feature/ux-gate.ts
+**Covers:** S1, S6, S9
+
+Add pure `uxPath({rows, hasUxDoc, hasRenderables})` returning `'rendered' | 'prose' | 'new'`. Any `gate_start` or `ux_approval` row returns `rendered`, including a lone `ux_approval` and a stray mockup beside an event. Otherwise `hasUxDoc` or `hasRenderables` returns `prose`. Otherwise return `new`. Status is not an input. The function performs no reads and no writes.
+
+Add a thin `classifyUxPath` adapter that the later callers share. Resolve the feature folder from `FeatureRef`, not from an arbitrary external path. Normalize the repository-relative `ux.md` path the way gate identity already does: POSIX normalization, strip a valid leading `./`, and reject backslashes, absolute paths, and `..`. Read `forGate` before any filesystem check. A throw, or an absent gate-events capability, fails closed and must not fall through to artifact classification. Only after a successful read, observe whether `ux.md` exists and whether `listRenderables(<folder>/mockups)` is nonempty. A missing mockups directory is an empty set. An unreadable or symlinked tree stays an error from `listRenderables`; do not treat it as empty and do not return `prose` or `new`. Reuse the existing renderable extensions. Do not append events or write documents.
+
+Export both functions. Do not change `startUx`, `recordUxApproval`, or `uxReadiness` behavior. Run `npm run test:file -- test/feature/ux-gate-store.test.ts` and `npm run typecheck`. Start-result assertions that call `featureUxStart` stay red until Task 5. Do not edit the tests.
+
+### Task 3. Branch the feature-start UX skill on the reported path
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 2
+**Depends on:** Task 1
+**Files:** plugin/skills/feature-start/stages/f2-ux.md
+**Covers:** S8
+
+Keep the skill short. On entry, call `maestro feature ux-start <ref>` or `feature_ux_start {ref}` once, before designer dispatch or approval. If that call fails, stop. Do not dispatch and do not ask the person to approve.
+
+Branch only on the returned `path`. For `prose`, keep authoring `ux.md`, `maestro feature check`, the pane approval, change routing, and `maestro feature approve <folder>/ux.md`. Do not require `open_page`, a rendered page, or a mockup set. For `rendered`, keep today's F10 brief: HTML and/or static `.txt`/`.ansi` frames, a short `ux.md` index, `versions/` snapshots, `open_page` with `kind: 'ux'`, the pane question, `ux-designer` and the live annotator for changes, and `feature approve`. Do not tell the controller to detect `ux.md` or mockup files itself. Read the skill back and run `npm run test:file -- test/feature/ux-prompt.test.ts`.
+
+### Task 4. Document the UX-start path field
+
+**Role:** tech-writer
+**Tier:** pool
+**Wave:** 2
+**Depends on:** Task 1
+**Files:** docs/setup.md
+**Covers:** none
+
+Amend the existing feature UX paragraph for `maestro feature ux-start [REF]` and `feature_ux_start {ref}`. Success includes `path` of `prose` or `rendered`. Prose returns `created: false`, omits `startedAt`, and does not write `gate_start`. Rendered keeps `created` and the ISO `startedAt`, and a repeat keeps the first timestamp. Leave the unavailable-store stderr and `{error:"store_unavailable", stage:"ux", started:false}` contract in place. Do not add a flag, schema, or account. Do not say that the rendered page itself approves UX. This role edits only `docs/setup.md`. Read the changed paragraph back.
+
+### Task 5. Return the UX-start path from the surface and adapters
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 3
+**Depends on:** Task 2
+**Files:** src/feature/surface.ts, src/cli/main.ts, src/mcp/tools.ts
+**Covers:** S2, S6
+
+`featureUxStart` calls `classifyUxPath` before `startUx`. A store failure returns today's wrapper: stderr `maestro: feature UX start unavailable: …` and `{error:'store_unavailable', stage:'ux', started:false}`, with no `path` and no write. An injected events object that throws takes this same path. Do not inspect artifacts when the event read fails. An unreadable renderable tree fails before `startUx` and writes nothing; do not label that failure as an empty set.
+
+On `prose`, return `{feature, stage:'ux', path:'prose', created:false}` and omit `startedAt`. Do not call `startUx`. A repeat stays prose and stores no timestamp. On `new` or `rendered`, call the existing idempotent `startUx`, then return `path:'rendered'` with the existing `created` flag and ISO `startedAt`. A lone `ux_approval` therefore gains its idempotent `gate_start`, and a repeat preserves the first stored time.
+
+CLI JSON stdout is the surface object. Do not add a second text format. `src/mcp/tools.ts` already returns `featureUxStart`; keep that pass-through so MCP structured content matches CLI JSON, including a missing `startedAt` key on prose rather than `startedAt: null`. In `featureApprove`, when the gate-events capability is absent, return `{error:'store_unavailable', stage:'ux'}` before calling `approve`. In `src/cli/main.ts`, treat an approval result with that error like a failed command: print the object and exit non-zero. Do not use `serializeGateError`.
+
+Do not edit `test/cli/feature.test.ts`, `test/mcp/feature.test.ts`, or `test/feature/ux-start.test.ts`. A feature with no `ux.md` and no renderables must still record `gate_start` and return ISO `startedAt`, so those tests stay green. Run `npm run test:file -- test/feature/ux-gate-store.test.ts test/feature/feature-approval.test.ts test/feature/ux-start.test.ts test/cli/feature.test.ts test/mcp/feature.test.ts` and `npm run typecheck`. S2 assertions in those files must pass. S7 commit-identity assertions in `test/feature/feature-approval.test.ts`, and the approval-branch assertions in `test/feature/approve.test.ts`, stay red until Task 6.
+
+### Task 6. Branch feature UX approval on the classified path
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 3
+**Depends on:** Task 2
+**Files:** src/feature/approve.ts
+**Covers:** S3, S4, S6, S7
+
+For feature `ux.md`, call `classifyUxPath` before `hashRenderables`, `startUx`, the status write, or the commit. If the event read throws, return `{error:'store_unavailable', stage:'ux'}` and leave the document, Git history, and event rows untouched. Do not choose prose from files after a failed read.
+
+`prose` uses the existing document check, Status change, and approval commit. Do not hash renderables, call `startUx`, or append `ux_approval`, even when an events object was passed. An already Approved prose document with an unchanged valid approval commit returns that commit and does not create another one. Reapproving after the document returns to Draft, or after an edit, creates one new plain approval commit and still no UX event.
+
+`rendered` and `new` keep F10's sequence: hash, idempotent start, commit, rehash, and `ux_approval` whose payload and operation key stay as they are. An event-free `ux.md` classifies as prose because the document exists; do not send that case through the hash path. A feature that already has `gate_start` or `ux_approval` is rendered and keeps the digest. Approval of any other stage document stays on its current path. Never amend, replace, or reconstruct an existing approval commit.
+
+Run `npm run test:file -- test/feature/approve.test.ts test/feature/feature-approval.test.ts` and `npm run typecheck`. Do not edit the tests.
+
+### Task 7. Gate deriveStage on the same classification
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 3
+**Depends on:** Task 2
+**Files:** src/feature/stage.ts
+**Covers:** S5, S6, S7
+
+Keep the optional reader argument. When a user-visible feature reader is supplied, read events through `classifyUxPath` instead of a private event check. A throwing reader returns stage `ux`, `ready:false`, and reason `UX gate store unavailable`. Do not advance, and do not treat the throw as `[]`. A successful `[]` is empty history: classify from artifacts. An omitted reader stays the direct unit-test and absent-capability path. The production test where `gateEvents` is missing must still allow an Approved legacy `ux.md` to advance. Do not rewire `src/feature/tracker.ts`, `surface.ts`, `finish.ts`, `start.ts`, `src/pr/gates.ts`, or `src/serve/server.ts`.
+
+On `prose`, an Approved unchanged `ux.md` is ready with no hash record. A Draft or changed prose document returns to UX through the existing document reason. On `rendered`, keep F10's incomplete-approval, digest, and drift rules, including an unreadable tree blocking readiness. On `new`, missing `ux.md` leaves the feature at UX. Mockups without `ux.md` are prose for classification and still not ready until `ux.md` is approved. `deriveStage` writes no events and no commits, so recorded approval SHAs stay in place.
+
+Run `npm run test:file -- test/feature/stage.test.ts` and `npm run typecheck`. Do not edit the tests. S7's recorded-SHA comparisons live in the approval tests and are executed by Task 6; this task keeps `deriveStage` from writing events or commits so those SHAs stay valid.
