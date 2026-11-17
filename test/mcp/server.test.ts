@@ -938,7 +938,7 @@ test("F9 S13 MCP status carries throughput, filtered arrays omit it, and the des
     ]);
 
     const { status: directStatus } = await import("../../src/dispatch/status.ts");
-    const direct = directStatus(ctx, {}) as any;
+    const direct = await directStatus(ctx, {}) as any;
     assert.deepEqual(throughput, direct.throughput, "MCP returns the same throughput object status returns");
 
     const active = await request("tools/call", { name: "status", arguments: { active: true } });

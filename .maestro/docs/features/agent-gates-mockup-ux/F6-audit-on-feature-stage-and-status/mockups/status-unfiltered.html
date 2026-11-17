@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Status · unfiltered, two features</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:1050px;margin:auto}h1{font-size:1.5rem}p{max-width:80ch}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Status · unfiltered, two features</h1><p>The top-level audits array contains one entry per feature in first-seen run order. A repository run outside a feature contributes no audit.</p><pre>$ maestro status
+{
+  "runs": [
+    {"id":"run_101","state":"running"},
+    {"id":"run_102","state":"waiting"},
+    {"id":"run_103","state":"running"},
+    {"id":"run_104","state":"running"}
+  ],
+  "machine": {"active":3,"capacity":5},
+  "throughput": {"completed_last_hour":2},
+  "audits": [
+    {"feature_key":"feature-a","gates":[{"stage":"hld","path":"architecture.md","rounds":[{"round_number":1,"findings":[],"strongest_objection":"The retry path could be clearer.","verdict":"approved","same_runtime":false}],"verdict":"approved"}]},
+    {"feature_key":"feature-b","gates":[{"stage":"plan","path":"plan.md","rounds":[{"round_number":1,"findings":[{"text":"No rollback check.","blocking":true,"reason":"missing_requirement"}],"strongest_objection":"No operator action verifies rollback.","verdict":"blocked","same_runtime":true}],"verdict":"changes-requested","human_verdict":"changes-requested","human_reason":"Please add an observable rollback check.","human_path":true,"human_reason":"Please add an observable rollback check."}]}
+  ]
+}</pre></main></html>

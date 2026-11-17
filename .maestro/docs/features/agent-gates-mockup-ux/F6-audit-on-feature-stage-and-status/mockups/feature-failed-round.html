@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Feature stage · failed round</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:1050px;margin:auto}h1{font-size:1.5rem}p{max-width:80ch}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Feature stage · failed round</h1><p>A failed round is labeled failed and has no fabricated critic finding, strongest objection, or same-runtime mark. Recovery is to inspect the gate and follow its human escalation path.</p><pre>$ maestro feature stage agent-gates-mockup-ux
+{
+  "ref": {"kind":"feature","prd":"agent-gates-mockup-ux","prdPath":".maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md","id":"F6","title":"Audit on feature stage and status","slug":"audit-on-feature-stage-and-status","key":"agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status","folder":".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status","branch":"feat/agent-gates-mockup-ux-f6-audit-on-feature-stage-and-status","issue":"#267"},
+  "track":"feature",
+  "stage": "qa-plan",
+  "docs": [{"type":"architecture","path":".maestro/docs/features/agent-gates-mockup-ux/F6-audit-on-feature-stage-and-status/architecture.md","status":"Draft","changed":false}],
+  "userVisible": true,
+  "openTasks": [],
+  "blocking": [],
+  "reason": "qa-plan.md is not Approved.",
+  "audit": {
+    "feature_key": "agent-gates-mockup-ux",
+    "gates": [
+      {
+        "stage": "qa-plan",
+        "path": "qa-plan.md",
+        "rounds": [
+          {
+            "round_number": 1,
+            "findings": [],
+            "verdict": "failed",
+            "failure_reason": "Both critic launches failed."
+          }
+        ],
+        "verdict": "failed",
+        "escalation": {
+          "author_position": "Coverage follows the listed scenarios.",
+          "critic_position": "The critic attempt could not produce a verdict.",
+          "open_blocking_findings": [],
+          "strongest_objection": "No critic verdict was recorded."
+        }
+      }
+    ]
+  }
+}</pre></main></html>

@@ -118,8 +118,8 @@ test("S47: stop with a reason ends stopped and the reason shows in the report; s
   const ctx = p.ctx();
   const { run_id: id } = (await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true })) as { run_id: string };
   await until(() => p.store.getAttempt(id, 1)?.pid !== undefined);
-  assert.equal(status(ctx, { ids: [id] })[0]!.status, "running");
-  assert.equal(status(ctx, { active: true }).length, 1);
+  assert.equal((await status(ctx, { ids: [id] }))[0]!.status, "running");
+  assert.equal((await status(ctx, { active: true })).length, 1);
   const out = await stop(ctx, [id, "ghost"], "no longer needed");
   assert.deepEqual(out, { stopped: [id], unknown: ["ghost"], already_ended: [] });
   assert.equal(p.store.getAttempt(id, 1)!.stop_reason, "stop: no longer needed");
@@ -127,11 +127,11 @@ test("S47: stop with a reason ends stopped and the reason shows in the report; s
   assert.equal(r.status, "stopped");
   assert.match(r.result, /no longer needed/);
   assert.equal(r.attempts[0]!.outcome, "stopped");
-  const s = status(ctx, { ids: [id] })[0]!;
+  const s = (await status(ctx, { ids: [id] }))[0]!;
   assert.equal(s.status, "stopped");
   assert.equal("result" in s, false);
-  assert.equal(status(ctx, { active: true }).length, 0);
-  assert.throws(() => status(ctx, { ids: ["ghost"] }), /unknown run/);
+  assert.equal((await status(ctx, { active: true })).length, 0);
+  await assert.rejects(status(ctx, { ids: ["ghost"] }), /unknown run/);
 });
 
 test("stop without a reason stores plain 'stop'; a user reason 'timeout' is not the internal timeout", async () => {
@@ -178,7 +178,7 @@ test("Important 4: a resume whose hosting fails concludes the resumed run and na
   assert.ok(child, "the resumed run was recorded");
   assert.notEqual(child.concluded_at, undefined, "it is concluded rather than left dangling");
   assert.equal(child.status, "error");
-  assert.deepEqual(status(failingCtx, { active: true }).map((r) => r.run_id), []);
+  assert.deepEqual((await status(failingCtx, { active: true })).map((r) => r.run_id), []);
 });
 
 /** Builds a never_started run with a brief file on disk, optionally concluded. */

@@ -13,7 +13,7 @@ test("wait wakes for a worker completion, frames its note, and advances the tree
     { key: "work", title: "Work" }, { key: "later", title: "Later" },
   ] }, ctx.now(), p.runsDir);
   const id = (await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true, task: keys.work })) as { run_id: string };
-  assert.deepEqual(status(ctx, { ids: [id.run_id] })[0]!.task, { id: keys.work, state: "in_progress" });
+  assert.deepEqual((await status(ctx, { ids: [id.run_id] }))[0]!.task, { id: keys.work, state: "in_progress" });
   setTimeout(() => updateTask(p.store, { kind: "worker", runId: id.run_id }, keys.work!,
     { state: "done", note: "finished <work>" }, ctx.now(), p.runsDir), 100);
   const first = await wait(ctx, [id.run_id], 2);
@@ -23,7 +23,7 @@ test("wait wakes for a worker completion, frames its note, and advances the tree
   assert.match(first.tasks[0]!.note!, new RegExp(`id="e${first.tasks[0]!.seq}" kind="task" from="${id.run_id}"`));
   assert.match(first.tasks[0]!.note!, /finished <work>/);
   assert.deepEqual((await wait(ctx, [id.run_id], 0)).tasks, []);
-  assert.deepEqual(status(ctx, { ids: [id.run_id] })[0]!.task, { id: keys.work, state: "done" });
+  assert.deepEqual((await status(ctx, { ids: [id.run_id] }))[0]!.task, { id: keys.work, state: "done" });
   assert.equal(p.store.getRun(id.run_id)!.task_tree, tree);
 });
 
@@ -63,7 +63,7 @@ test("wait without a task tree keeps reports, pending, and questions while addin
   const ctx = p.ctx({ mux: inertMux() });
   const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root, detach: true }) as { run_id: string };
   assert.deepEqual(await wait(ctx, [run_id], 0), { reports: [], pending: [run_id], questions: [], tasks: [] });
-  assert.equal(status(ctx, { ids: [run_id] })[0]!.task, undefined);
+  assert.equal((await status(ctx, { ids: [run_id] }))[0]!.task, undefined);
 });
 
 test("status reports the dispatched task after the run claims an earlier task", async () => {
@@ -75,7 +75,7 @@ test("status reports the dispatched task after the run claims an earlier task", 
   const { run_id } = await dispatch(ctx, { role: "explorer", brief: "Work", cwd: p.root,
     detach: true, task: keys.bound }) as { run_id: string };
   claimTask(p.store, { kind: "worker", runId: run_id }, keys.earlier, ctx.now());
-  assert.deepEqual(status(ctx, { ids: [run_id] })[0]!.task, { id: keys.bound, state: "in_progress" });
+  assert.deepEqual((await status(ctx, { ids: [run_id] }))[0]!.task, { id: keys.bound, state: "in_progress" });
   updateTask(p.store, { kind: "worker", runId: run_id }, keys.bound!, { state: "done" }, ctx.now(), p.runsDir);
-  assert.deepEqual(status(ctx, { ids: [run_id] })[0]!.task, { id: keys.bound, state: "done" });
+  assert.deepEqual((await status(ctx, { ids: [run_id] }))[0]!.task, { id: keys.bound, state: "done" });
 });

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
 import { fakeGh, type FakeGhIssue } from "../helpers/fake-gh.ts";
+import { type AuditWorld, type FeatureAudit, auditWorld, expectedComplete, seedComplete, seedCorrupt } from "../helpers/audit-fixture.ts";
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { main } from "../../src/cli/main.ts";
+import { featureStage } from "../../src/feature/surface.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F9 | Demo | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F9. Demo\n- Given x When y Then z\n`;
 
@@ -81,4 +83,51 @@ test("feature stage and check resolve issue refs through the tracker", async () 
     assert.equal(check.code, 0, check.stderr);
     assert.deepEqual(JSON.parse(check.stdout), { findings: [] });
   } finally { p.store.close(); }
+});
+
+function withoutAudit<T extends object>(report: T): Omit<T, "audit"> {
+  const copy = { ...report } as T & { audit?: unknown };
+  delete copy.audit;
+  return copy;
+}
+
+async function featureCli(world: AuditWorld, cwd: string, args: string[]) {
+  let stdout = "";
+  let stderr = "";
+  const stream = (save: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { save(String(chunk)); done(); } });
+  const code = await main(args, {
+    cwd, env: world.env,
+    stdout: stream((value) => { stdout += value; }),
+    stderr: stream((value) => { stderr += value; }),
+  });
+  let json: unknown;
+  try { json = JSON.parse(stdout); } catch { json = undefined; }
+  return { code, stdout, stderr, json };
+}
+
+test("F6 audit S2 S8 CLI feature stage prints the enriched audit and keeps the stage envelope", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const out = await featureCli(world, world.alpha.cwd, ["feature", "stage"]);
+    assert.equal(out.code, 0, out.stderr);
+    const report = out.json as { ref?: { key?: string }; audit?: FeatureAudit };
+    assert.equal(report.ref?.key, world.alpha.ref.key);
+    const today = new Date().toISOString().slice(0, 10);
+    const direct = await featureStage(world.alpha.cwd, world.env, undefined, today);
+    assert.deepEqual(withoutAudit(report), withoutAudit(direct));
+    assert.equal(Object.keys(report).at(-1), "audit", "CLI feature stage must append audit last");
+    assert.deepEqual(report.audit, expectedComplete(world.alpha));
+  } finally { world.close(); }
+});
+
+test("F6 audit store failure: CLI feature stage surfaces the audit store error", async () => {
+  const world = auditWorld();
+  try {
+    seedCorrupt(world);
+    const out = await featureCli(world, world.alpha.cwd, ["feature", "stage"]);
+    assert.equal(out.code, 1, `${out.stderr}${out.stdout}`);
+    assert.match(out.stderr, /unsupported gate event version/);
+    assert.equal(out.stdout.includes("feature_key"), false, "a store failure must not print a partial audit");
+  } finally { world.close(); }
 });

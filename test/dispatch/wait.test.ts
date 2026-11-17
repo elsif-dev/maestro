@@ -73,7 +73,7 @@ test("F1 S20 waiting lease pending and waiter recovery", async () => {
   // `status` never respawns a waiter, even though this one is dead.
   let spawned = 0;
   const statusCtx: Ctx = { ...ctx, spawnWaiter: async () => { spawned++; return { pid: DEAD_PID + 1 }; } };
-  const row = status(statusCtx, { ids: ["queued-run"] })[0] as unknown as { status: string; lease_waiter?: string; lease_position?: number };
+  const row = (await status(statusCtx, { ids: ["queued-run"] }))[0] as unknown as { status: string; lease_waiter?: string; lease_position?: number };
   assert.equal(row.status, "waiting_lease");
   assert.equal(row.lease_waiter, "dead");
   assert.equal(spawned, 0);

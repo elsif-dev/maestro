@@ -1032,7 +1032,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "status": {
         ctx = buildCtx(cwd, io.env);
-        json(io, status(ctx, { ids: pos, active: v.active === true }));
+        json(io, await status(ctx, { ids: pos, active: v.active === true }));
         return OK;
       }
       case "inbox": {
