@@ -155,7 +155,12 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const gated = config?.workflow.auto_approve.includes(listed as never) ?? false;
   const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
   if (!gated && (!ux || events)) return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
-  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  let store: ReturnType<typeof openStore>;
+  try { store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
+  catch (error) {
+    if (ux) return { error: 'store_unavailable' as const, stage: 'ux' as const };
+    throw error;
+  }
   try {
     const approvalEvents = ux ? events ?? gateEventsFromStore(store) : undefined;
     if (ux && !approvalEvents) return { error: 'store_unavailable' as const, stage: 'ux' as const };

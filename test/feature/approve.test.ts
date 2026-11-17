@@ -458,6 +458,32 @@ test('F13 S6 approval with a throwing reader returns store_unavailable without m
   assert.equal(git(root, 'rev-parse', 'HEAD'), head);
 });
 
+test('F13 S6 approval returns store_unavailable if UX start loses the store after classification', async () => {
+  const { root } = repo();
+  const mockups = join(root, f13Folder, 'mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(root, f13UxPath), f13RenderedUx);
+  const head = git(root, 'rev-parse', 'HEAD');
+  const rows: GateEvent[] = [{ key: f13Ref.key, stage: 'ux', path: f13UxPath, version: 1,
+    type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} }];
+  let reads = 0;
+  let appends = 0;
+  const events = {
+    forGate: () => { if (++reads === 2) throw new Error('store offline during start'); return [...rows]; },
+    appendOnce: (_event: GateEvent) => { appends++; throw new Error('must not append'); },
+  };
+
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events });
+
+  assert.deepEqual(result, { error: 'store_unavailable', stage: 'ux' });
+  assert.equal(reads, 2);
+  assert.equal(appends, 0);
+  assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), f13RenderedUx);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+  assert.equal(rows.length, 1);
+});
+
 test('F13 unsafe mockups root blocks UX approval before any mutation', async () => {
   const { root } = repo();
   mkdirSync(join(root, f13Folder), { recursive: true });

@@ -139,6 +139,24 @@ test('F13 CLI approve reports unsafe mockups as structured UX failure', async ()
   } finally { p.store.close(); }
 });
 
+test('F13 S6 feature UX approval returns store_unavailable when the store cannot open', async () => {
+  const p = f13Setup();
+  const uxPath = '.maestro/docs/features/demo/F9-prose/ux.md';
+  writeFileSync(join(p.root, uxPath), f13ProseUx);
+  const head = execFileSync('git', ['-C', p.root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  p.store.close();
+  const dbPath = join(p.root, '.maestro/maestro.db');
+  rmSync(dbPath);
+  mkdirSync(dbPath);
+
+  const result = await featureApprove(p.root, p.ctx().env, uxPath, ['dev']);
+
+  assert.deepEqual(result, { error: 'store_unavailable', stage: 'ux' });
+  assert.equal(readFileSync(join(p.root, uxPath), 'utf8'), f13ProseUx);
+  assert.equal(execFileSync('git', ['-C', p.root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), head);
+  assert.deepEqual((await import('node:fs')).readdirSync(dbPath), []);
+});
+
 test('F13 S2 MCP feature_ux_start reports prose without startedAt', async () => {
   const p = f13Setup();
   const c = new Client({ root: p.root, env: p.ctx().env });

@@ -93,7 +93,7 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
     if (path !== 'prose') {
       ux = hashRenderables(join(o.root, o.ref.folder!, 'mockups'));
       const start = startUx({ events: o.events, featureKey: o.ref.key, docPath: o.path, now: o.now ?? Date.now });
-      if ('result' in start) throw new Error(start.stderr);
+      if ('result' in start) return { error: 'store_unavailable', stage: 'ux' };
     }
   }
   const listed = gateStage(type) && o.autoApprove?.includes(gateStage(type)!);
