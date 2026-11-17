@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve, relative } from "node:path";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve, relative, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig } from "../config/load.ts";
 import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
@@ -16,6 +16,11 @@ import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 import { InboxError, resolveToken } from "../inbox/tokens.ts";
 import { openStore } from "../store/sqlite.ts";
+import { gateEventsFromStore, gateReaderFromStore, startUx, type UxGateEvents } from "./ux-gate.ts";
+import type { GateEventsReader } from "./stage.ts";
+import { dispatch } from "../dispatch/launch.ts";
+import { stepFeatureGate, recordHumanVerdict } from "./gate.ts";
+import { revisionHash } from "./gate-doc.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -52,8 +57,38 @@ export async function refFor(cwd: string, env: Record<string, string>, ref?: str
 export async function featureResolve(cwd: string, env: Record<string, string>, ref: string) {
   return refFor(cwd, env, ref);
 }
-export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string) {
-  const info = featureRoot(cwd, env); return deriveStage(info.root, await refFor(cwd, env, ref, today), info.base, env);
+export async function featureStage(cwd: string, env: Record<string, string>, ref?: string, today?: string, reader?: GateEventsReader) {
+  const info = featureRoot(cwd, env);
+  const feature = await refFor(cwd, env, ref, today);
+  if (reader || feature.kind !== 'feature' || !feature.folder || feature.id?.toUpperCase().startsWith('T'))
+    return deriveStage(info.root, feature, info.base, env, reader);
+  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  try { return deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store)); }
+  finally { store.close(); }
+}
+export async function featureUxStart(cwd: string, env: Record<string, string>, ref?: string, today?: string,
+  events?: UxGateEvents, now: () => number = Date.now) {
+  const feature = await refFor(cwd, env, ref, today);
+  if (feature.kind !== 'feature' || !feature.folder) throw new FeatureError('not_found', 'UX start requires a feature ref');
+  if (!existsSync(join(featureRoot(cwd, env).root, feature.folder))) throw new FeatureError('not_found', `missing feature folder ${feature.folder}`);
+  const docPath = join(feature.folder, 'ux.md').replaceAll('\\', '/');
+  let result: ReturnType<typeof startUx>;
+  if (events) result = startUx({ events, featureKey: feature.key, docPath, now });
+  else {
+    let store: ReturnType<typeof openStore> | undefined;
+    try {
+      store = openStore(join(findMainCheckout(featureRoot(cwd, env).root), '.maestro', 'maestro.db'));
+      const availableEvents = gateEventsFromStore(store);
+      result = availableEvents
+        ? startUx({ events: availableEvents, featureKey: feature.key, docPath, now })
+        : { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: 'maestro: feature UX start unavailable: UX gate event store is unavailable' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result = { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: `maestro: feature UX start unavailable: ${message}` };
+    } finally { store?.close(); }
+  }
+  if ('result' in result) return result;
+  return { feature, stage: 'ux' as const, startedAt: new Date(result.startedAt).toISOString(), created: result.created };
 }
 export async function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): Promise<{ findings: Finding[] }> {
   const info = featureRoot(cwd, env);
@@ -70,7 +105,7 @@ export async function featureNew(cwd: string, env: Record<string, string>, type:
   if (!allowed.includes(type as typeof allowed[number])) throw new UsageError(`unknown feature doc type ${type}`);
   return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], await refFor(cwd, env, ref, today), today, undefined, env) };
 }
-export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[]) {
+export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[], events?: UxGateEvents) {
   const info = featureRoot(cwd, env); const target = resolve(info.root, path); const rel = relative(info.root, target);
   const type = docType(rel);
   if (!type) throw new FeatureError("findings", `${rel} is not a workflow doc`);
@@ -78,7 +113,57 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   let mirror: ReturnType<typeof mirrorFor>;
   try { mirror = ref.issue ? mirrorFor(trackerFor(loadConfig(info.root), { env })) : undefined; }
   catch (error) { mirror = async () => { throw error; }; }
-  return approve({ root: info.root, path: rel, ref, roles, env, mirror });
+  let config: ReturnType<typeof loadConfig> | undefined;
+  try { config = loadConfig(info.root); }
+  catch (error) {
+    if (existsSync(join(info.root, ".maestro", "config.yml"))) throw error;
+  }
+  const listed = (type === "architecture" ? "hld" : type) as string;
+  const gated = config?.workflow.auto_approve.includes(listed as never) ?? false;
+  const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
+  if (!gated && (!ux || events)) return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
+  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  try {
+    const approvalEvents = ux ? events ?? gateEventsFromStore(store) : undefined;
+    if (ux && !approvalEvents) throw new Error('UX gate event store is unavailable');
+    return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+      ...(approvalEvents ? { events: approvalEvents } : {}),
+      ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents } : {}) });
+  } finally { store.close(); }
+}
+
+function safeFeatureDocPath(root: string, path: string): string {
+  const target = resolve(root, path), rel = relative(root, target);
+  let withinRoot = false;
+  try { withinRoot = relative(realpathSync(root), realpathSync(target)) !== ".." && !relative(realpathSync(root), realpathSync(target)).startsWith(`..${sep}`); }
+  catch { /* The normal path error below reports missing documents. */ }
+  if (!path || rel === ".." || rel.startsWith(`..${sep}`) || !existsSync(target) || !withinRoot)
+    throw new FeatureError("findings", `${path} is not a valid repository document path`);
+  return rel;
+}
+
+/** Shared gate surface used by CLI and MCP adapters. */
+export async function featureGate(ctx: Ctx, cwd: string, path: string, authorRunId?: string) {
+  const info = featureRoot(cwd, ctx.env);
+  const rel = safeFeatureDocPath(info.root, path);
+  const ref = await refFor(info.root, ctx.env, findRefForPath(info.root, rel));
+  return stepFeatureGate({ root: info.root, path: rel, ref, authorRunId, config: ctx.cfg, store: ctx.store,
+    dispatch: async options => {
+      const result = await dispatch(ctx, { ...options, worktree: false, detach: true });
+      return { run_id: result.run_id };
+    }, now: ctx.now, env: ctx.env });
+}
+
+/** Record an explicit human decision; caller text never classifies a pre-opt-in ask. */
+export async function featureGateVerdict(ctx: { store: import("../store/store.ts").Store; env: Record<string, string>; now?: () => number },
+  cwd: string, path: string, verdict: "approve" | "changes-requested", reason: string) {
+  const root = git(cwd, ctx.env, "rev-parse", "--show-toplevel");
+  const rel = safeFeatureDocPath(root, path);
+  const ref = await refFor(root, ctx.env, findRefForPath(root, rel));
+  const event = recordHumanVerdict({ root, path: rel, ref, store: ctx.store, now: ctx.now ?? Date.now, verdict, reason });
+  const stage = event.stage;
+  return { feature_key: ref.key, stage, path: rel, revision_hash: revisionHash(readFileSync(resolve(root, rel), "utf8"), rel),
+    action: "human_verdict" as const, verdict };
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);

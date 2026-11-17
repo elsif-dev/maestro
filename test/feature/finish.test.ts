@@ -71,6 +71,18 @@ test('finish merges when main has moved on without a conflict', async () => {
   } finally { f.p.store.close(); }
 });
 
+test('finish accepts an unchanged legacy approved UX document without gateEvents', async () => {
+  const f = setup();
+  try {
+    write(f.path, `${folder}/architecture.md`, '# Architecture\n**Status:** Approved\n**User-visible:** yes\n');
+    commit(f.path, approvalMessage('architecture', 'demo/F3-workflow'));
+    write(f.path, `${folder}/ux.md`, '# UX\n**Status:** Approved\n');
+    commit(f.path, approvalMessage('ux', 'demo/F3-workflow'));
+    const out = await finishFeature(f.ctx(), { cwd: f.path });
+    assert.equal(out.removed, true);
+  } finally { f.p.store.close(); }
+});
+
 test('conflict aborts merge and leaves main HEAD and tree unchanged', async () => {
   const f = setup(); try {
     write(f.path, 'collision.txt', 'branch\n'); commit(f.path, 'branch change');

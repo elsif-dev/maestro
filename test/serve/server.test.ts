@@ -13,6 +13,58 @@ import { commitInit, makeProject } from '../helpers/project.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
+test('F10 S8-S9 both indexes list recursive renderables and .htm has HTML protections', async (t) => {
+  const root = tempDir('maestro-f10-server-');
+  const feature = join(root, '.maestro/docs/features/demo/F1-feature');
+  const ux = join(root, '.maestro/docs/ux/demo');
+  for (const folder of [join(feature, 'mockups/nested'), join(ux, 'mockups/nested'), join(ux, 'versions/v1')]) mkdirSync(folder, { recursive: true });
+  for (const base of [join(feature, 'mockups'), join(ux, 'mockups')]) {
+    writeFileSync(join(base, 'nested/page.htm'), '<h1>Nested</h1>');
+    writeFileSync(join(base, 'nested/out.txt'), 'plain');
+    writeFileSync(join(base, 'style.css'), 'secret asset');
+  }
+  writeFileSync(join(ux, 'ux.md'), '# UX\n## Screens and states\n- nested/page.htm\n');
+  writeFileSync(join(ux, 'versions/v1/ux.md'), '# Version\n');
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
+  const port = (server.address() as AddressInfo).port;
+  const get = (path: string) => fetch(`http://127.0.0.1:${port}${path}`);
+  const featureIndex = await (await get('/mockups/demo/F1-feature/')).text();
+  const uxIndex = await (await get('/ux/demo/')).text();
+  assert.match(featureIndex, /nested\/page\.htm/);
+  assert.match(featureIndex, /nested\/out\.txt/);
+  assert.doesNotMatch(featureIndex, /style\.css/);
+  assert.match(uxIndex, /nested\/page\.htm/);
+  assert.match(uxIndex, /nested\/out\.txt/);
+  assert.doesNotMatch(uxIndex, /style\.css/);
+  const page = await get('/mockups/demo/F1-feature/nested/page.htm');
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/);
+  assert.equal(page.headers.get('content-security-policy'), csp);
+});
+
+test('serve status keeps the legacy stage for an approved UX doc before gateEvents exists', async (t) => {
+  const project = makeProject();
+  const folder = '.maestro/docs/features/demo/F1-feature';
+  mkdirSync(join(project.root, '.maestro/docs/prd'), { recursive: true });
+  writeFileSync(join(project.root, '.maestro/docs/prd/2026-11-01-demo.md'), '# Demo\n\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F1 | Feature | |\n');
+  commitInit(project.root);
+  mkdirSync(join(project.root, folder), { recursive: true });
+  writeFileSync(join(project.root, folder, 'architecture.md'), '# Architecture\n**Status:** Approved\n**User-visible:** yes\n');
+  execFileSync('git', ['-C', project.root, 'add', '-A']);
+  execFileSync('git', ['-C', project.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'architecture: approve demo/F1-feature']);
+  writeFileSync(join(project.root, folder, 'ux.md'), '# UX\n**Status:** Approved\n');
+  execFileSync('git', ['-C', project.root, 'add', '-A']);
+  execFileSync('git', ['-C', project.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ux: approve demo/F1-feature']);
+  const server = createDocsServer({ root: project.root, env: {} });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); project.store.close(); });
+  const port = (server.address() as AddressInfo).port;
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /<span>qa-plan<\/span>/);
+});
+
 test('serves docs and mockups with live reload but no legacy feedback controls', async () => {
   const root = tempDir('maestro-serve-');
   const docs = join(root, '.maestro/docs');

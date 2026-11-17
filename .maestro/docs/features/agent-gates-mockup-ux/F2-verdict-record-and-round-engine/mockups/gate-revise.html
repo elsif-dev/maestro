@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gate run · revise</title><style>body{margin:2rem;background:#f5f6f8;color:#17202a;font:16px/1.55 system-ui,sans-serif}main{max-width:950px;margin:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;color:#111827;border:1px solid #687386;border-radius:8px;padding:1.25rem;font:14px/1.5 ui-monospace,monospace}h1{font-size:1.5rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#f3f4f6}pre{background:#0b1220;color:#f9fafb;border-color:#9ca3af}}</style><main><h1>Gate run · revise</h1><p>A blocking finding needs an author revision before the next critic round.</p><pre>$ maestro feature gate docs/plan.md
+REVISION: 7b91…2c10
+ROUNDS: 1 of 3
+ACTION: revise
+BLOCKING FINDINGS:
+  - [blocking: missing_requirement] The plan omits rollback verification.
+    Reason: acceptance criterion is not covered.
+NEXT: revise docs/plan.md, then call feature gate again.
+
+MCP feature_gate response
+{"feature_key":"agent-gates-mockup-ux","stage":"plan","path":"docs/plan.md","revision_hash":"7b91…2c10","round_count":1,"action":"revise","blocking_findings":[{"text":"The plan omits rollback verification.","reason":"missing_requirement"}]}</pre></main></html>

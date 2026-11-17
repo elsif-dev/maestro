@@ -68,7 +68,7 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
     fullUrl = served.url + urlPath;
   } else if ('kind' in target) {
     const root = realpathSync(git(cwd, ctx.env, 'rev-parse', '--show-toplevel'));
-    if (target.kind === 'ux' || (target.kind === 'mockup' && target.ref !== undefined && isUxSlug(root, target.ref))) {
+    if ((target.kind === 'ux' || target.kind === 'mockup') && target.ref !== undefined && isUxSlug(root, target.ref)) {
       if (!target.ref) throw new UsageError(`ref is required for kind: ${target.kind}`);
       const urlPath = refToUrlPath(root, target.ref, target.kind, { file: target.file, version: target.version });
       if (!urlPath) throw new UsageError(`cannot resolve ${target.kind} ref: ${target.ref}`);

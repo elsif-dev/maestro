@@ -1,0 +1,6 @@
+http://127.0.0.1:4317/mockups/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/
+
+AskUserQuestion
+Approve these UX flows and mockups?
+  ○ Approve UX (Recommended)
+  ○ Request changes

@@ -7,10 +7,14 @@ import { commitInit } from '../helpers/project.ts';
 import { initRepo } from '../helpers/git.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
 import { deriveStage } from '../../src/feature/stage.ts';
+import { featureStage } from '../../src/feature/surface.ts';
 import { approvalCommit } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { makeProject } from '../helpers/project.ts';
+import { hashRenderables } from '../../src/ux/renderables.ts';
+import type { GateEvent } from '../../src/feature/ux-gate.ts';
 
 const env = { PATH: process.env.PATH ?? '' };
 const trailer = '\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01AGSeFDjrSCgyhqAU2bpL7d';
@@ -156,6 +160,91 @@ test('non-user-visible feature skips UX; stale or unrecorded approval falls back
     assert.equal(report.stage, 'hld');
     assert.match(report.reason, /architecture\.md.*changed since approval/);
   } finally { f.cleanup(); }
+});
+
+test('F10 S10 renderable drift reopens UX with sorted paths while ux.md drift stays document based', async () => {
+  const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
+  const calls: unknown[][] = [];
+  const rows = [{ key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1_767_225_600_000, revision_hash: null, data: {} },
+    { key: 'demo/F1-feature', stage: 'ux', path: '.maestro/docs/features/demo/F1-feature/ux.md', version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: 1_767_312_000_000, revision_hash: 'abc', data: { digest: 'old', files: [
+      { path: 'a.html', sha256: 'old' }, { path: 'keep.txt', sha256: 'same' }, { path: 'gone.ansi', sha256: 'gone' },
+    ] } }];
+  const events = { forGate: (...args: unknown[]) => { calls.push(args); return rows; }, appendOnce: (event: unknown) => event };
+  const current = [
+    { path: 'a.html', sha256: 'new' }, { path: 'added.txt', sha256: 'added' }, { path: 'keep.txt', sha256: 'same' },
+  ];
+  const report = uxReadiness({ events, featureKey: 'demo/F1-feature', docPath: './.maestro/docs/features/demo/F1-feature/ux.md', currentDigest: 'new', files: current });
+  assert.deepEqual(calls, [['demo/F1-feature', 'ux', '.maestro/docs/features/demo/F1-feature/ux.md']]);
+  assert.deepEqual(report.mockupDrift, { added: ['mockups/added.txt'], changed: ['mockups/a.html'], removed: ['mockups/gone.ansi'] });
+  assert.equal(report.ready, false);
+
+  const documentOnly = uxReadiness({ events, featureKey: 'demo/F1-feature', docPath: './.maestro/docs/features/demo/F1-feature/ux.md', currentDigest: 'old', files: rows[1]!.data.files, documentChanged: true });
+  assert.equal(documentOnly.ready, false);
+  assert.match(documentOnly.reason, /ux\.md.*changed since approval/i);
+});
+
+test('F10 S11 legacy prose remains accepted and started gate without approval is incomplete', async () => {
+  const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
+  assert.equal(uxReadiness({ events: { forGate: () => [], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', legacyApproved: true, currentDigest: 'd', files: [] }).ready, true);
+  assert.equal(uxReadiness({ events: { forGate: () => [{ type: 'gate_start' }], appendOnce: (event: unknown) => event }, featureKey: 'demo', docPath: 'ux.md', currentDigest: 'd', files: [] }).ready, false);
+});
+
+test('F10 S10-S11 deriveStage reopens UX for artifact drift and incomplete gate while legacy calls advance', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const mockups = join(f.root, folder, 'mockups');
+    write(f.root, `${folder}/mockups/z.txt`, 'old');
+    write(f.root, `${folder}/mockups/gone.ansi`, 'gone');
+    const initial = hashRenderables(mockups);
+    const docPath = `${folder}/ux.md`;
+    const rows: GateEvent[] = [{ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} }];
+    const reader = { forGate: (_key: string, _stage: string, path: string) => {
+      assert.equal(path, docPath);
+      return rows;
+    } };
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'ux');
+    rows.push({ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: 2, revision_hash: 'abc', data: initial });
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'qa-plan');
+    write(f.root, `${folder}/mockups/z.txt`, 'new');
+    write(f.root, `${folder}/mockups/a.html`, '<p>added</p>');
+    rmSync(join(mockups, 'gone.ansi'));
+    const report = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(report.stage, 'ux');
+    assert.equal(report.ready, false);
+    assert.match(report.reason, /^mockup drift/);
+    assert.deepEqual(report.mockupDrift, { added: ['mockups/a.html'], changed: ['mockups/z.txt'], removed: ['mockups/gone.ansi'] });
+    assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
+  } finally { f.cleanup(); }
+});
+
+test('production featureStage preserves legacy approval when the store has no gateEvents capability', async () => {
+  const p = makeProject();
+  try {
+    mkdirSync(join(p.root, '.maestro/docs/prd'), { recursive: true });
+    writeFileSync(join(p.root, prdPath), prd());
+    commitInit(p.root);
+    const ref = resolveRef(p.root, 'foo F1');
+    approve(p.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    approve(p.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    const report = await featureStage(p.root, p.ctx().env, 'foo F1');
+    assert.equal(report.stage, 'qa-plan');
+  } finally { p.store.close(); }
+});
+
+test('F10 UX readiness fails closed for unsupported or malformed approval evidence', async () => {
+  const { uxReadiness } = await import('../../src/feature/ux-gate.ts');
+  const base = { key: 'demo', stage: 'ux', path: 'ux.md', unique_key: 'ux_approval:abc', at: 1_767_225_600_000, type: 'ux_approval' };
+  for (const event of [
+    { ...base, version: 2, data: { digest: 'd', files: [] } },
+    { ...base, version: 1, data: { digest: 'd', files: 'not-an-array' } },
+  ]) {
+    const result = uxReadiness({ events: { forGate: () => [event], appendOnce: (row: unknown) => row }, featureKey: 'demo', docPath: 'ux.md', currentDigest: 'd', files: [], legacyApproved: true });
+    assert.equal(result.ready, false);
+  }
 });
 
 test('a longer approval key does not approve this feature document', () => {

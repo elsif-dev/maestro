@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkDoc, checkPath, planTasks } from '../../src/feature/check.ts';
@@ -59,6 +59,25 @@ test('PRD requires feature headings to use the F<n>. <name> form', () => {
 test('UX screen entries must name existing mockup files', () => {
   const original = load('ux.md');
   finding('ux.md', original.replace('`mockups/list.html`', '`mockups/missing.html`'), 'List screen names missing mockup mockups/missing.html', 7, { exists: () => false });
+});
+
+test('F10 S12 feature check names missing, escaping, symlinked, and non-renderable index refs', () => {
+  const root = tempDir('maestro-feature-ux-index-');
+  const folder = '.maestro/docs/features/demo/F1-feature';
+  mkdirSync(join(root, folder, 'mockups', 'linked'), { recursive: true });
+  writeFileSync(join(root, folder, 'mockups', 'linked', 'outside.html'), '<h1>outside</h1>');
+  writeFileSync(join(root, folder, 'mockups', 'logo.png'), 'not renderable');
+  const outside = tempDir('maestro-feature-ux-outside-');
+  writeFileSync(join(outside, 'escape.html'), '<h1>escape</h1>');
+  symlinkSync(outside, join(root, folder, 'mockups', 'linked-dir'));
+  const body = `# UX\n**Status:** Draft\n\n## Flows\nflow\n\n## Screens and states\n- Missing — \`mockups/missing.html\`\n- Escape — \`mockups/../escape.html\`\n- Linked — \`mockups/linked-dir/escape.html\`\n- Asset — \`mockups/logo.png\`\n\n## Accessibility\nnotes\n`;
+  try {
+    writeFileSync(join(root, folder, 'ux.md'), body);
+    const findings = checkPath(root, `${folder}/ux.md`, ['dev']);
+    for (const bad of ['mockups/missing.html', 'mockups/../escape.html', 'mockups/linked-dir/escape.html', 'mockups/logo.png']) {
+      assert.ok(findings.some((finding) => finding.path === bad || finding.message.includes(bad)), `expected finding for ${bad}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
 });
 
 test('passing QA plan and build plan have no findings; plan tasks parse both field styles', () => {

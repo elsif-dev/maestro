@@ -1,0 +1,2 @@
+$ maestro open --ref "agent-gates-mockup-ux F10" --kind ux
+http://127.0.0.1:4317/mockups/agent-gates-mockup-ux/F10-feature-ux-approval-on-the-rendered-page/
