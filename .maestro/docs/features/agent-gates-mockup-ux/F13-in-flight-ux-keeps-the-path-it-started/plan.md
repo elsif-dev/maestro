@@ -1,6 +1,6 @@
 # Plan: In-flight UX keeps the path it started
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F13 In-flight UX keeps the path it started (#274)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F13-in-flight-ux-keeps-the-path-it-started/architecture.md@40978795b6a1df014425fe21b7837c2ce93ceb58
