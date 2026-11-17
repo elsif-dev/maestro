@@ -24,7 +24,7 @@ export function featureAudit(store: Store, ref: FeatureRef): FeatureAudit | unde
       path,
       rounds: normalized.rounds,
       ...(normalized.escalation ? { escalation: normalized.escalation } : {}),
-      verdict: normalized.verdict ?? "escalated",
+      verdict: normalized.verdict,
       ...(normalized.humanVerdict ? { human_verdict: normalized.humanVerdict } : {}),
       ...(normalized.humanReason !== undefined ? { human_reason: normalized.humanReason } : {}),
       ...(normalized.humanPath ? { human_path: true as const } : {}),

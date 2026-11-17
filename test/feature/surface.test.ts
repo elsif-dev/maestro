@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -177,6 +177,26 @@ test("F6 audit S1 S3 a PRD ref in a fresh repository without config.yml stays th
   assert.equal(JSON.stringify(report), JSON.stringify(deriveStage(root, ref, base, env)));
   assert.equal(existsSync(join(root, ".maestro", "maestro.db")), false);
   assert.equal(existsSync(join(root, ".maestro", "config.yml")), false);
+});
+
+test("F6 audit S1 S3 a feature ref without config.yml keeps the existing report and emits no audit despite reportable events", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    // Remove config only from the feature worktree; the checkout store still holds reportable events.
+    const config = join(world.alpha.cwd, ".maestro", "config.yml");
+    assert.equal(existsSync(config), true);
+    rmSync(config);
+    assert.equal(existsSync(config), false);
+    const ref = await refFor(world.alpha.cwd, world.env);
+    const report = await featureStage(world.alpha.cwd, world.env);
+    const baseline = deriveStage(world.alpha.cwd, ref, checkoutBase(world.alpha.cwd, world.env), world.env);
+    assert.equal(report.ref.key, world.alpha.ref.key);
+    assert.equal(Object.hasOwn(report, "audit"), false, "a feature ref without config.yml must not add an audit");
+    assert.equal(JSON.stringify(report).includes('"audit"'), false);
+    assert.deepEqual(report, baseline);
+    assert.equal(existsSync(join(world.root, ".maestro", "maestro.db")), true);
+  } finally { world.close(); }
 });
 
 test("F6 audit S2 feature stage appends the complete audit as the last field", async () => {

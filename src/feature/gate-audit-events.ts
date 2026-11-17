@@ -50,7 +50,7 @@ export type NormalizedGateEvents = {
   humanVerdict?: HumanVerdict;
   humanReason?: string;
   humanPath: boolean;
-  verdict?: GateVerdict;
+  verdict: GateVerdict;
   reportable: boolean;
 };
 
@@ -150,7 +150,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
     } else if (entry.kind === "human_path") humanPath = true;
   }
 
-  const verdict: GateVerdict | undefined = humanVerdict ?? rounds.at(-1)?.verdict ?? (escalation ? "escalated" : undefined);
+  const verdict: GateVerdict = humanVerdict ?? rounds.at(-1)?.verdict ?? "escalated";
   return {
     feature,
     stage,
@@ -160,7 +160,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
     ...(humanVerdict ? { humanVerdict } : {}),
     ...(humanReason !== undefined ? { humanReason } : {}),
     humanPath,
-    ...(verdict ? { verdict } : {}),
+    verdict,
     reportable: rounds.length > 0 || humanVerdictEvents > 0,
   };
 }
