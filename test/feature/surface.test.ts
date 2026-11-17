@@ -11,6 +11,7 @@ import type { Ctx } from "../../src/dispatch/launch.ts";
 import { currentRef, FeatureError } from "../../src/feature/ref.ts";
 import { deriveStage } from "../../src/feature/stage.ts";
 import { featureGate, featureStage, refFor } from "../../src/feature/surface.ts";
+import { approvalMessage } from "../../src/feature/stages.ts";
 import { createServer } from "../../src/mcp/tools.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import {
@@ -196,6 +197,54 @@ test("F6 audit S1 S3 a feature ref without config.yml keeps the existing report 
     assert.equal(JSON.stringify(report).includes('"audit"'), false);
     assert.deepEqual(report, baseline);
     assert.equal(existsSync(join(world.root, ".maestro", "maestro.db")), true);
+  } finally { world.close(); }
+});
+
+test("F6 audit S1 S3 feature stage without config.yml returns the original report when the shared store is missing", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const ref = await refFor(world.alpha.cwd, world.env);
+    const baseline = deriveStage(world.alpha.cwd, ref, checkoutBase(world.alpha.cwd, world.env), world.env);
+    const config = join(world.alpha.cwd, ".maestro", "config.yml");
+    const storePath = join(world.root, ".maestro", "maestro.db");
+    assert.equal(existsSync(config), true);
+    rmSync(config);
+    rmSync(storePath);
+    assert.equal(existsSync(storePath), false);
+
+    const report = await featureStage(world.alpha.cwd, world.env);
+
+    assert.deepEqual(report, baseline);
+    assert.equal(Object.hasOwn(report, "audit"), false);
+    assert.equal(existsSync(storePath), false, "the no-config fallback must not open or recreate the missing shared store");
+  } finally { world.close(); }
+});
+
+test("feature stage keeps UX gate events active without config.yml", async () => {
+  const world = auditWorld();
+  try {
+    const folder = world.alpha.ref.folder!;
+    const architecturePath = join(folder, "architecture.md");
+    const uxPath = join(folder, "ux.md");
+    const mockupsPath = join(folder, "mockups");
+    mkdirSync(join(world.alpha.cwd, folder), { recursive: true });
+    mkdirSync(join(world.alpha.cwd, mockupsPath), { recursive: true });
+    writeFileSync(join(world.alpha.cwd, architecturePath), "# Architecture\n**Status:** Approved\n**User-visible:** yes\n\n## Decisions\nUse UX review.\n");
+    writeFileSync(join(world.alpha.cwd, uxPath), "# UX\n**Status:** Approved\n\n## Flows\nReview the mockup.\n");
+    writeFileSync(join(world.alpha.cwd, mockupsPath, "screen.html"), "<p>Current mockup</p>");
+    for (const [path, type] of [[architecturePath, "architecture"], [uxPath, "ux"]] as const) {
+      execFileSync("git", ["-C", world.alpha.cwd, "add", "--", path, path === uxPath ? join(folder, "mockups") : path]);
+      execFileSync("git", ["-C", world.alpha.cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", approvalMessage(type, world.alpha.ref.key)]);
+    }
+    world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: "ux", path: uxPath, version: 1,
+      type: "gate_start", unique_key: "gate_start", at: 1, revision_hash: null, data: {} });
+    rmSync(join(world.alpha.cwd, ".maestro", "config.yml"));
+
+    const report = await featureStage(world.alpha.cwd, world.env);
+
+    assert.equal(report.stage, "ux");
+    assert.equal(report.reason, "UX gate started but approval is incomplete");
   } finally { world.close(); }
 });
 

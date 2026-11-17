@@ -63,7 +63,10 @@ export async function featureStage(cwd: string, env: Record<string, string>, ref
   const feature = await refFor(cwd, env, ref, today);
   if (reader || feature.kind !== 'feature' || !feature.folder || feature.id?.toUpperCase().startsWith('T'))
     return deriveStage(info.root, feature, info.base, env, reader);
-  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  const storePath = join(findMainCheckout(info.root), '.maestro', 'maestro.db');
+  if (!existsSync(storePath))
+    return deriveStage(info.root, feature, info.base, env);
+  const store = openStore(storePath);
   try {
     const report = deriveStage(info.root, feature, info.base, env, gateReaderFromStore(store));
     if (!existsSync(join(info.root, '.maestro', 'config.yml'))) return report;
