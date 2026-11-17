@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { commitInit } from '../helpers/project.ts';
@@ -311,5 +311,105 @@ test('a task ref skips architecture and UX and starts at qa-plan', () => {
     write(f.root, `${taskFolder}/signoff.md`, '# Sign-off\n| Id | Scenario | Mode | User-facing | QA | User | Note |\n|---|---|---|---|---|---|---|\n| S1 | Works | automated | n | Pass | | |\n');
     commit(f.root, 'signoff');
     assert.equal(stage().stage, 'finish');
+  } finally { f.cleanup(); }
+});
+
+test('F13 S5 an unchanged Approved prose ux.md is ready without a hash record', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const rows: GateEvent[] = [];
+    const reader = { forGate: () => rows };
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'qa-plan');
+    assert.deepEqual(rows, []);
+  } finally { f.cleanup(); }
+});
+
+test('F13 S5 draft or changed prose ux.md returns to UX', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const rows: GateEvent[] = [];
+    const reader = { forGate: () => rows };
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Draft\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'ux');
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'qa-plan');
+    write(f.root, `${folder}/ux.md`, '# UX\n**Status:** Approved\nEdited.\n');
+    const report = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(report.stage, 'ux');
+    assert.match(report.reason, /changed since approval/);
+    assert.deepEqual(rows, []);
+  } finally { f.cleanup(); }
+});
+
+test('F13 S5 rendered paths still block incomplete approval and renderable drift', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    write(f.root, `${folder}/mockups/z.txt`, 'before');
+    const docPath = `${folder}/ux.md`;
+    const rows: GateEvent[] = [{ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} }];
+    const reader = { forGate: () => rows };
+    const incomplete = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(incomplete.stage, 'ux');
+    assert.equal(incomplete.ready, false);
+    assert.match(incomplete.reason, /approval is incomplete/);
+    rows.push({ key: ref.key, stage: 'ux', path: docPath, version: 1, type: 'ux_approval', unique_key: 'ux_approval:abc', at: 2,
+      revision_hash: 'abc', data: hashRenderables(join(f.root, folder, 'mockups')) });
+    assert.equal(deriveStage(f.root, ref, f.base, env, reader).stage, 'qa-plan');
+    write(f.root, `${folder}/mockups/z.txt`, 'after');
+    const drift = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(drift.stage, 'ux');
+    assert.equal(drift.ready, false);
+    assert.deepEqual(drift.mockupDrift, { added: [], changed: ['mockups/z.txt'], removed: [] });
+  } finally { f.cleanup(); }
+});
+
+test('F13 S5 a feature with no ux.md, renderables or events stays at UX', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const report = deriveStage(f.root, ref, f.base, env, { forGate: () => [] });
+    assert.equal(report.stage, 'ux');
+    assert.match(report.reason, /ux\.md is missing/);
+  } finally { f.cleanup(); }
+});
+
+test('F13 S5 an unsafe mockups tree blocks a prose feature at UX', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const mockups = join(f.root, folder, 'mockups');
+    mkdirSync(mockups, { recursive: true });
+    const outside = join(f.root, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, 'screen.html'), '<p>x</p>');
+    symlinkSync(outside, join(mockups, 'linked'), 'dir');
+    const report = deriveStage(f.root, ref, f.base, env, { forGate: () => [] });
+    assert.equal(report.stage, 'ux');
+    assert.equal(report.ready, false);
+  } finally { f.cleanup(); }
+});
+
+test('F13 S6 a throwing stage reader blocks at UX with the store-unavailable reason', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    approve(f.root, `${folder}/ux.md`, 'ux', ref.key, '# UX\n**Status:** Approved\n');
+    approve(f.root, `${folder}/architecture.md`, 'architecture', ref.key, '# Architecture\n**Status:** Approved\n**User-visible:** yes — users see it.\n');
+    const reader = { forGate: () => { throw new Error('store offline'); } };
+    const report = deriveStage(f.root, ref, f.base, env, reader);
+    assert.equal(report.stage, 'ux');
+    assert.equal(report.ready, false);
+    assert.equal(report.reason, 'UX gate store unavailable');
   } finally { f.cleanup(); }
 });
