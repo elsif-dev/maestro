@@ -1537,7 +1537,7 @@ test("F9 S13 CLI unfiltered status carries throughput and filtered status stays 
     ]);
 
     const { status: directStatus } = await import("../../src/dispatch/status.ts");
-    const direct = directStatus(p.ctx({ now: () => F9_ASOF }), {}) as any;
+    const direct = await directStatus(p.ctx({ now: () => F9_ASOF }), {}) as any;
     assert.deepEqual(throughput, direct.throughput, "the CLI prints the same throughput object status returns");
 
     const active = await maestroWithPorts(p, ["status", "--active"]);

@@ -1276,7 +1276,7 @@ test("Important 4: a host failure on dispatch's first attempt concludes the run 
   const run = p.store.getRun(runId!)!;
   assert.notEqual(run.concluded_at, undefined, "the run is concluded, not left dangling forever");
   assert.equal(run.status, "error");
-  assert.deepEqual(status(ctx, { active: true }), [], "it no longer shows up as active");
+  assert.deepEqual(await status(ctx, { active: true }), [], "it no longer shows up as active");
 });
 
 test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP server; the report says inbox ok", async () => {
@@ -1613,7 +1613,7 @@ test("dispatch uses subscription budget snapshots to choose a higher-rate runtim
     const report = await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: false }) as Report;
     assert.equal(report.runtime, "claude");
     assert.match(report.tier_reason!, /budget R:/);
-    assert.match(status(ctx, { ids: [report.run_id] })[0]!.tier_reason!, /budget R:/);
+    assert.match((await status(ctx, { ids: [report.run_id] }))[0]!.tier_reason!, /budget R:/);
   } finally { p.store.close(); }
 });
 

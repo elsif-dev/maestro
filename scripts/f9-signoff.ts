@@ -290,7 +290,7 @@ function unavailableIllustration(): string {
   }
 }
 
-function statusEnvelope(name: string): unknown {
+async function statusEnvelope(name: string): Promise<unknown> {
   const store = openSeededStore();
   try {
     let selected: Store = store;
@@ -298,7 +298,7 @@ function statusEnvelope(name: string): unknown {
       selected = Object.create(store) as Store;
       Object.defineProperty(selected, "bypassEvents", { value: { counts: () => { throw new Error("bypass coverage read failed"); } } });
     }
-    return status(context(selected, FIXED_NOW), {});
+    return await status(context(selected, FIXED_NOW), {});
   } finally { store.close(); }
 }
 
@@ -307,7 +307,7 @@ function printStatusCommand(): void {
   console.log(`Run from ${CHECKOUT}; filtered examples: status --active and status <run-id>`);
 }
 
-function setup(): void {
+async function setup(): Promise<void> {
   safeRoot();
   rmSync(ROOT, { recursive: true, force: true });
   mkdirSync(HOME, { recursive: true });
@@ -316,7 +316,7 @@ function setup(): void {
   mkdirSync(join(CHECKOUT, ".maestro"), { recursive: true });
   writeFileSync(join(CHECKOUT, ".maestro", "config.yml"), configText());
   seedDatabase("qualified");
-  const report = statusEnvelope("qualified") as { throughput: unknown };
+  const report = await statusEnvelope("qualified") as { throughput: unknown };
   printExpected(report.throughput);
   console.log(`status ${JSON.stringify(report)}`);
   console.log(`wrapup ${reportFor("qualified")}`);
@@ -326,7 +326,7 @@ function setup(): void {
   console.log("commands: markdown qualified|no-activity|no-session|unavailable; seed qualified|omitted|empty|no-activity|no-session; status <case>; reset");
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [commandValue, caseValue] = process.argv.slice(2);
   const command = commandValue as Command | undefined;
   if (command === "reset" && process.argv.length === 3) {
@@ -335,7 +335,7 @@ function main(): void {
     console.log(`reset ${ROOT}`);
     return;
   }
-  if (command === "setup" && process.argv.length === 3) { setup(); return; }
+  if (command === "setup" && process.argv.length === 3) { await setup(); return; }
   safeRoot();
   if (command === "seed" && caseValue && CASES.includes(caseValue as CaseName) && process.argv.length === 4) {
     seedDatabase(caseValue);
@@ -349,12 +349,12 @@ function main(): void {
   }
   if (command === "status" && caseValue && [...CASES, "unavailable"].includes(caseValue as CaseName | "unavailable") && process.argv.length === 4) {
     seedDatabase(caseValue === "unavailable" ? "qualified" : caseValue);
-    console.log(JSON.stringify(statusEnvelope(caseValue)));
+    console.log(JSON.stringify(await statusEnvelope(caseValue)));
     return;
   }
   throw new Error(`Usage: node scripts/f9-signoff.ts setup|reset|seed <${CASES.join("|")}>|status <case>|markdown <${MARKDOWN_CASES.join("|")}>`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  try { main(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
+  main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
 }
