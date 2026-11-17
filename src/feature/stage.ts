@@ -8,7 +8,7 @@ import { readReadinessState, readSignoff, scenarios, signoffGate } from './signo
 import { UsageError } from '../dispatch/launch.ts';
 import type { FeatureStage, PrdStage } from './stages.ts';
 import { hashRenderables } from '../ux/renderables.ts';
-import { uxReadiness, type UxGateEvents } from './ux-gate.ts';
+import { classifyUxPath, uxReadiness, type UxGateEvents } from './ux-gate.ts';
 
 export type GateEventsReader = Pick<UxGateEvents, 'forGate'>;
 
@@ -79,8 +79,23 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
       if (!ready('ux')) return stop('ux', reason('ux'));
       if (reader) {
         const docPath = relative(root, join(folder, 'ux.md')).replaceAll('\\', '/').replace(/^\.\//, '');
-        const rows = reader.forGate(ref.key, 'ux', docPath);
-        if (rows.some((row) => row.type === 'gate_start' || row.type === 'ux_approval')) {
+        let classified: ReturnType<typeof classifyUxPath>;
+        let readerFailed = false;
+        try {
+          classified = classifyUxPath({ root, ref, docPath, reader: {
+            forGate: (key, stage, path) => {
+              try { return reader.forGate(key, stage, path); }
+              catch (error) { readerFailed = true; throw error; }
+            },
+          } });
+        } catch {
+          report.ready = false;
+          // A store outage and an unsafe mockups tree both block UX; only the latter is the
+          // rendered-path "tree unavailable" readiness failure.
+          return stop('ux', readerFailed ? 'UX gate store unavailable' : 'mockup drift: renderable tree is unavailable');
+        }
+        const { path, rows } = classified;
+        if (path === 'rendered') {
           if (!rows.some((row) => row.type === 'ux_approval')) {
             report.ready = false;
             return stop('ux', 'UX gate started but approval is incomplete');
