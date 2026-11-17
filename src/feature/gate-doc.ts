@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { GateError } from "./gate-error.ts";
+import { gateOutcome, normalizeGateEvents } from "./gate-audit-events.ts";
 import type { GateEvent } from "../store/store.ts";
 
 const START = "<!-- maestro:gate-audit:start -->";
@@ -36,21 +37,15 @@ function safe(value: unknown): string {
     .replace(/([\\`*_{}\[\]])/g, "\\$1").replace(/[\r\n]+/g, " ").trim();
 }
 function fullHash(value: unknown): string { return safe(value); }
-function data(event: GateEvent): Record<string, unknown> {
-  return event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {};
-}
 function list(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 
 /** Render a deterministic, readable projection of append-only gate events. */
 export function renderGateAudit(text: string, events: GateEvent[]): string {
+  const audit = normalizeGateEvents(events);
   const blocks: string[] = [];
-  let feature = "unknown";
-  let stage = "unknown";
-  for (const event of events) {
-    feature = event.key || feature;
-    stage = event.stage || stage;
-    const d = data(event);
-    if (event.type === "round") {
+  for (const entry of audit.entries) {
+    const d = entry.data;
+    if (entry.kind === "round") {
       const findings = list(d.findings).map(item => {
         const finding = item && typeof item === "object" ? item as Record<string, unknown> : { text: item };
         const blocking = finding.blocking === true;
@@ -61,35 +56,33 @@ export function renderGateAudit(text: string, events: GateEvent[]): string {
       });
       const attempts = list(d.attempt_run_ids ?? d.attempts).map(a => {
         if (typeof a === "string") return safe(a);
-        const entry = a && typeof a === "object" ? a as Record<string, unknown> : {};
-        return `${safe(entry.status ?? entry.outcome)} ${safe(entry.run_id ?? entry.id)}`.trim();
+        const attempt = a && typeof a === "object" ? a as Record<string, unknown> : {};
+        return `${safe(attempt.status ?? attempt.outcome)} ${safe(attempt.run_id ?? attempt.id)}`.trim();
       });
-      const storedOutcome = d.outcome ?? (d.effective_blocking ? "blocked" : "approved");
-      const outcome = storedOutcome === "approve" ? "approved" : safe(storedOutcome);
-      const lines = [`### Round ${safe(d.round_number ?? d.round)} — ${outcome}`,
+      const lines = [`### Round ${safe(d.round_number ?? d.round)} — ${safe(gateOutcome(d))}`,
         `- Revision: ${fullHash(d.revision_hash)}; critic run ${safe(d.critic_run_id)}${d.attempt_outcome ? `; ${safe(d.attempt_outcome)}` : ""}.`];
       if (attempts.length) lines.push(`- Attempts: ${attempts.join("; ")}.`);
       lines.push(...findings);
-      if (d.strongest_objection !== undefined) lines.push(`- Strongest objection: ${safe(d.strongest_objection)}`);
-      if (typeof d.same_runtime === "boolean") lines.push(d.same_runtime
+      if (entry.round.strongest_objection !== undefined) lines.push(`- Strongest objection: ${safe(entry.round.strongest_objection)}`);
+      if (entry.round.same_runtime !== undefined) lines.push(entry.round.same_runtime
         ? "- Same runtime: yes — critic and author used the same runtime."
         : "- Same runtime: no.");
       blocks.push(lines.join("\n"));
-    } else if (event.type === "author_revision") {
+    } else if (entry.kind === "author_revision") {
       blocks.push(`### Author revision\n- ${fullHash(d.previous_revision_hash)} → ${fullHash(d.revision_hash)} — author revised the stage document.`);
-    } else if (event.type === "escalation") {
+    } else if (entry.kind === "escalation") {
       blocks.push(["### Escalation", `- Author position: ${safe(d.author_position)}`, `- Critic position: ${safe(d.critic_position)}`,
         ...list(d.open_blocking_findings ?? d.open_findings).map(f => `- Open blocking finding: ${safe(f)}`),
         `- Strongest objection: ${safe(d.strongest_objection)}`].join("\n"));
-    } else if (event.type === "human_verdict") {
+    } else if (entry.kind === "human_verdict") {
       const verdict = d.verdict === "changes_requested" || d.verdict === "changes-requested" ? "Changes requested" : safe(d.verdict);
       blocks.push(["### Human verdict", `- ${verdict}; revision: ${fullHash(d.revision_hash)}.`, `- Reason: “${safe(d.reason)}.”`,
         `- Path: ${safe(d.path_classification ?? d.source ?? "human controlled")}.`].join("\n"));
-    } else if (event.type === "human_path") {
+    } else if (entry.kind === "human_path") {
       blocks.push(`### Human path\n- Entry reason: ${safe(d.reason ?? d.entry_reason)}; revision: ${fullHash(d.revision_hash)}.`);
     }
   }
-  const body = [`## Gate audit`, `Generated from stored events. Feature ${safe(feature)}, stage ${safe(stage)}.`, ...blocks].join("\n\n");
+  const body = [`## Gate audit`, `Generated from stored events. Feature ${safe(audit.feature)}, stage ${safe(audit.stage)}.`, ...blocks].join("\n\n");
   const block = `${START}\n${body}\n${END}`;
   const startCount = text.split(START).length - 1;
   const endCount = text.split(END).length - 1;

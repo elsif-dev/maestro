@@ -1,0 +1,166 @@
+import type { GateEvent } from "../store/store.ts";
+
+export type AuditFinding = { text: string; blocking: boolean; reason?: string };
+export type RoundVerdict = "approved" | "blocked" | "failed";
+export type GateVerdict = RoundVerdict | "escalated" | "changes-requested";
+export type HumanVerdict = "approved" | "changes-requested";
+
+export type AuditRound = {
+  round_number: number;
+  findings: AuditFinding[];
+  verdict: RoundVerdict;
+  strongest_objection?: string;
+  same_runtime?: boolean;
+  failure_reason?: string;
+};
+
+export type AuditEscalation = {
+  author_position: string;
+  critic_position: string;
+  open_blocking_findings: string[];
+  strongest_objection: string;
+};
+
+export type AuditGate = {
+  stage: "hld" | "qa-plan" | "plan";
+  path: string;
+  rounds: AuditRound[];
+  verdict: GateVerdict;
+  escalation?: AuditEscalation;
+  human_verdict?: HumanVerdict;
+  human_reason?: string;
+  human_path?: true;
+};
+
+export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
+
+export type AuditEntry =
+  | { kind: "round"; event: GateEvent; data: Record<string, unknown>; round: AuditRound }
+  | { kind: "author_revision"; event: GateEvent; data: Record<string, unknown> }
+  | { kind: "escalation"; event: GateEvent; data: Record<string, unknown>; escalation: AuditEscalation }
+  | { kind: "human_verdict"; event: GateEvent; data: Record<string, unknown>; humanVerdict?: HumanVerdict }
+  | { kind: "human_path"; event: GateEvent; data: Record<string, unknown> };
+
+export type NormalizedGateEvents = {
+  feature: string;
+  stage: string;
+  entries: AuditEntry[];
+  rounds: AuditRound[];
+  escalation?: AuditEscalation;
+  humanVerdict?: HumanVerdict;
+  humanReason?: string;
+  humanPath: boolean;
+  verdict?: GateVerdict;
+  reportable: boolean;
+};
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function array(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function text(value: unknown): string {
+  return String(value ?? "");
+}
+
+/** The stored outcome as rendered text; `approve` is the F2 spelling of `approved`. */
+export function gateOutcome(data: Record<string, unknown>): string {
+  const stored = data.outcome ?? (data.effective_blocking ? "blocked" : "approved");
+  return stored === "approve" ? "approved" : text(stored);
+}
+
+function roundVerdict(data: Record<string, unknown>): RoundVerdict {
+  const outcome = gateOutcome(data);
+  return outcome === "blocked" ? "blocked" : outcome === "failed" ? "failed" : "approved";
+}
+
+function findingsOf(value: unknown): AuditFinding[] {
+  return array(value).map((item) => {
+    if (item && typeof item === "object") {
+      const finding = item as Record<string, unknown>;
+      const result: AuditFinding = { text: text(finding.text ?? finding.finding), blocking: finding.blocking === true };
+      if (finding.reason !== undefined) result.reason = text(finding.reason);
+      return result;
+    }
+    return { text: text(item), blocking: false };
+  });
+}
+
+function roundOf(data: Record<string, unknown>): AuditRound {
+  const verdict = roundVerdict(data);
+  const round: AuditRound = {
+    round_number: Number(data.round_number ?? data.round ?? 0),
+    findings: findingsOf(data.findings),
+    verdict,
+  };
+  // Critic-only evidence is never invented for a failed round.
+  if (verdict !== "failed" && data.strongest_objection !== undefined) round.strongest_objection = text(data.strongest_objection);
+  if (verdict !== "failed" && typeof data.same_runtime === "boolean") round.same_runtime = data.same_runtime;
+  if (verdict === "failed" && data.failure_reason !== undefined) round.failure_reason = text(data.failure_reason);
+  return round;
+}
+
+function escalationOf(data: Record<string, unknown>): AuditEscalation {
+  return {
+    author_position: text(data.author_position),
+    critic_position: text(data.critic_position),
+    open_blocking_findings: array(data.open_blocking_findings ?? data.open_findings).map(text),
+    strongest_objection: text(data.strongest_objection),
+  };
+}
+
+function humanVerdictOf(data: Record<string, unknown>): HumanVerdict | undefined {
+  if (data.verdict === "approve" || data.verdict === "approved") return "approved";
+  if (data.verdict === "changes-requested" || data.verdict === "changes_requested") return "changes-requested";
+  return undefined;
+}
+
+/** Pure, store-order normalization shared by the structured projection and the Markdown renderer. */
+export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
+  let feature = "unknown";
+  let stage = "unknown";
+  const entries: AuditEntry[] = [];
+  for (const event of events) {
+    if (event.key) feature = event.key;
+    if (event.stage) stage = event.stage;
+    const data = record(event.data);
+    if (event.type === "round") entries.push({ kind: "round", event, data, round: roundOf(data) });
+    else if (event.type === "author_revision") entries.push({ kind: "author_revision", event, data });
+    else if (event.type === "escalation") entries.push({ kind: "escalation", event, data, escalation: escalationOf(data) });
+    else if (event.type === "human_verdict") entries.push({ kind: "human_verdict", event, data, humanVerdict: humanVerdictOf(data) });
+    else if (event.type === "human_path") entries.push({ kind: "human_path", event, data });
+  }
+
+  const rounds: AuditRound[] = [];
+  let escalation: AuditEscalation | undefined;
+  let humanVerdict: HumanVerdict | undefined;
+  let humanReason: string | undefined;
+  let humanPath = false;
+  let humanVerdictEvents = 0;
+  for (const entry of entries) {
+    if (entry.kind === "round") rounds.push(entry.round);
+    else if (entry.kind === "escalation") escalation = entry.escalation;
+    else if (entry.kind === "human_verdict") {
+      humanVerdictEvents++;
+      if (entry.humanVerdict) humanVerdict = entry.humanVerdict;
+      if (entry.data.reason !== undefined) humanReason = text(entry.data.reason);
+    } else if (entry.kind === "human_path") humanPath = true;
+  }
+
+  const verdict: GateVerdict | undefined = humanVerdict ?? rounds.at(-1)?.verdict ?? (escalation ? "escalated" : undefined);
+  return {
+    feature,
+    stage,
+    entries,
+    rounds,
+    ...(escalation ? { escalation } : {}),
+    ...(humanVerdict ? { humanVerdict } : {}),
+    ...(humanReason !== undefined ? { humanReason } : {}),
+    humanPath,
+    ...(verdict ? { verdict } : {}),
+    reportable: rounds.length > 0 || humanVerdictEvents > 0,
+  };
+}
