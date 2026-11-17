@@ -7,6 +7,10 @@ import { isIssueRef, type FeatureRef } from './ref.ts';
 import { readReadinessState, readSignoff, scenarios, signoffGate } from './signoff.ts';
 import { UsageError } from '../dispatch/launch.ts';
 import type { FeatureStage, PrdStage } from './stages.ts';
+import { hashRenderables } from '../ux/renderables.ts';
+import { uxReadiness, type UxGateEvents } from './ux-gate.ts';
+
+export type GateEventsReader = Pick<UxGateEvents, 'forGate'>;
 
 export type DocState = { type: DocType; path: string; status: Status | null; changed: boolean };
 export type StageReport = {
@@ -18,9 +22,11 @@ export type StageReport = {
   openTasks: number[];
   blocking: string[];
   reason: string;
+  ready?: boolean;
+  mockupDrift?: { added: string[]; changed: string[]; removed: string[] };
 };
 
-export function deriveStage(root: string, ref: FeatureRef, base: string, env: Record<string, string>): StageReport {
+export function deriveStage(root: string, ref: FeatureRef, base: string, env: Record<string, string>, reader?: GateEventsReader): StageReport {
   const docs: DocState[] = [];
   const isTask = ref.kind === 'feature' && (ref.id?.toUpperCase().startsWith('T') ?? false);
   const report: StageReport = { ref, track: ref.kind, stage: ref.kind === 'prd' ? 'discover' : isTask ? 'qa-plan' : 'design', docs, userVisible: isTask ? false : null, openTasks: [], blocking: [], reason: '' };
@@ -71,6 +77,29 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
     if (report.userVisible) {
       read(join(folder, 'ux.md'), 'ux');
       if (!ready('ux')) return stop('ux', reason('ux'));
+      if (reader) {
+        const docPath = relative(root, join(folder, 'ux.md')).replaceAll('\\', '/').replace(/^\.\//, '');
+        const rows = reader.forGate(ref.key, 'ux', docPath);
+        if (rows.some((row) => row.type === 'gate_start' || row.type === 'ux_approval')) {
+          if (!rows.some((row) => row.type === 'ux_approval')) {
+            report.ready = false;
+            return stop('ux', 'UX gate started but approval is incomplete');
+          }
+          let current;
+          try { current = hashRenderables(join(folder, 'mockups')); }
+          catch {
+            report.ready = false;
+            return stop('ux', 'mockup drift: renderable tree is unavailable');
+          }
+          const result = uxReadiness({ events: { forGate: () => rows, appendOnce: () => { throw new Error('read-only gate'); } },
+            featureKey: ref.key, docPath, currentDigest: current.digest, files: current.files, legacyApproved: true });
+          if (!result.ready) {
+            report.ready = false;
+            report.mockupDrift = result.mockupDrift;
+            return stop('ux', result.reason ?? 'UX approval is incomplete');
+          }
+        }
+      }
     }
     if (!ready('architecture')) return stop('hld', reason('architecture'));
   }

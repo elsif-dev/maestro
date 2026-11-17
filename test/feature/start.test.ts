@@ -78,6 +78,28 @@ test("feature start passes report_to through to startWork", async () => {
   } finally { startDeps.startWork = originalStart; startDeps.serve = originalServe; p.store.close(); }
 });
 
+test('feature start derives existing user-visible stage for a legacy approved UX doc', async () => {
+  const p = makeProject();
+  fixture(p);
+  const path = join(p.root, '.maestro/worktrees/feat-demo-f3-workflow');
+  const folder = '.maestro/docs/features/demo/F3-workflow';
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  mkdirSync(join(p.root, folder), { recursive: true });
+  writeFileSync(join(p.root, folder, 'architecture.md'), '# Architecture\n**Status:** Approved\n**User-visible:** yes\n');
+  git(p.root, 'add', '--', join(folder, 'architecture.md'));
+  git(p.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--only', '-m', 'architecture: approve demo/F3-workflow', '--', join(folder, 'architecture.md'));
+  writeFileSync(join(p.root, folder, 'ux.md'), '# UX\n**Status:** Approved\n');
+  git(p.root, 'add', '--', join(folder, 'ux.md'));
+  git(p.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--only', '-m', 'ux: approve demo/F3-workflow', '--', join(folder, 'ux.md'));
+  git(p.root, 'worktree', 'add', '-b', 'feat/demo-f3-workflow', path);
+  const originalServe = startDeps.serve;
+  startDeps.serve = async () => ({ url: null, port: 0, pid: 1, started: true });
+  try {
+    const result = await startFeature(p.ctx(), { cwd: p.root, ref: 'F3' });
+    assert.equal(result.stage, 'qa-plan');
+  } finally { startDeps.serve = originalServe; p.store.close(); }
+});
+
 test("feature start turns serve failures into warnings and runs the started hook", async () => {
   const p = makeProject();
   fixture(p);

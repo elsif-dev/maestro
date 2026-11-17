@@ -26,6 +26,18 @@ test("feature CLI surfaces resolve, stage, check, new and signoff as JSON", asyn
   try {
     assert.deepEqual(JSON.parse((await invoke("resolve", "F9")).stdout).id, "F9");
     assert.equal(JSON.parse((await invoke("stage", "F9")).stdout).stage, "design");
+    const uxStart = await invoke("ux-start", "F9");
+    assert.equal(uxStart.code, 0, uxStart.stderr);
+    const started = JSON.parse(uxStart.stdout);
+    assert.equal(started.feature.key, "demo/F9-demo");
+    assert.equal(started.stage, "ux");
+    assert.equal(started.created, true);
+    assert.equal(new Date(started.startedAt).toISOString(), started.startedAt);
+    const repeat = await invoke("ux-start", "F9");
+    assert.equal(repeat.code, 0, repeat.stderr);
+    assert.equal(JSON.parse(repeat.stdout).created, false);
+    assert.equal(JSON.parse(repeat.stdout).startedAt, started.startedAt);
+    assert.deepEqual(p.store.gateEvents.forGate("demo/F9-demo", "ux", ".maestro/docs/features/demo/F9-demo/ux.md").map((row) => row.type), ["gate_start"]);
     assert.deepEqual(JSON.parse((await invoke("check", ".maestro/docs/prd/2026-10-20-demo.md")).stdout), { findings: [] });
     const created = await invoke("new", "architecture", "F9");
     assert.equal(JSON.parse(created.stdout).path.endsWith("architecture.md"), true);
