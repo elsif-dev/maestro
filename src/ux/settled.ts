@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { check, type Finding } from "./check.ts";
 import { assertSafeUxDir, uxPaths } from "./paths.ts";
-import { diffRenderables, hashRenderables, type RenderableFile } from "./renderables.ts";
+import { diffRenderables, hashRenderables, type RenderableFile, type RenderableHashes } from "./renderables.ts";
 
 export type SettlementState = "draft" | "settled" | "changed" | "unhashed" | "invalid";
 export type UxCheckResult = { findings: Finding[]; settled: SettlementState };
@@ -34,6 +34,25 @@ function invalid(path: string, message: string, findings: Finding[]): UxCheckRes
   return { findings, settled: "invalid" };
 }
 
+/** Hash the live renderable tree, adding a path-specific finding for a missing, empty, or unsafe tree. */
+function validateRenderables(root: string, mockups: string, findings: Finding[]): RenderableHashes | undefined {
+  const path = relative(root, mockups);
+  const fail = (message: string): undefined => {
+    if (!findings.some((finding) => finding.path === path && finding.line === 1 && finding.message === message)) {
+      findings.push({ path, line: 1, message });
+    }
+    return undefined;
+  };
+  let current: RenderableHashes;
+  try {
+    current = hashRenderables(mockups);
+  } catch (error) {
+    return fail(`invalid renderable tree: ${error instanceof Error ? error.message : "unable to read mockups"}`);
+  }
+  if (current.files.length === 0) return fail("invalid renderable tree: no renderable mockups");
+  return current;
+}
+
 /** Check structural UX validity and whether an Approved review still matches its settled renderable snapshot. */
 export function checkReview(root: string, slug: string): UxCheckResult {
   let paths;
@@ -61,20 +80,17 @@ export function checkReview(root: string, slug: string): UxCheckResult {
   } catch {
     // Structural check already reports unreadable or unsafe UX documents.
   }
-  if (status === "Draft") return { findings, settled: "draft" };
+  if (status === "Draft") {
+    validateRenderables(root, paths.mockups, findings);
+    return { findings, settled: "draft" };
+  }
   if (status !== "Approved") {
     if (!findings.some((finding) => /status/i.test(finding.message))) findings.push({ path: relative(root, paths.ux), line: 1, message: "unrecognized or missing **Status:** value" });
     return { findings, settled: "invalid" };
   }
 
-  let current;
-  try {
-    current = hashRenderables(paths.mockups);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "unable to read mockups";
-    return invalid(relative(root, paths.mockups), `invalid renderable tree: ${message}`, findings);
-  }
-  if (current.files.length === 0) return invalid(relative(root, paths.mockups), "invalid renderable tree: no renderable mockups", findings);
+  const current = validateRenderables(root, paths.mockups, findings);
+  if (!current) return { findings, settled: "invalid" };
   let manifest: Manifest;
   try {
     if (!existsSync(manifestPath)) {

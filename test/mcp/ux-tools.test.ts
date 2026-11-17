@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -100,6 +100,70 @@ test("ux_init then ux_snapshot then ux_versions round-trip", async () => {
     assert.ok(Array.isArray(checked.structuredContent.findings));
     assert.equal(checked.isError, undefined);
     assert.equal(checked.structuredContent.settled, "draft");
+  } finally {
+    await c.close();
+  }
+});
+
+/** Build an Approved review whose manifest matches the live renderables, with optional drift. */
+async function approvalFixture(c: Client, slug: string, o: { manifest?: "missing" | "corrupt"; mutate?: boolean } = {}) {
+  const initRes = await c.call("ux_init", { slug });
+  const dir = initRes.structuredContent.dir as string;
+  const mockups = join(dir, "mockups");
+  writeFileSync(join(mockups, "a.html"), "<html></html>");
+  writeFileSync(join(dir, "ux.md"), readFileSync(join(dir, "ux.md"), "utf8")
+    .replace("**Status:** Draft", "**Status:** Approved")
+    .replace("## Screens and states\n\n", "## Screens and states\n\n- Home — mockups/a.html\n\n")
+    .replace("## Changes from current app\n\nnone\n", "## Changes from current app\n\n- added a button\n"));
+  const { hashRenderables } = await import("../../src/ux/renderables.ts");
+  if (o.manifest !== "missing") {
+    const record = o.manifest === "corrupt" ? "{" : `${JSON.stringify(hashRenderables(mockups))}\n`;
+    writeFileSync(join(dir, "settled.json"), record);
+  }
+  if (o.mutate) writeFileSync(join(mockups, "a.html"), "<html>changed after approval</html>");
+  return dir;
+}
+
+test("ux_check returns structured settlement states without tool errors", async () => {
+  const states: Array<{ slug: string; opts: { manifest?: "missing" | "corrupt"; mutate?: boolean }; settled: string }> = [
+    { slug: "mcp-settled", opts: {}, settled: "settled" },
+    { slug: "mcp-changed", opts: { mutate: true }, settled: "changed" },
+    { slug: "mcp-unhashed", opts: { manifest: "missing" }, settled: "unhashed" },
+    { slug: "mcp-invalid", opts: { manifest: "corrupt" }, settled: "invalid" },
+  ];
+  for (const state of states) {
+    const p = makeProject(); commitInit(p.root);
+    const c = new Client(p);
+    try {
+      await c.init();
+      await approvalFixture(c, state.slug, state.opts);
+      const result = await c.call("ux_check", { slug: state.slug });
+      assert.notEqual(result.isError, true, `${state.slug}: ${JSON.stringify(result)}`);
+      assert.deepEqual(Object.keys(result.structuredContent).sort(), ["findings", "settled"]);
+      assert.equal(result.structuredContent.settled, state.settled, `${state.slug}: ${JSON.stringify(result.structuredContent)}`);
+      assert.ok(Array.isArray(result.structuredContent.findings));
+      if (state.settled === "settled") assert.deepEqual(result.structuredContent.findings, []);
+    } finally {
+      await c.close();
+    }
+  }
+});
+
+test("ux_check on a structural-failure Draft stays draft without a tool error", async () => {
+  const p = makeProject(); commitInit(p.root);
+  const c = new Client(p);
+  try {
+    await c.init();
+    const initRes = await c.call("ux_init", { slug: "mcp-draft-broken" });
+    const dir = initRes.structuredContent.dir as string;
+    writeFileSync(join(dir, "ux.md"), readFileSync(join(dir, "ux.md"), "utf8")
+      .replace("## Screens and states\n\n", "## Screens and states\n\n- Home — mockups/a.html\n\n"));
+    rmSync(join(dir, "mockups"), { recursive: true, force: true });
+    const result = await c.call("ux_check", { slug: "mcp-draft-broken" });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    assert.deepEqual(Object.keys(result.structuredContent).sort(), ["findings", "settled"]);
+    assert.equal(result.structuredContent.settled, "draft");
+    assert.ok(result.structuredContent.findings.some((f: { path: string; message: string }) => /invalid renderable tree/.test(f.message)), JSON.stringify(result.structuredContent.findings));
   } finally {
     await c.close();
   }

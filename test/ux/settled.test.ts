@@ -91,6 +91,33 @@ test("Draft ignores stale manifests; unknown status is invalid", async () => {
   assert.ok(result.findings.some((f: { message: string }) => /status/i.test(f.message)));
 });
 
+test("Draft with a broken renderable tree stays draft and reports a mockups finding", async () => {
+  for (const kind of ["missing", "empty", "nested-symlink"]) {
+    const { root, paths } = fixture("Draft");
+    if (kind === "missing") rmSync(paths.mockups, { recursive: true, force: true });
+    if (kind === "empty") rmSync(join(paths.mockups, "a.html"));
+    if (kind === "nested-symlink") {
+      const outside = tempDir("maestro-nested-mockups-"); roots.push(outside);
+      mkdirSync(join(paths.mockups, "nested"));
+      symlinkSync(outside, join(paths.mockups, "nested", "linked"));
+    }
+    const result = await review(root);
+    assert.equal(result.settled, "draft", kind);
+    assert.ok(
+      result.findings.some((f: { path: string; line: number; message: string }) =>
+        f.path === ".maestro/docs/ux/s/mockups" && f.line === 1 && f.message.startsWith("invalid renderable tree:")),
+      `${kind}: ${JSON.stringify(result.findings)}`,
+    );
+  }
+});
+
+test("a clean Draft has no renderable-tree finding", async () => {
+  const { root } = fixture("Draft");
+  const result = await review(root);
+  assert.equal(result.settled, "draft");
+  assert.equal(result.findings.some((f: { message: string }) => f.message.startsWith("invalid renderable tree:")), false, JSON.stringify(result.findings));
+});
+
 test("malformed, duplicate, unsorted, inconsistent, unreadable, and symlinked records fail closed", async () => {
   const { root, paths } = fixture();
   for (const record of ["{", JSON.stringify({ digest: "0".repeat(64), files: [] }), JSON.stringify({ digest: "0".repeat(64), files: [{ path: "z.html", sha256: "0".repeat(64) }, { path: "a.html", sha256: "0".repeat(64) }] }), JSON.stringify({ digest: "0".repeat(64), files: [{ path: "a.html", sha256: "0".repeat(64) }, { path: "a.html", sha256: "0".repeat(64) }] })]) {
