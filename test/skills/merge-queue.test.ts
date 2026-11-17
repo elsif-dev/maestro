@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { SETUP_FILES } from "../../src/queue/batch-qa.ts";
 
 const read = (path: string): string => {
   try {
@@ -25,9 +26,10 @@ test("skill tests before pushing", () => {
 
 test("queue refreshes dependencies when integration changes a manifest or lockfile", () => {
   assert.match(skill, /git -C <wt> diff --name-only <pre-merge head> HEAD/);
-  for (const name of ["mix.lock", "package-lock.json", "Gemfile.lock", "Cargo.lock", "poetry.lock", "uv.lock", "go.sum", "mix.exs", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"]) {
-    assert.ok(skill.includes(name), name);
-  }
+  const names = skill.match(/If it lists a (?:dependency )?(?:manifest or lockfile|lockfile or manifest) \(([^)]+)\), dispatch `qa`/)?.[1].split(", ");
+  assert.ok(names, "step 4 must list the setup basenames");
+  assert.equal(names.length, new Set(names).size, "step 4 must not repeat a basename");
+  assert.deepEqual(new Set(names), new Set(SETUP_FILES));
   assert.match(skill, /dispatch `qa`[^\n]*test: true[^\n]*setup: true/);
   assert.match(skill, /qa dispatch returns a `warning` and QA is red[^\n]*changed lockfiles and the warning[^\n]*workflow\.setup_command[^\n]*re-enqueue/i);
 });

@@ -15,12 +15,14 @@ export type ParsedGateVerdict =
   | { complete: true; verdict: GateVerdict }
   | { complete: false; reason: string };
 
-const blockingReasons = new Set([
+export const GATE_BLOCKING_REASONS = [
   "correctness",
   "missing_requirement",
   "untestable_plan",
   "prd_hld_contradiction",
-]);
+] as const;
+
+const blockingReasons = new Set<string>(GATE_BLOCKING_REASONS);
 
 /**
  * Parse a version 1 verdict from Report.result. Accept either JSON as the

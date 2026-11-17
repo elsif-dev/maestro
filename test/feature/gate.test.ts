@@ -87,6 +87,13 @@ test("S5 approval requires complete findings and strongest objection", async () 
     const p = gateRepo();
     assert.equal((await finish(p, gateFixtures[key])).action, "wait");
     assert.equal(p.calls.length, 2);
+    assert.equal(events(p).filter(e => e.type === "round").length, 0);
+    p.conclude("critic-2", "done", gateFixtures[key]);
+    const failed = await step(p);
+    assert.equal(failed.action, "revise");
+    assert.equal(failed.round_count, 1);
+    assert.equal(events(p).filter(e => e.type === "round").length, 1);
+    assert.equal(p.calls.length, 2);
   }
   const contradictory = gateRepo();
   assert.equal((await finish(contradictory, { ...blocking("correctness"), recommendation: "approve" })).action, "wait");

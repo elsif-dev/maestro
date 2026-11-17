@@ -62,7 +62,7 @@ function applySoloEffect(
 
 export function recordQaVerdict(
   store: Store,
-  target: { entry: QueueEntry; baseTree?: string } | { batchId: number },
+  target: { entry: QueueEntry; baseTree?: string } | { batchId: number; entryId?: number },
   qa: ClassifiedQa,
   now: number,
   fields?: { testedTree?: string; qaRunId?: string; state?: QueueState; reason?: string },
@@ -81,7 +81,9 @@ export function recordQaVerdict(
       if (!open) throw new QueueError("illegal_transition: merge queue: cannot move from closed to verdict", "illegal_transition");
       if (open.members.length === 0) throw new QueueError("illegal_transition: merge queue: cannot record verdict with no active members", "illegal_transition");
       batch = open;
-      entry = store.mergeQueue.get(batch.members[0]!.entry_id)!;
+      const member = target.entryId === undefined ? batch.members[0] : batch.members.find(item => item.entry_id === target.entryId);
+      if (!member) throw new QueueError("illegal_transition: merge queue: member is not active in batch", "illegal_transition");
+      entry = store.mergeQueue.get(member.entry_id)!;
     } else {
       const fresh = store.mergeQueue.get(target.entry.id);
       if (!fresh) throw new QueueError(`merge queue: no entry ${target.entry.id}`, "no_entry");
@@ -99,8 +101,18 @@ export function recordQaVerdict(
       }
     }
 
-    const solo = batch.members.length === 1;
+    const solo = store.mergeQueue.batches.claimedMemberCount(batch.id) === 1;
     if (solo) entry = store.mergeQueue.get(batch.members[0]!.entry_id) ?? entry;
+
+    // F1 class-only batches have no expected trees; F4 validates a prepared stack attempt.
+    if (!solo && "batchId" in target && batch.members.some(member => member.expected_tree !== undefined)) {
+      const members = batch.members;
+      const finalTree = members.at(-1)?.expected_tree;
+      if (!qaRunId || qaRunId !== batch.qa_run_id || !testedTree || !finalTree
+        || members.some(member => !member.expected_tree) || testedTree !== finalTree) {
+        throw new QueueError("illegal_transition: merge queue: qa run or final expected tree does not match batch", "illegal_transition");
+      }
+    }
 
     const storedClass = batch.qa_class;
     const storedRun = batch.qa_run_id;
@@ -143,7 +155,7 @@ export function recordQaVerdict(
       entry = applySoloEffect(store, now, solo, entry, qa, stateField, testedTree);
     }
 
-    const outEntry = solo ? (store.mergeQueue.get(entry.id) ?? entry) : (store.mergeQueue.get(batch.members[0]!.entry_id) ?? entry);
+    const outEntry = store.mergeQueue.get(entry.id) ?? entry;
     return { batch, entry: outEntry };
   });
 }

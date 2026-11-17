@@ -25,6 +25,9 @@ export function createFakeDrain() {
   const stackCalls: Array<{ op: string; batchId?: number; path?: string; baseTree?: string; entryId?: number }> = [];
   const stackScripts: StackScript[] = [];
   const ownerPaths = new Map<number, string[]>();
+  const combinedDiffScripts: Array<{ baseTree: string; tipTree: string; paths?: string[]; error?: Error }> = [];
+  const launchFailures: Error[] = [];
+  const launchAttempts: DispatchRequest[] = [];
   let nextId = 1;
   let currentMain: string | null = null;
   let lastVerifiedTree: string | null = null;
@@ -42,6 +45,7 @@ export function createFakeDrain() {
     get store() { return file.store; },
     dbPath: file.dbPath,
     calls,
+    launchAttempts,
     merges,
     stackCalls,
     get currentMain() { return currentMain; },
@@ -52,9 +56,21 @@ export function createFakeDrain() {
     reopen: () => file.reopen(),
     scriptQa(input: QaScript) { qaScripts.push({ ...input, ...(Array.isArray(input.failure_names) ? { failure_names: [...input.failure_names] } : {}) }); },
     scriptReviewer(result: string) { reviewerScripts.push(result); },
+    scriptLaunchFailure(error: Error) { launchFailures.push(error); },
+    scriptCombinedDiff(input: { baseTree: string; tipTree: string; paths?: string[]; error?: Error }) { combinedDiffScripts.push({ ...input, paths: input.paths === undefined ? undefined : [...input.paths] }); },
+    combinedDiffPaths(baseTree: string, tipTree: string) {
+      const script = combinedDiffScripts.shift();
+      if (!script || script.baseTree !== baseTree || script.tipTree !== tipTree) throw new FakeDrainError("missing_tree");
+      if (script.error) throw script.error;
+      if (!script.paths) throw new FakeDrainError("missing_tree");
+      return [...script.paths];
+    },
     scriptPrMerge(script: ScriptedMerge) { mergeScripts.push({ ...script, result: { ...script.result } }); },
     dispatchCount(role: string) { return calls.filter(call => call.role === role).length; },
     dispatch(req: DispatchRequest): DispatchReturn {
+      launchAttempts.push(req);
+      const launchFailure = launchFailures.shift();
+      if (launchFailure) throw launchFailure;
       if (typeof req.brief !== "string") throw new FakeDrainError("missing_brief");
       if (req.leasePriority !== undefined && req.leasePriority !== 0 && req.leasePriority !== 1) throw new FakeDrainError("bad_priority");
       const peek = req.role === "qa" ? qaScripts[0] : undefined;
