@@ -159,6 +159,8 @@ test("settlement restores status and prior manifest bytes when git commit fails"
   assert.throws(() => settle(root, "s", { env: { ...env, PATH: `${shim}:${env.PATH}` } }), /injected-commit-failure/);
   assert.equal(readFileSync(paths.ux, "utf8"), uxBefore);
   assert.equal(readFileSync(manifestPath, "utf8"), "prior manifest bytes\n");
+  const staged = execFileSync("git", ["-C", root, "diff", "--cached", "--name-only"], { env, encoding: "utf8" }).trim();
+  assert.equal(staged, "");
 });
 
 test("settle leaves unrelated changes unstaged and uncommitted", () => {

@@ -39,12 +39,36 @@ test("approved legacy reviews are unhashed and byte-only or missing files reopen
   const { root, paths } = fixture();
   assert.equal((await review(root)).settled, "unhashed");
   const helper = await import("../../src/ux/renderables.ts");
+  writeFileSync(join(paths.mockups, "b.html"), "b");
   const baseline = helper.hashRenderables(paths.mockups);
   writeFileSync(join(paths.dir, "settled.json"), `${JSON.stringify(baseline)}\n`);
   writeFileSync(join(paths.mockups, "a.html"), "different byte");
   assert.equal((await review(root)).findings[0]?.message, "review changed: changed mockups/a.html");
-  writeFileSync(join(paths.mockups, "a.html"), "a"); rmSync(join(paths.mockups, "a.html"));
-  assert.equal((await review(root)).findings[0]?.message, "review changed: removed mockups/a.html");
+  rmSync(join(paths.mockups, "a.html"));
+  const result = await review(root);
+  assert.equal(result.settled, "changed");
+  assert.equal(result.findings[0]?.message, "review changed: removed mockups/a.html");
+});
+
+test("settled review with an empty live renderable tree is invalid, not all-removed drift", async () => {
+  const { root, paths } = fixture();
+  const helper = await import("../../src/ux/renderables.ts");
+  writeFileSync(join(paths.dir, "settled.json"), `${JSON.stringify(helper.hashRenderables(paths.mockups))}\n`);
+  rmSync(join(paths.mockups, "a.html"));
+  const result = await review(root);
+  assert.equal(result.settled, "invalid");
+  assert.ok(result.findings.some((f: { path: string; message: string }) => f.path === ".maestro/docs/ux/s/mockups" && f.message === "invalid renderable tree: no renderable mockups"));
+});
+
+test("a digest mismatch without a per-file difference is an invalid settlement record", async () => {
+  const { root, paths } = fixture();
+  const helper = await import("../../src/ux/renderables.ts");
+  const baseline = helper.hashRenderables(paths.mockups);
+  writeFileSync(join(paths.dir, "settled.json"), `${JSON.stringify({ ...baseline, digest: "0".repeat(64) })}\n`);
+  const result = await review(root);
+  assert.equal(result.settled, "invalid");
+  assert.equal(result.findings[0]?.path, ".maestro/docs/ux/s/settled.json");
+  assert.equal(result.findings[0]?.line, 1);
 });
 
 test("an index-only edit does not change the renderable settlement", async () => {

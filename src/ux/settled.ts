@@ -74,10 +74,10 @@ export function checkReview(root: string, slug: string): UxCheckResult {
     const message = error instanceof Error ? error.message : "unable to read mockups";
     return invalid(relative(root, paths.mockups), `invalid renderable tree: ${message}`, findings);
   }
+  if (current.files.length === 0) return invalid(relative(root, paths.mockups), "invalid renderable tree: no renderable mockups", findings);
   let manifest: Manifest;
   try {
     if (!existsSync(manifestPath)) {
-      if (current.files.length === 0) return invalid(relative(root, paths.mockups), "invalid renderable tree: no renderable mockups", findings);
       findings.push({ path: relativeManifest, line: 1, message: "approved review is unhashed: settled.json missing" });
       return { findings, settled: "unhashed" };
     }
@@ -89,7 +89,6 @@ export function checkReview(root: string, slug: string): UxCheckResult {
   } catch (error) {
     return invalid(relativeManifest, error instanceof Error && "code" in error ? `invalid settlement record: settled.json (${String(error.code)})` : "invalid settlement record: settled.json", findings);
   }
-  if (current.files.length === 0 && manifest.files.length === 0) return invalid(relative(root, paths.mockups), "invalid renderable tree: no renderable mockups", findings);
 
   const diff = diffRenderables(manifest.files, current.files);
   const drift = [

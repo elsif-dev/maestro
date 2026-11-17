@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { relative } from "node:path";
+import { relative, resolve } from "node:path";
 import { check } from "./check.ts";
 import { assertSafeUxDir, UxError, uxPaths } from "./paths.ts";
 import { hashRenderables } from "./renderables.ts";
@@ -34,6 +34,8 @@ export function settle(root: string, slug: string, o: { env: Record<string, stri
   const uxRel = relative(root, paths.ux);
   const mockupsRel = relative(root, paths.mockups);
   const settledRel = relative(root, paths.settled);
+  const indexPath = resolve(root, git(root, o.env, "rev-parse", "--git-path", "index"));
+  const priorIndex = existsSync(indexPath) ? readFileSync(indexPath) : undefined;
   let committed = false;
   let commit: string;
   try {
@@ -52,6 +54,8 @@ export function settle(root: string, slug: string, o: { env: Record<string, stri
       writeFileSync(paths.ux, priorUx);
       if (hadManifest) writeFileSync(paths.settled, priorManifest!);
       else rmSync(paths.settled, { force: true });
+      if (priorIndex) writeFileSync(indexPath, priorIndex);
+      else rmSync(indexPath, { force: true });
     } catch (rollbackError) {
       throw new Error(`${error instanceof Error ? error.message : String(error)}; rollback failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`, { cause: error });
     }
