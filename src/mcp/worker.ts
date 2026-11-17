@@ -449,7 +449,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 
   server.registerTool("merge_queue_update", {
-    description: `${FRAMING_PREAMBLE} Record a queue entry transition for this run, including tested tree, reason, or merge SHA. With \`qa\` totals, the queue derives the outcome: red bounces with reason \`real_red: <count> failure(s): <names>\` and inconclusive fails, so omit \`state\` and \`reason\` (or match them exactly); to bounce with your own reason, omit \`qa\`.`,
+    description: `${FRAMING_PREAMBLE} Record a queue entry transition for this run, including tested tree, reason, or merge SHA. With \`qa\` totals, the queue derives the outcome: red bounces with reason \`real_red: 1 failure: <name>\` or \`real_red: <n> failures: <names>\` and inconclusive fails, so omit \`state\` and \`reason\` (or match them exactly); to bounce with your own reason, omit \`qa\`.`,
     inputSchema: z.object({
       pr: z.number(), state: queueState.optional(), session: z.string(),
       tested_tree: z.string().optional(), reason: z.string().optional(), merge_sha: z.string().optional(),
