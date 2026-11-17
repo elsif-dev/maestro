@@ -1,6 +1,6 @@
 # Plan: In-flight UX keeps the path it started
 
-**Status:** Approved
+**Status:** Draft
 **Feature:** F13 In-flight UX keeps the path it started (#274)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F13-in-flight-ux-keeps-the-path-it-started/architecture.md@40978795b6a1df014425fe21b7837c2ce93ceb58
@@ -16,7 +16,7 @@
 
 ## Waves
 
-Wave 1 is Task 1 alone. Wave 2 lands the pure classifier, the feature-start branch, and the setup note in disjoint files. Wave 3 wires the three callers that must share that classifier: UX start, approval, and `deriveStage`. Those callers are file-disjoint and depend only on the classifier.
+Wave 1 is Task 1 alone. Wave 2 lands the pure classifier, the feature-start branch, and the setup note in disjoint files. Wave 3 wires the three callers that must share that classifier: UX start, approval, and `deriveStage`. Those callers are file-disjoint and depend only on the classifier. Wave 4 is Task 8 alone. It puts the path branches back under the six standard stage headings after `test/skills.test.ts` rejected top-level `## Prose` and `## Rendered`.
 
 ### Task 1. Write failing tests for every automated scenario
 
@@ -39,7 +39,7 @@ Cover S3, S4, S6's approval case, and S7 in `test/feature/approve.test.ts`, with
 
 Cover S5 and the throwing-reader half of S6 in `test/feature/stage.test.ts`. An unchanged Approved prose `ux.md` is ready without a hash record. Draft or changed prose returns to UX. Rendered paths still block incomplete approval and changed renderable bytes. A feature with no `ux.md`, no renderables, and no events stays at UX. A successful `[]` read is empty history, not an outage. A throwing reader returns stage `ux`, `ready:false`, and reason `UX gate store unavailable`.
 
-Cover S8 in `test/feature/ux-prompt.test.ts`. The skill calls UX start once and branches on the returned `path`. Prose keeps the document, check, pane, and `feature approve` flow and does not require a rendered page. Rendered keeps F10's `open_page` URL, pane ask, `ux-designer`, and live annotator. A failed start stops before dispatch and before the approval ask. The skill does not choose a path by inspecting `ux.md` or mockup filenames. Rescope the current global `indexOf('ux-start') < indexOf('open_page') < indexOf('approval')` check. Keep `ux-start` before the first `open_page` on the whole file. Slice the `## Rendered` section and assert `open_page` precedes `approval` only inside that slice. Assert the `## Prose` section names the document, check, pane, and `feature approve` flow and does not contain `open_page`. Keep the other F10 checks (`ux-designer`, live annotator, `.htm`, `.ansi`, and no HTML approve button), moving any of them into the rendered slice if the prose section would trip a whole-file search.
+Cover S8 in `test/feature/ux-prompt.test.ts`. The skill calls UX start once and branches on the returned `path`. Prose keeps the document, check, pane, and `feature approve` flow and does not require a rendered page. Rendered keeps F10's `open_page` URL, pane ask, `ux-designer`, and live annotator. A failed start stops before dispatch and before the approval ask. The skill does not choose a path by inspecting `ux.md` or mockup filenames. Rescope the global `indexOf('ux-start') < indexOf('open_page') < indexOf('approval')` check so `open_page` precedes `approval` only in the rendered branch, and so the prose branch names the document, check, pane, and `feature approve` flow and does not contain `open_page`. Keep the other F10 checks (`ux-designer`, live annotator, `.htm`, `.ansi`, and no HTML approve button). Do not prescribe or slice top-level `## Prose` or `## Rendered` headings. Task 8 concatenates each `### Prose` and `### Rendered` subsection for these checks and keeps the six standard `##` headings.
 
 S1–S6, S8, and S9 must fail on current code. S7 may already pass because commits are not rewritten today; keep the assertion and record its actual result. Run `npm run test:file -- test/feature/ux-gate-store.test.ts test/feature/stage.test.ts test/feature/approve.test.ts test/feature/feature-approval.test.ts test/feature/ux-prompt.test.ts` and record the failures. Do not weaken existing F10 tests.
 
@@ -71,7 +71,7 @@ Export both functions. Do not change `startUx`, `recordUxApproval`, or `uxReadin
 **Files:** plugin/skills/feature-start/stages/f2-ux.md
 **Covers:** S8
 
-Keep the skill short. Lay it out in this order so the rescope in Task 1 stays meaningful. First an entry block, above both branches, that calls `maestro feature ux-start <ref>` or `feature_ux_start {ref}` once. If that call fails, stop, and do not dispatch or ask for approval. Then a `## Prose` section for `path: 'prose'`: author `ux.md`, run `maestro feature check`, ask in the pane, route changes, and run `maestro feature approve <folder>/ux.md`. That section must not contain `open_page`, and it must not require a rendered page or a mockup set. Then a `## Rendered` section for `path: 'rendered'`: today's F10 brief, HTML and/or static `.txt`/`.ansi` frames, a short `ux.md` index, `versions/` snapshots, then `open_page` with `kind: 'ux'`, then the pane approval ask, plus `ux-designer` and the live annotator for changes, then `feature approve`. Inside that section the word `open_page` comes before the word `approval`. Do not tell the controller to detect `ux.md` or mockup files itself. Read the skill back and run `npm run test:file -- test/feature/ux-prompt.test.ts`.
+Keep the skill short and inside the six standard stage headings. Do not add top-level `## Prose` or `## Rendered`. `## Enter when` calls `maestro feature ux-start <ref>` or `feature_ux_start {ref}` once, stops if that call fails, and branches on the returned `path`. `## Dispatch`, `## Gate`, and `## On changes` each contain a `### Prose` subsection and then a `### Rendered` subsection. `## Check` and `## Exit` stay common. Prose subsections do not contain `open_page` and do not require a rendered page or a mockup set. The rendered gate calls `open_page` with `kind: 'ux'` before the approval ask and keeps the F10 brief, `ux-designer`, and the live annotator. Do not tell the controller to detect `ux.md` or mockup files itself. Task 8 restores this layout in the committed skill, which used the top-level headings this paragraph no longer prescribes. Read the skill back and run `npm run test:file -- test/feature/ux-prompt.test.ts`.
 
 ### Task 4. Document the UX-start path field
 
@@ -132,3 +132,20 @@ Keep the optional reader argument. When a user-visible feature reader is supplie
 On `prose`, an Approved unchanged `ux.md` is ready with no hash record. A Draft or changed prose document returns to UX through the existing document reason. On `rendered`, keep F10's incomplete-approval, digest, and drift rules, including an unreadable tree blocking readiness. On `new`, missing `ux.md` leaves the feature at UX. Mockups without `ux.md` are prose for classification and still not ready until `ux.md` is approved. `deriveStage` writes no events and no commits, so recorded approval SHAs stay in place.
 
 Run `npm run test:file -- test/feature/stage.test.ts` and `npm run typecheck`. Do not edit the tests. S7's recorded-SHA comparisons live in the approval tests and are executed by Task 6; this task keeps `deriveStage` from writing events or commits so those SHAs stay valid.
+
+### Task 8. Restore the standard stage headings in f2-ux.md
+
+**Role:** dev
+**Tier:** pool
+**Wave:** 4
+**Depends on:** Task 1, Task 2, Task 3, Task 4, Task 5, Task 6, Task 7
+**Files:** plugin/skills/feature-start/stages/f2-ux.md, test/feature/ux-prompt.test.ts
+**Covers:** S8
+
+`test/skills.test.ts` asserts that every feature-start stage file's top-level `## ` headings are exactly `Enter when`, `Dispatch`, `Check`, `Gate`, `On changes`, and `Exit`, in that order, and that the trimmed file has fewer than 60 lines. Task 3's committed `f2-ux.md` uses top-level `## Prose` and `## Rendered`, and Task 1's S8 test slices those headings. Restore the six headings. Do not edit `test/skills.test.ts`.
+
+Keep exactly those six `## ` headings, in that order, and no others. `## Enter when` holds the single `ux-start` call, the fail-stop, and the branch on returned `path`. `## Dispatch`, `## Gate`, and `## On changes` each contain a `### Prose` subsection and then a `### Rendered` subsection. `## Check` and `## Exit` stay common to both paths: check remains `maestro feature check <folder>/ux.md`, and exit remains `maestro feature approve <folder>/ux.md`, then `maestro feature stage`, then `stages/f3-hld.md`. Prose subsections never mention `open_page` and require no rendered page or mockup set. The prose dispatch goes to `ux-designer`. The rendered dispatch keeps the F10 brief, including `.html`, `.htm`, `.txt`, `.ansi`, and `versions/`. The rendered gate keeps `open_page` with `kind: 'ux'` before the approval ask. Both gates keep the literal `AskUserQuestion:` form. The rendered on-changes path still names `ux-designer` and the live annotator. The skill still must not infer a path from `ux.md` or mockup filenames. Stay under 60 lines, counted the way `test/skills.test.ts` counts them: `trim().split("\n").length < 60`.
+
+In `test/feature/ux-prompt.test.ts`, replace `##`-section slicing with a helper that concatenates every `### Prose` subsection body, and every `### Rendered` subsection body, taking each body up to the next `###` or `##` heading. Keep every S8 assertion and the F10 S3 checks. Apply `open_page` before `approval` to the concatenated Rendered text. Keep `ux-start` before the first `open_page` on the whole file, because the start call lives in `## Enter when` and not inside a rendered subsection. Assert the single `ux-start`, the `path` branch, and the fail-stop on `## Enter when` rather than on a slice that ends at `## Prose`. Match `ux.md` and `pane`, and the absence of `open_page`, on the concatenated Prose text. Match `feature check` on the common `## Check` section and `feature approve` on the common `## Exit` section, since those headings are shared and are not inside `### Prose`. Assert the six top-level headings are unchanged. Do not drop the F10 checks for `ux-designer`, the live annotator, `.htm`, `.ansi`, or the absence of an HTML approve button; apply the ones that describe the rendered branch to the concatenated Rendered text.
+
+Run `npm run test:file -- test/feature/ux-prompt.test.ts test/skills.test.ts`.
