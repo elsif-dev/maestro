@@ -257,6 +257,7 @@ test('F10 S4-S6 approve records the committed UX document and exact renderable s
     },
   };
   const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  rows.push({ key: featureRef.key, stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
   const expected = hashRenderables(mockups);
   const result = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_225_600_000 });
   assert.deepEqual(result.ux_approval, { digest: expected.digest, files: 2 });
@@ -284,10 +285,14 @@ test('featureApprove records UX approval with the shared store while a legacy ad
   mkdirSync(mockups, { recursive: true });
   writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
   writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n');
+  const { openStore } = await import('../../src/store/sqlite.ts');
+  const seed = openStore(join(root, '.maestro/maestro.db'));
+  try {
+    seed.gateEvents.appendOnce({ key: 'demo/F1-demo', stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
+  } finally { seed.close(); }
   const result = await featureApprove(root, env, path, ['dev']);
   assert.equal(result.type, 'ux');
   assert.equal(result.ux_approval?.files, 1);
-  const { openStore } = await import('../../src/store/sqlite.ts');
   const store = openStore(join(root, '.maestro/maestro.db'));
   try {
     assert.deepEqual(store.gateEvents.forGate('demo/F1-demo', 'ux', path).map((row) => row.type), ['gate_start', 'ux_approval']);
@@ -305,15 +310,20 @@ test('F10 S6 approve refuses a renderable change before writing Approved or appr
   const draft = '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Frame: `mockups/frame.txt`\n\n## Accessibility\nKeyboard.\n';
   writeFileSync(join(root, path), draft);
   const rows: GateEvent[] = [];
+  let eventReads = 0;
   const events = {
-    forGate: () => [...rows],
+    forGate: () => {
+      // Change the renderable after classification reads the events, before the digest check.
+      if (++eventReads === 2) writeFileSync(frame, 'after');
+      return [...rows];
+    },
     appendOnce: (event: GateEvent) => {
       rows.push(event);
-      if (event.type === 'gate_start') writeFileSync(frame, 'after');
       return event;
     },
   };
   const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  rows.push({ key: featureRef.key, stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
   await assert.rejects(approve({ root, path, ref: featureRef, roles: ['dev'], env, events }), /mockup drift during UX approval/);
   assert.equal(readFileSync(join(root, path), 'utf8'), draft);
   assert.equal(rows.some((row) => row.type === 'ux_approval'), false);

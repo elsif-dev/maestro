@@ -7,7 +7,7 @@ import { docType, parseDoc, setStatus, type DocType } from "./doc.ts";
 import { approvalMessage } from "./stages.ts";
 import { FeatureError, type FeatureRef } from "./ref.ts";
 import { hashRenderables, type RenderableHashes } from "../ux/renderables.ts";
-import { recordUxApproval, startUx, type UxGateEvents } from "./ux-gate.ts";
+import { classifyUxPath, recordUxApproval, startUx, type UxGateEvents } from "./ux-gate.ts";
 import { GateError } from "./gate-error.ts";
 import { revisionHash, renderGateAudit } from "./gate-doc.ts";
 import type { GateEvent, GateEventsReader } from "../store/store.ts";
@@ -15,9 +15,23 @@ import type { GateEvent, GateEventsReader } from "../store/store.ts";
 export type Approval = { root: string; path: string; type: DocType; key: string; commit: string; ref: FeatureRef; env: Record<string, string> };
 export type Mirror = (a: Approval) => Promise<void>;
 
-type ApprovalResult = { commit: string; type: DocType; key: string; mirror: "done" | "skipped" | { error: string }; warning?: string; ux_approval?: { digest: string; files: number } };
+type ApprovalResult = { commit: string; type: DocType; key: string; mirror: "done" | "skipped" | { error: string }; warning?: string; ux_approval?: { digest: string; files: number } }
+  | { error: 'store_unavailable'; stage: 'ux' };
 type ApproveInput = { root: string; path: string; ref: FeatureRef; roles: string[]; env: Record<string, string>; mirror?: Mirror; events?: UxGateEvents; now?: () => number;
   autoApprove?: string[]; gateEvents?: GateEventsReader; preOptInClassification?: (events: GateEvent[]) => boolean };
+
+/** Returns undefined only when the gate event read fails; an unsafe renderable tree throws. */
+function classifyForApproval(o: ApproveInput, events: UxGateEvents): 'rendered' | 'prose' | 'new' | undefined {
+  let readFailed = false;
+  const reader: Pick<UxGateEvents, 'forGate'> = {
+    forGate: (...args) => {
+      try { return events.forGate(...args); }
+      catch (error) { readFailed = true; throw error; }
+    },
+  };
+  try { return classifyUxPath({ root: o.root, ref: o.ref, docPath: o.path, reader }).path; }
+  catch (error) { if (readFailed) return undefined; throw error; }
+}
 
 function git(root: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -67,11 +81,15 @@ export async function approve(o: ApproveInput): Promise<ApprovalResult> {
   const findings = checkPath(o.root, o.path, o.roles);
   if (findings.length) throw new FeatureError("findings", `${findings.length} findings; run maestro feature check ${o.path}`);
 
-  const ux = type === 'ux' && o.ref.kind === 'feature' && o.events
-    ? hashRenderables(join(o.root, o.ref.folder!, 'mockups')) : undefined;
-  if (ux && o.events) {
-    const start = startUx({ events: o.events, featureKey: o.ref.key, docPath: o.path, now: o.now ?? Date.now });
-    if ('result' in start) throw new Error(start.stderr);
+  let ux: RenderableHashes | undefined;
+  if (type === 'ux' && o.ref.kind === 'feature' && o.events) {
+    const path = classifyForApproval(o, o.events);
+    if (path === undefined) return { error: 'store_unavailable', stage: 'ux' };
+    if (path !== 'prose') {
+      ux = hashRenderables(join(o.root, o.ref.folder!, 'mockups'));
+      const start = startUx({ events: o.events, featureKey: o.ref.key, docPath: o.path, now: o.now ?? Date.now });
+      if ('result' in start) throw new Error(start.stderr);
+    }
   }
   const listed = gateStage(type) && o.autoApprove?.includes(gateStage(type)!);
   if (listed && !o.gateEvents) throw new GateError("gate_evidence", `Gate store is unavailable for ${o.path}.`, { path: o.path });
