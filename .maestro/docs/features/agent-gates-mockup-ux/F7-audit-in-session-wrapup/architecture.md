@@ -4,11 +4,11 @@
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d5407b4e75928d59f9d552ab0489cf89e0b2
 **User-visible:** yes — the generated session summary is text the coordinating person reads and can use to review plan-gate verdicts.
 
-The F7 brief chooses capture at finalize start. The PRD's F7 acceptance criteria require capture before worktree removal, the F6 audit for each touched feature, unchanged text when there is no audit, and attribution to each feature's ref. No F7 UX document exists in this worktree. F6's approved architecture and UX define the structured audit fields and ordering; F2 defines the underlying verdict and escalation evidence.
+The F7 brief chooses capture at finalize start. The PRD's F7 acceptance criteria require capture before worktree removal, the F6 audit for each touched feature, unchanged text when there is no audit, and attribution to each feature's ref. F7's approved `ux.md@39468b5` and its five text frames define the session-summary presentation below. F6's approved architecture and UX define the structured audit fields and ordering; F2 defines the underlying verdict and escalation evidence.
 
 Verified project facts: `wrapupPrepare` stores a numbered snapshot of eligible worktrees; `wrapupFinalize` validates that sequence and the outcome keys, then iterates from a caller cursor. `finalizeWorktree` can run `remove`, and `wrapupSummary` runs later. Its `buildSummary` currently has no audit input. The session store has prepared rows and idempotent step states, but no audit payload table. `storePrepare` increments the sequence and replaces earlier prepared rows. `refFor` first uses the current branch and can resolve an explicit issue ref through the tracker. `featureAudit(store, ref)` reads F2 events from the shared store and returns `undefined` without reportable events. `renderGateAudit` writes a marked block into a stage document; it is not a standalone summary formatter. Architectural assumptions to test: an issue in the prepared row is a resolvable tracker ref, and capture can finish within the finalize lease/budget for the expected number of prepared rows.
 
-For sign-off, QA needs a disposable main checkout and feature worktrees, a temporary SQLite store with F2 events, prepared rows, and fake git/mux/tracker responses. Seed an approved HLD round with a finding and same-runtime flag; seed a separate escalated plan gate with author/critic positions, open blocking findings, and strongest objection. Include two distinct features, two worktrees resolving to one feature, a feature with no verdict, and an issue-numbered branch whose prepared `issue` resolves via the fake tracker. Run prepare, finalize, and summary with a merged/removable worktree; verify the resulting Markdown after fake removal. Reset with a fresh store and disposable checkout. No live model CLI, cmux session, account, external service, port, or new flag is needed.
+For sign-off, QA needs a disposable main checkout and feature worktrees, a temporary SQLite store with F2 events, prepared rows, and fake git/mux/tracker responses. Seed an approved HLD round with a non-blocking finding and same-runtime flag; seed a separate escalated plan gate with author/critic positions, open blocking findings, and strongest objection. Include two distinct features, two worktrees resolving to one feature, a feature with no verdict, an unresolved ref, untrusted Markdown text, and an issue-numbered branch whose prepared `issue` resolves via the fake tracker. Run prepare, finalize, and summary with a merged/removable worktree; verify the resulting Markdown after fake removal against the five approved F7 frames. Compare a no-audit result byte-for-byte with the current `buildSummary` result. Reset with a fresh store and disposable checkout. No live model CLI, cmux session, account, external service, port, or new flag is needed.
 
 ## Decisions
 
@@ -30,7 +30,9 @@ Rejected: storing JSON in the `session_steps.reason` field, which is a step diag
 
 ### Render one audit section per captured feature
 
-`wrapupSummary` reads only captures for `marker.prepareSeq` and passes them to `buildSummary` as an optional argument. `buildSummary` groups non-null audits by exact `feature_key`, selecting the first captured row in path order when two worktrees resolve to the same feature. It renders one `## Plan-gate audits` section with a `### <feature_key>` heading per feature. Gate order follows F6 (`hld`, `qa-plan`, `plan`); rounds remain in event order. Render verdict, round number, findings and blocking reason, strongest objection, same-runtime mark, optional human verdict/path, and the full escalation summary when present. Escape Markdown control characters and flatten line breaks from stored text, using a small pure summary formatter over `FeatureAudit`; do not pass JSON through `renderGateAudit`, whose API expects document text and raw events. Place the section after Worktrees and before issue/PR activity. If there are no non-null audits, skip every new line insertion so `buildSummary` returns byte-identical text to today's output.
+`wrapupSummary` reads only captures for `marker.prepareSeq` and passes them to `buildSummary` as an optional argument. `buildSummary` groups non-null audits by exact `feature_key`, selecting the first captured row in path order when two worktrees resolve to the same feature. It renders one `## Plan-gate audits` section immediately after `## Worktrees` and before issue/PR activity, with one `### <feature_key>` heading per exact key. A removed worktree's feature still appears from its capture. Gate order follows F6 (`hld`, `qa-plan`, `plan`); rounds remain in event order. Each gate uses `#### <stage> — <current verdict>`. Each round starts `- Round <number>: <verdict>; same runtime: <yes|no>.` when that field is known, followed by `  - Finding (non-blocking): ...` or `  - Blocking finding (<reason>): ...`, then `  - Strongest objection: ...` when present. A failed round has no invented same-runtime mark or critic objection. Render optional human verdict/path evidence after the rounds. Escalation follows the round history as `- Escalation: author position: ...; critic position: ...`, then indented `Open blocking finding` entries and `Strongest objection`. These labels and order match the approved F7 frames and F6 projection.
+
+Escape Markdown control characters and flatten line breaks from untrusted findings, objections, reasons, author/critic positions, and feature keys before inserting them, using a small pure summary formatter over `FeatureAudit`; untrusted content must remain literal text and cannot add a heading or list item. Do not pass JSON through `renderGateAudit`, whose API expects document text and raw events. If there are no non-null audits, skip every new line insertion so `buildSummary` returns byte-identical text to its current output. The approved `no-audit-current-output.txt` frame has illustrative session values and shows the current layout; it is not the byte-for-byte oracle for a real session.
 
 Example (illustrative):
 
@@ -40,12 +42,12 @@ Example (illustrative):
 ### agent-gates-mockup-ux/F7-audit-in-session-wrapup
 
 #### plan — escalated
-- Round 1: blocked; same runtime: yes.
-  - Blocking finding (missing requirement): Reset behavior is unspecified.
-  - Strongest objection: The plan cannot be verified after cleanup.
-- Escalation: author position: Capture at finalize start; critic position: Capture must survive removal.
-  - Open blocking finding: Reset behavior is unspecified.
-  - Strongest objection: The plan cannot be verified after cleanup.
+- Round 1: blocked; same runtime: no.
+  - Blocking finding (missing requirement): Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.
+- Escalation: author position: Capture when summary is written; critic position: Capture must finish before cleanup starts.
+  - Open blocking finding: Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.
 ```
 
 Rejected: embedding `renderGateAudit` output, which includes document markers and a stage-document header; appending an empty section when no records exist, which breaks the PRD's unchanged-text requirement; deduplicating by issue or branch, which can conflate or split feature identity.
@@ -61,7 +63,7 @@ Rejected: embedding `renderGateAudit` output, which includes document markers an
 
 The new store record is `{ sessionId, prepareSeq, path, feature_key?: string, audit?: FeatureAudit, state: 'audit' | 'none' | 'resolution-failed', reason?: string }`. A stored `audit` must have `audit.feature_key === feature_key`; `none` and `resolution-failed` have neither. JSON is persisted as a whole snapshot and parsed/validated on read. The read operation returns all rows for the requested `(sessionId, prepareSeq)` in path order. Neither CLI nor MCP wrapup responses gain a field; the public change is the generated Markdown body.
 
-`buildSummary` gains an optional captured-audit input and remains a pure formatter. Its no-audit branch must preserve the existing `lines.join('\n') + '\n'` result exactly. The summary identifies a feature by its F6 ref key, not its worktree path, issue title, or current branch. Only the associated capture supplies that feature's gates. The prepared row's `issue` is used solely for resolution fallback, never as audit identity.
+`buildSummary` gains an optional captured-audit input and remains a pure formatter. Its no-audit branch must preserve the existing `lines.join('\n') + '\n'` result exactly, including any existing tracker/PR fallback lines and blank lines; compare against the current function output rather than the illustrative UX frame. The summary identifies a feature by its F6 ref key, not its worktree path, issue title, or current branch. Only the associated capture supplies that feature's gates. The prepared row's `issue` is used solely for resolution fallback, never as audit identity.
 
 Invariants: every prepared path has one terminal capture row before any `remove` step; a capture belongs to exactly one session and prepare sequence; a feature with multiple prepared paths appears once; unresolved/non-feature/no-record rows add no prose; no post-removal ref lookup is needed. A failed store write or corrupt F2 audit is not a terminal no-audit result.
 
