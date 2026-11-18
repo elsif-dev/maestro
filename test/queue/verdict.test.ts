@@ -207,3 +207,36 @@ test("F1 S2 same-run conflicts and a different existing red reason leave the bat
   assert.equal(d.store.mergeQueue.get(bounced.id)?.reason, "different existing reason");
   assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: bounced.id }), undefined);
 });
+
+test("#289 a legal bounce whose reason disagrees with the qa verdict names the reason conflict, not the move", t => {
+  const d = createFakeDrain(); t.after(() => d.close()); const e = entry(d, 289);
+  const red = qa(d, { tests_run: 2887, failures: 1, failure_names: ["cmux > rollover"] });
+  const derived = realRedReason(red);
+  assert.throws(
+    () => recordQaVerdict(d.store, { entry: e, baseTree: "base-1" }, red, 10, { state: "bounced", reason: "long prose summary of the red QA run" }),
+    (error: unknown) => error instanceof QueueError && error.code === "illegal_transition"
+      && !/cannot move/.test(error.message)
+      && error.message.includes("reason") && error.message.includes(JSON.stringify(derived))
+      && error.message.includes("omit reason"),
+  );
+  assert.equal(d.store.mergeQueue.get(e.id)?.state, "testing");
+  assert.equal(d.store.mergeQueue.batches.readOpen({ entry_id: e.id }), undefined);
+});
+
+test("#289 a state that disagrees with the qa verdict names the qa class and the state it implies", t => {
+  const d = createFakeDrain(); t.after(() => d.close());
+  const green = entry(d, 290);
+  assert.throws(
+    () => recordQaVerdict(d.store, { entry: green, baseTree: "base-1" }, qa(d, { tests_run: 3, failures: 0 }), 10, { state: "bounced", reason: "reviewer rejected" }),
+    (error: unknown) => error instanceof QueueError && !/cannot move/.test(error.message)
+      && error.message.includes("green") && error.message.includes("state bounced") && error.message.includes("omit qa"),
+  );
+  const red = entry(d, 291);
+  assert.throws(
+    () => recordQaVerdict(d.store, { entry: red, baseTree: "base-1" }, qa(d, { tests_run: 3, failures: 1, failure_names: ["x"] }), 10, { state: "failed" }),
+    (error: unknown) => error instanceof QueueError && !/cannot move/.test(error.message)
+      && error.message.includes("real_red") && error.message.includes("state failed") && error.message.includes("bounced"),
+  );
+  assert.equal(d.store.mergeQueue.get(green.id)?.state, "testing");
+  assert.equal(d.store.mergeQueue.get(red.id)?.state, "testing");
+});

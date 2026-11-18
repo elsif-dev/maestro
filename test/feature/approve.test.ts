@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { approve } from "../../src/feature/approve.ts";
 import { featureApprove } from "../../src/feature/surface.ts";
-import { changedSinceApproval } from "../../src/feature/history.ts";
+import { approvalCommit, changedSinceApproval } from "../../src/feature/history.ts";
 import { deriveStage } from "../../src/feature/stage.ts";
 import type { FeatureRef } from "../../src/feature/ref.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -257,6 +257,7 @@ test('F10 S4-S6 approve records the committed UX document and exact renderable s
     },
   };
   const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  rows.push({ key: featureRef.key, stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
   const expected = hashRenderables(mockups);
   const result = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_225_600_000 });
   assert.deepEqual(result.ux_approval, { digest: expected.digest, files: 2 });
@@ -284,10 +285,14 @@ test('featureApprove records UX approval with the shared store while a legacy ad
   mkdirSync(mockups, { recursive: true });
   writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
   writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n');
+  const { openStore } = await import('../../src/store/sqlite.ts');
+  const seed = openStore(join(root, '.maestro/maestro.db'));
+  try {
+    seed.gateEvents.appendOnce({ key: 'demo/F1-demo', stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
+  } finally { seed.close(); }
   const result = await featureApprove(root, env, path, ['dev']);
   assert.equal(result.type, 'ux');
   assert.equal(result.ux_approval?.files, 1);
-  const { openStore } = await import('../../src/store/sqlite.ts');
   const store = openStore(join(root, '.maestro/maestro.db'));
   try {
     assert.deepEqual(store.gateEvents.forGate('demo/F1-demo', 'ux', path).map((row) => row.type), ['gate_start', 'ux_approval']);
@@ -305,15 +310,20 @@ test('F10 S6 approve refuses a renderable change before writing Approved or appr
   const draft = '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Frame: `mockups/frame.txt`\n\n## Accessibility\nKeyboard.\n';
   writeFileSync(join(root, path), draft);
   const rows: GateEvent[] = [];
+  let eventReads = 0;
   const events = {
-    forGate: () => [...rows],
+    forGate: () => {
+      // Change the renderable after classification reads the events, before the digest check.
+      if (++eventReads === 2) writeFileSync(frame, 'after');
+      return [...rows];
+    },
     appendOnce: (event: GateEvent) => {
       rows.push(event);
-      if (event.type === 'gate_start') writeFileSync(frame, 'after');
       return event;
     },
   };
   const featureRef: FeatureRef = { ...ref, kind: 'feature', folder: '.maestro/docs/features/demo/F1-demo', key: 'demo/F1-demo', id: 'F1' };
+  rows.push({ key: featureRef.key, stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
   await assert.rejects(approve({ root, path, ref: featureRef, roles: ['dev'], env, events }), /mockup drift during UX approval/);
   assert.equal(readFileSync(join(root, path), 'utf8'), draft);
   assert.equal(rows.some((row) => row.type === 'ux_approval'), false);
@@ -346,4 +356,171 @@ test("re-approving an approved doc whose edit is already committed records appro
   assert.equal(deriveStage(root, { ...ref, prdPath: path }, "HEAD", env).stage, "merge");
   const again = await approve({ root, path: rel, ref, roles: ["dev"], env });
   assert.equal(again.commit, result.commit);
+});
+
+const f13Folder = '.maestro/docs/features/demo/F1-demo';
+const f13UxPath = `${f13Folder}/ux.md`;
+const f13ArchPath = `${f13Folder}/architecture.md`;
+const f13Ref: FeatureRef = { ...ref, kind: 'feature', folder: f13Folder, key: 'demo/F1-demo', id: 'F1' };
+const f13ProseUx = '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n\nProse only.\n\n## Accessibility\nKeyboard.\n';
+const f13RenderedUx = '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\n- Screen: `mockups/screen.html`\n\n## Accessibility\nKeyboard.\n';
+
+function f13Port(initial: GateEvent[] = []) {
+  const rows = [...initial];
+  const port = {
+    forGate: () => [...rows],
+    appendOnce: (event: GateEvent) => {
+      const prior = rows.find((row) => row.unique_key === event.unique_key);
+      if (prior) return prior;
+      rows.push(event);
+      return event;
+    },
+  };
+  return { rows, port };
+}
+
+test('F13 S3 prose approval commits ux.md without hashing, gate_start or ux_approval', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const { rows, port } = f13Port();
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  assert.match(readFileSync(join(root, f13UxPath), 'utf8'), /\*\*Status:\*\* Approved/);
+  assert.equal(result.ux_approval, undefined);
+  assert.deepEqual(rows, []);
+  assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'ux: approve demo/F1-demo');
+});
+
+test('F13 S3 reopening a prose ux.md and reapproving creates only a new plain approval commit', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const { rows, port } = f13Port();
+  const first = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  const firstSha = git(root, 'rev-parse', 'HEAD');
+  const reopened = f13ProseUx.replace('Prose only.', 'Revised prose after review.');
+  writeFileSync(join(root, f13UxPath), reopened);
+  const again = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 2000 });
+  assert.notEqual(again.commit, first.commit);
+  assert.notEqual(git(root, 'rev-parse', 'HEAD'), firstSha);
+  assert.equal(again.ux_approval, undefined);
+  assert.deepEqual(rows, []);
+  assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'ux: approve demo/F1-demo');
+});
+
+test('F13 S3 an unchanged valid prose approval stays on its existing commit', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const { rows, port } = f13Port();
+  const first = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  const again = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 2000 });
+  assert.equal(again.commit, first.commit);
+  assert.equal(again.ux_approval, undefined);
+  assert.deepEqual(rows, []);
+});
+
+test('F13 S4 an event-free ux.md is prose even when renderables exist', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13Folder, 'mockups', 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(root, f13UxPath), f13RenderedUx);
+  const { rows, port } = f13Port();
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  assert.equal(result.ux_approval, undefined);
+  assert.deepEqual(rows, []);
+});
+
+test('F13 S4 rendered approval with gate_start still records the exact digest and file set', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13Folder, 'mockups', 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(root, f13UxPath), f13RenderedUx);
+  const gateStart: GateEvent = { key: f13Ref.key, stage: 'ux', path: f13UxPath, version: 1, type: 'gate_start',
+    unique_key: 'gate_start', at: 1, data: {} };
+  const { rows, port } = f13Port([gateStart]);
+  const expected = hashRenderables(join(root, f13Folder, 'mockups'));
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  assert.deepEqual(result.ux_approval, { digest: expected.digest, files: expected.files.length });
+  assert.deepEqual(rows.find((row) => row.type === 'ux_approval')?.data, expected);
+});
+
+test('F13 S6 approval with a throwing reader returns store_unavailable without mutation', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const before = readFileSync(join(root, f13UxPath), 'utf8');
+  const head = git(root, 'rev-parse', 'HEAD');
+  const events = { forGate: () => { throw new Error('store offline'); }, appendOnce: () => { throw new Error('must not append'); } };
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events, now: () => 1000 });
+  assert.deepEqual(result, { error: 'store_unavailable', stage: 'ux' });
+  assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), before);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+});
+
+test('F13 S6 approval returns store_unavailable if UX start loses the store after classification', async () => {
+  const { root } = repo();
+  const mockups = join(root, f13Folder, 'mockups');
+  mkdirSync(mockups, { recursive: true });
+  writeFileSync(join(mockups, 'screen.html'), '<h1>screen</h1>');
+  writeFileSync(join(root, f13UxPath), f13RenderedUx);
+  const head = git(root, 'rev-parse', 'HEAD');
+  const rows: GateEvent[] = [{ key: f13Ref.key, stage: 'ux', path: f13UxPath, version: 1,
+    type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} }];
+  let reads = 0;
+  let appends = 0;
+  const events = {
+    forGate: () => { if (++reads === 2) throw new Error('store offline during start'); return [...rows]; },
+    appendOnce: (_event: GateEvent) => { appends++; throw new Error('must not append'); },
+  };
+
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events });
+
+  assert.deepEqual(result, { error: 'store_unavailable', stage: 'ux' });
+  assert.equal(reads, 2);
+  assert.equal(appends, 0);
+  assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), f13RenderedUx);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+  assert.equal(rows.length, 1);
+});
+
+test('F13 unsafe mockups root blocks UX approval before any mutation', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder), { recursive: true });
+  mkdirSync(join(root, 'outside'));
+  symlinkSync(join(root, 'outside'), join(root, f13Folder, 'mockups'));
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const before = readFileSync(join(root, f13UxPath), 'utf8');
+  const head = git(root, 'rev-parse', 'HEAD');
+  const { rows, port } = f13Port();
+
+  const result = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+
+  assert.equal(result.error, 'ux_mockups_unavailable');
+  assert.equal(result.stage, 'ux');
+  assert.match(result.reason, /mockups/);
+  assert.equal(readFileSync(join(root, f13UxPath), 'utf8'), before);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), head);
+  assert.deepEqual(rows, []);
+});
+
+test('F13 S7 approval commits for UX and another stage keep their SHAs', async () => {
+  const { root } = repo();
+  mkdirSync(join(root, f13Folder, 'mockups'), { recursive: true });
+  writeFileSync(join(root, f13UxPath), f13ProseUx);
+  const { rows, port } = f13Port();
+  const ux = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 1000 });
+  const uxSha = approvalCommit(root, f13UxPath, 'ux', f13Ref.key, env);
+  const architecture = readFileSync(new URL('../fixtures/feature/architecture.md', import.meta.url), 'utf8');
+  writeFileSync(join(root, f13ArchPath), architecture);
+  const arch = await approve({ root, path: f13ArchPath, ref: f13Ref, roles: ['dev'], env });
+  const archSha = approvalCommit(root, f13ArchPath, 'architecture', f13Ref.key, env);
+  deriveStage(root, f13Ref, 'HEAD', env, { forGate: () => rows });
+  const again = await approve({ root, path: f13UxPath, ref: f13Ref, roles: ['dev'], env, events: port, now: () => 2000 });
+  assert.ok(uxSha);
+  assert.ok(archSha);
+  assert.ok(arch.commit);
+  assert.equal(again.commit, ux.commit);
+  assert.equal(approvalCommit(root, f13UxPath, 'ux', f13Ref.key, env), uxSha);
+  assert.equal(approvalCommit(root, f13ArchPath, 'architecture', f13Ref.key, env), archSha);
 });

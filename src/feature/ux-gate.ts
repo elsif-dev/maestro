@@ -1,6 +1,8 @@
-import { posix } from 'node:path';
+import { existsSync, lstatSync, type Stats } from 'node:fs';
+import { join, posix } from 'node:path';
 import type { GateEvent, GateEvents } from '../store/store.ts';
-import { diffRenderables, type RenderableFile } from '../ux/renderables.ts';
+import { diffRenderables, hashRenderables, type RenderableFile } from '../ux/renderables.ts';
+import type { FeatureRef } from './ref.ts';
 
 export type { GateEvent } from '../store/store.ts';
 
@@ -34,6 +36,41 @@ function gatePath(path: string): string {
 
 function read(events: UxGateEvents, featureKey: string, docPath: string): GateEvent[] {
   return events.forGate(featureKey, 'ux', gatePath(docPath));
+}
+
+type UxPath = 'rendered' | 'prose' | 'new';
+
+export function uxPath(input: { rows: GateEvent[]; hasUxDoc: boolean; hasRenderables: boolean }): UxPath {
+  if (input.rows.some((row) => row.type === 'gate_start' || row.type === 'ux_approval')) return 'rendered';
+  if (input.hasUxDoc || input.hasRenderables) return 'prose';
+  return 'new';
+}
+
+export function classifyUxPath(input: {
+  root: string;
+  ref: FeatureRef;
+  docPath: string;
+  reader: Pick<UxGateEvents, 'forGate'>;
+}): { path: UxPath; rows: GateEvent[] } {
+  if (!input.ref.folder) throw new Error('UX path requires a feature folder');
+  const path = gatePath(input.docPath);
+  const rows = input.reader.forGate(input.ref.key, 'ux', path);
+  const folder = join(input.root, input.ref.folder);
+  const hasUxDoc = existsSync(join(folder, 'ux.md'));
+  const mockups = join(folder, 'mockups');
+  let rootStat: Stats | undefined;
+  try {
+    rootStat = lstatSync(mockups);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  let hasRenderables = false;
+  if (rootStat) {
+    if (rootStat.isSymbolicLink()) throw new Error(`refusing symlink in mockups: ${mockups}`);
+    if (!rootStat.isDirectory()) throw new Error(`mockups root is not a directory: ${mockups}`);
+    hasRenderables = hashRenderables(mockups).files.length > 0;
+  }
+  return { path: uxPath({ rows, hasUxDoc, hasRenderables }), rows };
 }
 
 export function startUx(input: {
