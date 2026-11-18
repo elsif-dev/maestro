@@ -699,7 +699,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 }
 
-const DEFAULT_ASK_WAIT_MS = 50_000;
+export const DEFAULT_ASK_WAIT_MS = 50_000;
 
 /** Serves the worker's tools over stdio until the client closes the connection. */
 export async function runWorkerStdio(

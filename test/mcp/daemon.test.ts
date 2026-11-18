@@ -50,7 +50,7 @@ function lifecycle() {
 function post(daemon: Daemon, checkout: string, token: string, method: string, params: unknown, sessionId?: string) {
   return daemon.handle(new Request("http://127.0.0.1/mcp", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-maestro-checkout": checkout,
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, "x-maestro-checkout": checkout,
       ...(sessionId ? { "mcp-session-id": sessionId } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   }));
@@ -204,13 +204,41 @@ test("S5 two project stores stay isolated and only changed config reloads and cl
     const before = statSync(config).mtimeMs;
     writeFileSync(config, CONFIG + "\n# reload\n");
     utimesSync(config, new Date(before + 2_000), new Date(before + 2_000));
-    const again = await post(daemon, a.root, ta, "tools/list", {}, sa);
+    const stale = await post(daemon, a.root, ta, "tools/list", {}, sa);
+    assert.equal(stale.status, 404);
+    const fresh = await session(daemon, a.root, ta);
+    const again = await post(daemon, a.root, ta, "tools/list", {}, fresh);
     assert.equal(again.status, 200);
     assert.deepEqual(Object.fromEntries(loaded), { [a.root]: 2, [b.root]: 1 });
     assert.throws(() => opened[0]!.store.listRuns({}), /closed|database/i);
     assert.equal(opened[1]!.store.listRuns({}).length, 1);
     assert.equal(opened[2]!.store.listRuns({}).length, 0);
     assert.equal(a.store.listRuns({}).length, 0);
+  } finally { await daemon.close(); }
+});
+
+test("config reload invalidates sessions tied to the old Ctx", async () => {
+  const project = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  let loads = 0;
+  const daemon = createDaemon({
+    env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test",
+    loadCtx: root => {
+      loads++;
+      const store = openStore(join(root, ".maestro", "maestro.db"));
+      return project.ctx({ store });
+    },
+  });
+  try {
+    const token = controller(project);
+    const oldSession = await session(daemon, project.root, token);
+    const config = join(project.root, ".maestro", "config.yml");
+    const before = statSync(config).mtimeMs;
+    writeFileSync(config, CONFIG + "\n# reload\n");
+    utimesSync(config, new Date(before + 2_000), new Date(before + 2_000));
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, oldSession)).status, 404);
+    assert.equal((await session(daemon, project.root, token)).length > 0, true);
+    assert.equal(loads, 2);
   } finally { await daemon.close(); }
 });
 

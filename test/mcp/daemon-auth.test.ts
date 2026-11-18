@@ -17,9 +17,11 @@ function setup(project = makeProject()) {
   const daemon = createDaemon({ env: { HOME: dir, XDG_STATE_HOME: dir }, stateDir: dir, build: "test", loadCtx: () => project.ctx() });
   const token = (kind: string, scope: string, checkout = project.root) =>
     (mintToken as any)(project.store, `run-${kind}-${scope}`, Date.now(), [], { checkout, kind, scope });
-  const request = (method: string, tokenValue?: string, checkout = project.root, args: unknown = {}, sessionId?: string) => daemon.handle(new Request("http://localhost/mcp", {
+  const request = (method: string, tokenValue?: string, checkout = project.root, args: unknown = method === "initialize" ? {
+    protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "daemon-auth-test", version: "1" },
+  } : {}, sessionId?: string) => daemon.handle(new Request("http://localhost/mcp", {
     method: "POST",
-    headers: { "content-type": "application/json", ...(tokenValue ? { authorization: `Bearer ${tokenValue}` } : {}), ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": checkout },
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(tokenValue ? { authorization: `Bearer ${tokenValue}` } : {}), ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": checkout },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: args }),
   }));
   return { project, daemon, token, request };
