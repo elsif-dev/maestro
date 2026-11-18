@@ -1,0 +1,19 @@
+# Session summary
+
+Started: 2026-11-16T15:00:00.000Z
+
+## Throughput
+
+Throughput unavailable: no samples
+
+## Costs
+
+- sonnet / claude: 2 runs, $0.000000
+
+## Worktrees
+
+- /repo/wt/alpha (feat/agent-gates-mockup-ux-f4): merged
+- /repo/wt/beta (feat/agent-gates-mockup-ux-f5): idle: no status
+
+tracker not configured
+PR client not configured
