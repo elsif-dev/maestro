@@ -58,7 +58,7 @@ const leaseDescriptions = {
 
 export function registerLeaseTools(server: McpServer, service: ReturnType<typeof createExplicitLeaseService>): void {
   const invoke = (fn: () => unknown) => { try { return ok(fn()); } catch (e) { return fail(e instanceof Error ? e.message : String(e)); } };
-  server.registerTool("lease_acquire", { description: leaseDescriptions.lease_acquire, inputSchema: z.object({ command: z.string() }).strict() }, a => invoke(() => service.acquire(a.command)));
+  server.registerTool("lease_acquire", { description: leaseDescriptions.lease_acquire, inputSchema: z.object({ command: z.string(), kind: z.enum(["suite", "file", "compile", "install"]).optional() }).strict() }, a => invoke(() => service.acquire(a.command, a.kind)));
   const idSchema = z.object({ lease_id: z.number().int().positive().refine(Number.isSafeInteger, "must be a positive safe integer") }).strict();
   server.registerTool("lease_poll", { description: leaseDescriptions.lease_poll, inputSchema: idSchema }, a => invoke(() => service.poll(a.lease_id)));
   server.registerTool("lease_cancel", { description: leaseDescriptions.lease_cancel, inputSchema: idSchema }, a => invoke(() => service.cancel(a.lease_id)));
