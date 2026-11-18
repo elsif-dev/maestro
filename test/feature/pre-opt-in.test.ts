@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { gatePath, gateRepo } from "../helpers/gate.ts";
 
@@ -39,6 +40,71 @@ test("F12 S1 committed opt-in classification distinguishes strict, equal, and af
     assert.equal(before.kind, "pre_opt_in", "the valid document commit predates committed opt-in");
     assert.ok(epoch(before.readyAt) < epoch(before.optedInAt));
   } finally { p.store.close(); }
+});
+
+test("F12 committed config with this repo's built-in role patches validates and classifies", async () => {
+  const p = gateRepo(false);
+  try {
+    dateBaseCommit(p, "2029-01-01T00:00:00Z");
+    const actualConfig = readFileSync(new URL("../../.maestro/config.yml", import.meta.url), "utf8")
+      .replace("workflow: {test_command: npm run test:quiet}", "workflow: {test_command: npm run test:quiet, auto_approve: [plan]}");
+    writeFileSync(join(p.root, ".maestro/config.yml"), actualConfig);
+    mkdirSync(join(p.root, ".maestro/roles"), { recursive: true });
+    for (const name of ["reviewer", "dev", "tech-writer"])
+      writeFileSync(join(p.root, ".maestro/roles", `${name}.md`), readFileSync(new URL(`../../.maestro/roles/${name}.md`, import.meta.url)));
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml", ".maestro/roles"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan in real config"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" },
+    });
+    const classify = await classifier();
+    const result = await classify({ root: p.root, mainCheckout: p.root, configSource: join(p.root, ".maestro/config.yml"),
+      featureKey: "demo/F2-gate", stage: "plan", path: gatePath, currentStages: ["plan"], roles: ["dev"],
+      events: p.store.gateEvents, env: p.env });
+    assert.equal(result.kind, "pre_opt_in");
+    assert.equal(result.optedInAt, new Date(Date.parse("2030-01-01T00:00:00Z")).toISOString());
+  } finally { p.store.close(); }
+});
+
+test("F12 historical config still classifies after a referenced prompt is removed", async () => {
+  const p = gateRepo(false);
+  try {
+    dateBaseCommit(p, "2029-01-01T00:00:00Z");
+    const actualConfig = readFileSync(new URL("../../.maestro/config.yml", import.meta.url), "utf8")
+      .replace("workflow: {test_command: npm run test:quiet}", "workflow: {test_command: npm run test:quiet, auto_approve: [plan]}");
+    writeFileSync(join(p.root, ".maestro/config.yml"), actualConfig);
+    mkdirSync(join(p.root, ".maestro/roles"), { recursive: true });
+    for (const name of ["reviewer", "dev", "tech-writer"])
+      writeFileSync(join(p.root, ".maestro/roles", `${name}.md`), readFileSync(new URL(`../../.maestro/roles/${name}.md`, import.meta.url)));
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml", ".maestro/roles"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan with reviewer prompt"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" },
+    });
+    execFileSync("git", ["-C", p.root, "rm", ".maestro/roles/reviewer.md"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "rename historical reviewer prompt"]);
+    const result = await (await classifier())({ root: p.root, mainCheckout: p.root,
+      configSource: join(p.root, ".maestro/config.yml"), featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env });
+    assert.equal(result.kind, "pre_opt_in");
+    assert.equal(result.optedInAt, new Date(Date.parse("2030-01-01T00:00:00Z")).toISOString());
+  } finally { p.store.close(); }
+});
+
+test("F12 config history follows the main checkout source when the worktree has no config", async () => {
+  const feature = gateRepo(false);
+  const main = gateRepo(false);
+  try {
+    dateBaseCommit(feature, "2029-01-01T00:00:00Z");
+    execFileSync("git", ["-C", feature.root, "rm", "-f", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", feature.root, "commit", "-qm", "worktree uses main config"]);
+    dateBaseCommit(main, "2028-01-01T00:00:00Z");
+    enableOptIn(main, "2030-01-01T00:00:00Z");
+    const classify = await classifier();
+    const result = await classify({ root: feature.root, mainCheckout: main.root, configSource: join(main.root, ".maestro/config.yml"),
+      featureKey: "demo/F2-gate", stage: "plan", path: gatePath, currentStages: ["plan"], roles: ["dev"],
+      events: feature.store.gateEvents, env: feature.env });
+    assert.equal(result.kind, "pre_opt_in");
+    assert.equal(result.optedInAt, new Date(Date.parse("2030-01-01T00:00:00Z")).toISOString());
+  } finally { feature.store.close(); main.store.close(); }
 });
 
 test("F12 S1 equal and post-opt-in ready commits stay on the normal critic path", async () => {
@@ -107,12 +173,36 @@ test("F12 S7 schema-invalid committed opt-in history fails closed", async () => 
     const classify = await classifier();
     const configPath = `${p.root}/.maestro/config.yml`;
     const invalid = execFileSync("git", ["-C", p.root, "show", "HEAD:.maestro/config.yml"], { encoding: "utf8" })
-      .replace("auto_approve: []", "auto_approve: [plan]\ninvalid_schema_key: true");
+      .replace("auto_approve: []", "auto_approve: [not-a-stage]");
     writeFileSync(configPath, invalid);
     execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
     execFileSync("git", ["-C", p.root, "commit", "-qm", "invalid opt-in config"]);
     await assert.rejects(Promise.resolve(classify({ root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
       currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env })),
+    (error: { code?: string }) => error.code === "pre_opt_in_classification");
+  } finally { p.store.close(); }
+});
+
+test("F12 rejects a committed config whose YAML top level is not a mapping", async () => {
+  const p = gateRepo(false);
+  try {
+    writeFileSync(`${p.root}/.maestro/config.yml`, "[]\n");
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "malformed config mapping"]);
+    await assert.rejects((await classifier())({ root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan",
+      path: gatePath, currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env }),
+    (error: { code?: string }) => error.code === "pre_opt_in_classification");
+  } finally { p.store.close(); }
+});
+
+test("F12 rejects a committed config whose workflow is not a mapping", async () => {
+  const p = gateRepo(false);
+  try {
+    writeFileSync(`${p.root}/.maestro/config.yml`, "workflow: bad\n");
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "malformed workflow config"]);
+    await assert.rejects((await classifier())({ root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan",
+      path: gatePath, currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env }),
     (error: { code?: string }) => error.code === "pre_opt_in_classification");
   } finally { p.store.close(); }
 });

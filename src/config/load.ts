@@ -14,6 +14,7 @@ import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
   AUTO_APPROVE_STAGES,
+  type AutoApproveStage,
   ConfigError,
   ConfigSchema,
   LocalConfigSchema,
@@ -104,6 +105,25 @@ function validate(data: Obj, file: string, local: Obj | undefined, base: PromptB
   }
   errors.push(...checkPromptFiles(data, base, (role) => (file === COMMITTED ? COMMITTED : attribute(["roles", role], data, local))));
   return { parsed: parsed.success ? parsed.data : undefined, errors };
+}
+
+/** Read only the historical opt-in field; old prompts and roles are not current config inputs. */
+export function parseCommittedAutoApprove(text: string): AutoApproveStage[] {
+  const document = parseDocument(text);
+  if (document.errors.length) throw new ConfigError([`${COMMITTED}: not valid YAML: ${document.errors[0]!.message}`]);
+  const value = document.toJS({ maxAliasCount: 100 }) as unknown;
+  if (value !== null && value !== undefined && (typeof value !== "object" || Array.isArray(value)))
+    throw new ClassificationError(`${COMMITTED}: top level must be a mapping`);
+  const config = value && typeof value === "object" ? value as Obj : {};
+  if (Object.hasOwn(config, "workflow") &&
+      (!config.workflow || typeof config.workflow !== "object" || Array.isArray(config.workflow)))
+    throw new ClassificationError(`${COMMITTED}: workflow must be a mapping`);
+  const workflow = config.workflow === undefined ? {} : config.workflow as Obj;
+  const autoApproveSchema = ConfigSchema.shape.workflow.unwrap().shape.auto_approve;
+  const parsed = autoApproveSchema.safeParse(workflow.auto_approve);
+  if (!parsed.success)
+    throw new ConfigError([`${COMMITTED}: workflow.auto_approve: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`]);
+  return parsed.data;
 }
 
 /**

@@ -1,5 +1,6 @@
-import { parse as parseYaml } from 'yaml';
-import { ConfigSchema } from '../config/schema.ts';
+import { execFileSync } from 'node:child_process';
+import { dirname, relative } from 'node:path';
+import { parseCommittedAutoApprove } from '../config/load.ts';
 import { projectStoreKey } from '../config/load.ts';
 import type { GateEventsReader } from '../store/store.ts';
 import { ClassificationError } from './check.ts';
@@ -16,6 +17,7 @@ export type PreOptInClassification =
 export type ClassifyPreOptInInput = {
   root: string;
   mainCheckout: string;
+  configSource?: string;
   featureKey: string;
   stage: string;
   path: string;
@@ -31,12 +33,18 @@ function toClassificationError(error: unknown): ClassificationError {
 }
 
 /** Earliest committer time of a committed, schema-valid `.maestro/config.yml` listing `stage`. */
-function earliestCommittedOptIn(root: string, env: Record<string, string>, stage: string, git: GitHistory): number | null {
-  for (const commit of historyCommits(root, OPT_IN_CONFIG_PATH, env, git)) {
-    const data: unknown = parseYaml(commit.text);
-    const parsed = ConfigSchema.safeParse(data);
-    if (!parsed.success) throw new Error(`invalid committed ${OPT_IN_CONFIG_PATH}: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`);
-    if (parsed.data.workflow.auto_approve.includes(stage as typeof parsed.data.workflow.auto_approve[number])) return commit.at;
+function configCheckout(source: string, env: Record<string, string>): string {
+  return execFileSync('git', ['-C', dirname(source), 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function earliestCommittedOptIn(input: ClassifyPreOptInInput, stage: string, git: GitHistory): number | null {
+  const historyRoot = input.configSource ? configCheckout(input.configSource, input.env) : input.root;
+  const path = input.configSource ? relative(historyRoot, input.configSource).replaceAll('\\', '/') : OPT_IN_CONFIG_PATH;
+  for (const commit of historyCommits(historyRoot, path, input.env, git)) {
+    const stages = parseCommittedAutoApprove(commit.text);
+    if (stages.includes(stage as typeof stages[number])) return commit.at;
   }
   return null;
 }
@@ -52,7 +60,7 @@ function classify(input: ClassifyPreOptInInput): PreOptInClassification {
   if (!currentStages.includes(stage)) return { kind: 'normal' };
 
   const projectKey = projectStoreKey(input.mainCheckout);
-  const committedAt = earliestCommittedOptIn(root, env, stage, git);
+  const committedAt = earliestCommittedOptIn(input, stage, git);
   const loadedAt = earliestEventAt(events, projectKey, stage, OPT_IN_CONFIG_PATH, 'opt_in_load');
   const optedInCandidates = [committedAt, loadedAt].filter((value): value is number => value !== null);
   if (optedInCandidates.length === 0) return { kind: 'normal' };

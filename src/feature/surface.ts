@@ -170,7 +170,7 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
     if (gated && config) {
       try {
         observeAutoApproveLoad(config, store, now, env);
-        preOptIn = await classifyPreOptIn({ root: info.root, mainCheckout: config.mainCheckout, featureKey: ref.key,
+        preOptIn = await classifyPreOptIn({ root: info.root, mainCheckout: config.mainCheckout, configSource: config.configSource, featureKey: ref.key,
           stage: listed === "architecture" ? "hld" : listed, path: rel, currentStages: config.workflow.auto_approve,
           roles, events: store.gateEvents, env });
       } catch (error) {
@@ -219,7 +219,7 @@ export async function featureGateVerdict(ctx: { store: import("../store/store.ts
   try {
     if (listedStage && config.workflow.auto_approve.includes(listedStage as never)) {
       observeAutoApproveLoad(config, ctx.store, ctx.now ?? Date.now, ctx.env);
-      classification = await classifyPreOptIn({ root, mainCheckout: config.mainCheckout, featureKey: ref.key, stage: listedStage,
+      classification = await classifyPreOptIn({ root, mainCheckout: config.mainCheckout, configSource: config.configSource, featureKey: ref.key, stage: listedStage,
         path: rel, currentStages: config.workflow.auto_approve, roles: Object.keys(config.roles), events: ctx.store.gateEvents, env: ctx.env });
     }
   } catch (error) {

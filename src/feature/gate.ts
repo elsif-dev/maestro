@@ -134,7 +134,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
   let classification: PreOptInClassification;
   try {
     observeAutoApproveLoad(o.config, o.store, o.now, o.env);
-    classification = await classifyPreOptIn({ root: o.root, mainCheckout: o.config.mainCheckout, featureKey: o.ref.key,
+    classification = await classifyPreOptIn({ root: o.root, mainCheckout: o.config.mainCheckout, configSource: o.config.configSource, featureKey: o.ref.key,
       stage: gateStage, path, currentStages: o.config.workflow.auto_approve, roles: Object.keys(o.config.roles),
       events: o.store.gateEvents, env: o.env });
   } catch (error) {
