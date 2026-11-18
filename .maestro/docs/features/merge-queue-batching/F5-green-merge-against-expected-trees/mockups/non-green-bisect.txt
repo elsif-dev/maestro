@@ -9,14 +9,64 @@ maestro merge-queue status
 merge_queue_status (JSON)
 {
   "entries": [
-    { "pr": 481, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
-    { "pr": 482, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
-    { "pr": 483, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
-    { "pr": 484, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" }
+    {
+      "pr": 481,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 482,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 483,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 484,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    }
   ],
-  "queue": "same ordered entries as entries",
-  "lock": { "state": "running" },
-  "driver": { "state": "running", "phase": "bisect" },
+  "queue": [
+    {
+      "pr": 481,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 482,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 483,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    },
+    {
+      "pr": 484,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+    }
+  ],
+  "lock": {
+    "state": "running"
+  },
+  "driver": {
+    "state": "running",
+    "phase": "bisect"
+  },
   "incident": null
 }
 

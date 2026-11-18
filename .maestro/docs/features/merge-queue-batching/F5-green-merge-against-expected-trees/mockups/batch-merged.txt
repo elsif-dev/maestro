@@ -9,14 +9,61 @@ maestro merge-queue status
 merge_queue_status (JSON)
 {
   "entries": [
-    { "pr": 481, "state": "merged", "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1", "batch_id": "batch-204" },
-    { "pr": 482, "state": "merged", "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789", "batch_id": "batch-204" },
-    { "pr": 483, "state": "merged", "merge_sha": "2c3d4e5f60718293a4b5c6d7e8f90123456789a1", "batch_id": "batch-204" },
-    { "pr": 484, "state": "merged", "merge_sha": "3d4e5f60718293a4b5c6d7e8f90123456789a1b2", "batch_id": "batch-204" }
+    {
+      "pr": 481,
+      "state": "merged",
+      "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "merged",
+      "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "merged",
+      "merge_sha": "2c3d4e5f60718293a4b5c6d7e8f90123456789a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "merged",
+      "merge_sha": "3d4e5f60718293a4b5c6d7e8f90123456789a1b2",
+      "batch_id": "batch-204"
+    }
   ],
-  "queue": "same ordered entries as entries",
+  "queue": [
+    {
+      "pr": 481,
+      "state": "merged",
+      "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "merged",
+      "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "merged",
+      "merge_sha": "2c3d4e5f60718293a4b5c6d7e8f90123456789a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "merged",
+      "merge_sha": "3d4e5f60718293a4b5c6d7e8f90123456789a1b2",
+      "batch_id": "batch-204"
+    }
+  ],
   "lock": null,
-  "driver": { "state": "idle" },
+  "driver": {
+    "state": "idle"
+  },
   "incident": null
 }
 

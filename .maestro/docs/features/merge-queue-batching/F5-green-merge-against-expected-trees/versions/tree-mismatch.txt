@@ -2,7 +2,7 @@ maestro merge-queue status
 
  driver: stopped (tree mismatch)
  #481 merged: merge_sha=7aa1e31f0478c921df9673645530b513b7ecb8a1  batch_id=batch-204
- #482 failed: post-merge tree mismatch; expected_tree=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19  batch_id=batch-204
+ #482 merged: merge_sha=1b2c3d4e5f60718293a4b5c6d7e8f90123456789  batch_id=batch-204
  #483 failed: batch stopped after tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19  batch_id=batch-204
  #484 failed: batch stopped after tree mismatch; expected_tree=a3c5e7f9012b4d6f8a0c1e3b5d7f9024a6c8e013; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19  batch_id=batch-204
  TREE MISMATCH: batch=batch-204 landed_pr=482 merge_sha=1b2c3d4e5f60718293a4b5c6d7e8f90123456789
@@ -14,14 +14,62 @@ maestro merge-queue status
 merge_queue_status (JSON)
 {
   "entries": [
-    { "pr": 481, "state": "merged", "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1", "batch_id": "batch-204" },
-    { "pr": 482, "state": "merged", "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789", "batch_id": "batch-204" },
-    { "pr": 483, "state": "failed", "reason": "batch stopped after tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19", "batch_id": "batch-204" },
-    { "pr": 484, "state": "failed", "reason": "batch stopped after tree mismatch; expected_tree=a3c5e7f9012b4d6f8a0c1e3b5d7f9024a6c8e013; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19", "batch_id": "batch-204" }
+    {
+      "pr": 481,
+      "state": "merged",
+      "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "merged",
+      "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "failed",
+      "reason": "batch stopped after tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "failed",
+      "reason": "batch stopped after tree mismatch; expected_tree=a3c5e7f9012b4d6f8a0c1e3b5d7f9024a6c8e013; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19",
+      "batch_id": "batch-204"
+    }
   ],
-  "queue": "same ordered entries as entries",
+  "queue": [
+    {
+      "pr": 481,
+      "state": "merged",
+      "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "merged",
+      "merge_sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "failed",
+      "reason": "batch stopped after tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "failed",
+      "reason": "batch stopped after tree mismatch; expected_tree=a3c5e7f9012b4d6f8a0c1e3b5d7f9024a6c8e013; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19",
+      "batch_id": "batch-204"
+    }
+  ],
   "lock": null,
-  "driver": { "state": "stopped", "reason": "tree mismatch" },
+  "driver": {
+    "state": "stopped",
+    "reason": "tree mismatch"
+  },
   "incident": {
     "batch_id": "batch-204",
     "landed_pr": 482,
@@ -47,5 +95,5 @@ merge_queue_wait (controller; PR 483, affected survivor)
   "entry_id": 9103,
   "pr": 483,
   "state": "failed",
-  "reason": "post-merge tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19"
+  "reason": "batch stopped after tree mismatch; expected_tree=92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234; actual_tree=5c71e8a204df9361b0c72f48a9e31d605f2a7c19"
 }
