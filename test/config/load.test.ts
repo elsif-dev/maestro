@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { main } from "../../src/cli/main.ts";
@@ -635,6 +636,24 @@ test("F12 S2 config observer is append-once with an injected clock; loadConfig a
     const observations = p.store.gateEvents.forGate(p.root, "plan", ".maestro/config.yml").filter((row) => row.type === "opt_in_load");
     assert.equal(observations.length, 1);
     assert.equal(observations[0]?.at, 1_800_000_000_123);
+  } finally { p.store.close(); }
+});
+
+test("F12 S2 observer records the actual config source and byte digest, and wraps store failures", async () => {
+  const p = (await import("../helpers/gate.ts")).gateRepo(false);
+  try {
+    const { observeAutoApproveLoad } = await import("../../src/config/load.ts") as Record<string, unknown>;
+    const loaded = loadConfig(p.root);
+    const config = { ...loaded, workflow: { ...loaded.workflow, auto_approve: ["plan"] } };
+    const source = join(config.dir, "config.yml");
+    const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
+    (observeAutoApproveLoad as (config: unknown, store: unknown, now: () => number) => void)(config, p.store, () => 123);
+    const event = p.store.gateEvents.forGate(p.root, "plan", ".maestro/config.yml").find((row) => row.type === "opt_in_load");
+    assert.equal(event?.data.source, source);
+    assert.equal(event?.data.digest, digest);
+    assert.throws(() => (observeAutoApproveLoad as (config: unknown, store: unknown, now: () => number) => void)(config,
+      { gateEvents: { appendOnce() { throw new Error("store write failed"); } } }, () => 456),
+    (error: { code?: string }) => error.code === "pre_opt_in_classification");
   } finally { p.store.close(); }
 });
 

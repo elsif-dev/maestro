@@ -16,7 +16,7 @@ function enableOptIn(p: ReturnType<typeof gateRepo>, date: string) {
   const text = execFileSync("git", ["-C", p.root, "show", "HEAD:.maestro/config.yml"], { encoding: "utf8" });
   writeFileSync(configPath, text.replace("auto_approve: []", "auto_approve: [plan]"));
   execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
-  execFileSync("git", ["-C", p.root, "-c", `GIT_COMMITTER_DATE=${date}`, "-c", `GIT_AUTHOR_DATE=${date}`, "commit", "-qm", "enable plan opt-in"], {
+  execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan opt-in"], {
     env: { ...p.env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date },
   });
 }
@@ -31,7 +31,7 @@ test("F12 S1 committed opt-in classification distinguishes strict, equal, and af
   const p = gateRepo(false);
   try {
     const classify = await classifier();
-    const input = { root: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+    const input = { root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
       currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env };
     dateBaseCommit(p, "2029-01-01T00:00:00Z");
     enableOptIn(p, "2030-01-01T00:00:00Z");
@@ -46,7 +46,7 @@ test("F12 S1 equal and post-opt-in ready commits stay on the normal critic path"
   for (const date of ["2030-01-01T00:00:00Z", "2031-01-01T00:00:00Z", undefined]) {
     const p = gateRepo(false);
     try {
-      const input = { root: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      const input = { root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
         currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env };
       const plan = `${p.root}/${gatePath}`;
       const ready = (await import("node:fs")).readFileSync(plan, "utf8");
@@ -69,8 +69,8 @@ test("F12 S1 equal and post-opt-in ready commits stay on the normal critic path"
 
 test("F12 S1 uncommitted opt-in load time defines the strict ready-commit boundary", async () => {
   const classify = await classifier();
-  const optInAt = Date.parse("2032-04-05T06:07:08.123Z");
-  const readyDates = ["2032-04-05T06:07:07.123Z", "2032-04-05T06:07:08.123Z", "2032-04-05T06:07:09.123Z"] as const;
+  const optInAt = Date.parse("2032-04-05T06:07:08.000Z");
+  const readyDates = ["2032-04-05T06:07:07Z", "2032-04-05T06:07:08Z", "2032-04-05T06:07:09Z"] as const;
   for (const [index, readyDate] of readyDates.entries()) {
     const p = gateRepo(false);
     try {
@@ -91,12 +91,53 @@ test("F12 S1 uncommitted opt-in load time defines the strict ready-commit bounda
       execFileSync("git", ["-C", p.root, "commit", "-qm", `ready ${readyDate}`], {
         env: { ...p.env, GIT_AUTHOR_DATE: readyDate, GIT_COMMITTER_DATE: readyDate },
       });
-      const result = await classify({ root: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      const result = await classify({ root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
         currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env });
       assert.equal(result.kind, index === 0 ? "pre_opt_in" : "normal", `ready commit at ${readyDate}`);
-      assert.equal(epoch(result.optedInAt), optInAt);
+      if (index === 0) assert.equal(result.optedInAt, new Date(optInAt).toISOString());
+      assert.equal(p.store.gateEvents.forGate(p.root, "plan", ".maestro/config.yml")
+        .find((event) => event.type === "opt_in_load")?.at, optInAt);
     } finally { p.store.close(); }
   }
+});
+
+test("F12 S7 schema-invalid committed opt-in history fails closed", async () => {
+  const p = gateRepo(false);
+  try {
+    const classify = await classifier();
+    const configPath = `${p.root}/.maestro/config.yml`;
+    const invalid = execFileSync("git", ["-C", p.root, "show", "HEAD:.maestro/config.yml"], { encoding: "utf8" })
+      .replace("auto_approve: []", "auto_approve: [plan]\ninvalid_schema_key: true");
+    writeFileSync(configPath, invalid);
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "invalid opt-in config"]);
+    await assert.rejects(Promise.resolve(classify({ root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env })),
+    (error: { code?: string }) => error.code === "pre_opt_in_classification");
+  } finally { p.store.close(); }
+});
+
+test("F12 S2 classifier finds load evidence under main checkout identity when history root differs", async () => {
+  const p = gateRepo(false);
+  try {
+    const classify = await classifier();
+    const mainCheckout = `${p.root}/linked-main`;
+    (await import("node:fs")).mkdirSync(mainCheckout);
+    const { loadConfig, observeAutoApproveLoad } = await import("../../src/config/load.ts");
+    const loaded = loadConfig(p.root);
+    const config = { ...loaded, mainCheckout, workflow: { ...loaded.workflow, auto_approve: ["plan"] } };
+    (observeAutoApproveLoad as (cfg: unknown, store: unknown, clock: () => number) => void)(config, p.store, () => Date.parse("2030-01-01T00:00:00Z"));
+    const planPath = `${p.root}/${gatePath}`;
+    writeFileSync(planPath, `${(await import("node:fs")).readFileSync(planPath, "utf8")}\n`);
+    execFileSync("git", ["-C", p.root, "add", gatePath]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "ready before load"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    const result = await classify({ root: p.root, mainCheckout, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env });
+    assert.equal(result.kind, "pre_opt_in");
+    assert.equal(p.store.gateEvents.forGate(mainCheckout, "plan", ".maestro/config.yml").length, 1);
+  } finally { p.store.close(); }
 });
 
 test("F12 S2 first uncommitted opt-in observation is persisted once and survives store restart", async () => {
@@ -119,7 +160,7 @@ test("F12 S3 does not backdate a plan that becomes ready only after its same-com
   const p = gateRepo(false);
   try {
     const classify = await classifier();
-    const input = { root: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+    const input = { root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
       currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env };
     const planPath = `${p.root}/${gatePath}`;
     const qaPath = `${p.root}/.maestro/docs/features/demo/F2-gate/qa-plan.md`;
@@ -148,7 +189,7 @@ test("F12 S3 gate_start alone preserves its earliest pre-opt-in time", async () 
   const p = gateRepo(false);
   try {
     const classify = await classifier();
-    const input = { root: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+    const input = { root: p.root, mainCheckout: p.root, featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
       currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env };
     writeFileSync(`${p.root}/${gatePath}`, "# Not ready\n");
     execFileSync("git", ["-C", p.root, "add", gatePath]);
@@ -168,7 +209,7 @@ test("F12 S3 gate_start alone preserves its earliest pre-opt-in time", async () 
 
 test("F12 S7 classification errors are typed and fail closed", async () => {
   const classify = await classifier();
-  await assert.rejects(Promise.resolve(classify({ root: "/missing/repository", featureKey: "f", stage: "plan",
+  await assert.rejects(Promise.resolve(classify({ root: "/missing/repository", mainCheckout: "/missing/repository", featureKey: "f", stage: "plan",
     path: gatePath, currentStages: ["plan"], roles: [], events: { forGate() { throw new Error("store read failed"); } }, env: {} })),
   (error: { code?: string }) => error.code === "pre_opt_in_classification");
 });

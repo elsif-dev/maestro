@@ -1,7 +1,10 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseDocument } from "yaml";
+import type { GateEvents } from "../store/store.ts";
+import { ClassificationError } from "../feature/check.ts";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { leaseCapacity } from "./home.ts";
 import { expand } from "./candidates.ts";
@@ -9,6 +12,7 @@ import { findCheckouts } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
+  AUTO_APPROVE_STAGES,
   ConfigError,
   ConfigSchema,
   LocalConfigSchema,
@@ -21,6 +25,11 @@ import {
 
 type Obj = Record<string, any>;
 const COMMITTED = "config.yml";
+
+/** Project-scoped event identity shared by opt-in observation and classification. */
+export function projectStoreKey(mainCheckout: string): string {
+  return realpathSync(mainCheckout);
+}
 
 function readYaml(path: string, file: string): { data?: Obj; errors: string[] } {
   const doc = parseDocument(readFileSync(path, "utf8"));
@@ -219,6 +228,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     mainCheckout,
     dir,
   };
+  Object.assign(cfg, { configSource: committedPath });
   if (final.lease_max_wait_s !== undefined) cfg.lease_max_wait_s = final.lease_max_wait_s;
   if (capacity !== undefined) cfg.leaseCapacity = capacity;
   if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
@@ -226,4 +236,29 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   if (final.billing !== undefined) cfg.billing = final.billing;
   if (final.agents !== undefined) cfg.agents = final.agents;
   return cfg;
+}
+
+const OPT_IN_CONFIG_PATH = ".maestro/config.yml";
+
+/**
+ * Post-validation observer: appends a project-scoped `opt_in_load` gate event the first time an
+ * already validated config lists a stage, using the injected store and clock. Separate from
+ * `loadConfig`, which stays pure; callers that gate on uncommitted opt-in must invoke this
+ * explicitly before using it.
+ */
+export function observeAutoApproveLoad(config: Config, store: { gateEvents: GateEvents }, now: () => number = Date.now): void {
+  try {
+    const key = projectStoreKey(config.mainCheckout);
+    const source = (config as Config & { configSource?: string }).configSource ?? join(config.dir, "config.yml");
+    const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
+    for (const stage of AUTO_APPROVE_STAGES) {
+      if (!config.workflow.auto_approve.includes(stage)) continue;
+      store.gateEvents.appendOnce({
+        key, stage, path: OPT_IN_CONFIG_PATH, version: 1, type: "opt_in_load",
+        unique_key: `opt-in-load:${stage}`, at: now(), data: { source, digest },
+      });
+    }
+  } catch (error) {
+    throw new ClassificationError(error instanceof Error ? error.message : String(error));
+  }
 }
