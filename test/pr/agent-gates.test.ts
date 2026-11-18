@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
+
+const START = "<!-- maestro:agent-approved-gates:start -->";
+const END = "<!-- maestro:agent-approved-gates:end -->";
+
+type Editor = {
+  renderAgentGates(audit: FeatureAudit): string;
+  validateAgentGatesMarkers(body: string): void;
+  applyAgentGatesSection(body: string, audit: FeatureAudit | undefined): string;
+};
+
+async function editor(): Promise<Editor> {
+  return import("../../src/pr/agent-gates.ts");
+}
+
+const audit: FeatureAudit = {
+  feature_key: "demo/F8-agent-approved-gates",
+  gates: [
+    { stage: "hld", path: "features/demo/F8/architecture.md", verdict: "approved", rounds: [
+      { round_number: 1, verdict: "approved", findings: [{ text: "Clarify rollout", blocking: false }],
+        strongest_objection: "Rollback owner unclear", same_runtime: false },
+    ] },
+    { stage: "qa-plan", path: "features/demo/F8/qa-plan.md", verdict: "failed", rounds: [
+      { round_number: 1, verdict: "failed", findings: [], failure_reason: "Both critic launches failed" },
+    ] },
+    { stage: "plan", path: "features/demo/F8/plan.md", verdict: "changes-requested", rounds: [
+      { round_number: 1, verdict: "blocked", findings: [{ text: "No rollback check", blocking: true, reason: "missing_requirement" }],
+        strongest_objection: "Cannot verify rollback", same_runtime: true },
+      { round_number: 2, verdict: "blocked", findings: [], strongest_objection: "Still unverified", same_runtime: false },
+    ], escalation: { author_position: "Checklist covers it", critic_position: "Needs observation",
+      open_blocking_findings: ["No observable rollback"], strongest_objection: "Cannot verify rollback" },
+    human_verdict: "changes-requested", human_reason: "Add a verification step", human_path: true },
+  ],
+};
+
+test("F8 S1 renders one complete marked section from the F6 projection", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const body = applyAgentGatesSection("Caller prose", audit);
+  assert.equal(body.split(START).length - 1, 1);
+  assert.equal(body.split(END).length - 1, 1);
+  assert.match(body, new RegExp(`${START}\n## Agent-approved gates[\\s\\S]*\n${END}`));
+  assert.ok(body.indexOf("Caller prose") < body.indexOf(START));
+});
+
+test("F8 S2 inserts after prose and before a final caller closing reference", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const body = applyAgentGatesSection("Caller prose\n\nCloses #269", audit);
+  assert.ok(body.indexOf("Caller prose") < body.indexOf(START));
+  assert.ok(body.indexOf(END) < body.indexOf("Closes #269"));
+  assert.match(body, /Closes #269$/);
+});
+
+test("F8 S3 refreshes only the interior and rerenders identically", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const old = `Before\r\n${START}\nobsolete\n${END}\r\nAfter\n\nCloses #269`;
+  const first = applyAgentGatesSection(old, audit);
+  assert.ok(first.startsWith(`Before\r\n${START}\n`));
+  assert.ok(first.endsWith(`${END}\r\nAfter\n\nCloses #269`));
+  assert.doesNotMatch(first, /obsolete/);
+  assert.equal(applyAgentGatesSection(first, audit), first);
+});
+
+test("F8 S4 removes a valid stale block and its insertion separators", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const original = "Caller prose\n\nCloses #269";
+  const withAudit = applyAgentGatesSection(original, audit);
+  assert.equal(applyAgentGatesSection(withAudit, undefined), original);
+  assert.equal(applyAgentGatesSection(original, undefined), original);
+});
+
+test("F8 S8 validates exact whole-line markers and rejects malformed structures", async () => {
+  const { validateAgentGatesMarkers, applyAgentGatesSection } = await editor();
+  const valid = `prefix\n${START}\ninterior\n${END}\nsuffix`;
+  assert.equal(validateAgentGatesMarkers(valid), undefined);
+  assert.equal(validateAgentGatesMarkers(`prose ${START} suffix\n${END} prose`), undefined);
+  assert.equal(applyAgentGatesSection(`prose ${START} suffix`, undefined), `prose ${START} suffix`);
+  for (const body of [START, END, `${END}\n${START}`, `${START}\n${START}\n${END}`,
+    `${START}\n${END}\n${END}`, `${START}\n${END}\n${START}\n${END}`]) {
+    assert.throws(() => validateAgentGatesMarkers(body), /marker|body|section/i, body);
+    assert.throws(() => applyAgentGatesSection(body, audit), /marker|body|section/i, body);
+  }
+});
+
+test("F8 S9 escapes stored Markdown, newlines, closing lines, and delimiter-looking text", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const hostile = structuredClone(audit);
+  hostile.gates[0]!.rounds[0]!.findings[0]!.text = `one\n## Injected heading\nCloses #999\n${START}\n${END}\n*bold* [link](bad)`;
+  hostile.gates[2]!.human_reason = "reason\n### Forged stage";
+  const body = applyAgentGatesSection("Prose", hostile);
+  assert.equal(body.split(START).length - 1, 1);
+  assert.equal(body.split(END).length - 1, 1);
+  assert.doesNotMatch(body, /^## Injected heading$|^### Forged stage$|^Closes #999$/m);
+  assert.doesNotMatch(body, /\*bold\* \[link\]\(bad\)/);
+  assert.match(body, /one/);
+  assert.match(body, /reason/);
+});
+
+test("F8 S10 renders every reported state without invented run IDs or revision hashes", async () => {
+  const { renderAgentGates } = await editor();
+  const rendered = renderAgentGates(audit);
+  for (const text of ["## Agent-approved gates", "### HLD", "### QA plan", "### Plan", "Round 1", "Round 2",
+    "approved", "blocked", "failed", "changes-requested", "Clarify rollout", "missing_requirement",
+    "No rollback check", "Rollback owner unclear", "Both critic launches failed", "Same runtime: no",
+    "Same runtime: yes", "Checklist covers it", "Needs observation", "No observable rollback",
+    "Cannot verify rollback", "Add a verification step"]) {
+    assert.ok(rendered.includes(text), `missing ${text}`);
+  }
+  for (const absent of ["critic_run_id", "author_run_id", "revision_hash", "attempt_reserved", "author_revision"]) {
+    assert.doesNotMatch(rendered, new RegExp(absent));
+  }
+  const approved = structuredClone(audit);
+  approved.gates[2]!.human_verdict = "approved";
+  approved.gates[2]!.verdict = "approved";
+  assert.match(renderAgentGates(approved), /Human verdict: approved/i);
+});
