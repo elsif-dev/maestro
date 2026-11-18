@@ -1,7 +1,11 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
+import type { GateEvents } from "../store/store.ts";
+import { ClassificationError } from "../feature/check.ts";
 import { applyBuiltins, loadBuiltins } from "./builtin.ts";
 import { leaseCapacity } from "./home.ts";
 import { expand } from "./candidates.ts";
@@ -9,6 +13,8 @@ import { findCheckouts } from "./checkout.ts";
 import { LOCAL_FILE, mergeConfig, versionMismatch } from "./merge.ts";
 import { normalizeWeights } from "./pools.ts";
 import {
+  AUTO_APPROVE_STAGES,
+  type AutoApproveStage,
   ConfigError,
   ConfigSchema,
   LocalConfigSchema,
@@ -21,6 +27,11 @@ import {
 
 type Obj = Record<string, any>;
 const COMMITTED = "config.yml";
+
+/** Project-scoped event identity shared by opt-in observation and classification. */
+export function projectStoreKey(mainCheckout: string): string {
+  return realpathSync(mainCheckout);
+}
 
 function readYaml(path: string, file: string): { data?: Obj; errors: string[] } {
   const doc = parseDocument(readFileSync(path, "utf8"));
@@ -94,6 +105,25 @@ function validate(data: Obj, file: string, local: Obj | undefined, base: PromptB
   }
   errors.push(...checkPromptFiles(data, base, (role) => (file === COMMITTED ? COMMITTED : attribute(["roles", role], data, local))));
   return { parsed: parsed.success ? parsed.data : undefined, errors };
+}
+
+/** Read only the historical opt-in field; old prompts and roles are not current config inputs. */
+export function parseCommittedAutoApprove(text: string): AutoApproveStage[] {
+  const document = parseDocument(text);
+  if (document.errors.length) throw new ConfigError([`${COMMITTED}: not valid YAML: ${document.errors[0]!.message}`]);
+  const value = document.toJS({ maxAliasCount: 100 }) as unknown;
+  if (value !== null && value !== undefined && (typeof value !== "object" || Array.isArray(value)))
+    throw new ClassificationError(`${COMMITTED}: top level must be a mapping`);
+  const config = value && typeof value === "object" ? value as Obj : {};
+  if (Object.hasOwn(config, "workflow") &&
+      (!config.workflow || typeof config.workflow !== "object" || Array.isArray(config.workflow)))
+    throw new ClassificationError(`${COMMITTED}: workflow must be a mapping`);
+  const workflow = config.workflow === undefined ? {} : config.workflow as Obj;
+  const autoApproveSchema = ConfigSchema.shape.workflow.unwrap().shape.auto_approve;
+  const parsed = autoApproveSchema.safeParse(workflow.auto_approve);
+  if (!parsed.success)
+    throw new ConfigError([`${COMMITTED}: workflow.auto_approve: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`]);
+  return parsed.data;
 }
 
 /**
@@ -218,6 +248,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     codexHome: process.env.CODEX_HOME || (homedir() ? join(homedir(), ".codex") : undefined),
     mainCheckout,
     dir,
+    configSource: committedPath,
   };
   if (final.lease_max_wait_s !== undefined) cfg.lease_max_wait_s = final.lease_max_wait_s;
   if (capacity !== undefined) cfg.leaseCapacity = capacity;
@@ -226,4 +257,45 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   if (final.billing !== undefined) cfg.billing = final.billing;
   if (final.agents !== undefined) cfg.agents = final.agents;
   return cfg;
+}
+
+const OPT_IN_CONFIG_PATH = ".maestro/config.yml";
+
+/**
+ * Post-validation observer: appends a project-scoped `opt_in_load` gate event the first time an
+ * already validated config lists a stage, using the injected store and clock. Separate from
+ * `loadConfig`, which stays pure; callers that gate on uncommitted opt-in must invoke this
+ * explicitly before using it.
+ */
+export function observeAutoApproveLoad(config: Config, store: { gateEvents: GateEvents }, now: () => number, env: Record<string, string | undefined> = process.env): void {
+  try {
+    const key = projectStoreKey(config.mainCheckout);
+    const source = config.configSource ?? join(config.dir, "config.yml");
+    const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
+    const gitOptions = { encoding: "utf8" as const, env, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+    const gitRoot = execFileSync("git", ["-C", dirname(source), "rev-parse", "--show-toplevel"], gitOptions).trim();
+    const committedPath = relative(gitRoot, source);
+    if (committedPath === ".." || committedPath.startsWith(`..${sep}`) || isAbsolute(committedPath))
+      throw new Error(`config source ${source} is outside its repository`);
+    let committedStages: unknown[] = [];
+    try {
+      const committedText = execFileSync("git", ["-C", gitRoot, "show", `HEAD:${committedPath}`], gitOptions);
+      const committedDoc = parseDocument(committedText);
+      if (committedDoc.errors.length) throw new Error(`invalid committed ${COMMITTED}: ${committedDoc.errors[0]!.message}`);
+      const committed = committedDoc.toJS() as Obj | null;
+      committedStages = Array.isArray(committed?.workflow?.auto_approve) ? committed.workflow.auto_approve : [];
+    } catch (error) {
+      const stderr = error && typeof error === "object" && "stderr" in error ? String(error.stderr) : "";
+      if (!/path .* (?:does not exist in 'HEAD'|exists on disk, but not in 'HEAD')/.test(stderr)) throw error;
+    }
+    for (const stage of AUTO_APPROVE_STAGES) {
+      if (!config.workflow.auto_approve.includes(stage) || committedStages.includes(stage)) continue;
+      store.gateEvents.appendOnce({
+        key, stage, path: OPT_IN_CONFIG_PATH, version: 1, type: "opt_in_load",
+        unique_key: `opt-in-load:${stage}`, at: now(), data: { source, digest },
+      });
+    }
+  } catch (error) {
+    throw new ClassificationError(error instanceof Error ? error.message : String(error));
+  }
 }

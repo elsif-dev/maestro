@@ -1,0 +1,24 @@
+http://127.0.0.1:4317/mockups/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/
+
+AskUserQuestion
+This plan was ready before this stage was opted in for critic review. Its existing ask stays with you.
+Approve this plan, or request changes?
+  ○ Approve (Recommended)
+  ○ Request changes
+
+$ maestro feature gate-verdict .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/plan.md --verdict approve --reason "Reviewed the rollout and rollback steps."
+{
+  "feature_key": "agent-gates-mockup-ux:F12",
+  "stage": "plan",
+  "path": ".maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/plan.md",
+  "revision_hash": "8a42c1e5d77b…f091",
+  "action": "human_verdict",
+  "verdict": "approve"
+}
+
+$ maestro feature approve .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/plan.md
+GATE: matching human verdict
+SOURCE: pre-opt-in ask
+REVISION HASH: 8a42c1e5d77b…f091
+STATUS: Approved
+RESULT: stage approved and committed

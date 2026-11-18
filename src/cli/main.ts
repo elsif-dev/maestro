@@ -133,6 +133,14 @@ const TASKS = 5;
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
 function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
+  if (result.action === "approved" && result.already_approved)
+    return "ACTION: approved\nSTATUS: Approved\nRESULT: already approved; no new verdict, audit rewrite, or approval commit\n";
+  if (result.action === "pre_opt_in_ask") {
+    const stageName = result.stage === "plan" ? "plan" : result.stage === "hld" ? "architecture" : "QA plan";
+    return [`ACTION: pre_opt_in_ask`, `ENTRY REASON: ${result.entry_reason}`, `READY AT: ${result.ready_at}`,
+      `OPTED IN AT: ${result.opted_in_at}`, `REVISION HASH: ${result.revision_hash}`, `CRITIC: not started`,
+      `NEXT: show the ${stageName} to the person and ask for approval or changes`].join("\n") + "\n";
+  }
   const next = result.action === "wait" ? `maestro wait ${result.critic_run_id}, then run maestro feature gate ${result.path}`
     : result.action === "revise" ? `revise ${result.path}, then call feature gate again`
     : result.action === "approved" ? `maestro feature approve ${result.path}`
@@ -483,6 +491,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           const result = await featureGateVerdict(ctx, cwd, pos[1]!, v.verdict, v.reason);
           if (v.json) json(io, result);
+          else if (result.source === "pre-opt-in ask")
+            io.stdout.write(`ACTION: human_verdict\nVERDICT: ${result.verdict}\nREVISION: sha256:${result.revision_hash}\n${result.verdict === "changes-requested" ? "PATH: pre-opt-in ask\n" : ""}`);
           else io.stdout.write(`VERDICT: ${result.verdict}\nREVISION: sha256:${result.revision_hash}\n${result.verdict === "changes-requested" ? "PATH: human_path\n" : ""}`);
           return OK;
         }
@@ -490,7 +500,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           const type = docType(pos[1]!);
           const stage = type === "architecture" ? "hld" : type;
           const listed = loadConfig(cwd, io.env).workflow.auto_approve.includes(stage as "hld" | "qa-plan" | "plan");
-          out = await featureApprove(cwd, io.env, pos[1]!, roles);
+          out = await featureApprove(cwd, io.env, pos[1]!, roles, undefined, Date.now);
           const approval = out as Awaited<ReturnType<typeof featureApprove>>;
           if ('error' in approval) {
             if (approval.error === 'ux_mockups_unavailable')
@@ -1282,7 +1292,7 @@ export async function main(argv: string[], io: IO): Promise<number> {
   } catch (e) {
     if (e instanceof GateError) {
       if (cmd === "feature" && rest.includes("--json")) json(io, serializeGateError(e));
-      else io.stderr.write(`ERROR [${e.code}]: ${e.message}\n${e.path ? `PATH: ${e.path}\n` : ""}${e.current_revision_hash ? `CURRENT REVISION: sha256:${e.current_revision_hash}\n` : ""}${e.verdict_revision_hash ? `VERDICT REVISION: sha256:${e.verdict_revision_hash}\n` : ""}`);
+      else io.stderr.write(`ERROR [${e.code}]: ${e.message}\n${e.path ? `PATH: ${e.path}\n` : ""}${e.current_revision_hash ? `CURRENT REVISION: sha256:${e.current_revision_hash}\n` : ""}${e.verdict_revision_hash ? `VERDICT REVISION: sha256:${e.verdict_revision_hash}\n` : ""}${e.code === "pre_opt_in_classification" ? "No critic dispatched. No human verdict accepted. Restore repository history/store access, then retry feature gate.\n" : ""}`);
       return ERROR;
     }
     if (e instanceof TaskError) {
