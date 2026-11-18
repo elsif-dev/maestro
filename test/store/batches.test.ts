@@ -5,6 +5,7 @@ import { openStore } from "../../src/store/sqlite.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { join } from "node:path";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { claimBatch } from "../../src/queue/queue.ts";
 
 test("S10: child ids attach only to an unchanged open attempt and one live member", t => {
   const f = createFakeDrain(); t.after(() => f.close());
@@ -113,4 +114,115 @@ test("batch accessors reject mismatched base and invalid expected-tree replaceme
   }
   db.close();
   store.close();
+});
+
+test("F5 S3/S4/S12: base replacement is atomic, survivor-only, and clears attempt heads but preserves sources", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 301, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "merged", merge_sha: "merged-a", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 302, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 1 });
+  const c = f.store.mergeQueue.insert({ pr: 303, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id, c.id], at: 1 });
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+    replaceBaseAndExpectedTrees(id: number, oldBase: string, newBase: string, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+    recordHead(id: number, entryId: number, sha: string, at: number): boolean;
+    headOf(id: number, entryId: number): string | undefined;
+    recordSourceSha(id: number, entryId: number, sha: string, at: number): boolean;
+    sourceShaOf(id: number, entryId: number): string | undefined;
+  };
+  const initial = [{ entry_id: a.id, expected_tree: "old-a" }, { entry_id: b.id, expected_tree: "old-b" }, { entry_id: c.id, expected_tree: "old-c" }];
+  assert.equal(api.setExpectedTrees(batch.id, initial, 2), true);
+  assert.equal(api.recordHead(batch.id, b.id, "head-b", 3), true);
+  assert.equal(api.recordHead(batch.id, b.id, "changed-b", 4), false);
+  assert.equal(api.recordSourceSha(batch.id, b.id, "source-b", 3), true);
+  assert.equal(api.recordSourceSha(batch.id, b.id, "changed-source", 4), false);
+  const survivors = [{ entry_id: b.id, expected_tree: "new-b" }, { entry_id: c.id, expected_tree: "new-c" }];
+  const before = api.readOpen({ id: batch.id })!;
+  for (const invalid of [
+    { old: "wrong", list: survivors },
+    { old: "base", list: survivors.slice(0, 1) },
+    { old: "base", list: [...survivors, survivors[0]!] },
+    { old: "base", list: [...survivors, initial[0]!] },
+  ]) {
+    assert.equal(api.replaceBaseAndExpectedTrees(batch.id, invalid.old, "new-base", invalid.list, 5), false);
+    assert.deepEqual(api.readOpen({ id: batch.id }), before);
+  }
+  assert.equal(api.replaceBaseAndExpectedTrees(batch.id, "base", "new-base", survivors, 6), true);
+  const after = api.readOpen({ id: batch.id })!;
+  assert.equal(after.base_tree, "new-base");
+  assert.equal(after.members.find(m => m.entry_id === a.id)?.expected_tree, "old-a");
+  assert.equal(f.store.mergeQueue.get(a.id)?.merge_sha, "merged-a");
+  assert.equal(after.members.find(m => m.entry_id === a.id)?.position, before.members.find(m => m.entry_id === a.id)?.position);
+  assert.equal(api.headOf(batch.id, b.id), undefined);
+  assert.equal(api.sourceShaOf(batch.id, b.id), "source-b");
+  assert.equal(api.recordHead(batch.id, b.id, "new-head-b", 7), true);
+});
+
+test("F5 S5/S6/S9: terminal close and durable immutable mismatch incidents", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 401, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "merging", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id], at: 2 });
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+    closeTerminal(id: number, at: number): boolean;
+    recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: "pending_comparison" | "confirmed_mismatch"; drain: "stopped"; nextStep: string; at: number }): boolean;
+    latestUnresolvedIncident(): { batchId: number; actualTree: string | null; state: string; mergeSha: string } | undefined;
+  };
+  assert.equal(api.closeTerminal(batch.id, 3), false);
+  const incident = { batchId: batch.id, entryId: a.id, landedPr: a.pr, mergeSha: "merge-a", expectedTree: "expected", actualTree: null, state: "pending_comparison" as const, drain: "stopped" as const, nextStep: "reconcile", at: 4 };
+  assert.equal(api.recordIncident(incident), true);
+  assert.equal(api.latestUnresolvedIncident()?.batchId, batch.id);
+  assert.equal(api.latestUnresolvedIncident()?.state, "pending_comparison");
+  assert.equal(api.latestUnresolvedIncident()?.actualTree, null);
+  assert.equal(api.latestUnresolvedIncident()?.mergeSha, "merge-a");
+  assert.equal(api.recordIncident({ ...incident, actualTree: "different", state: "confirmed_mismatch", at: 5 }), false);
+  const reopened = f.reopen().mergeQueue.batches as typeof api;
+  assert.equal(reopened.latestUnresolvedIncident()?.actualTree, null);
+  assert.equal(reopened.closeTerminal(batch.id, 6), false);
+  const next = f.store.mergeQueue.insert({ pr: 403, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "queued", updated_at: 3 });
+  const later = f.store.mergeQueue.insert({ pr: 404, branch: "d", worktree: "/d", report_to: "o", enqueued_at: 4, state: "queued", updated_at: 4 });
+  assert.equal(claimBatch(f.store, 6, [next, later], "base", [next.worktree, later.worktree]), null);
+
+  const b = f.store.mergeQueue.insert({ pr: 402, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "merged", merge_sha: "sha-b", updated_at: 2 });
+  const confirmedBatch = reopened.open({ base_tree: "base-b", entry_ids: [b.id], at: 7 });
+  const confirmed = { ...incident, batchId: confirmedBatch.id, entryId: b.id, landedPr: b.pr, actualTree: "observed", state: "confirmed_mismatch" as const, at: 8 };
+  assert.equal(reopened.recordIncident(confirmed), true);
+  assert.equal(reopened.recordIncident({ ...confirmed, actualTree: "rewritten", at: 9 }), false);
+  assert.equal(reopened.latestUnresolvedIncident()?.actualTree, "observed");
+});
+
+test("F5 S5: closeTerminal requires every unremoved member terminal and closes only once", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 451, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "merged", merge_sha: "sha-a", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 452, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 10 });
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & { closeTerminal(id: number, at: number): boolean };
+  assert.equal(api.closeTerminal(batch.id, 20), false);
+  assert.equal(f.store.mergeQueue.cas(b.id, { state: "integrating" }, { state: "failed", reason: "tree mismatch", updated_at: 25 }), true);
+  assert.equal(api.closeTerminal(batch.id, 30), true);
+  assert.equal(api.closeTerminal(batch.id, 31), false);
+  assert.equal(api.readOpen({ id: batch.id }), undefined);
+});
+
+test("F5 S7/S10: cursor and historical batch lookup survive close and reopen", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 501, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 502, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "bounced", updated_at: 1 });
+  const next = f.store.mergeQueue.insert({ pr: 503, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "queued", updated_at: 1 });
+  const later = f.store.mergeQueue.insert({ pr: 504, branch: "d", worktree: "/d", report_to: "o", enqueued_at: 4, state: "queued", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 2 });
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & { setResolveCursor(id: number, cursor: string | null, at: number): boolean; forEntry(entryId: number): number | undefined; closeTerminal(id: number, at: number): boolean };
+  assert.equal(api.setResolveCursor(batch.id, "uncertain-entry", 3), true);
+  assert.equal(api.setResolveCursor(batch.id, "retry-entry", 4), true);
+  assert.equal(api.readOpen({ id: batch.id })?.resolve_cursor, "retry-entry");
+  assert.equal(api.removeMember(batch.id, b.id, 5), true);
+  assert.equal(api.forEntry(a.id), batch.id);
+  assert.equal(api.forEntry(b.id), batch.id);
+  const reopened = f.reopen().mergeQueue.batches as typeof api;
+  assert.equal(reopened.forEntry(b.id), batch.id);
+  assert.equal(reopened.readOpen({ id: batch.id })?.resolve_cursor, "retry-entry");
+  assert.equal(claimBatch(f.store, 6, [next, later], "base", [next.worktree, later.worktree]), null);
+  assert.equal(f.store.mergeQueue.cas(a.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-a", updated_at: 7 }), true);
+  assert.equal(reopened.closeTerminal(batch.id, 8), true);
+  const closed = f.reopen().mergeQueue.batches as typeof api;
+  assert.equal(closed.forEntry(a.id), batch.id);
+  assert.equal(closed.forEntry(b.id), batch.id);
 });

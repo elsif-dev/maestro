@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import type { BatchMergeDeps, BatchMergeResult, CreateHeadManifest, CreateMergeBoundary, MergeBoundary } from "../../src/queue/boundaries.ts";
+import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
+import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+type Fixture = ReturnType<typeof fixture>;
+function fixture(t: { after(fn: () => void): void }, count = 4, qaClass: "green" | "real_red" | "inconclusive" = "green") {
+  const f = createFakeDrain();
+  t.after(() => f.close());
+  const entries = Array.from({ length: count }, (_, i) => f.store.mergeQueue.insert({
+    pr: 201 + i, branch: `branch-${i}`, worktree: `/owner/${i}`, report_to: "controller",
+    enqueued_at: i + 1, state: "integrating", updated_at: 1,
+  }));
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "main-tree", entry_ids: entries.map(e => e.id), at: 2 });
+  const stackPath = `/checkout/.maestro/worktrees/merge-queue-stack-${batch.id}`;
+  assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: "main-tree", updated_at: 2 }), true);
+  const trees = entries.map((entry, i) => ({ entry_id: entry.id, expected_tree: `prefix-${i + 1}` }));
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3), true);
+  assert.equal(f.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", 4), true);
+  for (const entry of entries) {
+    assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, 4), true);
+    f.scriptHeadPush(entry.id, `head-${entry.id}`, trees.find(x => x.entry_id === entry.id)!.expected_tree, entries.indexOf(entry) + 1);
+  }
+  assert.equal(f.store.mergeQueue.batches.recordQa(batch.id, { qa_class: qaClass, tested_tree: trees.at(-1)!.expected_tree, qa_run_id: "qa-1", updated_at: 5 }), true);
+  const approval = new Set(entries.map(e => e.id));
+  const deps: MergeBoundary & BatchMergeDeps = {
+    store: f.store, clock: { now: () => 10 }, approvalOf: e => approval.has(e.id),
+    stack: f, checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
+    headManifest: { async pushAndRecord() { throw new Error("unused in mergeBatch fixture"); }, validateHead(currentBatch, member) {
+      const tree = currentBatch.members.find(m => m.entry_id === member.id)?.expected_tree;
+      const head = f.headOf(member.id);
+      if (!head || head.tree !== tree || f.ownerHeadOf(member.id) !== head.sha || f.remoteHeadOf(member.id) !== head.sha) throw new Error("head drift");
+    }, headOf: f.headOf },
+    restackSurvivors(batchId, newBaseTree) {
+      const current = f.store.mergeQueue.batches.readOpen({ id: batchId })!;
+      const survivors = current.members.map(m => f.store.mergeQueue.get(m.entry_id)!).filter(e => !["merged", "failed", "bounced", "dequeued"].includes(e.state));
+      f.removeStack(batchId, stackPath);
+      f.prepareStack(batchId, stackPath, newBaseTree);
+      const replacement = survivors.map(e => ({ entry_id: e.id, expected_tree: f.apply(e, stackPath).tree! }));
+      const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+        replaceBaseAndExpectedTrees(id: number, oldBase: string, newBase: string, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+      };
+      assert.equal(api.replaceBaseAndExpectedTrees(batchId, current.base_tree, newBaseTree, replacement, 10), true);
+      return { expectedTrees: replacement };
+    },
+    mainTree: () => f.mainTree(),
+    prMerge: async member => f.prMerge(member.pr),
+  };
+  return { f, entries, batch, trees, approval, deps };
+}
+
+async function run(x: Fixture): Promise<BatchMergeResult> {
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  return mergeBatch(x.batch, x.deps);
+}
+
+function scriptSuccess(x: Fixture) {
+  for (const [i, entry] of x.entries.entries()) x.f.scriptPrMerge({
+    result: { pr: entry.pr, kind: "backend", url: "", head: `head-${entry.id}`, mergeable: true, merged: true, gates: [], merge_sha: `merge-${entry.id}` },
+    tree: x.trees[i]!.expected_tree,
+  });
+}
+
+test("S1/S2: four approved members merge in FIFO order with distinct SHAs and verified prefix trees", async t => {
+  const x = fixture(t); scriptSuccess(x);
+  assert.deepEqual(await run(x), { kind: "closed" });
+  assert.deepEqual(x.f.merges.map(m => m.pr), x.entries.map(e => e.pr));
+  assert.deepEqual(x.entries.map(e => x.f.store.mergeQueue.get(e.id)?.merge_sha), x.entries.map(e => `merge-${e.id}`));
+  assert.equal(new Set(x.entries.map(e => x.f.store.mergeQueue.get(e.id)?.merge_sha)).size, 4);
+  assert.equal(x.f.mainTree(), x.trees.at(-1)!.expected_tree);
+});
+
+test("S1/S12: unapproved, changed-head, and stale-QA members prevent the first merge", async t => {
+  for (const defect of ["approval", "head", "qa"] as const) {
+    const x = fixture(t, 1);
+    if (defect === "approval") x.approval.delete(x.entries[0]!.id);
+    if (defect === "head") x.f.scriptHeadPush(x.entries[0]!.id, "changed", "wrong-tree", 1);
+    if (defect === "qa") x.f.store.mergeQueue.batches.setExpectedTrees(x.batch.id, x.trees, 6);
+    assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" }, defect);
+    assert.deepEqual(x.f.merges, [], defect);
+  }
+});
+
+test("S2: MergeBoundary fetches origin main after the local main tree becomes stale", async () => {
+  const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  const repo = tempDir("f5-main-local-");
+  const origin = tempDir("f5-main-origin-");
+  git(origin, "init", "-q", "--bare");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.invalid");
+  git(repo, "config", "user.name", "Test");
+  writeFileSync(join(repo, "base.txt"), "base\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "push", "-q", "origin", "main:refs/heads/main");
+  git(repo, "fetch", "-q", "origin", "main");
+  const staleLocalTree = git(repo, "rev-parse", "main^{tree}");
+  const writer = join(tempDir("f5-main-writer-"), "writer");
+  execFileSync("git", ["clone", "-q", "-b", "main", origin, writer]);
+  git(writer, "config", "user.email", "test@example.invalid");
+  git(writer, "config", "user.name", "Test");
+  writeFileSync(join(writer, "remote.txt"), "new on remote\n"); git(writer, "add", "."); git(writer, "commit", "-qm", "remote advance");
+  git(writer, "push", "-q", "origin", "main:refs/heads/main");
+  const advancedRemoteTree = git(writer, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(advancedRemoteTree, staleLocalTree);
+  assert.equal(git(repo, "rev-parse", "main^{tree}"), staleLocalTree);
+  assert.equal(git(repo, "rev-parse", "origin/main^{tree}"), staleLocalTree, "tracking ref is stale before the boundary fetch");
+  const { createMergeBoundary } = await import("../../src/queue/merge-boundary.ts");
+  const factory: CreateMergeBoundary = createMergeBoundary;
+  const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const boundary = factory({ repo, mainRef: "main", env: { PATH: dirname(gitBin) }, prMerge: async () => { throw new Error("unused in tree test"); } });
+  assert.equal(boundary.mainTree(), advancedRemoteTree);
+  assert.equal(git(repo, "rev-parse", "origin/main^{tree}"), advancedRemoteTree);
+  assert.equal(git(repo, "rev-parse", "main^{tree}"), staleLocalTree);
+});
+
+test("S3: external main move hands off to survivor-only restack without bouncing", async t => {
+  const x = fixture(t, 2);
+  x.f.moveMain("external-tree");
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "external_move" });
+  assert.deepEqual(x.f.merges, []);
+  assert.deepEqual(x.entries.map(e => x.f.store.mergeQueue.get(e.id)?.state), ["integrating", "integrating"]);
+  const saved = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  assert.equal(saved.base_tree, "external-tree");
+  assert.equal(saved.qa_run_id, undefined);
+  assert.ok(x.f.stackCalls.some(c => c.op === "apply"));
+});
+
+test("S3: an external move leaves an already-merged prefix row and SHA untouched", async t => {
+  const x = fixture(t, 3);
+  const first = x.entries[0]!;
+  assert.equal(x.f.store.mergeQueue.cas(first.id, { state: "integrating" }, { state: "merged", merge_sha: "landed-first", updated_at: 6 }), true);
+  const original = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!.members[0]!;
+  x.f.moveMain("external-tree");
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "external_move" });
+  assert.equal(x.f.store.mergeQueue.get(first.id)?.merge_sha, "landed-first");
+  const saved = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  assert.deepEqual(saved.members[0], original);
+  assert.deepEqual(x.f.stackCalls.filter(c => c.op === "apply").map(c => c.entryId), x.entries.slice(1).map(e => e.id));
+  assert.equal(saved.qa_run_id, undefined);
+});
+
+test("S4: certain gate refusal bounces only that member and restacks survivors", async t => {
+  const x = fixture(t, 2);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false, gates: [{ name: "pr-open", ok: false, detail: "head moved" }] } });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason ?? "", /head moved/);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+  assert.ok(x.f.stackCalls.some(c => c.op === "apply"));
+});
+
+test("S4: refusal of the final non-terminal member closes without restacking", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
+  assert.deepEqual(await run(x), { kind: "closed" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.stackCalls.length, 0);
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }), undefined);
+});
+
+test("S5/S6: mismatch stops, records landed SHA, and fails survivors with exact trees", async t => {
+  const x = fixture(t, 2);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: "wrong-tree" });
+  assert.deepEqual(await run(x), { kind: "stop", reason: "confirmed_mismatch" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.merge_sha, "known-sha");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, `batch stopped after tree mismatch; expected_tree=${x.trees[1]!.expected_tree}; actual_tree=wrong-tree`);
+  assert.deepEqual(await run(x), { kind: "stop", reason: "confirmed_mismatch" });
+  assert.equal(x.f.merges.length, 1);
+});
+
+test("S5: a stop prevents a test-local caller from starting a sibling subset", async t => {
+  // This proves only mergeBatch's stop contract, not F6 resolve, which needs its own test when built.
+  const first = fixture(t, 1); const second = fixture(t, 1);
+  first.f.scriptPrMerge({ result: { pr: first.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "sha" }, tree: "mismatch" });
+  let startedSecond = false;
+  for (const subset of [first, second]) {
+    if (subset === second) startedSecond = true;
+    const result = await run(subset);
+    if (result.kind === "stop") break;
+  }
+  assert.equal(startedSecond, false);
+});
+
+test("S7: consumed red and inconclusive QA classes hand off without merging or redispatch", async t => {
+  for (const qa_class of ["real_red", "inconclusive"] as const) {
+    const x = fixture(t, 1, qa_class);
+    assert.deepEqual(await run(x), { kind: "handoff", reason: "not_green" });
+    assert.deepEqual(x.f.merges, []);
+    assert.equal(x.f.dispatchCount("qa"), 0);
+  }
+});
+
+test("S8: unreadable pre-merge tree prevents any remote merge", async t => {
+  const x = fixture(t, 1); x.f.scriptMainTree({ phase: "pre", afterMerges: 0, error: new Error("fetch failed") });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("S9: post-merge read failure persists pending comparison and never repeats remote merge", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: x.trees[0]!.expected_tree });
+  x.f.scriptMainTree({ phase: "post", afterMerges: 1, error: new Error("fetch failed") });
+  assert.deepEqual(await run(x), { kind: "stop", reason: "pending_comparison" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.merge_sha, "known-sha");
+  assert.deepEqual(await run(x), { kind: "stop", reason: "pending_comparison" });
+  assert.equal(x.f.merges.length, 1);
+});
+
+test("S12: recorded head tree must equal the member's expected prefix", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptHeadPush(x.entries[0]!.id, "wrong-head", "other-tree", 1);
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("S12: local, recorded, and remote head drift each block merge after checks start", async t => {
+  for (const part of ["local", "recorded", "remote"] as const) {
+    const x = fixture(t, 1);
+    const entry = x.entries[0]!;
+    if (part === "local") x.f.moveOwnerHead(entry.id, "moved-local");
+    if (part === "remote") x.f.moveRemoteHead(entry.id, "moved-remote");
+    if (part === "recorded") x.f.changeRecordedHead(entry.id, "moved-recorded");
+    assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" }, part);
+    assert.deepEqual(x.f.merges, [], part);
+  }
+});
+
+test("S8: missing main-tree capability and missing expected prefix fail before merge", async t => {
+  const noRead = fixture(t, 1);
+  (noRead.deps as unknown as { mainTree?: () => string }).mainTree = undefined;
+  assert.deepEqual(await run(noRead), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(noRead.f.merges, []);
+
+  const missingPrefix = fixture(t, 2);
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(missingPrefix.f.dbPath);
+  db.prepare("UPDATE merge_queue_batch_members SET expected_tree = NULL WHERE batch_id = ? AND entry_id = ?").run(missingPrefix.batch.id, missingPrefix.entries[0]!.id);
+  db.close();
+  assert.deepEqual(await run(missingPrefix), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(missingPrefix.f.merges, []);
+});
+
+test("F5 classifier-only: read-tagged pr-open and merge gates are retryable", async t => {
+  for (const [source, name] of [["first client.get", "pr-open"], ["pre-merge client.get", "merge"], ["evaluateGates client.get", "pr-open"]] as const) {
+    const x = fixture(t, 1);
+    x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+      gates: [{ name, ok: false, detail: source, error: { op: "read", detail: source } }] } });
+    assert.deepEqual(await run(x), { kind: "handoff", reason: "read_error" }, source);
+    assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+    assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor, undefined);
+  }
+});
+
+test("F5 classification: scan every failed gate; merge error outranks read error", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [
+      { name: "pr-open", ok: false, detail: "read", error: { op: "read", detail: "read" } },
+      { name: "mergeable", ok: false, detail: "also failed" },
+      { name: "merge", ok: false, detail: "merge", error: { op: "merge", detail: "merge" } },
+    ] } });
+  assert.deepEqual(await run(x), { kind: "stop", reason: "uncertain_merge" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+  assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor);
+});
+
+test("F5 classification: multiple failures from one swallowed read remain retryable", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [
+      { name: "pr-open", ok: false, detail: "read unavailable", error: { op: "read", detail: "read unavailable" } },
+      { name: "mergeable", ok: false, detail: "read unavailable" },
+      { name: "checks", ok: false, detail: "read unavailable" },
+    ] } });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "read_error" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+});
+
+test("F5 classification: successful response without merge SHA is uncertain", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [] }, tree: x.trees[0]!.expected_tree });
+  assert.deepEqual(await run(x), { kind: "stop", reason: "uncertain_merge" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+  assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor);
+});
+
+test("F5 classification: an untagged merge-named failure is a certain refusal", async t => {
+  const x = fixture(t, 2);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "merge", ok: false, detail: "observed refusal" }] } });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+});
+
+test("F5 retry: read error leaves merging member and next call retries without illegal self-transition", async t => {
+  const x = fixture(t, 1);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "pr-open", ok: false, detail: "read", error: { op: "read", detail: "read" } }] } });
+  scriptSuccess(x);
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "read_error" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
+  assert.deepEqual(await run(x), { kind: "closed" });
+  assert.equal(x.f.merges.length, 2);
+});
+
+test("S12 pushAndRecord refuses dirty, local-drift, and remote-drift owners before a leased push", async t => {
+  const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  const repo = tempDir("f5-head-repo-"); const origin = tempDir("f5-head-origin-");
+  git(origin, "init", "-q", "--bare");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
+  writeFileSync(join(repo, ".gitignore"), ".maestro/\n");
+  writeFileSync(join(repo, "base.txt"), "base\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  const baseCommit = git(repo, "rev-parse", "HEAD"); const baseTree = git(repo, "rev-parse", "HEAD^{tree}");
+  git(repo, "remote", "add", "origin", origin);
+  const owner = join(repo, ".maestro", "worktrees", "owner");
+  mkdirSync(dirname(owner), { recursive: true });
+  git(repo, "worktree", "add", "-qb", "feature", owner);
+  writeFileSync(join(owner, "feature.txt"), "own-change\n"); git(owner, "add", "."); git(owner, "commit", "-qm", "feature");
+  const source = git(owner, "rev-parse", "HEAD");
+  git(owner, "push", "-q", "origin", "HEAD:refs/heads/feature");
+  const stackPath = join(repo, ".maestro", "worktrees", "merge-queue-stack-1");
+  const stack = createStackGitBoundary({ repo, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  const f = createFakeDrain();
+  t.after(() => { f.close(); try { stack.removeStack(1, stackPath); } catch {} });
+  const entry = f.store.mergeQueue.insert({ pr: 6001, branch: "feature", worktree: owner, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [entry.id], at: 2 });
+  stack.prepareStack(batch.id, stackPath, baseTree);
+  const applied = stack.apply(entry, stackPath);
+  assert.equal(applied.class, "clean");
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: entry.id, expected_tree: applied.tree! }], 3), true);
+  const { createHeadManifest } = await import("../../src/queue/head-manifest.ts");
+  const factory: CreateHeadManifest = createHeadManifest;
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & { recordSourceSha(id: number, entryId: number, sha: string, at: number): boolean; headOf(id: number, entryId: number): string | undefined };
+  assert.equal(api.recordSourceSha(batch.id, entry.id, source, 4), true);
+  const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const bin = tempDir("f5-head-git-bin-"); const log = join(bin, "git-args");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${gitBin}' "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${bin}:${dirname(gitBin)}` };
+  let remoteReads = 0;
+  const remoteHead = async () => { remoteReads++; return git(origin, "rev-parse", "refs/heads/feature"); };
+  const manifest = factory({ store: f.store, stack, repo, remoteHead, clock: { now: () => 5 }, env });
+  const push = () => manifest.pushAndRecord(batch, entry, 1, stackPath, baseCommit, env);
+  writeFileSync(join(owner, "dirty.txt"), "dirty\n");
+  await assert.rejects(push(), /dirty|uncommitted/i);
+  assert.equal(remoteReads, 0, "owner cleanliness must precede remote recheck");
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), source);
+  assert.equal(api.headOf(batch.id, entry.id), undefined);
+  assert.equal(existsSync(log) && readFileSync(log, "utf8").includes("push"), false);
+  rmSync(join(owner, "dirty.txt"));
+  const remoteDrift = factory({ store: f.store, stack, repo, remoteHead: async () => { remoteReads++; return "moved-remote"; }, clock: { now: () => 5 }, env });
+  await assert.rejects(remoteDrift.pushAndRecord(batch, entry, 1, stackPath, baseCommit, env));
+  assert.equal(api.headOf(batch.id, entry.id), undefined);
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), source);
+  writeFileSync(join(owner, "feature.txt"), "moved-local\n"); git(owner, "add", "."); git(owner, "commit", "-qm", "moved-local");
+  const readsBeforeLocalDrift = remoteReads;
+  await assert.rejects(push());
+  assert.equal(remoteReads, readsBeforeLocalDrift, "local head recheck must precede remote read");
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), source);
+  git(owner, "reset", "--hard", source);
+  await push();
+  const pushed = git(stackPath, "rev-parse", "HEAD");
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), pushed);
+  assert.equal(git(owner, "rev-parse", "HEAD"), pushed);
+  assert.equal(api.headOf(batch.id, entry.id), pushed);
+  assert.match(readFileSync(log, "utf8"), new RegExp(`push --force-with-lease=feature:${source} origin ${pushed}:refs/heads/feature`));
+});

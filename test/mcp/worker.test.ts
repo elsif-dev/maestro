@@ -25,15 +25,16 @@ import { serve, stopServe } from "../../src/serve/lifecycle.ts";
 import { readPr, writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import type { WorkerBatchSeams } from "../../src/queue/boundaries.ts";
 
-async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: boolean; diffPaths?: string[]; diffError?: Error; testCommand?: boolean; skipTrees?: boolean; skipStack?: boolean; olderBatch?: boolean; ownerAsStack?: boolean; ambiguousBatches?: boolean } = {}) {
+async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: boolean; diffPaths?: string[]; diffError?: Error; testCommand?: boolean; skipTrees?: boolean; skipStack?: boolean; olderBatch?: boolean; ownerAsStack?: boolean; ambiguousBatches?: boolean; injectF5?: boolean; headFailure?: "push" | "post_push_mismatch"; gappedSurvivors?: boolean } = {}) {
   const config = CONFIG.replace("roles:\n", `${options.testCommand === false ? "" : 'workflow:\n  test_command: "true"\n'}roles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n`);
   const p = makeProject(config);
   const fake = createFakeDrain();
   execFileSync("git", ["-C", p.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "init"]);
   const ownerRoot = join(p.root, ".maestro", "worktrees");
   mkdirSync(ownerRoot, { recursive: true });
-  const owners = ["owner-a", "owner-b", ...(options.ambiguousBatches ? ["owner-c", "owner-d"] : [])].map((name) => {
+  const owners = ["owner-a", "owner-b", ...(options.ambiguousBatches || options.gappedSurvivors ? ["owner-c", "owner-d"] : [])].map((name) => {
     const path = join(ownerRoot, name);
     execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", name, path]);
     return realpathSync(path);
@@ -50,7 +51,7 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
     }));
     p.store.mergeQueue.batches.open({ base_tree: "older-base", entry_ids: oldMembers.map(m => m.id), at: 1 });
   }
-  const members = owners.slice(0, options.oneEntry ? 1 : 2).map((worktree, i) => p.store.mergeQueue.insert({
+  const members = owners.slice(0, options.oneEntry ? 1 : options.gappedSurvivors ? 4 : 2).map((worktree, i) => p.store.mergeQueue.insert({
     pr: 2401 + i, branch: `owner-${i}`, worktree, report_to: "owner", enqueued_at: i + 1, state: "testing", updated_at: i + 1,
   }));
   const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: members.map(m => m.id), at: 3 });
@@ -61,8 +62,14 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
     p.store.mergeQueue.batches.open({ base_tree: "other-base", entry_ids: otherMembers.map(m => m.id), at: 4 });
   }
   if (options.removeFirst && members.length > 1) p.store.mergeQueue.batches.removeMember(batch.id, members[0]!.id, 4);
-  const survivors = options.removeFirst ? members.slice(1) : members;
-  const trees = survivors.map((m, i) => ({ entry_id: m.id, expected_tree: i === survivors.length - 1 ? "tip" : "prefix" }));
+  if (options.gappedSurvivors) {
+    assert.equal(p.store.mergeQueue.cas(members[0]!.id, { state: "testing" }, { state: "merged", merge_sha: "merged-prefix", updated_at: 4 }), true);
+    assert.equal(p.store.mergeQueue.cas(members[2]!.id, { state: "testing" }, { state: "bounced", reason: "own gate refusal", updated_at: 4 }), true);
+    assert.equal(p.store.mergeQueue.batches.removeMember(batch.id, members[2]!.id, 4), true);
+  }
+  const survivors = options.gappedSurvivors ? [members[1]!, members[3]!] : options.removeFirst ? members.slice(1) : members;
+  const presentMembers = options.gappedSurvivors ? [members[0]!, ...survivors] : survivors;
+  const trees = presentMembers.map((m, i) => ({ entry_id: m.id, expected_tree: i === presentMembers.length - 1 ? "tip" : options.gappedSurvivors ? `prefix-${i + 1}` : "prefix" }));
   const stack = join(ownerRoot, `merge-queue-stack-${batch.id}`);
   mkdirSync(stack);
   if (!options.skipStack) p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: options.ownerAsStack ? owners[0]! : stack, base_tree: "base", updated_at: 5 });
@@ -75,8 +82,45 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
   const ctx = p.ctx();
   if (options.testCommand === false) ctx.cfg.workflow.test_command = "";
   if (options.oneEntry) ctx.self = ["/nonexistent-maestro-test-entry"];
+  if (options.injectF5) fake.setMain("base");
+  const f5Seams: WorkerBatchSeams = options.injectF5 ? {
+    headManifest: {
+      async pushAndRecord(currentBatch, member, survivorIndex) {
+        if (execFileSync("git", ["-C", member.worktree, "status", "--porcelain"], { encoding: "utf8" }).trim()) throw new Error("dirty owner worktree");
+        if (options.headFailure === "push" && survivorIndex === 2) throw new Error("push rejected for second member");
+        const tree = currentBatch.members.find(m => m.entry_id === member.id)?.expected_tree;
+        assert.ok(tree);
+        const sha = `head-${member.id}`;
+        fake.scriptHeadPush(member.id, sha, tree, survivorIndex);
+        if (options.headFailure === "post_push_mismatch" && survivorIndex === 2) throw new Error("remote head changed after push");
+        const api = p.store.mergeQueue.batches as typeof p.store.mergeQueue.batches & { recordHead(id: number, entryId: number, sha: string, at: number): boolean };
+        assert.equal(api.recordHead(currentBatch.id, member.id, sha, 6), true);
+      },
+      validateHead(currentBatch, member) {
+        assert.equal(fake.headOf(member.id)?.tree, currentBatch.members.find(m => m.entry_id === member.id)?.expected_tree);
+      },
+      headOf: fake.headOf,
+    },
+    mergeBoundaries: () => ({
+      store: p.store, clock: { now: () => 6 }, approvalOf: () => true,
+      stack: fake, checkoutRoot: p.root, lockIdentity: { run_id: "f4-queue", generation: 1 },
+      headManifest: f5Seams.headManifest!,
+      mainTree: () => fake.mainTree(), prMerge: async member => fake.prMerge(member.pr),
+      restackSurvivors(batchId, newBaseTree) {
+        const current = p.store.mergeQueue.batches.readOpen({ id: batchId })!;
+        const live = current.members.map(m => p.store.mergeQueue.get(m.entry_id)!).filter(e => !["merged", "failed", "bounced", "dequeued"].includes(e.state));
+        fake.removeStack(batchId, stack);
+        fake.prepareStack(batchId, stack, newBaseTree);
+        const replacement = live.map(e => ({ entry_id: e.id, expected_tree: fake.apply(e, stack).tree! }));
+        const api = p.store.mergeQueue.batches as typeof p.store.mergeQueue.batches & { replaceBaseAndExpectedTrees(id: number, oldBase: string, newBase: string, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean };
+        assert.equal(api.replaceBaseAndExpectedTrees(batchId, current.base_tree, newBaseTree, replacement, 6), true);
+        return { expectedTrees: replacement };
+      },
+    }),
+  } : {};
   const server = createWorkerServer({ store: p.store, token, now: () => 6, runsDir: p.runsDir, askWaitMs: 1,
     cfg: ctx.cfg, env: ctx.env, ctx,
+    ...f5Seams,
     combinedDiffPaths: (base: string, tip: string) => fake.combinedDiffPaths(base, tip),
     stackTipTree: () => "tip",
     childDispatch: async (_ctx: unknown, opts: any) => {
@@ -223,6 +267,99 @@ test("S3/S10: a stack attempt attaches one priority-1 QA child and refuses a dup
   assert.equal(second.result?.isError, true);
   assert.equal(f.fake.dispatchCount("qa"), 1);
   assert.deepEqual(f.fake.calls.filter(c => c.leasePriority === 1).map(c => c.role), ["qa"]);
+});
+
+test("F5 S12: batch QA dispatch waits for each recorded stacked head in survivor order", async t => {
+  const f = await f4WorkerFixture({ injectF5: true }); t.after(() => f.close());
+  const result = await f.call("dispatch", { role: "qa", brief: "full stack", cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.deepEqual(f.p.store.mergeQueue.batches.readOpen({ id: f.batch.id })?.members.map(m => (m as typeof m & { head_sha?: string }).head_sha),
+    f.survivors.map(m => f.fake.headOf(m.id)?.sha));
+  assert.ok(f.survivors.every(m => f.fake.headOf(m.id)?.sha), "all heads must be recorded before QA starts");
+  assert.deepEqual(f.fake.headPushes.map(p => p.entryId), f.survivors.map(m => m.id));
+  assert.equal(f.fake.calls[0]?.role, "qa");
+});
+
+test("F5 S12: gapped members push only live survivors at contiguous application indices", async t => {
+  const f = await f4WorkerFixture({ injectF5: true, gappedSurvivors: true }); t.after(() => f.close());
+  const result = await f.call("dispatch", { role: "qa", brief: "survivor stack", cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.deepEqual(f.fake.headPushes.map(({ entryId, survivorIndex }) => ({ entryId, survivorIndex })), [
+    { entryId: f.members[1]!.id, survivorIndex: 1 },
+    { entryId: f.members[3]!.id, survivorIndex: 2 },
+  ]);
+  assert.equal(f.fake.headOf(f.members[0]!.id), undefined, "already-merged prefix is never re-pushed");
+  assert.equal(f.fake.headOf(f.members[2]!.id), undefined, "removed middle member is never pushed");
+  assert.equal(f.fake.dispatchCount("qa"), 1);
+});
+
+test("F5 S12: a dirty owner stops head preparation before any batch QA launch", async t => {
+  const f = await f4WorkerFixture({ injectF5: true }); t.after(() => f.close());
+  writeFileSync(join(f.owners[0]!, "dirty.txt"), "uncommitted\n");
+  const result = await f.call("dispatch", { role: "qa", brief: "full stack", cwd: f.stack });
+  assert.equal(result.result?.isError, true, JSON.stringify(result));
+  assert.match(result.result?.content?.[0]?.text ?? "", /dirty|uncommitted/i);
+  assert.equal(f.fake.dispatchCount("qa"), 0);
+  assert.deepEqual(f.fake.headPushes, []);
+});
+
+test("F5 S12: second-member push failure or post-push drift prevents partial batch QA", async t => {
+  for (const headFailure of ["push", "post_push_mismatch"] as const) {
+    const f = await f4WorkerFixture({ injectF5: true, headFailure }); t.after(() => f.close());
+    const result = await f.call("dispatch", { role: "qa", brief: "full stack", cwd: f.stack });
+    assert.equal(result.result?.isError, true, `${headFailure}: ${JSON.stringify(result)}`);
+    assert.match(result.result?.content?.[0]?.text ?? "", /push rejected|head changed/i);
+    assert.equal(f.fake.dispatchCount("qa"), 0, headFailure);
+    assert.deepEqual(f.fake.headPushes.map(p => p.entryId), headFailure === "push" ? [f.members[0]!.id] : f.members.map(m => m.id));
+    assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: f.batch.id })?.qa_run_id, undefined);
+  }
+});
+
+test("F5 S1: pr_merge on an open multi-member batch returns a BatchMergeResult", async t => {
+  const f = await f4WorkerFixture({ injectF5: true }); t.after(() => f.close());
+  const result = await f.call("pr_merge", { cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.ok(["closed", "handoff", "stop"].includes(result.result?.structuredContent?.kind), JSON.stringify(result));
+  assert.notEqual(result.result?.structuredContent?.kind, "closed", "this fixture has no consumed green QA");
+  assert.equal(result.result?.structuredContent?.reason, "not_green");
+});
+
+async function prepareF5Merge(f: Awaited<ReturnType<typeof f4WorkerFixture>>) {
+  const qa = await f.call("dispatch", { role: "qa", brief: "full stack", cwd: f.stack });
+  assert.equal(qa.result?.isError, undefined, JSON.stringify(qa));
+  for (const owner of f.owners.slice(0, 2)) {
+    const review = await f.call("dispatch", { role: "reviewer", brief: "approve", cwd: owner });
+    assert.equal(review.result?.isError, undefined, JSON.stringify(review));
+  }
+  assert.equal(f.p.store.mergeQueue.batches.recordQa(f.batch.id, { qa_class: "green", tested_tree: "tip", qa_run_id: qa.result.structuredContent.run_id, updated_at: 7 }), true);
+  for (const member of f.members) assert.equal(f.p.store.mergeQueue.cas(member.id, { state: "testing" }, { state: "integrating", updated_at: 8 }), true);
+}
+
+test("F5 S4: worker pr_merge returns gate-refusal handoff and rebuilt survivor state", async t => {
+  const f = await f4WorkerFixture({ injectF5: true }); t.after(() => f.close());
+  await prepareF5Merge(f);
+  f.fake.scriptPrMerge({ result: { pr: f.members[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "pr-open", ok: false, detail: "head moved" }] } });
+  const result = await f.call("pr_merge", { cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.deepEqual({ kind: result.result.structuredContent.kind, reason: result.result.structuredContent.reason }, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(f.p.store.mergeQueue.get(f.members[0]!.id)?.state, "bounced");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: f.batch.id })?.members.length, 1);
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: f.batch.id })?.qa_run_id, undefined);
+  assert.ok(f.fake.stackCalls.some(c => c.op === "apply" && c.entryId === f.members[1]!.id));
+});
+
+test("F5 S5: worker pr_merge returns stop with a confirmed mismatch incident", async t => {
+  const f = await f4WorkerFixture({ injectF5: true }); t.after(() => f.close());
+  await prepareF5Merge(f);
+  f.fake.scriptPrMerge({ result: { pr: f.members[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "landed-sha" }, tree: "unexpected-tree" });
+  const result = await f.call("pr_merge", { cwd: f.stack });
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+  assert.deepEqual({ kind: result.result.structuredContent.kind, reason: result.result.structuredContent.reason }, { kind: "stop", reason: "confirmed_mismatch" });
+  assert.equal(result.result.structuredContent.incident.merge_sha, "landed-sha");
+  assert.equal(result.result.structuredContent.incident.actual_tree, "unexpected-tree");
+  assert.equal(f.p.store.mergeQueue.get(f.members[0]!.id)?.state, "merged");
+  assert.equal(f.p.store.mergeQueue.get(f.members[1]!.id)?.state, "failed");
 });
 
 test("S10: batch child tags identify the owning run and attempt despite caller tags", async t => {
