@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/wrapup.ts";
 import { sessionActivity, hasSessionComment } from "../../src/session/activity.ts";
@@ -108,6 +109,11 @@ function fixture(options: FixtureOptions = {}) {
       .sort((left, right) => left.path.localeCompare(right.path)),
     get state() { return sessionState; },
   };
+  // Summary will not write while a prepared path has no terminal capture.
+  // These cases call wrapupSummary without finalize, so record a no-audit row.
+  for (const worktree of worktrees) {
+    captures.set(`2:${worktree.path}`, { sessionId: 7, prepareSeq: 2, path: worktree.path, state: "none" });
+  }
   const store: any = {
     sessionLock: { acquire: () => { if (held) return false; held = true; return true; }, release: () => { held = false; }, get held() { return held; } },
     session,
@@ -465,6 +471,22 @@ test("S2 no-record summary is byte-identical to the frozen pre-audit body", () =
   } finally { project.store.close(); }
 });
 
+test("S2 none and resolution-failed captures add no bytes to the frozen summary", () => {
+  const project = makeProject();
+  try {
+    const capturedAudits = [
+      { path: "/repo/z-failed", state: "resolution-failed", reason: "branch missing" },
+      { path: "/repo/a-none", state: "none" },
+    ];
+    const summary = buildSummary(project.ctx({ now: () => F9_WRAP_ASOF }), {
+      marker: { startedAt: F9_WRAP_START }, worktrees: [], outcomes: {}, activity: {}, throughput: emptyThroughputReport(),
+      capturedAudits,
+    });
+    assert.equal(summary.body, "# Session summary\n\nStarted: 2026-11-12T08:00:00.000Z\n\n## Throughput\n\nUnit: heavy commands completed per hour\nHours: UTC\nWindow: 2026-10-29T08:30:00.000Z to 2026-11-12T08:30:00.000Z\n\nAggregate: baseline n/a, brokered n/a (unknown)\n\nOmitted:\n\nNo open session.\n\n## Costs\n\n\n## Worktrees\n\ntracker not configured\nPR client not configured\n");
+    assert.doesNotMatch(summary.body, /Plan-gate audits/);
+  } finally { project.store.close(); }
+});
+
 test("safe reply status survives finalize and appears in the session summary", async () => {
   const { ctx, deps, worktrees } = fixture({ names: ["a"] });
   const path = worktrees[0]!.path;
@@ -543,6 +565,43 @@ test("summary retry keeps this session's suffixed doc when another session owns 
   assert.equal(retry.docPath, first.docPath);
   assert.equal(readFileSync(foreign, "utf8"), "another session");
   assert.equal(setup.completedSteps.has(`summary:${first.docPath}`), true);
+});
+
+test("summary reuses a done path whose body matches when a newer suffix differs", async () => {
+  const setup = fixture({ names: ["a"] });
+  const first = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(first.done, true);
+  const dir = join(setup.ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  const base = first.docPath!;
+  const body = readFileSync(base, "utf8");
+  const newer = join(dir, "1970-01-01-0000-2.md");
+  writeFileSync(newer, "different summary\n");
+  setup.stepStates.set(`summary:${newer}`, "done");
+  const again = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(again.docPath, base);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-3.md")), false);
+  assert.equal(readFileSync(base, "utf8"), body);
+  assert.equal(readFileSync(newer, "utf8"), "different summary\n");
+});
+
+test("summary prefers the highest done suffix when two summaries share the body", async () => {
+  const setup = fixture({ names: ["a"] });
+  const first = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  const dir = join(setup.ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  const body = readFileSync(first.docPath!, "utf8");
+  const tenth = join(dir, "1970-01-01-0000-10.md");
+  const second = join(dir, "1970-01-01-0000-2.md");
+  writeFileSync(tenth, body);
+  setup.stepStates.set(`summary:${tenth}`, "done");
+  writeFileSync(second, body);
+  setup.stepStates.set(`summary:${second}`, "done");
+  const again = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(again.docPath, tenth);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-3.md")), false);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-11.md")), false);
+  assert.equal(readFileSync(first.docPath!, "utf8"), body);
+  assert.equal(readFileSync(second, "utf8"), body);
+  assert.equal(readFileSync(tenth, "utf8"), body);
 });
 
 test("issue digest names its worktree, outcome, kept WIP commit, merged PR and summary doc", async () => {
@@ -952,6 +1011,43 @@ test("S1 finalize captures every prepared path before cleanup and the summary ke
       if (!body.includes(text)) problems.push(`summary omitted escalated audit text: ${text}`);
     }
     assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+function sessionMarkdown(root: string): string[] {
+  const dir = join(root, ".maestro", "docs", "sessions");
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".md")).sort() : [];
+}
+
+function summaryStepStates(root: string, sessionId: number): string[] {
+  const db = new DatabaseSync(join(root, ".maestro", "maestro.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT state FROM session_steps WHERE session_id = ? AND step = 'summary'").all(sessionId) as Array<{ state: string }>;
+    return rows.map((row) => row.state);
+  } finally { db.close(); }
+}
+
+test("summary rejects a missing capture and corrupt audit JSON before writing", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    await assert.rejects(wrapupSummary(deps, ctx, { sessionId: prepared.sessionId }));
+    assert.deepEqual(sessionMarkdown(world.root), []);
+    assert.equal(summaryStepStates(world.root, prepared.sessionId).includes("done"), false);
+
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    const db = new DatabaseSync(join(world.root, ".maestro", "maestro.db"));
+    try {
+      const updated = db.prepare("UPDATE session_audit_captures SET audit_json = ? WHERE session_id = ?").run("{", prepared.sessionId);
+      assert.ok(Number(updated.changes) >= 1);
+    } finally { db.close(); }
+    await assert.rejects(wrapupSummary(deps, ctx, { sessionId: prepared.sessionId }));
+    assert.deepEqual(sessionMarkdown(world.root), []);
+    assert.equal(summaryStepStates(world.root, prepared.sessionId).includes("done"), false);
   } finally { world.close(); }
 });
 

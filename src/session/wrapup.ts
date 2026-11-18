@@ -1,5 +1,5 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { stop } from "../dispatch/stop.ts";
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
@@ -246,6 +246,16 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
   } finally { release(ctx, held); }
 }
 
+function summaryCaptures(ctx: Ctx, sessionId: number, prepareSeq: number, prepared: readonly SessionPreparedWorktree[]): SessionAuditCapture[] {
+  const captures = ctx.store.session.captures(sessionId, prepareSeq);
+  if (prepared.length === 0) return [];
+  const capturedPaths = new Set(captures.map(row => row.path));
+  for (const row of prepared) {
+    if (!capturedPaths.has(row.path)) throw new Error(`capture row missing for ${row.path}`);
+  }
+  return captures;
+}
+
 export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; docPath?: string; note?: string }> {
   const held = lease(ctx); if ("busy" in held) return held;
   try {
@@ -281,9 +291,10 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
     } catch (error) {
       throughput = { unit: "heavy commands completed per hour", error: error instanceof Error ? error.message : String(error) };
     }
-    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity, throughput });
+    const capturedAudits = summaryCaptures(ctx, o.sessionId, marker.prepareSeq, prepared);
+    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity, throughput, capturedAudits });
     const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
-    const docPath = summaryPath(ctx, o.sessionId, dir, summary.date);
+    const docPath = chooseSummaryPath(ctx, o.sessionId, dir, summary.date, summary.body);
     await step(ctx, o.sessionId, "summary", docPath, () => writeSummary(ctx, summary, docPath), () => existsSync(docPath));
     const refs = [...new Set(activity.touchedIssues ?? [])];
     const digestIndex = cursor.digestIndex ?? 0;
@@ -306,19 +317,51 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
   } finally { release(ctx, held); }
 }
 
-function summaryPath(ctx: Ctx, sessionId: number, dir: string, date: string): string {
+function unusedSummaryPath(ctx: Ctx, sessionId: number, dir: string, date: string): string {
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
+    if (ctx.store.session.stepState(sessionId, "summary", path)) continue;
+    if (!existsSync(path)) return path;
+  }
+}
+
+function summaryRank(filePath: string): number {
+  const match = /^\d{4}-\d{2}-\d{2}-\d{4}(?:-(\d+))?$/.exec(basename(filePath, ".md"));
+  if (!match) return 0;
+  return match[1] === undefined ? 1 : Number(match[1]);
+}
+
+function rankedSummaryPaths(ctx: Ctx, sessionId: number, dir: string, date: string): string[] {
+  const found = new Set<string>();
   if (existsSync(dir)) {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith(".md")) continue;
       const path = join(dir, name);
-      if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
+      if (ctx.store.session.stepState(sessionId, "summary", path)) found.add(path);
     }
   }
   for (let suffix = 1; ; suffix++) {
     const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
-    if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
-    if (!existsSync(path)) return path;
+    if (ctx.store.session.stepState(sessionId, "summary", path)) {
+      found.add(path);
+      continue;
+    }
+    if (!existsSync(path)) break;
   }
+  return [...found].sort((left, right) => {
+    const rank = summaryRank(right) - summaryRank(left);
+    if (rank !== 0) return rank;
+    return left < right ? 1 : left > right ? -1 : 0;
+  });
+}
+
+function chooseSummaryPath(ctx: Ctx, sessionId: number, dir: string, date: string, body: string): string {
+  const paths = rankedSummaryPaths(ctx, sessionId, dir, date);
+  const matching = paths.find((path) => ctx.store.session.stepState(sessionId, "summary", path) === "done" && existsSync(path) && readFileSync(path, "utf8") === body);
+  if (matching) return matching;
+  const latest = paths[0];
+  if (latest && (ctx.store.session.stepState(sessionId, "summary", latest) !== "done" || !existsSync(latest))) return latest;
+  return unusedSummaryPath(ctx, sessionId, dir, date);
 }
 
 async function hasMarker(deps: SessionDeps, ref: string, sessionId: number): Promise<boolean> {
