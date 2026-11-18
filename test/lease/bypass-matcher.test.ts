@@ -167,3 +167,14 @@ test("S3 an already-wrapped lease exec --attach invocation (with or without a to
     assert.equal(result.wrapped, true, command);
   }
 });
+
+// Regression: dedup must key on the actual raw invocation, not just kind+configured command,
+// so two distinct file-argument invocations of the same configured command are not collapsed
+// into one match (the hook must check coverage for each one separately).
+test("S3 two distinct file-argument invocations of the same configured command both appear in commands, keyed by raw", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  const result = matchHeavyCommand("mix test test/a_test.exs && mix test test/b_test.exs", mix);
+  assert.equal(result.matched, true);
+  if (!result.matched) return;
+  assert.deepEqual(result.commands.map((c) => c.raw), ["mix test test/a_test.exs", "mix test test/b_test.exs"]);
+});

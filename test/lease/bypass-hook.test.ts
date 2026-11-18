@@ -484,6 +484,39 @@ test("S1 S2 a covered grant with a leaseId rewrites to --attach and keeps the pa
   ), parsed.hookSpecificOutput.updatedInput.command);
 });
 
+// Regression: dedup is keyed on raw (see bypass-matcher.test.ts), so two distinct raw invocations
+// of the same configured command are each checked for coverage separately; covering only the
+// first must not rewrite the whole line to --attach.
+test("S1 S2 covering only the first of two distinct file-argument raws denies, without an --attach rewrite", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  const firstRaw = "mix test test/a_test.exs";
+  const result = decide({
+    payload: basePayload("mix test test/a_test.exs && mix test test/b_test.exs"),
+    configured: mix,
+    env: coveredEnv,
+    ancestors: coveredAncestors,
+    readGrants: (_checkout: string, command: string) => command === firstRaw ? [{ ...coveredGrant, leaseId: 123 }] : [],
+  });
+  assert.equal(result.kind, "deny");
+  if (result.kind !== "deny") return;
+  assert.ok(!result.json.includes("--attach"), result.json);
+});
+
+// T296: the --attach rewrite must not swallow a backgrounding `&` — a covered background
+// command stays a silent pass, as it did before leaseId/--attach existed.
+test("S1 S2 a covered backgrounded command with a leaseId still passes silently, not --attach", () => {
+  const result = decide({
+    payload: basePayload("npm run test:quiet &"),
+    env: coveredEnv,
+    ancestors: coveredAncestors,
+    readGrants: () => [{ ...coveredGrant, leaseId: 123 }],
+  });
+  assert.equal(result.kind, "pass");
+  if (result.kind !== "pass") return;
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0]!.outcome, "passed");
+});
+
 test("S2 runLeaseHook records the passed event even when the covered result is a rewrite", () => {
   const events: Array<{ outcome: string; command: string }> = [];
   const result = runLeaseHook(adapterDeps({
@@ -496,5 +529,5 @@ test("S2 runLeaseHook records the passed event even when the covered result is a
   assert.equal(result.exitCode, 0);
   assert.match(result.stdout, /"permissionDecision":"allow"/);
   assert.ok(result.stdout.includes(shellQuoteArgv(["--attach", "77"])), result.stdout);
-  assert.deepEqual(events, [{ outcome: "passed", command: "npm run test:quiet" }]);
+  assert.deepEqual(events.map(({ outcome, command }) => ({ outcome, command })), [{ outcome: "passed", command: "npm run test:quiet" }]);
 });
