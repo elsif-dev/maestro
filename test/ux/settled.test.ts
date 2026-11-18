@@ -132,6 +132,15 @@ test("malformed, duplicate, unsorted, inconsistent, unreadable, and symlinked re
   assert.equal((await review(root)).settled, "invalid");
 });
 
+test("a dangling settled.json symlink is invalid, not unhashed", async () => {
+  const { root, paths } = fixture();
+  const gone = join(tempDir("maestro-dangling-"), "record");
+  symlinkSync(gone, join(paths.dir, "settled.json"));
+  const result = await review(root);
+  assert.equal(result.settled, "invalid");
+  assert.ok(result.findings.some((f: { path: string; message: string }) => f.path === ".maestro/docs/ux/s/settled.json" && /symlink/.test(f.message)));
+});
+
 test("missing, empty, and symlinked mockup trees are invalid", async () => {
   for (const kind of ["missing", "empty", "symlink"]) {
     const { root, paths } = fixture();

@@ -93,11 +93,15 @@ export function checkReview(root: string, slug: string): UxCheckResult {
   if (!current) return { findings, settled: "invalid" };
   let manifest: Manifest;
   try {
-    if (!existsSync(manifestPath)) {
+    // lstat, not existsSync: existsSync follows links, so a dangling symlink would pass as a missing record.
+    let manifestStat;
+    try { manifestStat = lstatSync(manifestPath); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       findings.push({ path: relativeManifest, line: 1, message: "approved review is unhashed: settled.json missing" });
       return { findings, settled: "unhashed" };
     }
-    if (lstatSync(manifestPath).isSymbolicLink()) return invalid(relativeManifest, "invalid settlement record: settled.json is a symlink", findings);
+    if (manifestStat.isSymbolicLink()) return invalid(relativeManifest, "invalid settlement record: settled.json is a symlink", findings);
     const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (!validManifest(parsed)) return invalid(relativeManifest, "invalid settlement record: settled.json", findings);
     if (parsed.files.length === 0) return invalid(relativeManifest, "invalid settlement record: settled.json", findings);
