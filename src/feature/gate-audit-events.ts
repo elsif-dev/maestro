@@ -1,5 +1,7 @@
 import type { GateEvent } from "../store/store.ts";
 
+export const PRE_OPT_IN_SOURCE = "pre-opt-in ask";
+
 export type AuditFinding = { text: string; blocking: boolean; reason?: string };
 export type RoundVerdict = "approved" | "blocked" | "failed";
 export type GateVerdict = RoundVerdict | "escalated" | "changes-requested";
@@ -30,6 +32,21 @@ export type AuditGate = {
   human_verdict?: HumanVerdict;
   human_reason?: string;
   human_path?: true;
+  source?: string;
+  path_reason?: string;
+  revision_hash?: string;
+  ready_at?: string;
+  opted_in_at?: string;
+};
+
+/** The fields carried by a pre-opt-in human verdict, kept distinct from `source` fallbacks. */
+export type PreOptInVerdict = {
+  source: string;
+  path_reason: string;
+  reason: string;
+  revision_hash: string;
+  ready_at: string;
+  opted_in_at: string;
 };
 
 export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
@@ -49,6 +66,7 @@ export type NormalizedGateEvents = {
   escalation?: AuditEscalation;
   humanVerdict?: HumanVerdict;
   humanReason?: string;
+  preOptInVerdict?: PreOptInVerdict;
   humanPath: boolean;
   verdict: GateVerdict;
   reportable: boolean;
@@ -149,6 +167,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
   let escalation: AuditEscalation | undefined;
   let humanVerdict: HumanVerdict | undefined;
   let humanReason: string | undefined;
+  let preOptInVerdict: PreOptInVerdict | undefined;
   let humanPath = false;
   let humanVerdictEvents = 0;
   for (const entry of entries) {
@@ -158,6 +177,16 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
       humanVerdictEvents++;
       if (entry.humanVerdict) humanVerdict = entry.humanVerdict;
       if (entry.data.reason !== undefined) humanReason = text(entry.data.reason);
+      if (entry.data.source === PRE_OPT_IN_SOURCE) {
+        preOptInVerdict = {
+          source: text(entry.data.source),
+          path_reason: text(entry.data.path_reason),
+          reason: text(entry.data.reason),
+          revision_hash: text(entry.data.revision_hash),
+          ready_at: text(entry.data.ready_at),
+          opted_in_at: text(entry.data.opted_in_at),
+        };
+      }
     } else if (entry.kind === "human_path") humanPath = true;
   }
 
@@ -170,6 +199,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
     ...(escalation ? { escalation } : {}),
     ...(humanVerdict ? { humanVerdict } : {}),
     ...(humanReason !== undefined ? { humanReason } : {}),
+    ...(preOptInVerdict ? { preOptInVerdict } : {}),
     humanPath,
     verdict,
     reportable: rounds.length > 0 || humanVerdictEvents > 0,
