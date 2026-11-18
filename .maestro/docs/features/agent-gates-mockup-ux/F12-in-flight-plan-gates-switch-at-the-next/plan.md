@@ -1,6 +1,6 @@
 # Plan: In-flight plan gates switch at the next gate
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F12 In-flight plan gates switch at the next gate (#273)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@9f18d2e328527ea17c1751cefbc33a4ebceade67
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/architecture.md@22981f7786c450f36d6bbb12fe5c676aea9b6b6c
