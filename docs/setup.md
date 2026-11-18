@@ -287,6 +287,8 @@ maestro pr merge --json
 
 The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fields, plus `merge_sha` after a successful merge. Each gate has `name`, `ok` and `detail`. Without `--json`, the CLI prints one line per gate and then `merged <sha>` or `not merged`. A PR must have been created from this worktree with `pr_create`; otherwise the command reports that no PR is recorded.
 
+`pr_create` adds or refreshes a marked `## Agent-approved gates` section in the PR body when the worktree's feature has recorded gate audits, and removes it when there is confirmed to be no audit. The section is placed after the caller's prose and before a final `Closes #N` line; that prose and the closing-issue line are kept. Each rerun supplies the full desired PR body, so text edited only on GitHub is lost on the next update unless the caller includes it in the new body.
+
 | Gate | Passes when |
 | --- | --- |
 | `pr-open` | The PR is open, not a draft, and its head matches the worktree's local `HEAD`. |
