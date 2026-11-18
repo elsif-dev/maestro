@@ -20,6 +20,11 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
 }
 
+function p90(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * 0.9) - 1]!;
+}
+
 export function normalizeCommand(command: string): string {
   return command.trim().replace(/\s+/g, " ");
 }
@@ -46,7 +51,11 @@ export function sizeExplicit(command: string, checkout: string, read: HistoryRea
   if (normalized.length === 0) throw new Error("empty command");
   const recent = recentHistory(read({ checkout, kind: "explicit", command: normalized }));
   const sized = recent.length >= PROFILE_MIN_SAMPLES
-    ? { ...sizeRecent(recent), estDurationMs: Math.round(median(recent.map(row => row.wallMs))) }
+    ? {
+        ...sizeRecent(recent),
+        width: Math.max(1, Math.ceil(p90(recent.map(row => row.cpuRatio)))),
+        estDurationMs: Math.round(median(recent.map(row => row.wallMs))),
+      }
     : kind ? KIND_DEFAULTS[kind] : { width: Math.max(1, Math.ceil(DEFAULT_LEASE_CPU_RATIO)), rssBytes: DEFAULT_LEASE_RSS_BYTES };
   return { ...sized, commands: [{ kind: "explicit", command: normalized }] };
 }

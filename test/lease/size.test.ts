@@ -21,7 +21,7 @@ test("F5 S9 sizeExplicit uses per-checkout history and F3 defaults", () => {
   const history: HistoryReader = identity => {
     calls.push(identity);
     return identity.checkout === "/checkout/a" && identity.command === "npm run build"
-      ? [1, 2, 3].map((cpuRatio, id) => ({ id, wallMs: 1, cpuRatio, peakRssBytes: cpuRatio * 1024 }))
+      ? [1, 2, 2].map((cpuRatio, id) => ({ id, wallMs: 1, cpuRatio, peakRssBytes: cpuRatio * 1024 }))
       : [];
   };
   const sized = sizeExplicit("npm run build", "/checkout/a", history);
@@ -87,14 +87,25 @@ test("F8 S7 combined cohorts retain newest-ten sizing and fallback constants", (
 
 // T296 S6/S7/S15: history is supplied by the caller (the CLI merges the new profile table),
 // and `kind` only seeds the first-run default when there is no history at all.
-test("S6 profile-backed history sizes by median and adds the rounded median duration", async () => {
+test("S6 profile-backed history sizes by p90 average cores and adds the rounded median duration", async () => {
   const { PROFILE_MIN_SAMPLES } = await import("../../src/lease/profile.ts");
   const history = () => [1, 2, 3].map((cpuRatio, id) => ({ id, wallMs: (id + 1) * 100, cpuRatio, peakRssBytes: cpuRatio * 1024 }));
   assert.equal(PROFILE_MIN_SAMPLES, 3);
   const sized = sizeExplicit("npm run build", "/checkout/a", history) as { width: number; rssBytes: number; estDurationMs?: number };
-  assert.equal(sized.width, 2);
+  assert.equal(sized.width, 3);
   assert.equal(sized.rssBytes, 2048);
   assert.equal(sized.estDurationMs, 200);
+});
+
+test("explicit profile width uses nearest-rank p90 average cores, not the median or peak cores", () => {
+  const history = () => [
+    { id: 1, wallMs: 100, cpuRatio: 0.2, peakRssBytes: 1_000 },
+    { id: 2, wallMs: 100, cpuRatio: 0.4, peakRssBytes: 1_000 },
+    { id: 3, wallMs: 100, cpuRatio: 1.2, peakRssBytes: 1_000 },
+  ];
+  const sized = sizeExplicit("npm run build", "/checkout/a", history);
+  assert.equal(sized.width, 2, "ceil(p90([0.2, 0.4, 1.2])) is 2; median rounds to 1");
+  assert.equal(sized.rssBytes, 1_000);
 });
 
 test("S7 no history and no kind keeps today's defaults with no duration estimate", async () => {
@@ -118,7 +129,7 @@ test("S15 each kind seeds its first-run default; a profile always wins over a ki
     assert.deepEqual([sized.width, sized.rssBytes], [expected.width, expected.rssBytes], kind);
   }
   const withHistory = sizeExplicit("npm run build", "/checkout/a",
-    () => [1, 2, 3].map((cpuRatio, id) => ({ id, wallMs: 100, cpuRatio, peakRssBytes: cpuRatio * 1024 })), "suite") as { width: number; rssBytes: number };
+    () => [1, 2, 2].map((cpuRatio, id) => ({ id, wallMs: 100, cpuRatio, peakRssBytes: cpuRatio * 1024 })), "suite") as { width: number; rssBytes: number };
   assert.equal(withHistory.width, 2);
   assert.equal(withHistory.rssBytes, 2048);
 });
