@@ -22,6 +22,7 @@ import { noneMux } from "../mux/none.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
 import { runLeasePriority } from "../lease/priority.ts";
 import { prMerge } from "../pr/merge.ts";
+import { reviewerVerdict } from "../pr/gates.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { batchSetupNeeded } from "../queue/batch-qa.ts";
@@ -196,18 +197,6 @@ function ownedOpenBatch(ctx: Ctx, run: Run): MergeQueueBatch | undefined {
     }));
   if (batches.length > 1) throw new QueueDenied("ambiguous open batches for this queue run");
   return batches[0];
-}
-
-function reviewerApproved(result: unknown): boolean {
-  if (typeof result !== "string") return false;
-  let verdict: boolean | undefined;
-  for (const line of result.split(/\r?\n/)) {
-    const match = /^[\W_]*verdict:\s*[\W_]*(approve|changes)(?=$|[\W_])/i.exec(line);
-    if (!match) continue;
-    const rest = line.slice(match[0].length).replace(/^[\s*_]+|[\s*_.!]+$/g, "");
-    verdict = match[1]!.toLowerCase() === "approve" && rest === "";
-  }
-  return verdict === true;
 }
 
 function preparedBatchStack(ctx: Ctx, d: Deps, runId: string, batch: MergeQueueBatch): { stack: string; tip: string } {
@@ -791,7 +780,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
           const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(m => m.entry_id === entry.id)?.review_run_id;
           const review = reviewId ? ctx.store.getRun(reviewId) : undefined;
           const result = (review?.report as { result?: unknown } | undefined)?.result;
-          return review?.role === "reviewer" && review.concluded_at !== undefined && review.cwd === entry.worktree && reviewerApproved(result);
+          return review?.role === "reviewer" && review.concluded_at !== undefined && review.cwd === entry.worktree && reviewerVerdict(result);
         },
         restackSurvivors: (batchId: number, tree: string) => restackSurvivors(ctx.store, batchId, tree, stackBoundary,
           { run_id: runId, generation: lock.generation! }, repo, clock, { repo, mainRef, env: ctx.env }),

@@ -47,7 +47,7 @@ export function classify(d: Pick<GateDeps, "feature" | "cfg" | "changedPaths">):
 
 function matchesAny(paths: string[], globs: string[]): boolean { return paths.some(path => matches(path, globs)); }
 
-function reviewerVerdict(result: unknown): boolean {
+export function reviewerVerdict(result: unknown): boolean {
   if (typeof result !== "string") return false;
   let verdict: string | null = null;
   for (const line of result.split(/\r?\n/)) {
