@@ -1,5 +1,5 @@
 # Plan: Lease broker records actual CPU/RSS/duration
-**Status:** Draft
+**Status:** Approved
 **Task:** T296 Lease broker: record actual CPU/RSS/duration (#296)
 **PRD:** none@d0a6bdd
 **User-visible:** no — S1–S18 are automated and marked user-facing n in `qa-plan.md@d0a6bdd`. No screen, seed, account, flag, service, or sign-off.
