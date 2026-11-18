@@ -38,6 +38,7 @@ function lifecycle() {
     },
     isAlive: pid => alive.has(pid),
     kill: (pid, sig) => { signals.push({ pid, sig }); alive.delete(pid); health.delete(pid); },
+    ownsProcess: () => true,
     fetchHealth: async url => {
       assert.equal(url, `http://127.0.0.1:${port}/__maestro`);
       const pid = spawned.at(-1)?.pid;

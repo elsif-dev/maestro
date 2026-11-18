@@ -16,6 +16,7 @@ export type EnsureMcpDaemonOptions = {
   spawn: (argv: string[], logPath: string) => { pid: number };
   isAlive: (pid: number) => boolean;
   kill: (pid: number, sig: NodeJS.Signals) => void;
+  ownsProcess?: (record: { port: number; pid: number; started_at: number; build: string; root: string }, matches: (argv: string) => boolean) => boolean;
   fetchHealth?: (url: string, signal: AbortSignal) => Promise<Health | null>;
   wallNow?: () => number;
 };
@@ -90,7 +91,7 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
       return { url: `${baseUrl(old.port)}/mcp`, port: old.port, pid: old.pid, started: false, replaced: false };
     let replaced = false;
     if (old && o.isAlive(old.pid)) {
-      const own = ownsProcess({ ...old, root: stateDir }, matcher);
+      const own = (o.ownsProcess ?? ownsProcess)({ ...old, root: stateDir }, matcher);
       if (!own) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
       o.kill(old.pid, "SIGTERM");
       replaced = true;
