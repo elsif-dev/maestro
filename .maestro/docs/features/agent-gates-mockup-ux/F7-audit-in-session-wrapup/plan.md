@@ -1,6 +1,6 @@
 # Plan: Audit in session wrapup
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Audit in session wrapup (#268)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@7223d54
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F7-audit-in-session-wrapup/architecture.md@4cb5bd2
