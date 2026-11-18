@@ -1,6 +1,6 @@
 # Green merge against expected trees build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F5 Green merge against expected trees (#244)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **Architecture:** .maestro/docs/features/merge-queue-batching/F5-green-merge-against-expected-trees/architecture.md@14f3dfe
