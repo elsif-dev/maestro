@@ -56,7 +56,7 @@ test("F8 S3 refreshes only the interior and rerenders identically", async () => 
   const { applyAgentGatesSection } = await editor();
   const old = `Before\r\n${START}\nobsolete\n${END}\r\nAfter\n\nCloses #269`;
   const first = applyAgentGatesSection(old, audit);
-  assert.ok(first.startsWith(`Before\r\n${START}\n`));
+  assert.ok(first.startsWith(`Before\r\n${START}\r\n`));
   assert.ok(first.endsWith(`${END}\r\nAfter\n\nCloses #269`));
   assert.doesNotMatch(first, /obsolete/);
   assert.equal(applyAgentGatesSection(first, audit), first);
@@ -114,4 +114,51 @@ test("F8 S10 renders every reported state without invented run IDs or revision h
   approved.gates[2]!.human_verdict = "approved";
   approved.gates[2]!.verdict = "approved";
   assert.match(renderAgentGates(approved), /Human verdict: approved/i);
+});
+
+test("F8 marker editor keeps a final Closes line before its trailing whitespace", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const body = applyAgentGatesSection("Prose\n\nCloses #269\n", audit);
+  assert.ok(body.indexOf(START) < body.indexOf("Closes #269"));
+  assert.ok(body.endsWith("Closes #269\n"));
+});
+
+test("F8 marker editor inserts after prose and only before the final non-blank Closes line", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const earlierCloses = applyAgentGatesSection("Closes #1\nMore prose\n", audit);
+  assert.ok(earlierCloses.indexOf("Closes #1") < earlierCloses.indexOf(START));
+  assert.ok(earlierCloses.indexOf("More prose") < earlierCloses.indexOf(START));
+
+  for (const body of ["Prose\nCloses #269", "Prose\n\nCloses #269", "Prose\n\nCloses #269\n"]) {
+    const result = applyAgentGatesSection(body, audit);
+    assert.match(result, /Prose(?:\r?\n){2}<!-- maestro:agent-approved-gates:start -->/);
+    assert.match(result, /<!-- maestro:agent-approved-gates:end -->\n\nCloses #269/);
+    assert.doesNotMatch(result, /\r/);
+  }
+  const closesOnly = applyAgentGatesSection("Closes #1", audit);
+  assert.ok(closesOnly.indexOf(START) < closesOnly.indexOf("Closes #1"));
+});
+
+test("F8 removing a manually separated or end-positioned block preserves line boundaries", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const block = `${START}\ninterior\n${END}`;
+  assert.equal(applyAgentGatesSection(`Prose\n\n${block}\n\nCloses #269`, undefined), "Prose\n\nCloses #269");
+  assert.equal(applyAgentGatesSection(`Prose\n\n${block}\n\n`, undefined), "Prose");
+});
+
+test("F8 insert and removal normalize only the managed section separators", async () => {
+  const { applyAgentGatesSection } = await editor();
+  for (const body of ["Prose", "Prose\n", "Prose\n\nCloses #269", "Prose\n\nCloses #269\n", "", "Closes #1",
+    "Prose\r\n\r\nCloses #269\r\n"]) {
+    const inserted = applyAgentGatesSection(body, audit);
+    const expected = body === "Closes #1" ? "Closes #1" : body;
+    assert.equal(applyAgentGatesSection(inserted, undefined), expected, JSON.stringify(body));
+    assert.equal(applyAgentGatesSection(inserted, audit), inserted, "repeat application must be byte-identical");
+  }
+  const singleNewline = "Prose\nCloses #269";
+  const inserted = applyAgentGatesSection(singleNewline, audit);
+  assert.equal(applyAgentGatesSection(inserted, undefined), "Prose\n\nCloses #269");
+  const lfBody = applyAgentGatesSection("Prose\n", audit);
+  assert.doesNotMatch(lfBody, /\r/);
+  assert.equal(applyAgentGatesSection(lfBody, undefined), "Prose\n");
 });
