@@ -1,13 +1,47 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import { controllerOwnerKey } from "../../src/lease/controller-owner.ts";
 import { runMcpHeaders } from "../../src/mcp/headers-helper.ts";
+import { resolveDaemonMainEntry } from "../../src/mcp/daemon-lifecycle.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+
+test("daemon entry follows the source or built module extension", () => {
+  assert.equal(resolveDaemonMainEntry("file:///app/src/mcp/daemon-lifecycle.ts"), "/app/src/cli/main.ts");
+  assert.equal(resolveDaemonMainEntry("file:///app/dist/mcp/daemon-lifecycle.js"), "/app/dist/cli/main.js");
+});
+
+test("_mcp-headers fast path has no main, daemon, serve server, or MCP SDK imports", () => {
+  const bin = readFileSync(fileURLToPath(new URL("../../src/cli/bin.ts", import.meta.url)), "utf8");
+  const arm = bin.split('args[0] === "_mcp-headers"')[1]?.split("} else {")[0];
+  assert.ok(arm, "bin must have a dedicated headers arm");
+  assert.match(arm, /import\("\.\.\/mcp\/headers-helper\.ts"\)/);
+  assert.match(arm, /import\("\.\.\/mcp\/daemon-lifecycle\.ts"\)/);
+  assert.doesNotMatch(arm, /import\("\.\/main\.ts"\)/);
+
+  const visited = new Set<string>();
+  const visit = (path: string) => {
+    if (visited.has(path)) return;
+    visited.add(path);
+    const source = readFileSync(path, "utf8");
+    const follow = (specifier: string) => {
+      assert.ok(!specifier.startsWith("@modelcontextprotocol/server"), `${path} imports ${specifier}`);
+      if (!specifier.startsWith(".")) return;
+      const target = resolve(dirname(path), specifier);
+      assert.ok(!/[\\/](?:cli[\\/]main|mcp[\\/]daemon|serve[\\/]server)\.(?:ts|js)$/.test(target), `${path} imports ${target}`);
+      visit(target);
+    };
+    for (const match of source.matchAll(/(?:^|\n)\s*(?:import|export)\s+(?!type\b)(?:[^;]*?\sfrom\s*)?["']([^"']+)["']|\bimport\(["']([^"']+)["']\)/g))
+      follow(match[1] ?? match[2]!);
+  };
+  visit(fileURLToPath(new URL("../../src/mcp/headers-helper.ts", import.meta.url)));
+  visit(fileURLToPath(new URL("../../src/mcp/daemon-lifecycle.ts", import.meta.url)));
+});
 
 function fixture() {
   const project = makeProject();
@@ -78,7 +112,7 @@ test("S15: plain session starts daemon and persists a project-scoped controller 
   const db = new DatabaseSync(join(f.project.root, ".maestro", "maestro.db"));
   try {
     const rows = db.prepare("SELECT checkout, kind, scope FROM tokens").all() as Array<{ checkout: string; kind: string; scope: string }>;
-    assert.deepEqual(rows, [{ checkout: f.project.root, kind: "controller", scope: "project" }]);
+    assert.deepEqual(rows.map((row) => ({ ...row })), [{ checkout: f.project.root, kind: "controller", scope: "project" }]);
   } finally { db.close(); }
 });
 

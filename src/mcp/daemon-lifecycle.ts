@@ -2,7 +2,11 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
-import { ownsProcess } from "../serve/lifecycle.ts";
+import { ownsProcess } from "../serve/process-owner.ts";
+
+export function resolveDaemonMainEntry(moduleUrl: string): string {
+  return fileURLToPath(new URL(`../cli/main${moduleUrl.endsWith(".ts") ? ".ts" : ".js"}`, moduleUrl));
+}
 
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };
 export type Health = { build: string; pid: number; root?: string; kind: "maestro-mcp-daemon" };
@@ -102,7 +106,7 @@ export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<Ensure
       }
       if (await portOccupied(o.port)) throw new Error(`MCP daemon port ${o.port} is occupied by another process`);
     }
-    const main = fileURLToPath(new URL("../cli/main.ts", import.meta.url));
+    const main = resolveDaemonMainEntry(import.meta.url);
     const argv = [process.execPath, main, "_mcp-daemon", stateDir, String(o.port)];
     const pid = o.spawn(argv, log).pid;
     const record: DaemonRecord = { port: o.port, pid, started_at: o.clock.now(), build: o.build };
