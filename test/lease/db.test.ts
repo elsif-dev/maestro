@@ -676,33 +676,39 @@ test("S18 a same-minor reopen round-trips samples and checkpoint rows", async ()
 test("S2 reclaim of a checkpointed holder writes one reclaimed sample; no checkpoint writes none", async () => {
   const { dbPath, deps, starts } = setup();
   openLease(dbPath, deps);
-  const granted = admit(dbPath, deps, request("reclaim-me", 101, {
-    checkout: "/checkout/reclaim", commands: [{ kind: "test", command: "npm test test/foo_test.exs" }],
-  }), undefined);
+  // Checkpoints come from `lease exec`, which holds an explicit lease: prefix rows have no
+  // command_key, so exercise the real reclaim path with an explicit holder.
+  const commandKey = "npm test test/foo_test.exs";
+  const granted = admitExplicit(dbPath, deps, {
+    ownerKey: "owner-reclaim", runId: null, attemptN: null, checkout: "/checkout/reclaim",
+    command: commandKey, width: 1, rssBytes: 0, priority: 0,
+    holder: { pid: 101, start: "start-101", bootId: "boot-a" },
+    proof: "proof-reclaim", waitUntil: null,
+  }, undefined);
   if (granted.ok !== "granted") assert.fail("reclaim target must be granted");
   const db = rawDb(dbPath);
-  db.prepare("UPDATE lease SET command_key = ?, checkpoint_at = ?, checkpoint_wall_ms = ?, checkpoint_cpu_ms = ?, checkpoint_peak_cores = ?, checkpoint_rss_bytes = ? WHERE id = ?")
-    .run("npm test <file>", 10_000, 1_000, 800, 2, 4_096, granted.id);
+  db.prepare("UPDATE lease SET checkpoint_at = ?, checkpoint_wall_ms = ?, checkpoint_cpu_ms = ?, checkpoint_peak_cores = ?, checkpoint_rss_bytes = ? WHERE id = ?")
+    .run(10_000, 1_000, 800, 2, 4_096, granted.id);
   db.close();
   starts.delete(101); // holder is now dead; the next lease operation reclaims it
   const { profileKey } = await import("../../src/lease/command-key.ts");
-  poll(dbPath, deps, { runId: "reclaim-me", attemptN: 1 }, undefined);
+  poll(dbPath, deps, { runId: "trigger-reclaim", attemptN: 1 }, undefined); // every lease op runs reclaim() first
   const sampleDb = rawDb(dbPath);
   const samples = sampleDb.prepare("SELECT * FROM lease_sample").all() as Array<Record<string, unknown>>;
+  assert.equal((sampleDb.prepare("SELECT count(*) AS n FROM lease WHERE id = ?").get(granted.id) as { n: number }).n, 0, "the reclaimed lease row is gone");
   sampleDb.close();
   assert.equal(samples.length, 1);
   const sample = samples[0]!;
   assert.equal(sample.terminal, "reclaimed");
   assert.equal(sample.complete, 0);
   assert.equal(sample.checkout, "/checkout/reclaim");
-  assert.equal(sample.command, "npm test <file>");
-  assert.equal(sample.profile_key, profileKey("npm test <file>"));
+  assert.equal(sample.command, commandKey);
+  assert.equal(sample.profile_key, profileKey(commandKey));
   assert.equal(sample.wall_ms, 1_000);
   assert.equal(sample.cpu_ms, 800);
   assert.equal(sample.avg_cores, 0.8);
   assert.equal(sample.started_at, 9_000);
   assert.equal(sample.ended_at, 10_000);
-  assert.equal(readPrefixRow(dbPath, deps, "reclaim-me", 1), undefined, "the reclaimed lease row is gone");
 
   // A second holder reclaimed before any checkpoint produces no sample at all.
   const second = admit(dbPath, deps, request("no-checkpoint", 102), undefined);
