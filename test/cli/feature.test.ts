@@ -10,6 +10,7 @@ import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { main } from "../../src/cli/main.ts";
 import { featureStage } from "../../src/feature/surface.ts";
 import { gatePath, gateRepo } from "../helpers/gate.ts";
+import { setStatus } from "../../src/feature/doc.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F9 | Demo | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F9. Demo\n- Given x When y Then z\n`;
 
@@ -156,5 +157,32 @@ test("F12 S4 CLI labels the pre-opt-in action and directs the plan to the person
       "REVISION HASH:", "CRITIC: not started", "NEXT: show the plan to the person and ask for approval or changes"])
       assert.ok(stdout.includes(label), `CLI output must contain ${label}; got: ${stdout}`);
     assert.equal(p.calls.length, 0);
+
+    let verdictOut = "", verdictErr = "";
+    const verdictStream = (save: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { save(String(chunk)); done(); } });
+    const verdictCode = await main(["feature", "gate-verdict", gatePath, "--verdict", "changes-requested", "--reason", "X."], {
+      cwd: p.root, env: p.env, stdout: verdictStream(value => { verdictOut += value; }), stderr: verdictStream(value => { verdictErr += value; }),
+    });
+    assert.equal(verdictCode, 0, verdictErr);
+    assert.match(verdictOut, /ACTION: human_verdict/);
+    assert.match(verdictOut, /PATH: pre-opt-in ask/);
+    assert.doesNotMatch(verdictOut, /PATH: human_path/);
+  } finally { p.store.close(); }
+});
+
+test("F12 already-approved CLI gate reports its no-op result", async () => {
+  const p = gateRepo();
+  try {
+    const file = join(p.root, p.path);
+    writeFileSync(file, setStatus(readFileSync(file, "utf8"), "Approved"));
+    execFileSync("git", ["-C", p.root, "add", p.path]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "approve existing plan"]);
+    let stdout = "", stderr = "";
+    const stream = (save: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { save(String(chunk)); done(); } });
+    const code = await main(["feature", "gate", p.path], { cwd: p.root, env: p.env,
+      stdout: stream(value => { stdout += value; }), stderr: stream(value => { stderr += value; }) });
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(stdout.trim().split("\n"), ["ACTION: approved", "STATUS: Approved",
+      "RESULT: already approved; no new verdict, audit rewrite, or approval commit"]);
   } finally { p.store.close(); }
 });

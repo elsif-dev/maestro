@@ -76,11 +76,13 @@ export function renderGateAudit(text: string, events: GateEvent[]): string {
         `- Strongest objection: ${safe(d.strongest_objection)}`].join("\n"));
     } else if (entry.kind === "human_verdict" && d.source === PRE_OPT_IN_SOURCE) {
       const verdict = d.verdict === "changes_requested" || d.verdict === "changes-requested" ? "Changes requested" : safe(d.verdict);
+      const reason = safe(d.reason);
+      const period = /[.!?]$/.test(reason) ? "" : ".";
       // Flat lines per the approved pre-opt-in audit mockup; source and path_reason are distinct stored fields.
       blocks.push([
         `Human verdict: ${verdict} · source: ${safe(d.source)}`,
         `Path reason: ${safe(d.path_reason)}`,
-        `Person's reason: “${safe(d.reason)}.”`,
+        `Person's reason: “${reason}${period}”`,
         `Revision hash: ${fullHash(d.revision_hash)}`,
         `Ready at: ${safe(d.ready_at)}`,
         `Opted in at: ${safe(d.opted_in_at)}`,

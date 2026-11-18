@@ -133,6 +133,8 @@ const TASKS = 5;
 const json = (io: IO, v: unknown) => void io.stdout.write(JSON.stringify(v) + "\n");
 
 function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
+  if (result.action === "approved" && result.already_approved)
+    return "ACTION: approved\nSTATUS: Approved\nRESULT: already approved; no new verdict, audit rewrite, or approval commit\n";
   if (result.action === "pre_opt_in_ask") {
     const stageName = result.stage === "plan" ? "plan" : result.stage === "hld" ? "architecture" : "QA plan";
     return [`ACTION: pre_opt_in_ask`, `ENTRY REASON: ${result.entry_reason}`, `READY AT: ${result.ready_at}`,
@@ -489,6 +491,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           const result = await featureGateVerdict(ctx, cwd, pos[1]!, v.verdict, v.reason);
           if (v.json) json(io, result);
+          else if (result.source === "pre-opt-in ask")
+            io.stdout.write(`ACTION: human_verdict\nVERDICT: ${result.verdict}\nREVISION: sha256:${result.revision_hash}\n${result.verdict === "changes-requested" ? "PATH: pre-opt-in ask\n" : ""}`);
           else io.stdout.write(`VERDICT: ${result.verdict}\nREVISION: sha256:${result.revision_hash}\n${result.verdict === "changes-requested" ? "PATH: human_path\n" : ""}`);
           return OK;
         }

@@ -227,9 +227,10 @@ export async function featureGateVerdict(ctx: { store: import("../store/store.ts
   }
   const event = recordHumanVerdict({ root, path: rel, ref, store: ctx.store, now: ctx.now ?? Date.now, verdict, reason,
     preOptInClassification: classification });
+  const verdictData = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {};
   return { feature_key: ref.key, stage: event.stage, path: rel, revision_hash: revisionHash(readFileSync(resolve(root, rel), "utf8"), rel),
     action: "human_verdict" as const, verdict,
-    ...(event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {}) };
+    ...verdictData, source: typeof verdictData.source === "string" ? verdictData.source : "human_path" };
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);

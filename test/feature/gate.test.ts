@@ -231,6 +231,7 @@ test("F12 S10 opt-in change leaves an already Approved stage and its approval co
     const head = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     const result = await step(p);
     assert.equal(result.action, "approved");
+    assert.equal(result.already_approved, true);
     assert.equal(readFileSync(file, "utf8"), before);
     assert.equal(execFileSync("git", ["-C", p.root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), head);
     assert.equal(events(p).some((event) => event.type === "human_verdict"), false);

@@ -21,7 +21,7 @@ type Envelope = { feature_key: string; stage: string; path: string; revision_has
 type GateResult = Envelope & (
   | { action: "wait"; critic_run_id: string }
   | { action: "revise"; blocking_findings: { text: string; reason: string }[]; failure_reason?: string }
-  | { action: "approved"; same_runtime?: boolean; strongest_objection?: string }
+  | { action: "approved"; same_runtime?: boolean; strongest_objection?: string; already_approved?: true }
   | { action: "escalate"; author_position: string; critic_position: string; open_blocking_findings: string[]; strongest_objection: string }
   | { action: "human_path"; entry_reason: string }
   | { action: "pre_opt_in_ask"; entry_reason: "pre-opt-in ask"; ready_at: string; opted_in_at: string }
@@ -130,7 +130,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
   if (/^\*\*Status:\*\* Approved\s*$/m.test(readFileSync(file, "utf8")) &&
       !execFileSync("git", ["-C", o.root, "status", "--porcelain", "--", path], { encoding: "utf8", env: o.env }).trim())
     return { feature_key: o.ref.key, stage: gateStage, path, revision_hash: hash,
-      round_count: 0, action: "approved" };
+      round_count: 0, action: "approved", already_approved: true };
   let classification: PreOptInClassification;
   try {
     observeAutoApproveLoad(o.config, o.store, o.now, o.env);

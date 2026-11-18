@@ -141,7 +141,7 @@ test("F12 S11 pre-opt-in audit is a flat branch with separate source and path re
   const hash = "f".repeat(64);
   const event = { key: "demo/F12", stage: "plan", path: ".maestro/docs/features/demo/F12/plan.md", version: 1,
     type: "human_verdict", unique_key: "human-1", at: 12, revision_hash: hash,
-    data: { verdict: "approve", source: "pre-opt-in ask", path_reason: "pre-opt-in ask", reason: "Reviewed rollback",
+    data: { verdict: "approve", source: "pre-opt-in ask", path_reason: "pre-opt-in ask", reason: "Reviewed rollback.",
       revision_hash: hash, ready_at: "2026-11-10T18:42:00.000Z", opted_in_at: "2026-11-13T16:10:00.000Z" } };
   const rendered = renderGateAudit(`${DOC}\n`, [event]);
   assert.match(rendered, /Human verdict: approve · source: pre-opt-in ask/);
