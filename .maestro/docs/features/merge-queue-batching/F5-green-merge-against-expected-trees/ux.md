@@ -1,5 +1,5 @@
 # Green merge against expected trees
-**Status:** Draft
+**Status:** Approved
 **Feature:** F5 Green merge against expected trees (#244)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 
