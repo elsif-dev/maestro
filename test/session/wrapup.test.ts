@@ -43,6 +43,7 @@ function fixture(options: FixtureOptions = {}) {
   }));
   const runPath = new Map(worktrees.flatMap((worktree) => worktree.activeRunIds.map((id: string) => [id, worktree.path] as const)));
   const stepStates = new Map<string, string>();
+  const captures = new Map<string, { sessionId: number; prepareSeq: number; path: string; state: string }>();
   const savedOutcomes = new Map<string, { outcome: string; status?: string }>();
   const completedSteps = new Set<string>();
   const committedPaths = new Set<string>();
@@ -99,6 +100,12 @@ function fixture(options: FixtureOptions = {}) {
     stepStarted: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "started"); },
     stepDone: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "done"); completedSteps.add(`${step}:${key}`); },
     stepFailed: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "failed"); },
+    capture: (row: { sessionId: number; prepareSeq: number; path: string; state: string }) => {
+      captures.set(`${row.prepareSeq}:${row.path}`, row);
+    },
+    captures: (id: number, prepareSeq: number) => [...captures.values()]
+      .filter(row => row.sessionId === id && row.prepareSeq === prepareSeq)
+      .sort((left, right) => left.path.localeCompare(right.path)),
     get state() { return sessionState; },
   };
   const store: any = {

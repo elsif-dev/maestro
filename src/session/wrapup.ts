@@ -4,12 +4,15 @@ import { stop } from "../dispatch/stop.ts";
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { stopServe } from "../serve/lifecycle.ts";
+import { featureAudit } from "../feature/audit.ts";
+import type { FeatureRef } from "../feature/ref.ts";
+import { refFor } from "../feature/surface.ts";
 import { sessionActivity, type Activity, type ActivityCursor } from "./activity.ts";
 import type { SessionDeps } from "./deps.ts";
 import { listWorktrees } from "./enumerate.ts";
 import { buildSummary, issueDigest, writeSummary } from "./summary.ts";
 import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
-import type { SessionOutcome } from "../store/store.ts";
+import type { SessionAuditCapture, SessionOutcome, SessionPreparedWorktree } from "../store/store.ts";
 import { BASELINE_WINDOW_MS } from "../lease/baseline.ts";
 import { reportThroughput, type ThroughputReport } from "../lease/throughput.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
@@ -75,6 +78,46 @@ async function step<T>(ctx: Ctx, sessionId: number, name: string, key: string, a
     const result = await action(); recordStep(ctx, sessionId, name, key, "done"); return result;
   } catch (error) {
     recordStep(ctx, sessionId, name, key, "failed", error instanceof Error ? error.message : String(error)); throw error;
+  }
+}
+
+type CallBudget = ReturnType<typeof budget>;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function captureFor(ctx: Ctx, sessionId: number, prepareSeq: number, worktree: SessionPreparedWorktree): Promise<SessionAuditCapture> {
+  const base = { sessionId, prepareSeq, path: worktree.path, state: "none" as const };
+  let ref: FeatureRef;
+  try {
+    ref = await refFor(worktree.path, ctx.env);
+  } catch (branchError) {
+    if (!worktree.issue) return { ...base, state: "resolution-failed", reason: errorMessage(branchError) };
+    try {
+      ref = await refFor(worktree.path, ctx.env, worktree.issue);
+    } catch (issueError) {
+      return { ...base, state: "resolution-failed", reason: errorMessage(issueError) };
+    }
+  }
+  if (ref.kind !== "feature" || !ref.folder || !ref.id || !/^F\d+$/i.test(ref.id)) return base;
+  const audit = featureAudit(ctx.store, ref);
+  if (!audit) return base;
+  return { ...base, state: "audit", feature_key: ref.key, audit };
+}
+
+async function captureAll(ctx: Ctx, sessionId: number, prepareSeq: number, worktrees: SessionPreparedWorktree[], callBudget: CallBudget): Promise<void> {
+  const name = `audit-capture:${prepareSeq}`;
+  for (const worktree of worktrees) {
+    if (callBudget.expired()) return;
+    const rowsFor = () => ctx.store.session.captures(sessionId, prepareSeq).filter(row => row.path === worktree.path);
+    if (ctx.store.session.stepState(sessionId, name, worktree.path) === "done") {
+      if (!rowsFor().length) throw new Error(`capture row missing for ${worktree.path}`);
+      continue;
+    }
+    await step(ctx, sessionId, name, worktree.path, async () => {
+      ctx.store.session.capture(await captureFor(ctx, sessionId, prepareSeq, worktree));
+    }, () => rowsFor().length > 0);
   }
 }
 
@@ -181,8 +224,11 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
     if (livePaths.length !== outcomePaths.length || livePaths.some((path, index) => path !== outcomePaths[index])) throw new UsageError("outcome keys must exactly match the prepared live worktree set");
     const outcomes = Object.fromEntries(Object.entries(o.outcomes).map(([path, value]) => [path, normalizeOutcome(value)]));
     if (marker.state !== "finalizing") ctx.store.session.setState(o.sessionId, "finalizing");
-    const cursor = Math.max(0, Number(o.cursor ?? 0));
+    const originalCursor = o.cursor ?? "0";
+    const cursor = Math.max(0, Number(originalCursor));
     const callBudget = budget(deps); const results: Record<string, Result> = {};
+    await captureAll(ctx, o.sessionId, o.prepareSeq, worktrees, callBudget);
+    if (callBudget.expired()) return { done: false, next: String(originalCursor), results };
     for (let index = cursor; index < worktrees.length; index++) {
       if (index > cursor && callBudget.expired()) return { done: false, next: String(index), results };
       const worktree = worktrees[index]!;
