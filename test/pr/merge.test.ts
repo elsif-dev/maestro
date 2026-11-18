@@ -23,7 +23,7 @@ function fixture(t: { after(fn: () => void): void }) {
   return { p, ctx, fake, head };
 }
 
-function wrappedGh(root: string, bin: string, mode: "move" | "reject" | "first-read" | "late-read"): string {
+function wrappedGh(root: string, bin: string, mode: "move" | "reject" | "first-read" | "late-read" | "gate-read"): string {
   const wrapper = join(root, `gh-${mode}`);
   writeFileSync(wrapper, `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -44,11 +44,11 @@ if (${JSON.stringify(mode)} === 'reject' && args.some(a => a.endsWith('/merge'))
   process.stderr.write('gh: Pull Request is not mergeable (HTTP 405)\\nmore detail\\n');
   process.exit(1);
 }
-if (['first-read', 'late-read'].includes(${JSON.stringify(mode)}) && args.some(a => a.endsWith('/pulls/1')) && !args.includes('--method')) {
+if (['first-read', 'late-read', 'gate-read'].includes(${JSON.stringify(mode)}) && args.some(a => a.endsWith('/pulls/1')) && !args.includes('--method')) {
   const countFile = ${JSON.stringify(join(root, "get-count"))};
   const count = Number(fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8') : 0) + 1;
   fs.writeFileSync(countFile, String(count));
-  if ((${JSON.stringify(mode)} === 'first-read' && count === 1) || (${JSON.stringify(mode)} === 'late-read' && count === 3)) {
+  if ((${JSON.stringify(mode)} === 'first-read' && count === 1) || (${JSON.stringify(mode)} === 'gate-read' && count === 2) || (${JSON.stringify(mode)} === 'late-read' && count === 3)) {
     process.stderr.write('gh: pull read unavailable\\nmore detail\\n');
     process.exit(1);
   }
@@ -117,6 +117,14 @@ test("git diff errors fail pr-open after all gates run", async t => {
   assert.equal(result.gates.find(g => g.name === "reviewer")?.ok, true);
   assert.equal(result.gates.length, 8);
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
+});
+
+test("F5: diff failure preserves the evaluateGates pull-read error tag", async t => {
+  const f = fixture(t);
+  writePr(f.p.store, f.p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: "missing-base", rounds: 0, reruns: {} });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "gate-read") });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.error?.op, "read");
 });
 
 test("a head moved after evaluation fails pr-open without merging", async t => {
