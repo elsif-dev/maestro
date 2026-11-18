@@ -1,27 +1,124 @@
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createConnection } from "node:net";
+import { ownsProcess } from "../serve/lifecycle.ts";
+
 export type Clock = { now(): number; sleep(ms: number): Promise<void> };
-export type Health = { build: string; pid: number; root?: string };
-
+export type Health = { build: string; pid: number; root?: string; kind: "maestro-mcp-daemon" };
 export type EnsureMcpDaemonOptions = {
-  env: Record<string, string>;
-  stateDir: string;
-  port: number;
-  build: string;
-  clock: Clock;
-  restart?: boolean;
-  startupWaitMs?: number;
-  pollMs?: number;
-  /** Starts the detached daemon with its exact argv and log path; returns its pid. */
+  env: Record<string, string>; stateDir: string; port: number; build: string; clock: Clock;
+  restart?: boolean; startupWaitMs?: number; pollMs?: number;
   spawn: (argv: string[], logPath: string) => { pid: number };
-  /** Checks whether a recorded or newly spawned pid still exists. */
   isAlive: (pid: number) => boolean;
-  /** Signals an old daemon; SIGTERM must precede any replacement spawn. */
   kill: (pid: number, sig: NodeJS.Signals) => void;
-  /** Probes /__maestro and returns null unless a Maestro identity answered. */
-  fetchHealth: (url: string) => Promise<Health | null>;
+  fetchHealth?: (url: string, signal: AbortSignal) => Promise<Health | null>;
+  wallNow?: () => number;
 };
-
 export type EnsureResult = { url: string; port: number; pid: number; started: boolean; replaced: boolean };
+type DaemonRecord = { port: number; pid: number; started_at: number; build: string };
+const STARTUP_WAIT_MS = 20_000;
+const REUSE_PROBE_MS = 500;
+const baseUrl = (port: number) => `http://127.0.0.1:${port}`;
+const pause = (clock: Clock, ms: number) => clock.sleep(ms);
+async function portOccupied(port: number): Promise<boolean> {
+  return await new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => { socket.destroy(); resolve(true); });
+    socket.once("error", () => resolve(false));
+  });
+}
+async function defaultFetchHealth(url: string, signal: AbortSignal): Promise<Health | null> {
+  try {
+    const response = await fetch(url, { signal });
+    if (!response.ok) return null;
+    const health: unknown = await response.json();
+    if (!health || typeof health !== "object" || !("pid" in health) || !Number.isInteger(health.pid) ||
+      !("kind" in health) || health.kind !== "maestro-mcp-daemon" || !("build" in health) || typeof health.build !== "string") return null;
+    return health as Health;
+  } catch { return null; }
+}
 
-export async function ensureMcpDaemon(_options: EnsureMcpDaemonOptions): Promise<EnsureResult> {
-  throw new Error("not implemented");
+function readRecord(path: string): DaemonRecord | undefined {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (value && typeof value === "object" && "pid" in value && "port" in value && "build" in value &&
+      Number.isInteger(value.pid) && Number.isInteger(value.port)) return value as DaemonRecord;
+  } catch { /* missing or partial record */ }
+  return undefined;
+}
+function matching(stateDir: string) {
+  return (line: string) => line.includes(`_mcp-daemon ${stateDir} `) && /\d+\s*$/.test(line);
+}
+
+export async function ensureMcpDaemon(o: EnsureMcpDaemonOptions): Promise<EnsureResult> {
+  const stateDir = resolve(o.stateDir);
+  const dir = join(stateDir, "maestro");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "mcp-daemon.json"), lock = path + ".lock", log = path.replace(/\.json$/, ".log");
+  const waitMs = o.startupWaitMs ?? STARTUP_WAIT_MS;
+  const matcher = matching(stateDir);
+  const fetchHealth = o.fetchHealth ?? defaultFetchHealth;
+  const check = async (record: DaemonRecord, timeout: number) => {
+    const health = await fetchHealth(`${baseUrl(record.port)}/__maestro`, AbortSignal.timeout(timeout));
+    return health && health.pid === record.pid && health.kind === "maestro-mcp-daemon" && health.build === record.build ? undefined : `identity/conflict on port ${record.port}`;
+  };
+  for (;;) {
+    const old = readRecord(path);
+    if (!o.restart && old && old.port === o.port && old.build === o.build && o.isAlive(old.pid) && await check(old, REUSE_PROBE_MS) === undefined)
+      return { url: `${baseUrl(old.port)}/mcp`, port: old.port, pid: old.pid, started: false, replaced: false };
+    try { writeFileSync(lock, String(process.pid), { flag: "wx" }); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      try {
+        const owner = Number(readFileSync(lock, "utf8"));
+        const wallNow = o.wallNow ?? Date.now;
+        if ((owner !== process.pid && !o.isAlive(owner)) || wallNow() - statSync(lock).mtimeMs > waitMs + 10_000) rmSync(lock, { force: true });
+      } catch { /* concurrent release */ }
+      await pause(o.clock, 50);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  const deadline = o.clock.now() + waitMs;
+  try {
+    const old = readRecord(path);
+    if (!o.restart && old && old.port === o.port && old.build === o.build && o.isAlive(old.pid) && await check(old, REUSE_PROBE_MS) === undefined)
+      return { url: `${baseUrl(old.port)}/mcp`, port: old.port, pid: old.pid, started: false, replaced: false };
+    let replaced = false;
+    if (old && o.isAlive(old.pid)) {
+      const own = ownsProcess({ ...old, root: stateDir }, matcher);
+      if (!own) throw new Error(`MCP daemon port ${o.port} has a record owned by a non-Maestro process (pid ${old.pid})`);
+      o.kill(old.pid, "SIGTERM");
+      replaced = true;
+      while (o.isAlive(old.pid) && o.clock.now() < deadline) await pause(o.clock, 50);
+      if (o.isAlive(old.pid)) throw new Error(`MCP daemon pid ${old.pid} did not stop on port ${o.port}`);
+    } else {
+      const health = await fetchHealth(`${baseUrl(o.port)}/__maestro`, AbortSignal.timeout(REUSE_PROBE_MS));
+      if (health?.kind === "maestro-mcp-daemon" && health.build === o.build && o.isAlive(health.pid)) {
+        const record: DaemonRecord = { port: o.port, pid: health.pid, started_at: o.clock.now(), build: health.build };
+        const temp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+        writeFileSync(temp, JSON.stringify(record)); renameSync(temp, path);
+        return { url: `${baseUrl(o.port)}/mcp`, port: o.port, pid: health.pid, started: false, replaced: false };
+      }
+      if (await portOccupied(o.port)) throw new Error(`MCP daemon port ${o.port} is occupied by another process`);
+    }
+    const main = fileURLToPath(new URL("../cli/main.ts", import.meta.url));
+    const argv = [process.execPath, main, "_mcp-daemon", stateDir, String(o.port)];
+    const pid = o.spawn(argv, log).pid;
+    const record: DaemonRecord = { port: o.port, pid, started_at: o.clock.now(), build: o.build };
+    let lastReason = "no health response";
+    while (o.clock.now() < deadline) {
+      if (!o.isAlive(pid)) throw new Error(`MCP daemon pid ${pid} exited before becoming healthy`);
+      const health = await fetchHealth(`${baseUrl(o.port)}/__maestro`, AbortSignal.timeout(Math.max(1, deadline - o.clock.now())));
+      if (health?.pid === pid && health.kind === "maestro-mcp-daemon" && health.build === o.build) {
+        const temp = `${path}.${process.pid}.tmp`;
+        writeFileSync(temp, JSON.stringify(record)); renameSync(temp, path);
+        return { url: `${baseUrl(o.port)}/mcp`, port: o.port, pid, started: true, replaced };
+      }
+      if (health) lastReason = "identity mismatch";
+      await pause(o.clock, o.pollMs ?? 50);
+    }
+    try { o.kill(pid, "SIGTERM"); } catch { /* child exited */ }
+    throw new Error(`MCP daemon failed to start on port ${o.port} within ${waitMs}ms (${lastReason})`);
+  } finally { rmSync(lock, { force: true }); }
 }

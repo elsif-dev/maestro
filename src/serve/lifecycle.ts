@@ -119,14 +119,16 @@ export function matchesPsServe(line: string, root: string): boolean {
   return rest.startsWith(root + ' ') && /^\d+(?:\s|$)/.test(rest.slice(root.length + 1));
 }
 
-function ownsProcess(record: ServeRecord): boolean {
+export function ownsProcess(record: ServeRecord, matches?: (argv: string) => boolean): boolean {
   if (!existsSync('/proc')) {
     try {
-      return matchesPsServe(execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(record.pid)], { encoding: 'utf8' }).trim(), record.root);
+      const line = execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(record.pid)], { encoding: 'utf8' }).trim();
+      return matches ? matches(line) : matchesPsServe(line, record.root);
     } catch { return false; }
   }
   try {
     const argv = readFileSync(`/proc/${record.pid}/cmdline`, 'utf8').split('\0');
+    if (matches) return matches(argv.slice(1).join(' '));
     return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(argv[1] ?? '') &&
       ((argv[2] === '_serve' || argv[2] === '_proxy') && argv[3] === record.root ||
         argv[2] === 'serve' && argv[3] === '--foreground' && argv[4] === record.root);
@@ -142,10 +144,11 @@ function stopRecorded(record: ServeRecord): boolean {
   } catch { return false; }
 }
 
-async function stopStale(record: ServeRecord, deadline: number): Promise<void> {
-  stopRecorded(record);
-  while (ownsProcess(record) && Date.now() < deadline) await pause(50);
-  if (ownsProcess(record)) throw new UsageError('server did not stop');
+export async function stopStale(record: ServeRecord, deadline: number, matches?: (argv: string) => boolean): Promise<void> {
+  if (!ownsProcess(record, matches)) return;
+  try { process.kill(record.pid, 'SIGTERM'); process.kill(record.pid, 'SIGCONT'); } catch { /* already exited */ }
+  while (ownsProcess(record, matches) && Date.now() < deadline) await pause(50);
+  if (ownsProcess(record, matches)) throw new UsageError('server did not stop');
 }
 
 function result(record: ServeRecord, started: boolean) {

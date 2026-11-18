@@ -33,7 +33,7 @@ function lifecycle() {
       const pid = ++nextPid;
       spawned.push({ argv, logPath, pid });
       alive.add(pid);
-      health.set(pid, { build: options.build, pid });
+      health.set(pid, { build: options.build, pid, kind: "maestro-mcp-daemon" });
       return { pid };
     },
     isAlive: pid => alive.has(pid),
@@ -100,8 +100,27 @@ test("S1 cold start writes a per-user record and /__maestro identifies the daemo
   const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: "build-one" });
   const identity = await daemon.handle(new Request("http://127.0.0.1/__maestro"));
   assert.equal(identity.status, 200);
-  assert.deepEqual(await identity.json(), { pid: process.pid, kind: "maestro-mcp-daemon" });
+  assert.deepEqual(await identity.json(), { pid: process.pid, kind: "maestro-mcp-daemon", build: "build-one" });
   await daemon.close();
+});
+
+test("daemon health over a real listener carries build identity used by ensure", async () => {
+  const f = lifecycle();
+  const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: f.options.build });
+  const listening = await daemon.listen(0);
+  f.options.port = listening.port;
+  f.options.isAlive = pid => pid === process.pid;
+  f.options.spawn = () => { assert.fail("a healthy daemon on the port should be adopted"); };
+  f.options.fetchHealth = async (url, signal) => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) return null;
+    return await response.json() as Health;
+  };
+  try {
+    const result = await ensureMcpDaemon(f.options);
+    assert.deepEqual(result, { url: `http://127.0.0.1:${listening.port}/mcp`, port: listening.port,
+      pid: process.pid, started: false, replaced: false });
+  } finally { await daemon.close(); }
 });
 
 function expectMain(path: string) {
