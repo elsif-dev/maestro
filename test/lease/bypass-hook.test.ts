@@ -470,8 +470,8 @@ const coveredEnv = { MAESTRO_RUN_ID: "r1" };
 const coveredAncestors = [{ pid: 7, start: "start-7" }];
 
 test("S1 S2 a covered grant with a leaseId rewrites to --attach and keeps the passed events", () => {
-  const pass = decide({ env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant }] });
-  const rewrite = decide({ env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant, leaseId: 123 }] });
+  const pass = decide({ env: coveredEnv, ancestors: coveredAncestors, now: 1_000, readGrants: () => [{ ...coveredGrant }] });
+  const rewrite = decide({ env: coveredEnv, ancestors: coveredAncestors, now: 1_000, readGrants: () => [{ ...coveredGrant, leaseId: 123 }] });
   assert.equal(pass.kind, "pass", "regression pin: no leaseId still passes");
   assert.equal(rewrite.kind, "rewrite");
   if (pass.kind !== "pass" || rewrite.kind !== "rewrite") return;
