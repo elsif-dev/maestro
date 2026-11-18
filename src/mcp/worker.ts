@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -28,6 +28,9 @@ import { batchSetupNeeded } from "../queue/batch-qa.ts";
 import { combinedDiffPaths, stackTipTree } from "../queue/combined-diff.ts";
 import { canonicalPath } from "../queue/stack.ts";
 import { createHeadManifest } from "../queue/head-manifest.ts";
+import { createMergeBoundary } from "../queue/merge-boundary.ts";
+import { mergeBatch } from "../queue/batch-merge.ts";
+import { restackSurvivors } from "../queue/batch-restack.ts";
 import type { WorkerBatchSeams } from "../queue/boundaries.ts";
 import { createStackGitBoundary } from "../queue/stack-git.ts";
 import { git as worktreeGit } from "../worktree/worktree.ts";
@@ -39,7 +42,7 @@ import { requireTracker } from "../tracker/select.ts";
 import { GitHubAuthError } from "../tracker/github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
-import type { QueueEntry, QueueState, Run, Store } from "../store/store.ts";
+import type { MergeQueueBatch, QueueEntry, QueueState, Run, Store } from "../store/store.ts";
 import { addTask, claimTask, readTree, TaskError, treeOf, updateTask } from "../tasks/tree.ts";
 import { nest, present, walk } from "../tasks/view.ts";
 import { VERSION } from "../version.ts";
@@ -178,6 +181,60 @@ function claimedEntry(ctx: Ctx, run: Run): QueueEntry {
   if (real !== root && !real.startsWith(root + sep)) throw new QueueDenied(`${real}: not an owner worktree under ${root}`);
   if (!allow.includes(real)) throw new QueueDenied(`${real}: not in this run's validated queue worktree allowlist`);
   return { ...entry, worktree: real };
+}
+
+function ownedOpenBatch(ctx: Ctx, run: Run): MergeQueueBatch | undefined {
+  let snapshot: string[];
+  try { snapshot = queueWorktreesOf(run, ctx.cfg.mainCheckout) ?? []; }
+  catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
+  const batches = ctx.store.mergeQueue.batches.listOpen().filter(b =>
+    ctx.store.mergeQueue.batches.claimedMemberCount(b.id) >= 2 && b.members.some(m => {
+      const entry = ctx.store.mergeQueue.get(m.entry_id);
+      if (!entry || !CLAIMED_STATES.has(entry.state)) return false;
+      try { return snapshot.includes(realpathSync(entry.worktree)); }
+      catch { return false; }
+    }));
+  if (batches.length > 1) throw new QueueDenied("ambiguous open batches for this queue run");
+  return batches[0];
+}
+
+function reviewerApproved(result: unknown): boolean {
+  if (typeof result !== "string") return false;
+  let verdict: boolean | undefined;
+  for (const line of result.split(/\r?\n/)) {
+    const match = /^[\W_]*verdict:\s*[\W_]*(approve|changes)(?=$|[\W_])/i.exec(line);
+    if (!match) continue;
+    const rest = line.slice(match[0].length).replace(/^[\s*_]+|[\s*_.!]+$/g, "");
+    verdict = match[1]!.toLowerCase() === "approve" && rest === "";
+  }
+  return verdict === true;
+}
+
+function preparedBatchStack(ctx: Ctx, d: Deps, runId: string, batch: MergeQueueBatch): { stack: string; tip: string } {
+  const lock = ctx.store.mergeQueue.lock();
+  let root: string;
+  try { root = realpathSync(join(ctx.cfg.mainCheckout, ".maestro", "worktrees")); }
+  catch { throw new QueueDenied("queue worktrees root is unavailable"); }
+  const allowed = new Set(lock?.run_id === runId && lock.state === "running" ? lock.run_allowlist ?? [] : []);
+  const real = (path: string): string => {
+    try { return realpathSync(path); }
+    catch { throw new QueueDenied(`${path}: not a real worktree path`); }
+  };
+  const trees = batch.members.map(m => ({ entry_id: m.entry_id, expected_tree: m.expected_tree ?? "" }));
+  if (!batch.stack_worktree || !isAbsolute(batch.stack_worktree) || !batch.base_tree || !batch.members.length) {
+    throw new QueueDenied("batch stack is incomplete or not absolute");
+  }
+  const stack = real(batch.stack_worktree);
+  const canonical = real(canonicalPath(batch.id, ctx.cfg.mainCheckout));
+  if (stack !== canonical || !stack.startsWith(root + sep) || !allowed.has(stack)) {
+    throw new QueueDenied("batch stack worktree is not canonical and allowlisted");
+  }
+  if (trees.some(t => !t.expected_tree)) throw new QueueDenied("batch expected-tree sequence is incomplete");
+  let tip: string;
+  try { tip = (d.stackTipTree ?? stackTipTree)(stack); }
+  catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
+  if (tip !== trees.at(-1)!.expected_tree) throw new QueueDenied("stack tip tree is stale against the final expected tree");
+  return { stack, tip };
 }
 
 /** Requires `cwd` to be exactly the claimed entry's owner worktree, after realpath resolution. */
@@ -491,15 +548,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     let snapshot: string[];
     try { snapshot = queueWorktreesOf(run, ctx.cfg.mainCheckout) ?? []; }
     catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
-    const batches = ctx.store.mergeQueue.batches.listOpen().filter(b =>
-      ctx.store.mergeQueue.batches.claimedMemberCount(b.id) >= 2 && b.members.some(m => {
-        const entry = ctx.store.mergeQueue.get(m.entry_id);
-        if (!entry || !CLAIMED_STATES.has(entry.state)) return false;
-        try { return snapshot.includes(realpathSync(entry.worktree)); }
-        catch { return false; }
-      }));
-    if (batches.length > 1) throw new QueueDenied("ambiguous open batches for this queue run");
-    const batch = batches[0];
+    const batch = ownedOpenBatch(ctx, run);
     if (batch) {
       const lock = ctx.store.mergeQueue.lock();
       let root: string;
@@ -513,23 +562,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       const cwd = real(a.cwd);
       const inside = (path: string) => path.startsWith(root + sep);
       const trees = batch.members.map(m => ({ entry_id: m.entry_id, expected_tree: m.expected_tree ?? "" }));
-      const preparedStack = (): { stack: string; tip: string } => {
-        if (!batch.stack_worktree || !isAbsolute(batch.stack_worktree) || !batch.base_tree || !batch.members.length) {
-          throw new QueueDenied("batch stack is incomplete or not absolute");
-        }
-        const stack = real(batch.stack_worktree);
-        const canonical = real(canonicalPath(batch.id, ctx.cfg.mainCheckout));
-        if (stack !== canonical || !inside(stack) || !allowed.has(stack)) {
-          throw new QueueDenied("batch stack worktree is not canonical and allowlisted");
-        }
-        if (trees.some(t => !t.expected_tree)) throw new QueueDenied("batch expected-tree sequence is incomplete");
-        let tip: string;
-        try { tip = (d.stackTipTree ?? stackTipTree)(stack); }
-        catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
-        if (tip !== trees.at(-1)!.expected_tree) throw new QueueDenied("stack tip tree is stale against the final expected tree");
-        return { stack, tip };
-      };
-      const { stack, tip } = preparedStack();
+      const { stack, tip } = preparedBatchStack(ctx, d, runId, batch);
       const fingerprint = createHash("sha256").update(JSON.stringify([batch.id, batch.base_tree, trees])).digest("hex");
       const tags = { ...a.tags, queue_batch_id: String(batch.id), queue_attempt: fingerprint };
       const opts: Parameters<typeof dispatch>[1] = {
@@ -561,7 +594,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
         if (d.headManifest || sources.some(Boolean)) {
           const manifest = d.headManifest ?? createHeadManifest({
             store: ctx.store,
-            stack: createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: "HEAD", currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env }),
+            stack: createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${resolveQueueGitPaths(ctx.cfg.mainCheckout, snapshot).gitPaths[0]!.defaultBranch}`, currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env }),
             repo: ctx.cfg.mainCheckout,
             remoteHead: async pr => (await prClient({ repo: resolveRepo(ctx.cfg, ctx.cfg.mainCheckout, ctx.env), env: ctx.env }).get(pr)).head,
             clock: { now: d.now }, env: ctx.env,
@@ -720,7 +753,63 @@ function registerQueueTools(server: McpServer, d: Deps): void {
     inputSchema: z.object({ cwd: z.string(), dry_run: z.boolean().optional() }),
   }, (a) => guarded(async () => {
     const ctx = hostCtx(d);
-    const { run } = lockedQueueRun(d, ctx);
+    const { run, runId } = lockedQueueRun(d, ctx);
+    const batch = ownedOpenBatch(ctx, run);
+    if (batch) {
+      if (a.dry_run) throw new QueueDenied("batch pr_merge does not support dry_run");
+      const { stack } = preparedBatchStack(ctx, d, runId, batch);
+      let cwd: string;
+      try { cwd = realpathSync(a.cwd); }
+      catch { throw new QueueDenied(`${a.cwd}: not a real worktree path`); }
+      if (cwd !== stack) throw new QueueDenied("cwd must be the registered, allowlisted batch stack worktree");
+      const snapshot = queueWorktreesOf(run, ctx.cfg.mainCheckout) ?? [];
+      const mainRef = resolveQueueGitPaths(ctx.cfg.mainCheckout, snapshot).gitPaths[0]?.defaultBranch;
+      if (!mainRef) throw new QueueDenied("batch main ref is unavailable");
+      const lock = ctx.store.mergeQueue.lock();
+      if (lock?.run_id !== runId || lock.generation === undefined) throw new QueueDenied("stale_queue_run: lock identity is unavailable");
+      const repo = ctx.cfg.mainCheckout;
+      const clock = { now: d.now };
+      const gitStack = createStackGitBoundary({ repo, mainRef: `origin/${mainRef}`, currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env });
+      const stackBoundary = {
+        ...gitStack,
+        removeStack(batchId: number, path: string) {
+          if (path !== canonicalPath(batchId, repo) || lstatSync(path).isSymbolicLink() || realpathSync(path) !== stack) {
+            throw new QueueDenied("batch stack worktree changed before restack");
+          }
+          worktreeGit(repo, ctx.env, "worktree", "remove", path);
+        },
+      };
+      const manifest = d.headManifest ?? createHeadManifest({
+        store: ctx.store, stack: stackBoundary, repo, clock, env: ctx.env,
+        remoteHead: async pr => (await prClient({ repo: resolveRepo(ctx.cfg, repo, ctx.env), env: ctx.env }).get(pr)).head,
+      });
+      const boundaries = d.mergeBoundaries?.(batch) ?? {
+        ...createMergeBoundary({ repo, mainRef, env: ctx.env, prMerge: member => prMerge(ctx, { cwd: member.worktree }) }),
+        store: ctx.store, clock, stack: stackBoundary, checkoutRoot: repo,
+        lockIdentity: { run_id: runId, generation: lock.generation }, headManifest: manifest,
+        approvalOf: (entry: QueueEntry) => {
+          const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(m => m.entry_id === entry.id)?.review_run_id;
+          const review = reviewId ? ctx.store.getRun(reviewId) : undefined;
+          const result = (review?.report as { result?: unknown } | undefined)?.result;
+          return review?.role === "reviewer" && review.concluded_at !== undefined && review.cwd === entry.worktree && reviewerApproved(result);
+        },
+        restackSurvivors: (batchId: number, tree: string) => restackSurvivors(ctx.store, batchId, tree, stackBoundary,
+          { run_id: runId, generation: lock.generation! }, repo, clock, { repo, mainRef, env: ctx.env }),
+      };
+      const outcome = await mergeBatch(batch, boundaries);
+      const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id }) ?? { ...batch, state: "closed" };
+      const members = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => entry !== undefined);
+      const incident = outcome.kind === "stop" && outcome.reason !== "uncertain_merge"
+        ? ctx.store.mergeQueue.batches.latestUnresolvedIncident() : undefined;
+      return { ...outcome, batch: current, members,
+        ...(incident?.batchId === batch.id ? { incident: {
+          id: incident.id, batch_id: `batch-${incident.batchId}`, entry_id: incident.entryId,
+          landed_pr: incident.landedPr, merge_sha: incident.mergeSha, expected_tree: incident.expectedTree,
+          actual_tree: incident.actualTree, state: incident.state, drain: incident.drain,
+          next_step: incident.nextStep, detected_at: incident.detectedAt,
+        } } : {}),
+        ...(outcome.kind === "stop" && outcome.reason === "uncertain_merge" ? { resolve_cursor: current.resolve_cursor } : {}) };
+    }
     const entry = claimedEntry(ctx, run);
     entryCwd(entry, a.cwd);
     return prMerge(ctx, { cwd: entry.worktree, dryRun: a.dry_run });

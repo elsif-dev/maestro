@@ -321,7 +321,10 @@ test("F5 S1: pr_merge on an open multi-member batch returns a BatchMergeResult",
   assert.equal(result.result?.isError, undefined, JSON.stringify(result));
   assert.ok(["closed", "handoff", "stop"].includes(result.result?.structuredContent?.kind), JSON.stringify(result));
   assert.notEqual(result.result?.structuredContent?.kind, "closed", "this fixture has no consumed green QA");
-  assert.equal(result.result?.structuredContent?.reason, "not_green");
+  assert.equal(result.result?.structuredContent?.reason, "precondition");
+  assert.equal(result.result?.structuredContent?.batch?.id, f.batch.id);
+  assert.deepEqual(result.result?.structuredContent?.members?.map((entry: { pr: number }) => entry.pr), f.members.map(member => member.pr));
+  assert.equal((await f.call("pr_merge", { cwd: f.owners[0] })).result?.isError, true);
 });
 
 async function prepareF5Merge(f: Awaited<ReturnType<typeof f4WorkerFixture>>) {
