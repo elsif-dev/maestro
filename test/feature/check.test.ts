@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkDoc, checkPath, planTasks } from '../../src/feature/check.ts';
 import { parseDoc } from '../../src/feature/doc.ts';
+import { earliestReadyCommit } from '../../src/feature/history.ts';
 import { scenarios } from '../../src/feature/signoff.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
@@ -169,5 +171,31 @@ test('F12 S3 ready-form plan check uses the candidate commit QA scenarios and si
     assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), [
       { path: 'feature/plan.md', line: 1, message: 'missing qa-plan.md' },
     ], 'a missing same-snapshot QA sibling makes the candidate unready');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('F12 task 2 ready time follows the first ready commit in ancestry order, not the earliest clock', () => {
+  const root = tempDir('maestro-f12-history-order-');
+  const env = { ...process.env } as Record<string, string>;
+  const relPath = 'feature/plan.md';
+  const commit = (date: string, message: string) => {
+    execFileSync('git', ['-C', root, 'commit', '-qam', message], {
+      env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    });
+  };
+  try {
+    mkdirSync(join(root, 'feature'));
+    writeFileSync(join(root, relPath), load('plan.md'));
+    writeFileSync(join(root, 'feature/qa-plan.md'), load('qa-plan.md'));
+    execFileSync('git', ['-C', root, 'init', '-q']);
+    execFileSync('git', ['-C', root, 'config', 'user.name', 't']);
+    execFileSync('git', ['-C', root, 'config', 'user.email', 't@t']);
+    execFileSync('git', ['-C', root, 'add', '-A']);
+    commit('2030-01-01T00:00:00Z', 'ready plan');
+    writeFileSync(join(root, relPath), `${load('plan.md')}\nFurther detail.\n`);
+    commit('2029-01-01T00:00:00Z', 'revised with an earlier clock');
+    assert.deepEqual(checkPath(root, relPath, ['dev']), [], 'both revisions are ready');
+    assert.equal(earliestReadyCommit(root, relPath, env, ['dev']), Date.parse('2030-01-01T00:00:00Z'),
+      'a later commit with an earlier committer date must not move the ready time backward');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
