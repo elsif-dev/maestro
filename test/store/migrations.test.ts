@@ -28,11 +28,11 @@ test("S3: project batch migrations do not change the lease database major versio
   } finally { db.close(); }
 });
 
-test("F5 pushed head migration is appended after the incident migration", () => {
-  const id = "2026-11-18-merge-queue-batch-pushed-sha";
-  const position = migrations.findIndex(m => m.id === id);
-  assert.equal(position, migrations.length - 1);
-  assert.equal(migrations[position - 1]?.id, "2026-11-18-merge-queue-batch-incidents-and-heads");
+test("F5 pushed SHA is included in the incident migration", () => {
+  const id = "2026-11-18-merge-queue-batch-incidents-and-heads";
+  assert.equal(migrations.filter(m => m.id === id).length, 1);
+  assert.equal(migrations.some(m => m.id === "2026-11-18-merge-queue-batch-pushed-sha"), false);
+  assert.match(migrations.find(m => m.id === id)?.sql ?? "", /ADD COLUMN pushed_sha TEXT/);
   const db = new DatabaseSync(":memory:");
   try {
     migrate(db);

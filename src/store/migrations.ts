@@ -596,13 +596,14 @@ export const migrations: Migration[] = [
     `,
   },
   {
-    // merge-queue-batching F5 (#244): per-attempt pushed head SHA and the permanent
-    // source SHA (the member's own, pre-stacking-move diff), plus landed-but-unverified
+    // merge-queue-batching F5 (#244): per-attempt pushed head SHA and pushed SHA,
+    // the permanent source SHA (the member's own, pre-stacking-move diff), plus landed-but-unverified
     // merge incidents for the tree-mismatch stop path.
     id: "2026-11-18-merge-queue-batch-incidents-and-heads",
     sql: `
       ALTER TABLE merge_queue_batch_members ADD COLUMN head_sha TEXT;
       ALTER TABLE merge_queue_batch_members ADD COLUMN source_sha TEXT;
+      ALTER TABLE merge_queue_batch_members ADD COLUMN pushed_sha TEXT;
       CREATE TABLE merge_queue_batch_incidents (
         id INTEGER PRIMARY KEY,
         batch_id INTEGER NOT NULL REFERENCES merge_queue_batches(id),
@@ -619,10 +620,6 @@ export const migrations: Migration[] = [
       );
       CREATE INDEX merge_queue_batch_incidents_batch ON merge_queue_batch_incidents (batch_id);
     `,
-  },
-  {
-    id: "2026-11-18-merge-queue-batch-pushed-sha",
-    sql: "ALTER TABLE merge_queue_batch_members ADD COLUMN pushed_sha TEXT;",
   },
 ];
 
