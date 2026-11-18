@@ -1,6 +1,6 @@
 # Plan: Agent-approved gates section on the PR
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Agent-approved gates section on the PR (#269)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@1bb4452
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F8-agent-approved-gates-section-on-the-pr/architecture.md@410e3e0
