@@ -34,6 +34,57 @@ export type AuditGate = {
 
 export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAuditFinding(value: unknown): value is AuditFinding {
+  if (!isRecord(value)) return false;
+  if (typeof value.text !== "string" || typeof value.blocking !== "boolean") return false;
+  if (value.reason !== undefined && typeof value.reason !== "string") return false;
+  return true;
+}
+
+function isAuditRound(value: unknown): value is AuditRound {
+  if (!isRecord(value)) return false;
+  if (typeof value.round_number !== "number") return false;
+  if (!Array.isArray(value.findings) || !value.findings.every(isAuditFinding)) return false;
+  if (value.verdict !== "approved" && value.verdict !== "blocked" && value.verdict !== "failed") return false;
+  if (value.strongest_objection !== undefined && typeof value.strongest_objection !== "string") return false;
+  if (value.same_runtime !== undefined && typeof value.same_runtime !== "boolean") return false;
+  if (value.failure_reason !== undefined && typeof value.failure_reason !== "string") return false;
+  return true;
+}
+
+function isAuditEscalation(value: unknown): value is AuditEscalation {
+  if (!isRecord(value)) return false;
+  if (typeof value.author_position !== "string" || typeof value.critic_position !== "string") return false;
+  if (typeof value.strongest_objection !== "string") return false;
+  if (!Array.isArray(value.open_blocking_findings) || !value.open_blocking_findings.every((v) => typeof v === "string")) return false;
+  return true;
+}
+
+function isAuditGate(value: unknown): value is AuditGate {
+  if (!isRecord(value)) return false;
+  if (value.stage !== "hld" && value.stage !== "qa-plan" && value.stage !== "plan") return false;
+  if (typeof value.path !== "string") return false;
+  if (!Array.isArray(value.rounds) || !value.rounds.every(isAuditRound)) return false;
+  const verdict = value.verdict;
+  if (verdict !== "approved" && verdict !== "blocked" && verdict !== "failed" && verdict !== "escalated" && verdict !== "changes-requested") return false;
+  if (value.escalation !== undefined && !isAuditEscalation(value.escalation)) return false;
+  if (value.human_verdict !== undefined && value.human_verdict !== "approved" && value.human_verdict !== "changes-requested") return false;
+  if (value.human_reason !== undefined && typeof value.human_reason !== "string") return false;
+  if (value.human_path !== undefined && value.human_path !== true) return false;
+  return true;
+}
+
+/** Validates a stored audit snapshot's shape before it is trusted as a FeatureAudit. */
+export function isFeatureAudit(value: unknown): value is FeatureAudit {
+  if (!isRecord(value)) return false;
+  if (typeof value.feature_key !== "string") return false;
+  return Array.isArray(value.gates) && value.gates.every(isAuditGate);
+}
+
 export type AuditEntry =
   | { kind: "round"; event: GateEvent; data: Record<string, unknown>; round: AuditRound }
   | { kind: "author_revision"; event: GateEvent; data: Record<string, unknown> }

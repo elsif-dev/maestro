@@ -1,15 +1,18 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { stop } from "../dispatch/stop.ts";
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
 import { stopServe } from "../serve/lifecycle.ts";
+import { featureAudit } from "../feature/audit.ts";
+import type { FeatureRef } from "../feature/ref.ts";
+import { refFor } from "../feature/surface.ts";
 import { sessionActivity, type Activity, type ActivityCursor } from "./activity.ts";
 import type { SessionDeps } from "./deps.ts";
 import { listWorktrees } from "./enumerate.ts";
 import { buildSummary, issueDigest, writeSummary } from "./summary.ts";
 import { isMerged, removeNamedWorktree } from "../worktree/manage.ts";
-import type { SessionOutcome } from "../store/store.ts";
+import type { SessionAuditCapture, SessionOutcome, SessionPreparedWorktree } from "../store/store.ts";
 import { BASELINE_WINDOW_MS } from "../lease/baseline.ts";
 import { reportThroughput, type ThroughputReport } from "../lease/throughput.ts";
 import { importAttemptSamples } from "../runner/sample-import.ts";
@@ -75,6 +78,46 @@ async function step<T>(ctx: Ctx, sessionId: number, name: string, key: string, a
     const result = await action(); recordStep(ctx, sessionId, name, key, "done"); return result;
   } catch (error) {
     recordStep(ctx, sessionId, name, key, "failed", error instanceof Error ? error.message : String(error)); throw error;
+  }
+}
+
+type CallBudget = ReturnType<typeof budget>;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function captureFor(ctx: Ctx, sessionId: number, prepareSeq: number, worktree: SessionPreparedWorktree): Promise<SessionAuditCapture> {
+  const base = { sessionId, prepareSeq, path: worktree.path, state: "none" as const };
+  let ref: FeatureRef;
+  try {
+    ref = await refFor(worktree.path, ctx.env);
+  } catch (branchError) {
+    if (!worktree.issue) return { ...base, state: "resolution-failed", reason: errorMessage(branchError) };
+    try {
+      ref = await refFor(worktree.path, ctx.env, worktree.issue);
+    } catch (issueError) {
+      return { ...base, state: "resolution-failed", reason: errorMessage(issueError) };
+    }
+  }
+  if (ref.kind !== "feature" || !ref.folder || !ref.id || !/^F\d+$/i.test(ref.id)) return base;
+  const audit = featureAudit(ctx.store, ref);
+  if (!audit) return base;
+  return { ...base, state: "audit", feature_key: ref.key, audit };
+}
+
+async function captureAll(ctx: Ctx, sessionId: number, prepareSeq: number, worktrees: SessionPreparedWorktree[], callBudget: CallBudget): Promise<void> {
+  const name = `audit-capture:${prepareSeq}`;
+  for (const worktree of worktrees) {
+    if (callBudget.expired()) return;
+    const rowsFor = () => ctx.store.session.captures(sessionId, prepareSeq).filter(row => row.path === worktree.path);
+    if (ctx.store.session.stepState(sessionId, name, worktree.path) === "done") {
+      if (!rowsFor().length) throw new Error(`capture row missing for ${worktree.path}`);
+      continue;
+    }
+    await step(ctx, sessionId, name, worktree.path, async () => {
+      ctx.store.session.capture(await captureFor(ctx, sessionId, prepareSeq, worktree));
+    }, () => rowsFor().length > 0);
   }
 }
 
@@ -181,8 +224,11 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
     if (livePaths.length !== outcomePaths.length || livePaths.some((path, index) => path !== outcomePaths[index])) throw new UsageError("outcome keys must exactly match the prepared live worktree set");
     const outcomes = Object.fromEntries(Object.entries(o.outcomes).map(([path, value]) => [path, normalizeOutcome(value)]));
     if (marker.state !== "finalizing") ctx.store.session.setState(o.sessionId, "finalizing");
-    const cursor = Math.max(0, Number(o.cursor ?? 0));
+    const originalCursor = o.cursor ?? "0";
+    const cursor = Math.max(0, Number(originalCursor));
     const callBudget = budget(deps); const results: Record<string, Result> = {};
+    await captureAll(ctx, o.sessionId, o.prepareSeq, worktrees, callBudget);
+    if (callBudget.expired()) return { done: false, next: String(originalCursor), results };
     for (let index = cursor; index < worktrees.length; index++) {
       if (index > cursor && callBudget.expired()) return { done: false, next: String(index), results };
       const worktree = worktrees[index]!;
@@ -198,6 +244,16 @@ export async function wrapupFinalize(deps: SessionDeps, ctx: Ctx, o: { sessionId
     ctx.store.session.setState(o.sessionId, anyIncomplete ? "partial" : "finalized", anyIncomplete ? undefined : ctx.now());
     return { done: true, results };
   } finally { release(ctx, held); }
+}
+
+function summaryCaptures(ctx: Ctx, sessionId: number, prepareSeq: number, prepared: readonly SessionPreparedWorktree[]): SessionAuditCapture[] {
+  const captures = ctx.store.session.captures(sessionId, prepareSeq);
+  if (prepared.length === 0) return [];
+  const capturedPaths = new Set(captures.map(row => row.path));
+  for (const row of prepared) {
+    if (!capturedPaths.has(row.path)) throw new Error(`capture row missing for ${row.path}`);
+  }
+  return captures;
 }
 
 export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId: number; cursor?: string }): Promise<{ busy: true } | { done: boolean; next?: string; docPath?: string; note?: string }> {
@@ -235,9 +291,10 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
     } catch (error) {
       throughput = { unit: "heavy commands completed per hour", error: error instanceof Error ? error.message : String(error) };
     }
-    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity, throughput });
+    const capturedAudits = summaryCaptures(ctx, o.sessionId, marker.prepareSeq, prepared);
+    const summary = buildSummary(ctx, { marker, worktrees, outcomes: ctx.store.session.outcomes(o.sessionId), activity, throughput, capturedAudits });
     const dir = join(ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
-    const docPath = summaryPath(ctx, o.sessionId, dir, summary.date);
+    const docPath = chooseSummaryPath(ctx, o.sessionId, dir, summary.date, summary.body);
     await step(ctx, o.sessionId, "summary", docPath, () => writeSummary(ctx, summary, docPath), () => existsSync(docPath));
     const refs = [...new Set(activity.touchedIssues ?? [])];
     const digestIndex = cursor.digestIndex ?? 0;
@@ -260,19 +317,51 @@ export async function wrapupSummary(deps: SessionDeps, ctx: Ctx, o: { sessionId:
   } finally { release(ctx, held); }
 }
 
-function summaryPath(ctx: Ctx, sessionId: number, dir: string, date: string): string {
+function unusedSummaryPath(ctx: Ctx, sessionId: number, dir: string, date: string): string {
+  for (let suffix = 1; ; suffix++) {
+    const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
+    if (ctx.store.session.stepState(sessionId, "summary", path)) continue;
+    if (!existsSync(path)) return path;
+  }
+}
+
+function summaryRank(filePath: string): number {
+  const match = /^\d{4}-\d{2}-\d{2}-\d{4}(?:-(\d+))?$/.exec(basename(filePath, ".md"));
+  if (!match) return 0;
+  return match[1] === undefined ? 1 : Number(match[1]);
+}
+
+function rankedSummaryPaths(ctx: Ctx, sessionId: number, dir: string, date: string): string[] {
+  const found = new Set<string>();
   if (existsSync(dir)) {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith(".md")) continue;
       const path = join(dir, name);
-      if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
+      if (ctx.store.session.stepState(sessionId, "summary", path)) found.add(path);
     }
   }
   for (let suffix = 1; ; suffix++) {
     const path = join(dir, `${date}${suffix === 1 ? "" : `-${suffix}`}.md`);
-    if (ctx.store.session.stepState(sessionId, "summary", path)) return path;
-    if (!existsSync(path)) return path;
+    if (ctx.store.session.stepState(sessionId, "summary", path)) {
+      found.add(path);
+      continue;
+    }
+    if (!existsSync(path)) break;
   }
+  return [...found].sort((left, right) => {
+    const rank = summaryRank(right) - summaryRank(left);
+    if (rank !== 0) return rank;
+    return left < right ? 1 : left > right ? -1 : 0;
+  });
+}
+
+function chooseSummaryPath(ctx: Ctx, sessionId: number, dir: string, date: string, body: string): string {
+  const paths = rankedSummaryPaths(ctx, sessionId, dir, date);
+  const matching = paths.find((path) => ctx.store.session.stepState(sessionId, "summary", path) === "done" && existsSync(path) && readFileSync(path, "utf8") === body);
+  if (matching) return matching;
+  const latest = paths[0];
+  if (latest && (ctx.store.session.stepState(sessionId, "summary", latest) !== "done" || !existsSync(latest))) return latest;
+  return unusedSummaryPath(ctx, sessionId, dir, date);
 }
 
 async function hasMarker(deps: SessionDeps, ref: string, sessionId: number): Promise<boolean> {
