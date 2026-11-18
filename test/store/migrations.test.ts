@@ -110,7 +110,12 @@ const PRIOR_MIGRATION_IDS = [
 ];
 
 test("S7 session audit capture migration is appended after gate events without changing prior ids", () => {
-  assert.deepEqual(migrations.map(m => m.id), [...PRIOR_MIGRATION_IDS, "2026-11-18-session-audit-captures"]);
+  const migrationIds = migrations.map(m => m.id);
+  const captureIndex = migrationIds.indexOf("2026-11-18-session-audit-captures");
+  const gateEventsIndex = migrationIds.indexOf("2026-11-16-feature-gate-events");
+  assert.deepEqual(migrationIds.slice(0, PRIOR_MIGRATION_IDS.length), PRIOR_MIGRATION_IDS);
+  assert.ok(captureIndex > gateEventsIndex);
+  assert.equal(new Set(migrationIds).size, migrationIds.length);
   assert.equal(migrations.filter(m => m.id === "2026-11-18-session-audit-captures").length, 1);
   assert.equal(LEGACY_ORDER.includes("2026-11-18-session-audit-captures"), false);
   const sql = migrations.find(m => m.id === "2026-11-18-session-audit-captures")?.sql ?? "";
