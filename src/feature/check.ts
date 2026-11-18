@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve } from 'node:path';
 import { docType, parseDoc, section, tableIn, type Doc } from './doc.ts';
 import { readReadiness, readinessProblems, scenarios, type Scenario } from './signoff.ts';
 import { validateIndexRefs } from '../ux/renderables.ts';
@@ -7,6 +7,68 @@ import { validateIndexRefs } from '../ux/renderables.ts';
 export type Finding = { path: string; line: number; message: string };
 export type CheckCtx = { exists?: (relToDocDir: string) => boolean; mockupsDir?: string; roles?: string[]; scenarios?: Scenario[] };
 export type PlanTask = { n: number; name: string; role: string; tier: string; wave: number; dependsOn: number[]; files: string[]; covers: string[]; line: number };
+
+/** Reads committed bytes from one snapshot; null means the object is absent there. */
+export type SnapshotReader = (relToRoot: string) => string | null;
+
+/** Typed failure for the classification path: git or a required snapshot object is unavailable. */
+export class ClassificationError extends Error {
+  readonly code = 'pre_opt_in_classification';
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`pre_opt_in_classification: ${reason}`);
+    this.name = 'ClassificationError';
+    this.reason = reason;
+  }
+}
+
+function snapshotPath(relPath: string, relative: string): string | null {
+  if (relative.startsWith('/') || /^[A-Za-z]:[\\/]/.test(relative)) return null;
+  const path = posix.normalize(posix.join(posix.dirname(relPath.replaceAll('\\', '/')), relative));
+  return path === '.' || path === '..' || path.startsWith('../') ? null : path;
+}
+
+function readSnapshot(read: SnapshotReader, path: string): string | null {
+  let value: string | null;
+  try { value = read(path); }
+  catch (error) { throw new ClassificationError(`cannot read snapshot ${path}: ${error instanceof Error ? error.message : String(error)}`); }
+  if (value !== null && typeof value !== 'string') throw new ClassificationError(`invalid snapshot bytes for ${path}`);
+  return value;
+}
+
+/** Build a check context whose siblings and mockups come from one committed snapshot. */
+export function historicalCheckCtx(relPath: string, read: SnapshotReader, roles: string[]): CheckCtx {
+  const ctx: CheckCtx = {
+    roles,
+    exists: (relative) => {
+      const path = snapshotPath(relPath, relative);
+      return path !== null && readSnapshot(read, path) !== null;
+    },
+  };
+  if (docType(relPath) === 'plan') {
+    const qaPath = snapshotPath(relPath, 'qa-plan.md');
+    if (qaPath !== null) {
+      const text = readSnapshot(read, qaPath);
+      if (text !== null) ctx.scenarios = scenarios(parseDoc(qaPath, text));
+    }
+  }
+  return ctx;
+}
+
+/**
+ * Text-based counterpart of checkPath: resolve the plan's QA scenarios and all referenced
+ * siblings from the same commit as the document, never from the live working tree.
+ */
+export function checkHistoricalDoc(relPath: string, text: string, read: SnapshotReader, roles: string[]): Finding[] {
+  const ctx = historicalCheckCtx(relPath, read, roles);
+  if (docType(relPath) === 'plan') {
+    const qaPath = snapshotPath(relPath, 'qa-plan.md');
+    if (qaPath !== null && readSnapshot(read, qaPath) === null) {
+      return [{ path: relPath, line: 1, message: 'missing qa-plan.md' }];
+    }
+  }
+  return checkDoc(parseDoc(relPath, text), ctx);
+}
 
 const prdSections = ['Problem', 'Who it serves', 'Outcomes', 'Sub-features', 'Out of scope', 'Risks and open questions'];
 const architectureSections = ['Decisions', 'Reuse', 'Interfaces', 'Data flow', 'Failure handling', 'Risks'];

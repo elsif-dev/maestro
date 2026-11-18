@@ -1,0 +1,23 @@
+AskUserQuestion
+This plan was ready before this stage was opted in for critic review. Its existing ask stays with you.
+Approve this plan, or request changes?
+  ○ Approve (Recommended)
+  ○ Request changes
+
+$ maestro feature gate-verdict .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/plan.md --verdict changes-requested --reason "Add a concrete rollback verification step."
+ACTION: human_verdict
+VERDICT: changes-requested
+PATH: pre-opt-in ask
+REVISION HASH: 8a42c1e5d77b…f091
+
+Resume author with: Add a concrete rollback verification step.
+Author revises plan.md; feature check passes.
+CURRENT REVISION HASH: 3f0de9a1642b…a711
+
+AskUserQuestion
+This revised plan is ready for your decision. The critic was not dispatched.
+Approve this plan, or request changes?
+  ○ Approve (Recommended)
+  ○ Request changes
+
+No critic run was created. The prior verdict applies only to 8a42c1e5d77b…f091; record a decision for 3f0de9a1642b…a711.

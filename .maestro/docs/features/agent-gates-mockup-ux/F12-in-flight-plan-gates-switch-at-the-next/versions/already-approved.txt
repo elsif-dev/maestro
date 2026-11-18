@@ -1,0 +1,11 @@
+BEFORE SETTING CHANGE
+plan.md
+STATUS: Approved
+Approval commit: 41fbc12
+
+workflow.auto_approve now lists: hld, qa-plan, plan
+
+$ maestro feature gate .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/plan.md
+ACTION: approved
+STATUS: Approved
+RESULT: already approved; no new verdict, audit rewrite, or approval commit

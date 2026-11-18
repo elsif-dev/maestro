@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../../src/config/load.ts";
@@ -15,6 +16,21 @@ async function step(p: P, authorRunId: string | undefined = p.authorId) {
 }
 const events = (p: P) => p.store.gateEvents.forGate(gateKey, "plan", gatePath);
 
+function preOptInRepo() {
+  const p = gateRepo(false);
+  execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+    env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+  });
+  const date = "2030-01-01T00:00:00.000Z";
+  const file = join(p.root, ".maestro/config.yml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("auto_approve: []", "auto_approve: [plan]"));
+  execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+  execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan gate"], {
+    env: { ...p.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+  });
+  return p;
+}
+
 test("gate audit insertion and replacement plus Status stamping preserve the revision hash", () => {
   const source = gateDoc;
   const hash = revisionHash(source, gatePath);
@@ -26,6 +42,267 @@ test("gate audit insertion and replacement plus Status stamping preserve the rev
   assert.equal(revisionHash(replaced, gatePath), hash);
   assert.equal(revisionHash(setStatus(replaced, "Approved"), gatePath), hash);
   assert.notEqual(revisionHash(inserted.replace("Keep the rollout safe.", "Keep the rollout safer."), gatePath), hash);
+});
+
+test("F12 S4 pre-opt-in gate is stable, reports ISO boundaries, and starts no reviewer round", async () => {
+  const p = preOptInRepo();
+  try {
+    const first = await step(p);
+    const second = await step(p);
+    assert.equal(first.action, "pre_opt_in_ask");
+    assert.equal(first.entry_reason, "pre-opt-in ask");
+    assert.equal(first.opted_in_at, "2030-01-01T00:00:00.000Z");
+    assert.equal(new Date(first.ready_at).toISOString(), first.ready_at);
+    assert.equal(first.revision_hash, second.revision_hash);
+    assert.equal(first.ready_at, second.ready_at);
+    assert.equal(first.opted_in_at, second.opted_in_at);
+    assert.equal(first.round_count, 0);
+    assert.equal("critic_run_id" in first, false);
+    assert.equal(p.calls.length, 0);
+    assert.equal(events(p).filter((event) => event.type === "attempt_reserved").length, 0);
+  } finally { p.store.close(); }
+});
+
+test("F12 live critic reservation takes precedence over a newly discovered pre-opt-in ask", async () => {
+  const p = preOptInRepo();
+  try {
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    const attemptKey = "existing-in-flight-critic";
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "attempt_reserved", unique_key: "round-1-attempt-1", at: 12, revision_hash: hash,
+      data: { attempt_key: attemptKey, author_run_id: p.authorId, revision_hash: hash, round_number: 1, attempt_number: 1 } });
+    p.store.insertRun({ ...p.store.getRun(p.authorId)!, id: "critic-in-flight", role: "reviewer", status: "pending",
+      tags: { gate_attempt: attemptKey } });
+    const result = await step(p);
+    assert.equal(result.action, "wait");
+    assert.equal(result.critic_run_id, "critic-in-flight");
+    assert.equal(events(p).some(event => event.type === "human_path"), false);
+    assert.equal(p.calls.length, 0);
+  } finally { p.store.close(); }
+});
+
+test("F12 a prior round owns the gate after revision even when opt-in evidence is discovered", async () => {
+  const p = preOptInRepo();
+  try {
+    const oldHash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    writeFileSync(join(p.root, p.path), readFileSync(join(p.root, p.path), "utf8").replace("Keep the rollout safe.", "Keep the rollout safer."));
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "round", unique_key: "round-1", at: 12, revision_hash: oldHash,
+      data: { round_number: 1, revision_hash: oldHash, outcome: "revise", findings: [], strongest_objection: "Risk", same_runtime: false } });
+    const result = await step(p);
+    assert.equal(result.action, "wait");
+    assert.notEqual(result.action, "pre_opt_in_ask");
+    assert.equal(result.round_count, 1);
+    assert.equal(p.calls.length, 1);
+    assert.equal(events(p).some(event => event.type === "human_path"), false);
+  } finally { p.store.close(); }
+});
+
+test("F12 local auto-approve opt-in is observed when committed config is clean", async () => {
+  const p = gateRepo(false);
+  try {
+    const doc = join(p.root, p.path);
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    writeFileSync(join(p.root, ".maestro/config.local.yml"), "workflow:\n  auto_approve: [plan]\n");
+    const config = loadConfig(p.root);
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const result = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+      config, store: p.store, dispatch: p.dispatch, now: () => Date.parse("2030-01-01T00:00:00Z"), env: p.env });
+    assert.equal(result.action, "pre_opt_in_ask");
+    assert.equal(p.calls.length, 0);
+    const load = p.store.gateEvents.forGate(config.mainCheckout, "plan", ".maestro/config.yml")[0];
+    assert.equal(load?.type, "opt_in_load");
+    assert.equal(load?.at, Date.parse("2030-01-01T00:00:00Z"));
+  } finally { p.store.close(); }
+});
+
+test("F12 untracked config opt-in records load evidence and classifies the prior ready plan", async () => {
+  const p = gateRepo(false);
+  try {
+    const configText = readFileSync(join(p.root, ".maestro/config.yml"), "utf8").replace("auto_approve: []", "auto_approve: [plan]");
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    execFileSync("git", ["-C", p.root, "rm", "--cached", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "remove committed config"]);
+    writeFileSync(join(p.root, ".maestro/config.yml"), configText);
+    const config = loadConfig(p.root);
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const result = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+      config, store: p.store, dispatch: p.dispatch, now: () => Date.parse("2030-01-01T00:00:00Z"), env: p.env });
+    assert.equal(result.action, "pre_opt_in_ask");
+    assert.equal(p.calls.length, 0);
+    assert.equal(p.store.gateEvents.forGate(config.mainCheckout, "plan", ".maestro/config.yml").length, 1);
+  } finally { p.store.close(); }
+});
+
+test("F12 S6 direct human verdict on a normal critic gate is rejected without a source-string bypass", async () => {
+  const p = gateRepo();
+  try {
+    await step(p);
+    const { recordHumanVerdict } = await import("../../src/feature/gate.ts");
+    assert.throws(() => recordHumanVerdict({ root: p.root, path: p.path, ref: p.ref, store: p.store,
+      now: () => 123, verdict: "approve", reason: "forged", source: "pre-opt-in ask" } as never),
+    { code: "verdict_not_eligible" });
+    assert.equal(events(p).filter((event) => event.type === "human_verdict").length, 0);
+  } finally { p.store.close(); }
+});
+
+test("F12 S7 classification store failure stops before reviewer dispatch or human-verdict mutation", async () => {
+  const p = preOptInRepo();
+  const original = p.store.gateEvents.forGate;
+  p.store.gateEvents.forGate = (() => { throw new Error("injected history store read failure"); }) as typeof original;
+  try {
+    await assert.rejects(step(p), { code: "pre_opt_in_classification" });
+    assert.equal(p.calls.length, 0);
+  } finally {
+    p.store.gateEvents.forGate = original;
+    const stored = events(p);
+    assert.equal(stored.some((event) => event.type === "human_verdict"), false);
+    assert.equal(stored.some((event) => event.type === "attempt_reserved"), false);
+    p.store.close();
+  }
+});
+
+test("F12 S7 feature gate-verdict rejects classification store errors without recording a verdict", async () => {
+  const p = preOptInRepo();
+  const original = p.store.gateEvents.forGate;
+  p.store.gateEvents.forGate = (() => { throw new Error("injected classification store read failure"); }) as typeof original;
+  try {
+    const { featureGateVerdict } = await import("../../src/feature/surface.ts");
+    await assert.rejects(featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed."),
+      { code: "pre_opt_in_classification" });
+  } finally {
+    p.store.gateEvents.forGate = original;
+    assert.equal(events(p).some((event) => event.type === "human_verdict"), false);
+    p.store.close();
+  }
+});
+
+test("F12 S5 and S8 pre-opt-in verdict stores the person's rationale and binds each revision", async () => {
+  const p = preOptInRepo();
+  try {
+    const opened = await step(p);
+    const { featureGateVerdict } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "changes-requested", "Add rollback evidence.");
+    assert.equal(verdict.source, "pre-opt-in ask");
+    assert.equal(verdict.path_reason, "pre-opt-in ask");
+    assert.equal(verdict.reason, "Add rollback evidence.");
+    assert.equal(verdict.revision_hash, opened.revision_hash);
+    edit(p, "Keep the rollout safe.", "Keep the rollout reversible.");
+    const revised = await step(p);
+    assert.equal(revised.action, "pre_opt_in_ask");
+    assert.notEqual(revised.revision_hash, opened.revision_hash);
+    assert.equal(p.calls.length, 0);
+    const { featureApprove } = await import("../../src/feature/surface.ts");
+    await assert.rejects(featureApprove(p.root, p.env, p.path, ["dev"]), { code: "stale_hash" });
+    const revisedVerdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed revised plan.");
+    assert.equal(revisedVerdict.revision_hash, revised.revision_hash);
+    assert.equal(revisedVerdict.reason, "Reviewed revised plan.");
+    const savedVerdict = events(p).filter(event => event.type === "human_verdict").at(-1);
+    assert.equal(savedVerdict?.data.source, "pre-opt-in ask");
+    assert.equal(savedVerdict?.data.path_reason, "pre-opt-in ask");
+    await featureApprove(p.root, p.env, p.path, ["dev"]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
+  } finally { p.store.close(); }
+});
+
+test("critic escalation takes precedence over a pre-opt-in classification for verdict and approval", async () => {
+  const p = preOptInRepo();
+  try {
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "escalation",
+      unique_key: "critic-escalation", at: 1, data: { revision_hash: "critic-opened" } });
+    const { featureGateVerdict, featureApprove } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed after escalation.");
+    assert.equal(verdict.source, "escalated");
+    await featureApprove(p.root, p.env, p.path, ["dev"]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
+  } finally { p.store.close(); }
+});
+
+test("critic human_path takes precedence over a pre-opt-in classification for verdict and approval", async () => {
+  const p = preOptInRepo();
+  try {
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "human_path",
+      unique_key: "critic-human-path", at: 1, data: { revision_hash: "critic-opened", source: "critic" } });
+    const { featureGateVerdict, featureApprove } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed on human path.");
+    assert.equal(verdict.source, "human_path");
+    await featureApprove(p.root, p.env, p.path, ["dev"]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
+  } finally { p.store.close(); }
+});
+
+test("F12 S10 gate_start is revision-bound before dispatch and repeated submission keeps its first time", async () => {
+  const p = gateRepo();
+  let firstAt: number | undefined;
+  const dispatch = p.dispatch;
+  p.dispatch = async (options) => {
+    const start = events(p).find((event) => event.type === "gate_start");
+    assert.ok(start, "gate_start must be durable before reviewer reservation/dispatch");
+    firstAt ??= start.at;
+    return dispatch(options);
+  };
+  try {
+    await step(p);
+    await step(p);
+    const starts = events(p).filter((event) => event.type === "gate_start");
+    assert.equal(starts.length, 1);
+    assert.ok(starts[0]?.revision_hash);
+    assert.equal(starts[0]?.at, firstAt);
+  } finally { p.store.close(); }
+});
+
+test("F12 S10 opt-in change leaves an already Approved stage and its approval commit untouched", async () => {
+  const p = preOptInRepo();
+  try {
+    const file = join(p.root, p.path);
+    writeFileSync(file, setStatus(readFileSync(file, "utf8"), "Approved"));
+    execFileSync("git", ["-C", p.root, "add", p.path]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "approve existing plan"]);
+    const before = readFileSync(file, "utf8");
+    const head = execFileSync("git", ["-C", p.root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const result = await step(p);
+    assert.equal(result.action, "approved");
+    assert.equal(result.already_approved, true);
+    assert.equal(readFileSync(file, "utf8"), before);
+    assert.equal(execFileSync("git", ["-C", p.root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), head);
+    assert.equal(events(p).some((event) => event.type === "human_verdict"), false);
+    assert.equal(p.calls.length, 0);
+  } finally { p.store.close(); }
+});
+
+test("F12 S9 next independently listed stage starts the normal reviewer path", async () => {
+  const p = gateRepo(false);
+  try {
+    const archPath = join(p.ref.folder!, "architecture.md");
+    const archFile = join(p.root, archPath);
+    const validArchitecture = readFileSync(archFile, "utf8");
+    writeFileSync(archFile, "# Incomplete\n");
+    execFileSync("git", ["-C", p.root, "add", archPath]);
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    const configFile = join(p.root, ".maestro/config.yml");
+    writeFileSync(configFile, readFileSync(configFile, "utf8").replace("auto_approve: []", "auto_approve: [hld, plan]"));
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "enable listed stages"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" },
+    });
+    writeFileSync(archFile, validArchitecture.replace("**Status:** Draft", "**Status:** Draft\n**User-visible:** yes — the person reviews the architecture."));
+    execFileSync("git", ["-C", p.root, "add", archPath]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "ready architecture"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2031-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2031-01-01T00:00:00Z" },
+    });
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const result = await stepFeatureGate({ root: p.root, path: archPath, ref: p.ref, authorRunId: p.authorId,
+      config: loadConfig(p.root), store: p.store, dispatch: p.dispatch, now: () => 3, env: p.env });
+    assert.equal(result.action, "wait");
+    assert.equal(p.calls.length, 1);
+    assert.equal(p.calls[0]?.role, "reviewer");
+  } finally { p.store.close(); }
 });
 async function finish(p: P, verdict: unknown, status: "done" | "timeout" | "error" | "never_started" = "done", runtime = "claude") {
   const wait = await step(p);

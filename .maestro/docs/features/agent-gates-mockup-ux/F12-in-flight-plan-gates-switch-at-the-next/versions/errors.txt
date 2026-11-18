@@ -1,0 +1,11 @@
+DIRECT HUMAN VERDICT ON A NORMAL CRITIC GATE
+ERROR [verdict_not_eligible]: architecture.md has not entered the human decision path.
+No verdict recorded. Continue the critic path returned by feature gate.
+
+CLASSIFICATION FAILURE — HISTORY UNAVAILABLE
+ERROR [pre_opt_in_classification]: could not read git history for .maestro/config.yml: repository object unavailable.
+No critic dispatched. No human verdict accepted. Restore repository history/store access, then retry feature gate.
+
+STALE HASH ON APPROVAL
+ERROR [stale_hash]: current revision 3f0de9a1642b…a711 differs from verdict revision 8a42c1e5d77b…f091.
+Approval not written; document remains Draft. Present the current plan to the same person and record a verdict for its current revision.
