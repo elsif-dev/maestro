@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { migrate, openStore, SCHEMA_VERSION_SENTINEL } from "../../src/store/sqlite.ts";
 import { LEGACY_ORDER, migrations } from "../../src/store/migrations.ts";
 import type { Migration } from "../../src/store/migrations.ts";
-import type { Run } from "../../src/store/store.ts";
+import type { Run, Store } from "../../src/store/store.ts";
+import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { openLease } from "../../src/lease/db.ts";
 
@@ -97,6 +98,197 @@ test("S7 tokens checkout, kind and scope migration upgrades an existing DB and p
     .get("preserved-hash") as { hash: string; run_id: string; scopes: string; issued_at: number; checkout: string | null; kind: string; scope: string | null };
   assert.deepEqual(row, { hash: "preserved-hash", run_id: "run-1", scopes: '["ask"]', issued_at: 17, checkout: null, kind: "worker", scope: null });
   db.close();
+});
+
+const PRIOR_MIGRATION_IDS = [
+  "2026-10-16-initial",
+  "2026-10-16-attempts-nullable-launched-at",
+  "2026-10-16-panes",
+  "2026-10-16-panes-unique-claim",
+  "2026-10-16-inbox",
+  "2026-10-16-runs-worktree",
+  "2026-10-16-port-assignments",
+  "2026-10-16-task-trees",
+  "2026-10-20-runs-tier-reason",
+  "2026-10-21-attempts-tree",
+  "2026-10-21-merge-queue",
+  "2026-10-21-deliveries-reminded",
+  "2026-10-21-ux-annotations",
+  "2026-10-26-budget",
+  "2026-10-23-headless-merge-queue",
+  "2026-10-26-inbox-controller-scope",
+  "2026-10-28-ux-annotations-done",
+  "2026-11-02-merge-queue-stall",
+  "2026-11-02-session-markers",
+  "2026-11-07-run-lease-wait",
+  "2026-11-10-run-lease-priority",
+  "2026-11-10-command-samples",
+  "2026-11-11-cohorts",
+  "2026-11-11-load-failure",
+  "2026-11-12-explicit-lease-pause",
+  "2026-11-12-bypass-events",
+  "2026-11-13-merge-queue-batches",
+  "2026-11-16-feature-gate-events",
+];
+
+test("S7 session audit capture migration is appended after gate events without changing prior ids", () => {
+  const migrationIds = migrations.map(m => m.id);
+  const captureIndex = migrationIds.indexOf("2026-11-18-session-audit-captures");
+  const gateEventsIndex = migrationIds.indexOf("2026-11-16-feature-gate-events");
+  assert.deepEqual(migrationIds.slice(0, PRIOR_MIGRATION_IDS.length), PRIOR_MIGRATION_IDS);
+  assert.ok(captureIndex > gateEventsIndex);
+  assert.equal(new Set(migrationIds).size, migrationIds.length);
+  assert.equal(migrations.filter(m => m.id === "2026-11-18-session-audit-captures").length, 1);
+  assert.equal(LEGACY_ORDER.includes("2026-11-18-session-audit-captures"), false);
+  const sql = migrations.find(m => m.id === "2026-11-18-session-audit-captures")?.sql ?? "";
+  assert.match(sql, /session_audit_captures/i);
+  assert.match(sql, /session_id\s*,\s*prepare_seq\s*,\s*path/i);
+});
+
+type CaptureRow = {
+  sessionId: number;
+  prepareSeq: number;
+  path: string;
+  feature_key?: string;
+  audit?: FeatureAudit;
+  state: "audit" | "none" | "resolution-failed";
+  reason?: string;
+};
+
+function readCaptures(store: Store, sessionId: number, prepareSeq: number): CaptureRow[] | undefined {
+  const read = (store.session as { captures?: (sessionId: number, prepareSeq: number) => CaptureRow[] }).captures;
+  if (typeof read !== "function") return undefined;
+  return read.call(store.session, sessionId, prepareSeq);
+}
+
+function writeCapture(store: Store, row: CaptureRow): boolean {
+  const write = (store.session as { capture?: (row: CaptureRow) => void }).capture;
+  if (typeof write !== "function") return false;
+  write.call(store.session, row);
+  return true;
+}
+
+test("S7 capture rows round-trip in path order and invalid audit JSON is rejected", () => {
+  const path = tmpDb();
+  const store = openStore(path);
+  let reopened: Store | undefined;
+  const problems: string[] = [];
+  try {
+    const sessionId = store.session.start({ mainSha: "abc", startedAt: 1 });
+    store.session.setOutcome(sessionId, "/w/old", { outcome: "idle" }, 2);
+    const original: FeatureAudit = {
+      feature_key: "demo/F1-one",
+      gates: [{ stage: "hld", path: "architecture.md", verdict: "approved", rounds: [{ round_number: 1, verdict: "approved", findings: [{ text: "ORIGINAL-SNAPSHOT", blocking: false }] }] }],
+    };
+    const replacement: FeatureAudit = {
+      ...original,
+      gates: [{ stage: "hld", path: "architecture.md", verdict: "approved", rounds: [{ round_number: 1, verdict: "approved", findings: [{ text: "REPLACEMENT", blocking: false }] }] }],
+    };
+    const wrote = [
+      writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/b", feature_key: original.feature_key, audit: original, state: "audit" }),
+      writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/none", state: "none" }),
+      writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/failed", state: "resolution-failed", reason: "both failed" }),
+      writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/a", feature_key: original.feature_key, audit: original, state: "audit" }),
+      writeCapture(store, { sessionId, prepareSeq: 4, path: "/w/seq4", feature_key: original.feature_key, audit: original, state: "audit" }),
+    ].every(Boolean);
+    if (!wrote) problems.push("session.capture did not persist the capture rows");
+    else {
+      writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/b", feature_key: replacement.feature_key, audit: replacement, state: "audit" });
+      let mismatch: unknown;
+      try {
+        writeCapture(store, { sessionId, prepareSeq: 3, path: "/w/mismatch", feature_key: "demo/F1-one", audit: { ...original, feature_key: "demo/F2-other" }, state: "audit" });
+      } catch (error) { mismatch = error; }
+      if (!mismatch) problems.push("a mismatched feature_key was stored");
+      const rows = readCaptures(store, sessionId, 3);
+      const paths = rows?.map(row => row.path);
+      if (!paths || paths.join() !== ["/w/a", "/w/b", "/w/failed", "/w/none"].join()) problems.push(`path order was ${paths?.join(", ") ?? "unavailable"}`);
+      const kept = rows?.find(row => row.path === "/w/b");
+      if (!kept?.audit || JSON.stringify(kept.audit).includes("REPLACEMENT") || !JSON.stringify(kept?.audit).includes("ORIGINAL-SNAPSHOT")) {
+        problems.push("a second write replaced the completed capture");
+      }
+      for (const state of ["none", "resolution-failed"] as const) {
+        const row = rows?.find(item => item.state === state);
+        if (!row || row.feature_key !== undefined || row.audit !== undefined) problems.push(`${state} row includes a feature key or audit`);
+      }
+      const isolated = readCaptures(store, sessionId, 4)?.map(row => row.path);
+      if (!isolated || isolated.join() !== "/w/seq4") problems.push(`prepare sequence 4 read ${isolated?.join(", ") ?? "nothing"}`);
+      if (readCaptures(store, sessionId, 3)?.some(row => row.path === "/w/seq4")) problems.push("prepare sequence 3 included a later sequence's row");
+
+      const escalated: FeatureAudit = {
+        feature_key: "demo/F1-one",
+        gates: [{
+          stage: "plan", path: "plan.md", verdict: "escalated",
+          rounds: [{ round_number: 1, verdict: "blocked", findings: [{ text: "missing requirement", blocking: true, reason: "missing requirement" }], same_runtime: false }],
+          escalation: {
+            author_position: "Capture when summary is written",
+            critic_position: "Capture must finish before cleanup starts",
+            open_blocking_findings: ["Retry behavior is unspecified"],
+            strongest_objection: "The plan cannot prove capture precedes removal",
+          },
+          human_verdict: "approved", human_reason: "signed off", human_path: true,
+        }],
+      };
+      writeCapture(store, { sessionId, prepareSeq: 5, path: "/w/escalated", feature_key: escalated.feature_key, audit: escalated, state: "audit" });
+      const escalatedRow = readCaptures(store, sessionId, 5)?.find(row => row.path === "/w/escalated");
+      if (!escalatedRow?.audit || JSON.stringify(escalatedRow.audit) !== JSON.stringify(escalated)) {
+        problems.push(`escalated audit round-trip changed shape: ${JSON.stringify(escalatedRow?.audit)}`);
+      }
+    }
+    store.close();
+    const probe = new DatabaseSync(path);
+    const table = probe.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_audit_captures'").get();
+    if (!table) problems.push("session_audit_captures is absent, so invalid audit JSON cannot be rejected");
+    else {
+      probe.prepare("INSERT INTO session_audit_captures (session_id, prepare_seq, path, feature_key, audit_json, state) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(sessionId, 3, "/w/bad", "demo/F1-one", "{", "audit");
+    }
+    probe.close();
+    reopened = openStore(path);
+    assert.equal(reopened.session.outcomes(sessionId)["/w/old"]?.outcome, "idle");
+    if (table) {
+      let rejected = false;
+      try { readCaptures(reopened, sessionId, 3); }
+      catch { rejected = true; }
+      if (!rejected) problems.push("invalid stored audit JSON was not rejected");
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    try { store.close(); } catch { /* closed before reopen */ }
+    reopened?.close();
+  }
+});
+
+test("S7 valid-JSON but wrong-shape or mismatched-feature_key audit payloads are rejected on read", () => {
+  const path = tmpDb();
+  const store = openStore(path);
+  let reopened: Store | undefined;
+  try {
+    const sessionId = store.session.start({ mainSha: "abc", startedAt: 1 });
+    const audit: FeatureAudit = {
+      feature_key: "demo/F1-one",
+      gates: [{ stage: "hld", path: "architecture.md", verdict: "approved", rounds: [{ round_number: 1, verdict: "approved", findings: [] }] }],
+    };
+    const wrote = writeCapture(store, { sessionId, prepareSeq: 9, path: "/w/good", feature_key: audit.feature_key, audit, state: "audit" });
+    assert.equal(wrote, true, "session.capture did not persist the control row");
+    store.close();
+
+    const raw = new DatabaseSync(path);
+    const insert = raw.prepare(`INSERT INTO session_audit_captures (session_id, prepare_seq, path, feature_key, audit_json, state)
+      VALUES (?, ?, ?, ?, ?, ?)`);
+    insert.run(sessionId, 10, "/w/empty-object", "demo/F1-one", "{}", "audit");
+    insert.run(sessionId, 11, "/w/wrong-type", "demo/F1-one", "[]", "audit");
+    insert.run(sessionId, 12, "/w/mismatched-key", "demo/F1-one", JSON.stringify({ ...audit, feature_key: "demo/F2-other" }), "audit");
+    raw.close();
+
+    reopened = openStore(path);
+    assert.deepEqual(readCaptures(reopened, sessionId, 9)?.map((row) => row.path), ["/w/good"]);
+    assert.throws(() => readCaptures(reopened, sessionId, 10), /FeatureAudit/, "an empty-object audit payload must be rejected");
+    assert.throws(() => readCaptures(reopened, sessionId, 11), /FeatureAudit/, "a non-object audit payload must be rejected");
+    assert.throws(() => readCaptures(reopened, sessionId, 12), /feature_key/, "a mismatched feature_key must be rejected");
+  } finally {
+    try { store.close(); } catch { /* closed before reopen */ }
+    reopened?.close();
+  }
 });
 
 test("branch A merges first, then main (base+a-x+b-y) merges the same db", () => {

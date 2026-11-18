@@ -1,6 +1,10 @@
 import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { featureAudit } from "../feature/audit.ts";
+import { FeatureError } from "../feature/ref.ts";
+import { refFor } from "../feature/surface.ts";
 import { trackerFor } from "../tracker/select.ts";
 import { git, headOf } from "../worktree/worktree.ts";
+import { applyAgentGatesSection, validateAgentGatesMarkers } from "./agent-gates.ts";
 import { prClient } from "./github-pr.ts";
 import { resolveRepo } from "./repo.ts";
 import { readPr, worktreeOf, writePr } from "./state.ts";
@@ -56,7 +60,30 @@ export async function prCreate(
   const saved: SavedWorktree | undefined = raw === undefined ? undefined : JSON.parse(raw);
   const issueRef = saved?.issue;
 
-  let body = o.body;
+  let audit: ReturnType<typeof featureAudit> = undefined;
+  let unknownAudit = false;
+  try {
+    let ref: Awaited<ReturnType<typeof refFor>> | undefined;
+    try {
+      ref = await refFor(o.cwd, env);
+    } catch (error) {
+      if (!(error instanceof FeatureError && error.code === "not_found")) throw error;
+      if (issueRef) {
+        try {
+          ref = await refFor(o.cwd, env, issueRef);
+        } catch (fallbackError) {
+          if (!(fallbackError instanceof FeatureError && fallbackError.code === "not_found")) throw fallbackError;
+        }
+      }
+    }
+    if (ref?.kind === "feature") audit = featureAudit(store, ref);
+  } catch {
+    unknownAudit = true;
+    process.stderr.write("maestro: PR gate audit unavailable; preserving supplied body\n");
+    validateAgentGatesMarkers(o.body);
+  }
+
+  let body = unknownAudit ? o.body : applyAgentGatesSection(o.body, audit);
   if (issueRef && !new RegExp(`^Closes ${issueRef}$`, "m").test(body)) {
     body = `${body}\n\nCloses ${issueRef}`;
   }
