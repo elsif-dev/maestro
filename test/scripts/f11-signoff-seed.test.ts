@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
@@ -65,9 +65,77 @@ function readThrowaway(f: ReturnType<typeof fixture>): string {
   return path;
 }
 
-test("the F11 seed settles in a detached worktree without moving the original checkout", async () => {
+test("default F11 seed serves the current checkout without a worktree or git changes", async () => {
   const f = fixture();
   const output = f.run();
+  const review = join(f.root, ".maestro/docs/ux", SLUG);
+  assert.match(output, new RegExp(`/ux/${SLUG}/`));
+  assert.match(output, /--settle-copy/);
+  assert.equal(existsSync(f.stateFile), false);
+  assert.equal(f.git(f.root, "worktree", "list", "--porcelain").match(/worktree /g)?.length, 1);
+  assert.equal(readFileSync(join(review, ".gitignore"), "utf8"), "*\n");
+  for (const file of FIXTURE_FILES) assert.ok(existsSync(join(review, file)), file);
+  assert.deepEqual(readFileSync(join(review, "mockups/errors/failure.ansi")).subarray(0, 2), Buffer.from([0x1b, 0x5b]));
+  assert.equal(f.git(f.root, "status", "--porcelain"), "");
+
+  const bytes = FIXTURE_FILES.map((file) => readFileSync(join(review, file)));
+  f.run();
+  assert.deepEqual(FIXTURE_FILES.map((file) => readFileSync(join(review, file))), bytes);
+  assert.equal(existsSync(f.stateFile), false);
+
+  const server = createDocsServer({ root: f.root, env: {} });
+  const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/ux/${SLUG}/`);
+    const html = await response.text();
+    assert.equal(response.status, 200);
+    const listed = [...html.matchAll(new RegExp(`href="/ux/${SLUG}/([^"?#]+)"`, "g"))].map((match) => decodeURIComponent(match[1]!)).sort();
+    assert.deepEqual(listed, ["checkout.html", "errors/failure.ansi", "nested/confirmation.htm", "output.txt"]);
+    assert.doesNotMatch(html, /style\.css|\.gitignore/);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+
+  const throwawayOutput = f.run("--settle-copy");
+  const throwaway = readThrowaway(f);
+  assert.ok(throwawayOutput.includes(throwaway));
+  assert.deepEqual(FIXTURE_FILES.map((file) => readFileSync(join(throwaway, ".maestro/docs/ux", SLUG, file))), bytes);
+  f.run("--reset");
+  assert.equal(existsSync(review), false);
+  assert.equal(existsSync(throwaway), false);
+  assert.equal(existsSync(f.stateFile), false);
+  assert.equal(f.reset("--reset").status, 0);
+});
+
+test("F11 seed rejects unsupported arguments", () => {
+  const f = fixture();
+  for (const args of [["--bad"], ["--reset", "extra"], ["--settle-copy", "extra"]]) {
+    const result = f.reset(...args);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /Usage:/);
+  }
+  assert.equal(existsSync(f.stateFile), false);
+  assert.equal(existsSync(join(f.root, ".maestro/docs/ux", SLUG)), false);
+});
+
+test("F11 seed and reset refuse a symlinked current checkout path", () => {
+  const f = fixture();
+  const ux = join(f.root, ".maestro/docs/ux");
+  const outside = join(f.tmp, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, ux);
+  for (const args of [[], ["--reset"]]) {
+    const result = f.reset(...args);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Refusing unsafe ux seed path/);
+  }
+  assert.equal(existsSync(f.stateFile), false);
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test("the F11 seed settles in a detached worktree without moving the original checkout", async () => {
+  const f = fixture();
+  const output = f.run("--settle-copy");
   const throwaway = readThrowaway(f);
   assert.ok(output.includes(throwaway), `output should show the throwaway path: ${output}`);
   assert.match(output, /node src\/cli\/bin\.ts serve/);
@@ -129,10 +197,10 @@ test("the F11 seed settles in a detached worktree without moving the original ch
 
 test("the F11 seed is repeatable and only its own worktree is reset", () => {
   const f = fixture();
-  f.run();
+  f.run("--settle-copy");
   const first = readThrowaway(f);
   const bytes = FIXTURE_FILES.map((file) => readFileSync(join(first, ".maestro/docs/ux", SLUG, file)));
-  f.run();
+  f.run("--settle-copy");
   const second = readThrowaway(f);
   assert.notEqual(second, first);
   assert.equal(existsSync(first), false, "reseeding removes the previous throwaway");
@@ -144,7 +212,7 @@ test("the F11 seed is repeatable and only its own worktree is reset", () => {
 
 test("the F11 --reset refuses records that do not name a worktree it created", () => {
   const f = fixture();
-  f.run();
+  f.run("--settle-copy");
   const throwaway = readThrowaway(f);
   const originalHead = f.git(f.root, "rev-parse", "HEAD");
 

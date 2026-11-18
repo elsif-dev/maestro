@@ -10,7 +10,7 @@ marker=".f11-signoff-seed-worktree"
 marker_token="f11-signoff-seed throwaway worktree"
 
 usage() {
-  printf 'Usage: %s [--reset]\n' "$0" >&2
+  printf 'Usage: %s [--settle-copy|--reset]\n' "$0" >&2
 }
 
 refuse_reset() {
@@ -50,51 +50,36 @@ remove_throwaway() {
   rm -f -- "$state_file"
 }
 
-if [[ "${1:-}" == "--reset" ]]; then
-  if [[ $# -ne 1 ]]; then
-    usage
-    exit 2
-  fi
-  remove_throwaway
-  exit 0
-fi
-
-if [[ $# -ne 0 ]]; then
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--reset" && "$1" != "--settle-copy" ) ]]; then
   usage
   exit 2
 fi
 
-remove_throwaway
-
-dir="$(mktemp -d "${TMPDIR:-/tmp}/maestro-f11-signoff-XXXXXX")"
-throwaway="$(cd -- "$dir" && pwd -P)"
-git -C "$repo_root" worktree add --detach --quiet "$throwaway" HEAD
-printf '%s\n' "$marker_token" > "$throwaway/$marker"
-printf '%s\n' "$throwaway" > "$state_file"
-
-target_path="$throwaway/.maestro/docs/ux/$slug"
-target="$(realpath -m -- "$target_path")"
-
-for path in "$throwaway/.maestro" "$throwaway/.maestro/docs" "$throwaway/.maestro/docs/ux" "$target_path"; do
-  if [[ -L "$path" ]]; then
-    printf 'Refusing unsafe ux seed path (symlink): %s\n' "$path" >&2
+safe_target() {
+  local root="$1" target_path="$1/.maestro/docs/ux/$slug" target path
+  target="$(realpath -m -- "$target_path")"
+  for path in "$root/.maestro" "$root/.maestro/docs" "$root/.maestro/docs/ux" "$target_path"; do
+    if [[ -L "$path" ]]; then
+      printf 'Refusing unsafe ux seed path (symlink): %s\n' "$path" >&2
+      exit 1
+    fi
+  done
+  if [[ "$target" != "$target_path" ]]; then
+    printf 'Refusing unsafe ux seed target: %s\n' "$target" >&2
     exit 1
   fi
-done
+  if [[ -e "$target_path" && ! -d "$target_path" ]]; then
+    printf 'Refusing unsafe ux seed target (not a directory): %s\n' "$target_path" >&2
+    exit 1
+  fi
+  printf '%s\n' "$target"
+}
 
-if [[ "$target" != "$target_path" ]]; then
-  printf 'Refusing unsafe ux seed target: %s\n' "$target" >&2
-  exit 1
-fi
-
-if [[ -e "$target_path" && ! -d "$target_path" ]]; then
-  printf 'Refusing unsafe ux seed target (not a directory): %s\n' "$target_path" >&2
-  exit 1
-fi
-
-rm -rf -- "$target"
-mkdir -p -- "$target/mockups/errors" "$target/mockups/nested"
-cat > "$target/ux.md" <<'EOF'
+seed_fixture() {
+  local target="$1" ignored="$2"
+  rm -rf -- "$target"
+  mkdir -p -- "$target/mockups/errors" "$target/mockups/nested"
+  cat > "$target/ux.md" <<'EOF'
 **Status:** Draft
 **Review:** f11-rendered-review
 **Source:** F11 rendered UX sign-off fixture
@@ -130,9 +115,38 @@ $ maestro checkout
 Order ready: #F11-104
 Total: $42.00
 EOF
-printf '\033[1;31merror: payment declined\033[0m\nTry another payment method.\n' > "$target/mockups/errors/failure.ansi"
-printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmation</title><main><h1>Order confirmed</h1></main></html>' > "$target/mockups/nested/confirmation.htm"
-printf '%s\n' '/* Nonrenderable asset: must not appear in the page listing. */' > "$target/mockups/style.css"
+  printf '\033[1;31merror: payment declined\033[0m\nTry another payment method.\n' > "$target/mockups/errors/failure.ansi"
+  printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmation</title><main><h1>Order confirmed</h1></main></html>' > "$target/mockups/nested/confirmation.htm"
+  printf '%s\n' '/* Nonrenderable asset: must not appear in the page listing. */' > "$target/mockups/style.css"
+  if [[ "$ignored" == true ]]; then
+    printf '*\n' > "$target/.gitignore"
+  fi
+}
+
+if [[ "${1:-}" == "--reset" ]]; then
+  target="$(safe_target "$repo_root")"
+  remove_throwaway
+  rm -rf -- "$target"
+  exit 0
+fi
+
+if [[ $# -eq 0 ]]; then
+  target="$(safe_target "$repo_root")"
+  seed_fixture "$target" true
+  printf 'Seeded F11 UX review: %s\n' "$target"
+  printf "Review on this worktree's configured serve at /ux/%s/\n" "$slug"
+  printf 'To exercise approve -> settle -> check, run: bash %q --settle-copy\n' "$0"
+  exit 0
+fi
+
+remove_throwaway
+dir="$(mktemp -d "${TMPDIR:-/tmp}/maestro-f11-signoff-XXXXXX")"
+throwaway="$(cd -- "$dir" && pwd -P)"
+git -C "$repo_root" worktree add --detach --quiet "$throwaway" HEAD
+printf '%s\n' "$marker_token" > "$throwaway/$marker"
+printf '%s\n' "$throwaway" > "$state_file"
+target="$(safe_target "$throwaway")"
+seed_fixture "$target" false
 
 printf 'Seeded F11 UX review in throwaway worktree: %s\n' "$throwaway"
 printf 'Manual review (run every command from the throwaway worktree):\n'

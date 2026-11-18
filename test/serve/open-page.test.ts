@@ -38,7 +38,7 @@ test('the F11 sign-off seed is repeatable, byte-correct, and confined to its thr
   writeFileSync(join(other, 'keep.txt'), 'untouched');
   const run = (...args: string[]) => execFileSync('bash', [script, ...args], { env, encoding: 'utf8' });
 
-  run();
+  run('--settle-copy');
   const firstWorktree = readFileSync(stateFile, 'utf8').trim();
   const slug = join(firstWorktree, '.maestro/docs/ux/f11-rendered-review');
   const files = [
@@ -57,7 +57,7 @@ test('the F11 sign-off seed is repeatable, byte-correct, and confined to its thr
     ['checkout.html', 'errors/failure.ansi', 'nested/confirmation.htm', 'output.txt'],
   );
   assert.deepEqual(readFileSync(join(slug, 'mockups/errors/failure.ansi')).subarray(0, 2), Buffer.from([0x1b, 0x5b]));
-  run();
+  run('--settle-copy');
   const secondWorktree = readFileSync(stateFile, 'utf8').trim();
   assert.notEqual(secondWorktree, firstWorktree);
   assert.equal(existsSync(firstWorktree), false);
