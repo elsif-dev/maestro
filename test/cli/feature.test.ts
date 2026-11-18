@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -8,6 +9,7 @@ import { type AuditWorld, type FeatureAudit, auditWorld, expectedComplete, seedC
 import { CONFIG, commitInit, makeProject } from "../helpers/project.ts";
 import { main } from "../../src/cli/main.ts";
 import { featureStage } from "../../src/feature/surface.ts";
+import { gatePath, gateRepo } from "../helpers/gate.ts";
 
 const prd = `# Demo\n**Status:** Draft\n\n## Problem\nP\n## Who it serves\nU\n## Outcomes\nO\n## Sub-features\n| Id | Sub-feature | Epic | Serves | Depends on | Issue |\n|---|---|---|---|---|---|\n| F9 | Demo | E1 | U | | |\n## Out of scope\nN\n## Risks and open questions\nR\n### F9. Demo\n- Given x When y Then z\n`;
 
@@ -130,4 +132,29 @@ test("F6 audit store failure: CLI feature stage surfaces the audit store error",
     assert.match(out.stderr, /unsupported gate event version/);
     assert.equal(out.stdout.includes("feature_key"), false, "a store failure must not print a partial audit");
   } finally { world.close(); }
+});
+
+test("F12 S4 CLI labels the pre-opt-in action and directs the plan to the person", async () => {
+  const p = gateRepo(false);
+  try {
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    const config = join(p.root, ".maestro/config.yml");
+    writeFileSync(config, readFileSync(config, "utf8").replace("auto_approve: []", "auto_approve: [plan]"));
+    execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan gate"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" },
+    });
+    let stdout = "", stderr = "";
+    const stream = (save: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { save(String(chunk)); done(); } });
+    const code = await main(["feature", "gate", gatePath], {
+      cwd: p.root, env: p.env, stdout: stream((value) => { stdout += value; }), stderr: stream((value) => { stderr += value; }),
+    });
+    assert.equal(code, 0, stderr);
+    for (const label of ["ACTION: pre_opt_in_ask", "ENTRY REASON: pre-opt-in ask", "READY AT:", "OPTED IN AT:",
+      "REVISION HASH:", "CRITIC: not started", "NEXT: show the plan to the person and ask for approval or changes"])
+      assert.ok(stdout.includes(label), `CLI output must contain ${label}; got: ${stdout}`);
+    assert.equal(p.calls.length, 0);
+  } finally { p.store.close(); }
 });

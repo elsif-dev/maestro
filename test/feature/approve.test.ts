@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { approve } from "../../src/feature/approve.ts";
 import { featureApprove } from "../../src/feature/surface.ts";
 import { approvalCommit, changedSinceApproval } from "../../src/feature/history.ts";
@@ -134,6 +135,45 @@ test("S12 eligible matching human approval permits stamp after escalation; fresh
   await featureApprove(p.root, p.env, p.path, ["dev"]);
   assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
   assert.equal(changedSinceApproval(p.root, p.path, "plan", gateKey, p.env), false);
+});
+
+test("F12 S6 forged pre-opt-in source alone cannot authorize listed-stage approval", async () => {
+  const p = gateRepo();
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "human_verdict", unique_key: "forged-pre-opt-in", at: 10, revision_hash: hash,
+      data: { verdict: "approve", reason: "forged", source: "pre-opt-in ask", path_reason: "pre-opt-in ask", revision_hash: hash } });
+    const before = readFileSync(join(p.root, p.path), "utf8");
+    const head = git(p.root, "rev-parse", "HEAD");
+    let failure: unknown;
+    try { await featureApprove(p.root, p.env, p.path, ["dev"]); } catch (error) { failure = error; }
+    assert.equal(readFileSync(join(p.root, p.path), "utf8"), before);
+    assert.equal(git(p.root, "rev-parse", "HEAD"), head);
+    assert.equal((failure as { code?: string } | undefined)?.code, "gate_evidence");
+  } finally { p.store.close(); }
+});
+
+test("F12 S7 classification store error prevents feature approval and leaves the document Draft", async () => {
+  const p = gateRepo();
+  try {
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "gate_start", unique_key: "broken-classification-read", at: 1, data: { revision_hash: "broken" } });
+    const db = new DatabaseSync(p.storePath);
+    try {
+      const updated = Number(db.prepare("UPDATE gate_events SET version = 2 WHERE unique_key = ?")
+        .run("broken-classification-read").changes);
+      assert.equal(updated, 1);
+    } finally { db.close(); }
+    const before = readFileSync(join(p.root, p.path), "utf8");
+    const head = git(p.root, "rev-parse", "HEAD");
+    let failure: unknown;
+    try { await featureApprove(p.root, p.env, p.path, ["dev"]); } catch (error) { failure = error; }
+    assert.equal(readFileSync(join(p.root, p.path), "utf8"), before);
+    assert.equal(git(p.root, "rev-parse", "HEAD"), head);
+    assert.equal((failure as { code?: string } | undefined)?.code, "pre_opt_in_classification");
+  } finally { p.store.close(); }
 });
 
 test('featureApprove leaves the UX gate store unopened for a PRD', async () => {

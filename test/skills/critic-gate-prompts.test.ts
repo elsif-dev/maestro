@@ -120,7 +120,7 @@ function actionEntry(body: string, action: string): string {
   const start = body.search(actionLine(action));
   assert.ok(start >= 0, `critic-gate.md: missing ${action} action entry`);
   const rest = body.slice(start + 1);
-  const next = ["wait", "revise", "resubmit", "approved", "escalate", "human_path"]
+  const next = ["wait", "revise", "resubmit", "approved", "escalate", "human_path", "pre_opt_in_ask"]
     .map((other) => rest.search(actionLine(other))).filter((at) => at >= 0);
   const heading = rest.search(/^#{1,6}\s/m);
   if (heading >= 0) next.push(heading);
@@ -202,4 +202,13 @@ test("F4 S12 guarded prompts contain no critic-gate vocabulary", () => {
       assert.ok(!content.includes(token), `${path}: contains forbidden token ${token}`);
     }
   }
+});
+
+test("F12 S12 shared gate prompt routes pre-opt-in asks through a matching human verdict without critic dispatch", () => {
+  const body = critic();
+  const action = actionEntry(body, "pre_opt_in_ask");
+  for (const phrase of ["existing ask stays with you", "Approve", "Request changes", "feature gate-verdict", "feature approve", "critic was not dispatched"])
+    assert.match(action, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `pre_opt_in_ask must include ${phrase}`);
+  assert.match(action, /matching[\s\S]*verdict[\s\S]*feature approve/i);
+  assert.doesNotMatch(action, /dispatch[^\n]*critic/i);
 });

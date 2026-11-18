@@ -153,3 +153,21 @@ test('checkPath loads sibling QA plan and reports missing sibling or unknown doc
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('F12 S3 ready-form plan check uses the candidate commit QA scenarios and sibling availability', () => {
+  const plan = parse('plan.md');
+  const currentQa = parse('qa-plan.md');
+  assert.deepEqual(checkDoc(plan, { scenarios: scenarios(currentQa), roles: ['dev'], exists: () => true }), []);
+  const historicalQa = parse('qa-plan.md', load('qa-plan.md').replace('\n\n## Risk areas',
+    '\n| S4 | Later automated requirement | F1 | automated | n | test/item.test.ts: later requirement |\n\n## Risk areas'));
+  assert.ok(checkDoc(plan, { scenarios: scenarios(historicalQa), roles: ['dev'], exists: () => true }).length > 0,
+    'a plan whose coverage only becomes valid in a later QA-plan snapshot must not be backdated as ready');
+  const root = tempDir('maestro-f12-snapshot-');
+  try {
+    mkdirSync(join(root, 'feature'));
+    writeFileSync(join(root, 'feature/plan.md'), load('plan.md'));
+    assert.deepEqual(checkPath(root, 'feature/plan.md', ['dev']), [
+      { path: 'feature/plan.md', line: 1, message: 'missing qa-plan.md' },
+    ], 'a missing same-snapshot QA sibling makes the candidate unready');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

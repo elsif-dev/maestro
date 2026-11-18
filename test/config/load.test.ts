@@ -619,6 +619,25 @@ test("F2 S7 rejects invalid lease capacity values before opening the lease store
   assert.equal(existsSync(join(leaseHome, ".maestro", "leases.db")), false);
 });
 
+test("F12 S2 config observer is append-once with an injected clock; loadConfig alone stays read-only", async () => {
+  const p = (await import("../helpers/gate.ts")).gateRepo(false);
+  try {
+    const { observeAutoApproveLoad } = await import("../../src/config/load.ts") as Record<string, unknown>;
+    assert.equal(typeof observeAutoApproveLoad, "function", "config/load.ts must export observeAutoApproveLoad");
+    const config = { ...loadConfig(p.root), workflow: { ...loadConfig(p.root).workflow, auto_approve: ["plan"] } };
+    loadConfig(p.root);
+    assert.equal(p.store.gateEvents.forGate(p.root, "plan", ".maestro/config.yml").length, 0,
+      "plain loadConfig must not persist opt-in observations");
+    const observer = observeAutoApproveLoad as (config: unknown, store: unknown, now: () => number) => unknown;
+    observer(config, p.store, () => 1_800_000_000_123);
+    observer(config, p.store, () => 1_900_000_000_999);
+    p.reopen();
+    const observations = p.store.gateEvents.forGate(p.root, "plan", ".maestro/config.yml").filter((row) => row.type === "opt_in_load");
+    assert.equal(observations.length, 1);
+    assert.equal(observations[0]?.at, 1_800_000_000_123);
+  } finally { p.store.close(); }
+});
+
 test("lease database path uses the first non-empty configured home", () => {
   const path = (env: Record<string, string | undefined>) => leaseDbPath(env, () => "/homedir");
   assert.equal(path({ MAESTRO_HOME: "/maestro", HOME: "/home" }), "/maestro/.maestro/leases.db");
