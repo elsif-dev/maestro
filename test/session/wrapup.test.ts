@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { dirname, join } from "node:path";
 import { wrapupPrepare, wrapupFinalize, wrapupSummary } from "../../src/session/wrapup.ts";
 import { sessionActivity, hasSessionComment } from "../../src/session/activity.ts";
 import { mapToWorktrees, buildSummary, issueDigest, writeSummary } from "../../src/session/summary.ts";
@@ -10,8 +12,16 @@ import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { recordPath } from "../../src/serve/lifecycle.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
-import { namedWorktreePath } from "../../src/worktree/worktree.ts";
+import { git, namedWorktreePath } from "../../src/worktree/worktree.ts";
 import { aggregateThroughput } from "../../src/lease/throughput.ts";
+import type { Ctx } from "../../src/dispatch/launch.ts";
+import type { SessionDeps } from "../../src/session/deps.ts";
+import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
+import { featureAudit } from "../../src/feature/audit.ts";
+import { currentRef } from "../../src/feature/ref.ts";
+import type { Store } from "../../src/store/store.ts";
+import { auditWorld, ESCALATION, gateEvent, HUMAN_APPROVED_REASON, seedBeta, seedComplete, type AuditFeature, type AuditWorld } from "../helpers/audit-fixture.ts";
+import { fakeGh, type FakeGhIssue } from "../helpers/fake-gh.ts";
 
 type FixtureOptions = {
   names?: string[];
@@ -34,6 +44,7 @@ function fixture(options: FixtureOptions = {}) {
   }));
   const runPath = new Map(worktrees.flatMap((worktree) => worktree.activeRunIds.map((id: string) => [id, worktree.path] as const)));
   const stepStates = new Map<string, string>();
+  const captures = new Map<string, { sessionId: number; prepareSeq: number; path: string; state: string }>();
   const savedOutcomes = new Map<string, { outcome: string; status?: string }>();
   const completedSteps = new Set<string>();
   const committedPaths = new Set<string>();
@@ -90,8 +101,19 @@ function fixture(options: FixtureOptions = {}) {
     stepStarted: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "started"); },
     stepDone: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "done"); completedSteps.add(`${step}:${key}`); },
     stepFailed: (_id: number, step: string, key: string) => { stepStates.set(`${step}:${key}`, "failed"); },
+    capture: (row: { sessionId: number; prepareSeq: number; path: string; state: string }) => {
+      captures.set(`${row.prepareSeq}:${row.path}`, row);
+    },
+    captures: (id: number, prepareSeq: number) => [...captures.values()]
+      .filter(row => row.sessionId === id && row.prepareSeq === prepareSeq)
+      .sort((left, right) => left.path.localeCompare(right.path)),
     get state() { return sessionState; },
   };
+  // Summary will not write while a prepared path has no terminal capture.
+  // These cases call wrapupSummary without finalize, so record a no-audit row.
+  for (const worktree of worktrees) {
+    captures.set(`2:${worktree.path}`, { sessionId: 7, prepareSeq: 2, path: worktree.path, state: "none" });
+  }
   const store: any = {
     sessionLock: { acquire: () => { if (held) return false; held = true; return true; }, release: () => { held = false; }, get held() { return held; } },
     session,
@@ -438,6 +460,33 @@ test("buildSummary passes cfg before the temporary sqlite store to costRows", ()
   } finally { project.store.close(); }
 });
 
+test("S2 no-record summary is byte-identical to the frozen pre-audit body", () => {
+  const project = makeProject();
+  try {
+    const summary = buildSummary(project.ctx({ now: () => F9_WRAP_ASOF }), {
+      marker: { startedAt: F9_WRAP_START }, worktrees: [], outcomes: {}, activity: {}, throughput: emptyThroughputReport(),
+    });
+    assert.equal(summary.body, "# Session summary\n\nStarted: 2026-11-12T08:00:00.000Z\n\n## Throughput\n\nUnit: heavy commands completed per hour\nHours: UTC\nWindow: 2026-10-29T08:30:00.000Z to 2026-11-12T08:30:00.000Z\n\nAggregate: baseline n/a, brokered n/a (unknown)\n\nOmitted:\n\nNo open session.\n\n## Costs\n\n\n## Worktrees\n\ntracker not configured\nPR client not configured\n");
+    assert.doesNotMatch(summary.body, /Plan-gate audits/);
+  } finally { project.store.close(); }
+});
+
+test("S2 none and resolution-failed captures add no bytes to the frozen summary", () => {
+  const project = makeProject();
+  try {
+    const capturedAudits = [
+      { path: "/repo/z-failed", state: "resolution-failed", reason: "branch missing" },
+      { path: "/repo/a-none", state: "none" },
+    ];
+    const summary = buildSummary(project.ctx({ now: () => F9_WRAP_ASOF }), {
+      marker: { startedAt: F9_WRAP_START }, worktrees: [], outcomes: {}, activity: {}, throughput: emptyThroughputReport(),
+      capturedAudits,
+    });
+    assert.equal(summary.body, "# Session summary\n\nStarted: 2026-11-12T08:00:00.000Z\n\n## Throughput\n\nUnit: heavy commands completed per hour\nHours: UTC\nWindow: 2026-10-29T08:30:00.000Z to 2026-11-12T08:30:00.000Z\n\nAggregate: baseline n/a, brokered n/a (unknown)\n\nOmitted:\n\nNo open session.\n\n## Costs\n\n\n## Worktrees\n\ntracker not configured\nPR client not configured\n");
+    assert.doesNotMatch(summary.body, /Plan-gate audits/);
+  } finally { project.store.close(); }
+});
+
 test("safe reply status survives finalize and appears in the session summary", async () => {
   const { ctx, deps, worktrees } = fixture({ names: ["a"] });
   const path = worktrees[0]!.path;
@@ -516,6 +565,43 @@ test("summary retry keeps this session's suffixed doc when another session owns 
   assert.equal(retry.docPath, first.docPath);
   assert.equal(readFileSync(foreign, "utf8"), "another session");
   assert.equal(setup.completedSteps.has(`summary:${first.docPath}`), true);
+});
+
+test("summary reuses a done path whose body matches when a newer suffix differs", async () => {
+  const setup = fixture({ names: ["a"] });
+  const first = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(first.done, true);
+  const dir = join(setup.ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  const base = first.docPath!;
+  const body = readFileSync(base, "utf8");
+  const newer = join(dir, "1970-01-01-0000-2.md");
+  writeFileSync(newer, "different summary\n");
+  setup.stepStates.set(`summary:${newer}`, "done");
+  const again = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(again.docPath, base);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-3.md")), false);
+  assert.equal(readFileSync(base, "utf8"), body);
+  assert.equal(readFileSync(newer, "utf8"), "different summary\n");
+});
+
+test("summary prefers the highest done suffix when two summaries share the body", async () => {
+  const setup = fixture({ names: ["a"] });
+  const first = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  const dir = join(setup.ctx.cfg.mainCheckout, ".maestro", "docs", "sessions");
+  const body = readFileSync(first.docPath!, "utf8");
+  const tenth = join(dir, "1970-01-01-0000-10.md");
+  const second = join(dir, "1970-01-01-0000-2.md");
+  writeFileSync(tenth, body);
+  setup.stepStates.set(`summary:${tenth}`, "done");
+  writeFileSync(second, body);
+  setup.stepStates.set(`summary:${second}`, "done");
+  const again = await wrapupSummary(setup.deps, setup.ctx, { sessionId: 7 });
+  assert.equal(again.docPath, tenth);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-3.md")), false);
+  assert.equal(existsSync(join(dir, "1970-01-01-0000-11.md")), false);
+  assert.equal(readFileSync(first.docPath!, "utf8"), body);
+  assert.equal(readFileSync(second, "utf8"), body);
+  assert.equal(readFileSync(tenth, "utf8"), body);
 });
 
 test("issue digest names its worktree, outcome, kept WIP commit, merged PR and summary doc", async () => {
@@ -680,4 +766,655 @@ test("F9 S14 buildSummary places the formatter section after Started and before 
   } finally {
     project.store.close();
   }
+});
+
+type CaptureState = "audit" | "none" | "resolution-failed";
+type CaptureRow = {
+  sessionId: number;
+  prepareSeq: number;
+  path: string;
+  feature_key?: string;
+  audit?: FeatureAudit;
+  state: CaptureState;
+  reason?: string;
+};
+
+/** Flatten newlines, then escape the mockup's Markdown controls. Leave - . ! { } alone. */
+function escapeAudit(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").replace(/[\\`*_[\]()#<>|]/g, (ch) => `\\${ch}`);
+}
+
+function gitExec(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+}
+
+function commitPaths(cwd: string, files: string[], message: string): void {
+  gitExec(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "add", "--", ...files);
+  gitExec(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message);
+}
+
+function remember(world: AuditWorld, branch: string, issue?: string): string {
+  const path = namedWorktreePath(world.root, branch);
+  mkdirSync(dirname(path), { recursive: true });
+  world.store.muxState.set("worktree", path, JSON.stringify(issue ? { issue } : {}));
+  return path;
+}
+
+function moveToNamed(world: AuditWorld, cwd: string, branch: string, issue?: string): string {
+  const path = remember(world, branch, issue);
+  gitExec(world.root, "worktree", "remove", "--force", cwd);
+  gitExec(world.root, "worktree", "add", "-q", path, branch);
+  return path;
+}
+
+function addNamed(world: AuditWorld, branch: string, issue?: string): string {
+  const path = remember(world, branch, issue);
+  gitExec(world.root, "worktree", "add", "-q", "-b", branch, path, "HEAD");
+  return path;
+}
+
+function diverge(path: string): void {
+  writeFileSync(join(path, "diverge.txt"), `${path}\n`);
+  commitPaths(path, ["diverge.txt"], "diverge");
+}
+
+function enableTracker(world: AuditWorld): void {
+  appendFileSync(join(world.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  commitPaths(world.root, [".maestro/config.yml"], "tracker");
+}
+
+function installGh(world: AuditWorld, issues: FakeGhIssue[]): ReturnType<typeof fakeGh> {
+  const dir = join(world.parent, "gh-bin");
+  const gh = fakeGh(dir, {
+    labels: [{ name: "feature", color: "ededed", description: "feature" }],
+    issues,
+    nextNumber: 1000,
+  });
+  world.env.PATH = `${dir}:${world.env.PATH}`;
+  return gh;
+}
+
+function issue(number: number, body: string): FakeGhIssue {
+  return {
+    id: 1000 + number, number, title: `Issue ${number}`, body, state: "open", labels: ["feature"], type: null,
+    html_url: `https://github.com/o/r/issues/${number}`,
+  };
+}
+
+const PRD_MARKER = "PRD: .maestro/docs/prd/2026-10-20-audit-demo.md@abc1234";
+
+function watchSteps(store: Store, log: string[]): void {
+  const session = store.session;
+  const started = session.stepStarted.bind(session);
+  session.stepStarted = (id, step, key, at) => {
+    if (step.startsWith("audit-capture:")) log.push(`capture:${key}`);
+    else if (step === "runs") log.push(`stop:${key}`);
+    else if (step === "pane-close" || step === "workspace") log.push(`close:${key}`);
+    else if (step === "commit") log.push(`commit:${key}`);
+    else if (step === "remove") log.push(`remove:${key}`);
+    else if (step === "queue-stop") log.push(`queue-stop:${key}`);
+    started(id, step, key, at);
+  };
+}
+
+function readCaptures(store: Store, sessionId: number, prepareSeq: number): CaptureRow[] | undefined {
+  const read = (store.session as { captures?: (sessionId: number, prepareSeq: number) => CaptureRow[] }).captures;
+  if (typeof read !== "function") return undefined;
+  return read.call(store.session, sessionId, prepareSeq);
+}
+
+function writeCapture(store: Store, row: CaptureRow): boolean {
+  const write = (store.session as { capture?: (row: CaptureRow) => void }).capture;
+  if (typeof write !== "function") return false;
+  write.call(store.session, row);
+  return true;
+}
+
+function depsFor(now: { value: number }): SessionDeps {
+  return {
+    mux: { findController: async () => ({ state: "absent" }) },
+    queueDriver: { status: () => ({ entries: [] }), resume: async () => {}, stop: async () => {} },
+    git,
+    clock: { now: () => now.value, sleep: async () => {} },
+    startWork: async () => { throw new Error("startWork must not run in wrapup capture tests"); },
+  } as SessionDeps;
+}
+
+function openReady(world: AuditWorld, now = { value: 1_700_000_000_000 }): { ctx: Ctx; deps: SessionDeps; log: string[]; now: { value: number } } {
+  const ctx = world.ctx();
+  ctx.now = () => now.value;
+  const log: string[] = [];
+  watchSteps(world.store, log);
+  world.store.session.start({ mainSha: gitExec(world.root, "rev-parse", "HEAD"), startedAt: now.value });
+  return { ctx, deps: depsFor(now), log, now };
+}
+
+async function prepare(deps: SessionDeps, ctx: Ctx) {
+  const prepared = await wrapupPrepare(deps, ctx);
+  if ("busy" in prepared) throw new Error("fixture: wrapupPrepare returned busy");
+  return prepared;
+}
+
+async function finish(deps: SessionDeps, ctx: Ctx, sessionId: number, prepareSeq: number, cursor?: string) {
+  const result = await wrapupFinalize(deps, ctx, {
+    sessionId, prepareSeq, outcomes: {}, ...(cursor === undefined ? {} : { cursor }),
+  });
+  if ("busy" in result) throw new Error("fixture: wrapupFinalize returned busy");
+  return result;
+}
+
+async function summaryBody(deps: SessionDeps, ctx: Ctx, sessionId: number): Promise<{ body?: string; problem?: string }> {
+  try {
+    const summary = await wrapupSummary(deps, ctx, { sessionId });
+    if (!("done" in summary) || !summary.done || !summary.docPath) return { problem: `summary did not finish: ${JSON.stringify(summary)}` };
+    return { body: readFileSync(summary.docPath, "utf8") };
+  } catch (error) {
+    return { problem: `summary threw: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+function mustAudit(store: Store, feature: AuditFeature): FeatureAudit {
+  const audit = featureAudit(store, feature.ref);
+  assert.ok(audit, `fixture: ${feature.ref.key} has no reportable audit`);
+  return audit;
+}
+
+const CLEANUP = /^(?:stop|close|commit|remove|queue-stop):/;
+
+function captureOrderProblems(log: string[], paths: string[]): string[] {
+  const problems: string[] = [];
+  const firstCleanup = log.findIndex((entry) => CLEANUP.test(entry));
+  for (const path of paths) {
+    const at = log.findIndex((entry) => entry === `capture:${path}`);
+    if (at < 0) problems.push(`missing capture event for ${path}`);
+    else if (firstCleanup >= 0 && at > firstCleanup) problems.push(`capture for ${path} follows a cleanup event`);
+  }
+  return problems;
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  try { assert.deepEqual(left, right); return true; }
+  catch { return false; }
+}
+
+function rowProblems(store: Store, sessionId: number, seq: number, path: string, state: CaptureState, audit?: FeatureAudit): string[] {
+  const problems: string[] = [];
+  const step = store.session.stepState(sessionId, `audit-capture:${seq}`, path);
+  if (step !== "done") problems.push(`${path} capture step is ${step ?? "missing"}`);
+  const rows = readCaptures(store, sessionId, seq);
+  if (rows === undefined) {
+    problems.push(`${path} capture row is unavailable`);
+    return problems;
+  }
+  const row = rows.find((item) => item.path === path);
+  if (!row) problems.push(`${path} has no capture row`);
+  else if (row.state !== state) problems.push(`${path} capture state is ${row.state}, expected ${state}`);
+  else if (state === "audit") {
+    if (row.feature_key !== audit?.feature_key || !row.audit) problems.push(`${path} audit capture is missing its feature key`);
+    else if (audit && !sameValue(row.audit, audit)) problems.push(`${path} audit capture does not match the F6 projection`);
+  } else if (row.feature_key !== undefined || row.audit !== undefined) {
+    problems.push(`${path} ${state} capture includes a feature key or audit`);
+  }
+  return problems;
+}
+
+function h2After(body: string, heading: string): string | undefined {
+  const headings = [...body.matchAll(/^## .+$/gm)].map((match) => match[0]);
+  return headings[headings.indexOf(heading) + 1];
+}
+
+function auditHeadings(body: string): string[] {
+  const start = body.indexOf("## Plan-gate audits");
+  if (start < 0) return [];
+  const section = body.slice(start);
+  const next = section.indexOf("\n## ", 1);
+  return [...(next < 0 ? section : section.slice(0, next)).matchAll(/^### (.+)$/gm)].map((match) => match[1] ?? "");
+}
+
+function featureBlock(body: string, key: string): string {
+  const start = body.indexOf(`\n### ${key}\n`);
+  if (start < 0) return "";
+  const rest = body.slice(start + 1);
+  const next = rest.slice(4).search(/\n### /);
+  return next < 0 ? rest : rest.slice(0, next + 4);
+}
+
+function gateBlock(section: string, stage: string): string {
+  const start = section.indexOf(`#### ${stage} `);
+  if (start < 0) return "";
+  const rest = section.slice(start);
+  const next = rest.slice(5).search(/\n#### /);
+  return next < 0 ? rest : rest.slice(0, next + 5);
+}
+
+test("S1 finalize captures every prepared path before cleanup and the summary keeps the escalated audit after removal", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const audit = mustAudit(world.store, world.alpha);
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps, log } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    assert.equal(existsSync(path), false, "fixture: merged worktree was not removed");
+    const summary = await summaryBody(deps, ctx, prepared.sessionId);
+    const problems = [
+      ...captureOrderProblems(log, [path]),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, path, "audit", audit),
+    ];
+    const body = summary.body ?? "";
+    if (summary.problem) problems.push(summary.problem);
+    if (!body.includes("## Plan-gate audits")) problems.push("summary has no plan-gate section after removal");
+    if (!body.includes(`### ${audit.feature_key}`)) problems.push("summary omitted the captured feature heading");
+    for (const text of [ESCALATION.author_position, ESCALATION.critic_position, ESCALATION.open_blocking_findings[0]!, ESCALATION.strongest_objection]) {
+      if (!body.includes(text)) problems.push(`summary omitted escalated audit text: ${text}`);
+    }
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+function sessionMarkdown(root: string): string[] {
+  const dir = join(root, ".maestro", "docs", "sessions");
+  return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".md")).sort() : [];
+}
+
+function summaryStepStates(root: string, sessionId: number): string[] {
+  const db = new DatabaseSync(join(root, ".maestro", "maestro.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT state FROM session_steps WHERE session_id = ? AND step = 'summary'").all(sessionId) as Array<{ state: string }>;
+    return rows.map((row) => row.state);
+  } finally { db.close(); }
+}
+
+test("summary rejects a missing capture and corrupt audit JSON before writing", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    await assert.rejects(wrapupSummary(deps, ctx, { sessionId: prepared.sessionId }));
+    assert.deepEqual(sessionMarkdown(world.root), []);
+    assert.equal(summaryStepStates(world.root, prepared.sessionId).includes("done"), false);
+
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    const db = new DatabaseSync(join(world.root, ".maestro", "maestro.db"));
+    try {
+      const updated = db.prepare("UPDATE session_audit_captures SET audit_json = ? WHERE session_id = ?").run("{", prepared.sessionId);
+      assert.ok(Number(updated.changes) >= 1);
+    } finally { db.close(); }
+    await assert.rejects(wrapupSummary(deps, ctx, { sessionId: prepared.sessionId }));
+    assert.deepEqual(sessionMarkdown(world.root), []);
+    assert.equal(summaryStepStates(world.root, prepared.sessionId).includes("done"), false);
+  } finally { world.close(); }
+});
+
+test("S3 summary gives two feature keys two headings and one heading for duplicate worktrees", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    const alphaAudit = mustAudit(world.store, world.alpha);
+    const betaAudit = mustAudit(world.store, world.beta);
+    enableTracker(world);
+    installGh(world, [issue(42, `${PRD_MARKER} F1`)]);
+    const alphaPath = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const betaPath = moveToNamed(world, world.beta.cwd, world.beta.ref.branch);
+    const linkedPath = addNamed(world, "feat/audit-demo-f1-linked", "#42");
+    const { ctx, deps } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [alphaPath, linkedPath, betaPath].sort());
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    const summary = await summaryBody(deps, ctx, prepared.sessionId);
+    const problems: string[] = [];
+    if (summary.problem) problems.push(summary.problem);
+    const body = summary.body ?? "";
+    const headings = auditHeadings(body);
+    if (!sameValue(headings, [alphaAudit.feature_key, betaAudit.feature_key])) problems.push(`live headings were ${headings.join(" | ") || "(none)"}`);
+    else {
+      const first = featureBlock(body, alphaAudit.feature_key);
+      const second = featureBlock(body, betaAudit.feature_key);
+      if (!first.includes("Polish wording.")) problems.push("first feature section omitted its own finding");
+      if (first.includes("operator follow-through")) problems.push("first feature section contains the second feature's objection");
+      if (!second.includes("The rollout depends on operator follow-through.")) problems.push("second feature section omitted its own objection");
+      if (second.includes("Polish wording.") || second.includes(ESCALATION.open_blocking_findings[0]!)) problems.push("second feature section contains the first feature's audit");
+    }
+    const firstFinding = "FIRST-PATH-FINDING";
+    const secondFinding = "SECOND-PATH-FINDING";
+    const auditFor = (key: string, text: string): FeatureAudit => ({
+      feature_key: key,
+      gates: [{ stage: "hld", path: "architecture.md", verdict: "approved", rounds: [{ round_number: 1, verdict: "approved", findings: [{ text, blocking: false }] }] }],
+    });
+    const synthetic = buildSummary(ctx, {
+      marker: { startedAt: 1 }, worktrees: [], outcomes: {}, activity: {}, throughput: emptyThroughputReport(),
+      capturedAudits: [
+        { path: "/repo/z-second", feature_key: alphaAudit.feature_key, state: "audit", audit: auditFor(alphaAudit.feature_key, secondFinding) },
+        { path: "/repo/a-first", feature_key: alphaAudit.feature_key, state: "audit", audit: auditFor(alphaAudit.feature_key, firstFinding) },
+        { path: "/repo/m-beta", feature_key: betaAudit.feature_key, state: "audit", audit: auditFor(betaAudit.feature_key, "BETA-ONLY-FINDING") },
+      ],
+    } as never).body;
+    const syntheticHeadings = auditHeadings(synthetic);
+    if (!sameValue(syntheticHeadings, [alphaAudit.feature_key, betaAudit.feature_key])) problems.push(`first-path headings were ${syntheticHeadings.join(" | ") || "(none)"}`);
+    if (!synthetic.includes(firstFinding)) problems.push("summary omitted the first path's finding");
+    if (synthetic.includes(secondFinding)) problems.push("summary kept the later duplicate path's finding");
+    if (!synthetic.includes("BETA-ONLY-FINDING")) problems.push("summary omitted the second feature key");
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S4 nonzero and end cursors still capture every prepared path before cleanup", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    const alphaPath = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const betaPath = moveToNamed(world, world.beta.cwd, world.beta.ref.branch);
+    const alphaAudit = mustAudit(world.store, world.alpha);
+    const betaAudit = mustAudit(world.store, world.beta);
+    const { ctx, deps, log } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    const paths = [alphaPath, betaPath].sort();
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), paths);
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq, String(paths.length));
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq, "1");
+    const problems = [
+      ...captureOrderProblems(log, paths),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, alphaPath, "audit", alphaAudit),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, betaPath, "audit", betaAudit),
+    ];
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S4 expiring the clock during capture skips cleanup and retry keeps completed rows", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    const alphaPath = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const betaPath = moveToNamed(world, world.beta.cwd, world.beta.ref.branch);
+    const { ctx, deps, log, now } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    const paths = [alphaPath, betaPath].sort();
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), paths);
+    const gate = world.store.gateEvents;
+    const original = gate.forGate.bind(gate);
+    let armed = true;
+    gate.forGate = (key, stage, docPath) => {
+      if (armed) now.value += 100_000;
+      return original(key, stage, docPath);
+    };
+    const problems: string[] = [];
+    let expired: { done: boolean; next?: string; results: Record<string, unknown> } | undefined;
+    try { expired = await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq); }
+    catch (error) { problems.push(`expiring capture threw: ${error instanceof Error ? error.message : String(error)}`); }
+    if (expired?.done !== false) problems.push(`expired capture returned done ${String(expired?.done)}`);
+    if (expired?.next !== "0") problems.push(`expired capture next is ${String(expired?.next)}, expected "0"`);
+    if (JSON.stringify(expired?.results ?? null) !== "{}") problems.push(`expired capture returned results ${JSON.stringify(expired?.results)}`);
+    const cleanup = log.filter((entry) => CLEANUP.test(entry));
+    if (cleanup.length) problems.push(`cleanup ran during capture: ${cleanup.join(", ")}`);
+    const before = new Map((readCaptures(world.store, prepared.sessionId, prepared.prepareSeq) ?? []).map((row) => [row.path, JSON.stringify(row)]));
+    armed = false;
+    gateEvent(world.store, world.alpha.ref, {
+      stage: "hld", path: world.alpha.hld, type: "round", unique: "fresh-round", at: 50,
+      data: {
+        round_number: 2, revision_hash: "d".repeat(64), critic_run_id: "critic-1", author_run_id: "author-1",
+        findings: [{ text: "FRESH-ROUND-MUST-NOT-REPLACE", blocking: false }], strongest_objection: "fresh",
+        outcome: "approve", attempts: [{ run_id: "critic-1", outcome: "complete" }], same_runtime: true,
+      },
+    });
+    try { await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq); }
+    catch (error) { problems.push(`retry threw: ${error instanceof Error ? error.message : String(error)}`); }
+    const after = readCaptures(world.store, prepared.sessionId, prepared.prepareSeq) ?? [];
+    for (const [path, json] of before) {
+      const row = after.find((item) => item.path === path);
+      if (!row || JSON.stringify(row) !== json) problems.push(`retry replaced the completed capture for ${path}`);
+      if (json.includes("FRESH-ROUND-MUST-NOT-REPLACE")) problems.push(`completed row already contained the later round for ${path}`);
+    }
+    for (const path of paths) {
+      const row = after.find((item) => item.path === path);
+      const step = world.store.session.stepState(prepared.sessionId, `audit-capture:${prepared.prepareSeq}`, path);
+      if (step !== "done" || !row || row.state !== "audit" || !row.audit) problems.push(`retry did not finish the terminal audit capture for ${path}`);
+    }
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S4 a later prepare sequence cannot reuse earlier captures", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    const alphaPath = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const betaPath = moveToNamed(world, world.beta.cwd, world.beta.ref.branch);
+    diverge(alphaPath);
+    diverge(betaPath);
+    const { ctx, deps } = openReady(world);
+    const first = await prepare(deps, ctx);
+    assert.deepEqual(first.worktrees.map((row) => row.path), [alphaPath, betaPath].sort());
+    await finish(deps, ctx, first.sessionId, first.prepareSeq);
+    const firstSummary = await summaryBody(deps, ctx, first.sessionId);
+    world.store.muxState.delete("worktree", betaPath);
+    const second = await prepare(deps, ctx);
+    assert.deepEqual(second.worktrees.map((row) => row.path), [alphaPath]);
+    assert.notEqual(second.prepareSeq, first.prepareSeq);
+    await finish(deps, ctx, second.sessionId, second.prepareSeq);
+    const secondSummary = await summaryBody(deps, ctx, second.sessionId);
+    const problems: string[] = [];
+    if (firstSummary.problem) problems.push(firstSummary.problem);
+    if (secondSummary.problem) problems.push(secondSummary.problem);
+    const firstBody = firstSummary.body ?? "";
+    const secondBody = secondSummary.body ?? "";
+    if (!firstBody.includes(ESCALATION.open_blocking_findings[0]!) || !firstBody.includes("The rollout depends on operator follow-through.")) {
+      problems.push("first prepare summary did not render both feature audits");
+    }
+    if (!secondBody.includes(ESCALATION.open_blocking_findings[0]!)) problems.push("later prepare summary omitted the remaining feature audit");
+    if (secondBody.includes("The rollout depends on operator follow-through.")) problems.push("later prepare summary reused the previous feature audit");
+    const oldRows = readCaptures(world.store, first.sessionId, first.prepareSeq);
+    const newRows = readCaptures(world.store, second.sessionId, second.prepareSeq);
+    const oldPaths = oldRows?.map((row) => row.path);
+    const newPaths = newRows?.map((row) => row.path);
+    if (!sameValue(oldPaths, [alphaPath, betaPath].sort())) problems.push(`earlier prepare captures were ${oldPaths?.join(", ") ?? "unavailable"}`);
+    if (!sameValue(newPaths, [alphaPath])) problems.push(`later prepare captures were ${newPaths?.join(", ") ?? "unavailable"}`);
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S4 a projection failure aborts finalize before cleanup", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps, log } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    world.store.gateEvents.forGate = () => { throw new Error("projection failed"); };
+    let thrown: unknown;
+    try { await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq); }
+    catch (error) { thrown = error; }
+    const problems: string[] = [];
+    if (!(thrown instanceof Error) || !thrown.message.includes("projection failed")) {
+      problems.push(thrown ? `finalize threw ${thrown instanceof Error ? thrown.message : String(thrown)}` : "projection failure did not abort finalize");
+    }
+    const cleanup = log.filter((entry) => CLEANUP.test(entry));
+    if (cleanup.length) problems.push(`cleanup ran after the projection failure: ${cleanup.join(", ")}`);
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S4 a started capture step reconciles a committed row without projecting again", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const audit = mustAudit(world.store, world.alpha);
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps, now } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    const committed: CaptureRow = { sessionId: prepared.sessionId, prepareSeq: prepared.prepareSeq, path, feature_key: audit.feature_key, audit, state: "audit" };
+    const wrote = writeCapture(world.store, committed);
+    world.store.session.stepStarted(prepared.sessionId, `audit-capture:${prepared.prepareSeq}`, path, now.value);
+    let projections = 0;
+    world.store.gateEvents.forGate = () => { projections += 1; throw new Error("projection ran during reconcile"); };
+    const problems: string[] = [];
+    if (!wrote) problems.push("no committed capture row to reconcile");
+    try { await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq); }
+    catch (error) { problems.push(`reconcile finalize threw: ${error instanceof Error ? error.message : String(error)}`); }
+    const step = world.store.session.stepState(prepared.sessionId, `audit-capture:${prepared.prepareSeq}`, path);
+    if (step !== "done") problems.push(`reconcile left the capture step ${step ?? "missing"}`);
+    if (projections !== 0) problems.push(`reconcile projected again (${projections})`);
+    const row = readCaptures(world.store, prepared.sessionId, prepared.prepareSeq)?.find((item) => item.path === path);
+    if (wrote && !sameValue(row, committed)) problems.push("reconcile replaced the committed capture row");
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S5 branch resolution wins, issue fallback is second, and non-feature refs add no prose", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    seedBeta(world.store, world.beta);
+    const alphaAudit = mustAudit(world.store, world.alpha);
+    const betaAudit = mustAudit(world.store, world.beta);
+    enableTracker(world);
+    const prdPath = join(world.root, ".maestro", "docs", "prd", "2026-10-20-audit-demo.md");
+    const prd = readFileSync(prdPath, "utf8")
+      .replace("| F2 | Beta Gate | E1 | U | | |\n", "| F2 | Beta Gate | E1 | U | | |\n| F3 | Quiet Gate | E1 | U | | |\n")
+      .replace("### F2. Beta Gate\n- Given x When y Then z\n", "### F2. Beta Gate\n- Given x When y Then z\n### F3. Quiet Gate\n- Given x When y Then z\n");
+    writeFileSync(prdPath, prd);
+    const taskDir = join(world.root, ".maestro", "docs", "features", "audit-demo", "T57-observable-check");
+    mkdirSync(taskDir, { recursive: true });
+    writeFileSync(join(taskDir, "plan.md"), "# Observable check\n");
+    commitPaths(world.root, [".maestro/docs/prd/2026-10-20-audit-demo.md", ".maestro/docs/features/audit-demo/T57-observable-check/plan.md"], "refs");
+    const gh = installGh(world, [
+      issue(42, `${PRD_MARKER} F2`),
+      issue(999, `${PRD_MARKER} F2`),
+    ]);
+    const alphaPath = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch, "#999");
+    appendFileSync(join(alphaPath, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+    writeFileSync(join(alphaPath, "diverge.txt"), "alpha\n");
+    commitPaths(alphaPath, [".maestro/config.yml", "diverge.txt"], "diverge");
+    const fallbackPath = addNamed(world, "feat/audit-demo-from-issue", "#42");
+    diverge(fallbackPath);
+    const unresolvedPath = addNamed(world, "feat/audit-demo-unresolved", "#404");
+    diverge(unresolvedPath);
+    const taskPath = addNamed(world, "feat/audit-demo-t57-observable-check");
+    const prdCheckout = addNamed(world, "prd/audit-demo");
+    const quietPath = addNamed(world, "feat/audit-demo-f3-quiet-gate");
+    const { ctx, deps } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    const expectedPaths = [alphaPath, fallbackPath, unresolvedPath, taskPath, prdCheckout, quietPath].sort();
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), expectedPaths);
+    const quietRef = currentRef(quietPath, "feat/audit-demo-f3-quiet-gate");
+    const taskRef = currentRef(taskPath, "feat/audit-demo-t57-observable-check");
+    const prdRef = currentRef(prdCheckout, "prd/audit-demo");
+    assert.equal(quietRef?.id, "F3", "fixture: quiet branch did not resolve as F3");
+    assert.equal(featureAudit(world.store, quietRef!), undefined, "fixture: quiet feature has events");
+    assert.equal(taskRef?.kind, "feature", "fixture: task branch did not resolve");
+    assert.equal(taskRef?.id, "T57", "fixture: task id was not T57");
+    assert.equal(prdRef?.kind, "prd", "fixture: prd branch did not resolve");
+    assert.equal(currentRef(fallbackPath, "feat/audit-demo-from-issue"), null, "fixture: fallback branch resolved without an issue");
+    assert.equal(currentRef(unresolvedPath, "feat/audit-demo-unresolved"), null, "fixture: unresolved branch resolved without an issue");
+    assert.equal(currentRef(alphaPath, world.alpha.ref.branch)?.key, alphaAudit.feature_key, "fixture: alpha branch did not resolve");
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    const summary = await summaryBody(deps, ctx, prepared.sessionId);
+    const calls = gh.calls().map((call) => call.argv.join(" ")).join("\n");
+    const problems = [
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, alphaPath, "audit", alphaAudit),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, fallbackPath, "audit", betaAudit),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, unresolvedPath, "resolution-failed"),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, taskPath, "none"),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, prdCheckout, "none"),
+      ...rowProblems(world.store, prepared.sessionId, prepared.prepareSeq, quietPath, "none"),
+    ];
+    if (!calls.includes("issues/42")) problems.push("issue fallback did not fetch issues/42");
+    if (!calls.includes("issues/404")) problems.push("unresolved issue fallback did not fetch issues/404");
+    if (calls.includes("issues/999")) problems.push("branch resolution also fetched the decoy issue 999");
+    if (summary.problem) problems.push(summary.problem);
+    const headings = auditHeadings(summary.body ?? "");
+    if (!sameValue(headings, [alphaAudit.feature_key, betaAudit.feature_key])) problems.push(`summary headings were ${headings.join(" | ") || "(none)"}`);
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
+});
+
+test("S6 plan-gate summary labels stay ordered and untrusted text is one escaped line", async () => {
+  const world = auditWorld();
+  try {
+    seedComplete(world.store, world.alpha);
+    const hostile = "line1\nline2 # * _ [ ] ( ) ` < > | \\ end";
+    const hostileKey = "key\n# * _ [ ] ( ) ` < > | \\ name";
+    gateEvent(world.store, world.alpha.ref, {
+      stage: "hld", path: world.alpha.hld, type: "round", unique: "hld-hostile", at: 20,
+      data: {
+        round_number: 2, revision_hash: "e".repeat(64), critic_run_id: "critic-1", author_run_id: "author-1",
+        findings: [{ text: hostile, blocking: false }], strongest_objection: hostile, outcome: "approve",
+        attempts: [{ run_id: "critic-1", outcome: "complete" }], same_runtime: false,
+      },
+    });
+    const audit = mustAudit(world.store, world.alpha);
+    const projectedText = audit.gates.flatMap((gate) => gate.rounds.flatMap((round) => [round.strongest_objection, ...round.findings.map((finding) => finding.text)]));
+    assert.ok(projectedText.includes(hostile), "fixture: hostile text did not survive projection");
+    const path = moveToNamed(world, world.alpha.cwd, world.alpha.ref.branch);
+    const { ctx, deps } = openReady(world);
+    const prepared = await prepare(deps, ctx);
+    assert.deepEqual(prepared.worktrees.map((row) => row.path), [path]);
+    await finish(deps, ctx, prepared.sessionId, prepared.prepareSeq);
+    const summary = await summaryBody(deps, ctx, prepared.sessionId);
+    const problems: string[] = [];
+    if (summary.problem) problems.push(summary.problem);
+    const body = summary.body ?? "";
+    if (h2After(body, "## Worktrees") !== "## Plan-gate audits") problems.push(`section after ## Worktrees is ${h2After(body, "## Worktrees") ?? "missing"}`);
+    const feature = featureBlock(body, audit.feature_key);
+    if (!feature) problems.push("summary omitted the feature heading");
+    const gateAt = ["hld", "qa-plan", "plan"].map((stage) => feature.indexOf(`#### ${stage} \u2014`));
+    if (gateAt.some((at) => at < 0) || gateAt[0]! > gateAt[1]! || gateAt[1]! > gateAt[2]!) problems.push(`gate order was ${gateAt.join(", ")}`);
+    const hld = gateBlock(feature, "hld");
+    const qa = gateBlock(feature, "qa-plan");
+    const plan = gateBlock(feature, "plan");
+    if (!hld.includes("#### hld \u2014 approved")) problems.push("hld heading missing");
+    if (!hld.includes("- Round 1: approved; same runtime: no.")) problems.push("hld round label missing");
+    if (!hld.includes("  - Finding (non-blocking): Polish wording.")) problems.push("non-blocking finding label missing");
+    if (!hld.includes("  - Strongest objection: Wording is imprecise.")) problems.push("hld objection label missing");
+    const failedLine = qa.split("\n").find((line) => line.startsWith("- Round "));
+    if (failedLine !== "- Round 1: failed.") problems.push(`failed round line is ${failedLine ?? "missing"}`);
+    if (qa.includes("same runtime")) problems.push("failed round invented a same-runtime mark");
+    if (qa.includes("Strongest objection")) problems.push("failed round invented an objection");
+    if (!plan.includes("#### plan \u2014 approved")) problems.push("plan heading missing");
+    if (!plan.includes("- Round 1: blocked; same runtime: yes.")) problems.push("plan round 1 label missing");
+    if (!plan.includes("  - Blocking finding (correctness): The result is incorrect.")) problems.push("correctness finding label missing");
+    if (!plan.includes("- Round 2: blocked; same runtime: no.")) problems.push("plan round 2 label missing");
+    if (!plan.includes("  - Blocking finding (untestable_plan): The plan cannot be tested.")) problems.push("untestable finding label missing");
+    const lastRound = plan.lastIndexOf("- Round ");
+    const human = plan.indexOf("Human verdict: approved");
+    const reason = plan.indexOf(`Human reason: ${HUMAN_APPROVED_REASON}`);
+    const humanPath = plan.indexOf("Human path: yes");
+    const escalation = plan.indexOf(`- Escalation: author position: ${ESCALATION.author_position}; critic position: ${ESCALATION.critic_position}`);
+    if (lastRound < 0 || human < lastRound || reason < human || humanPath < reason) problems.push("human verdict, reason, and path are not after the rounds");
+    if (lastRound < 0 || escalation < lastRound) problems.push("escalation is not after the rounds");
+    if (!plan.includes(`  - Open blocking finding: ${ESCALATION.open_blocking_findings[0]}`)) problems.push("open blocking finding label missing");
+    if (!plan.includes(`  - Strongest objection: ${ESCALATION.strongest_objection}`)) problems.push("escalation objection label missing");
+    const escaped = escapeAudit(hostile);
+    const escapedCount = body.split(escaped).length - 1;
+    if (escapedCount < 2) problems.push(`wrapup summary rendered the escaped hostile line ${escapedCount} times`);
+    if (body.includes(hostile)) problems.push("wrapup summary kept a raw hostile newline");
+    const hostileAudit: FeatureAudit = {
+      feature_key: hostileKey,
+      gates: [{
+        stage: "plan", path: "plan.md", verdict: "approved", human_verdict: "approved", human_reason: hostile, human_path: true,
+        escalation: { author_position: hostile, critic_position: hostile, open_blocking_findings: ["visible check"], strongest_objection: hostile },
+        rounds: [{ round_number: 1, verdict: "blocked", findings: [{ text: hostile, blocking: true, reason: "correctness" }], strongest_objection: hostile }],
+      }],
+    };
+    const rendered = buildSummary(ctx, {
+      marker: { startedAt: 1 }, worktrees: [], outcomes: {}, activity: {}, throughput: emptyThroughputReport(),
+      capturedAudits: [{ path: "/repo/hostile", feature_key: hostileKey, state: "audit", audit: hostileAudit }],
+    } as never).body;
+    if (!rendered.split("\n").includes(`### ${escapeAudit(hostileKey)}`)) problems.push("feature key was not one escaped heading line");
+    const renderedCount = rendered.split(escaped).length - 1;
+    if (renderedCount < 5) problems.push(`buildSummary rendered the escaped hostile line ${renderedCount} times`);
+    if (rendered.includes(hostile) || rendered.includes(hostileKey)) problems.push("buildSummary kept a raw newline in untrusted text");
+    assert.deepEqual(problems, []);
+  } finally { world.close(); }
 });
