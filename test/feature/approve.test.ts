@@ -155,6 +155,18 @@ test("F12 S6 forged pre-opt-in source alone cannot authorize listed-stage approv
   } finally { p.store.close(); }
 });
 
+test("F12 S6 classified pre-opt-in approval requires both source and path_reason", async () => {
+  const p = gateRepo();
+  try {
+    const hash = (await import("../../src/feature/gate-doc.ts")).revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "human_verdict", unique_key: "classified-with-wrong-source", at: 2, revision_hash: hash,
+      data: { verdict: "approve", reason: "approved", source: "escalated", revision_hash: hash } });
+    await assert.rejects(approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env,
+      autoApprove: ["plan"], gateEvents: p.store.gateEvents, preOptInClassification: () => true }), { code: "gate_evidence" });
+  } finally { p.store.close(); }
+});
+
 test("F12 S7 classification store error prevents feature approval and leaves the document Draft", async () => {
   const p = gateRepo();
   try {

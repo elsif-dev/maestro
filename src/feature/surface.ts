@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve, relative, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
-import { loadConfig } from "../config/load.ts";
+import { loadConfig, observeAutoApproveLoad } from "../config/load.ts";
 import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { shQuote } from "../mux/herdr.ts";
 import { approve } from "./approve.ts";
@@ -22,6 +22,8 @@ import type { GateEventsReader } from "./stage.ts";
 import { dispatch } from "../dispatch/launch.ts";
 import { stepFeatureGate, recordHumanVerdict } from "./gate.ts";
 import { revisionHash } from "./gate-doc.ts";
+import { classifyPreOptIn, type PreOptInClassification } from "./opt-in.ts";
+import { GateError } from "./gate-error.ts";
 
 function git(cwd: string, env: Record<string, string>, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -138,7 +140,7 @@ export async function featureNew(cwd: string, env: Record<string, string>, type:
   if (!allowed.includes(type as typeof allowed[number])) throw new UsageError(`unknown feature doc type ${type}`);
   return { path: scaffold(featureRoot(cwd, env).root, type as typeof allowed[number], await refFor(cwd, env, ref, today), today, undefined, env) };
 }
-export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[], events?: UxGateEvents) {
+export async function featureApprove(cwd: string, env: Record<string, string>, path: string, roles: string[], events?: UxGateEvents, now: () => number = Date.now) {
   const info = featureRoot(cwd, env); const target = resolve(info.root, path); const rel = relative(info.root, target);
   const type = docType(rel);
   if (!type) throw new FeatureError("findings", `${rel} is not a workflow doc`);
@@ -164,9 +166,21 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   try {
     const approvalEvents = ux ? events ?? gateEventsFromStore(store) : undefined;
     if (ux && !approvalEvents) return { error: 'store_unavailable' as const, stage: 'ux' as const };
+    let preOptIn: PreOptInClassification = { kind: "normal" };
+    if (gated && config) {
+      try {
+        observeAutoApproveLoad(config, store, now, env);
+        preOptIn = await classifyPreOptIn({ root: info.root, mainCheckout: config.mainCheckout, featureKey: ref.key,
+          stage: listed === "architecture" ? "hld" : listed, path: rel, currentStages: config.workflow.auto_approve,
+          roles, events: store.gateEvents, env });
+      } catch (error) {
+        throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path: rel });
+      }
+    }
     return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
       ...(approvalEvents ? { events: approvalEvents } : {}),
-      ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents } : {}) });
+      ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents,
+        preOptInClassification: () => preOptIn.kind === "pre_opt_in" } : {}) });
   } finally { store.close(); }
 }
 
@@ -198,10 +212,24 @@ export async function featureGateVerdict(ctx: { store: import("../store/store.ts
   const root = git(cwd, ctx.env, "rev-parse", "--show-toplevel");
   const rel = safeFeatureDocPath(root, path);
   const ref = await refFor(root, ctx.env, findRefForPath(root, rel));
-  const event = recordHumanVerdict({ root, path: rel, ref, store: ctx.store, now: ctx.now ?? Date.now, verdict, reason });
-  const stage = event.stage;
-  return { feature_key: ref.key, stage, path: rel, revision_hash: revisionHash(readFileSync(resolve(root, rel), "utf8"), rel),
-    action: "human_verdict" as const, verdict };
+  const type = docType(rel);
+  const listedStage = type === "architecture" ? "hld" : type;
+  let classification: PreOptInClassification = { kind: "normal" };
+  const config = loadConfig(root, ctx.env);
+  try {
+    if (listedStage && config.workflow.auto_approve.includes(listedStage as never)) {
+      observeAutoApproveLoad(config, ctx.store, ctx.now ?? Date.now, ctx.env);
+      classification = await classifyPreOptIn({ root, mainCheckout: config.mainCheckout, featureKey: ref.key, stage: listedStage,
+        path: rel, currentStages: config.workflow.auto_approve, roles: Object.keys(config.roles), events: ctx.store.gateEvents, env: ctx.env });
+    }
+  } catch (error) {
+    throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path: rel });
+  }
+  const event = recordHumanVerdict({ root, path: rel, ref, store: ctx.store, now: ctx.now ?? Date.now, verdict, reason,
+    preOptInClassification: classification });
+  return { feature_key: ref.key, stage: event.stage, path: rel, revision_hash: revisionHash(readFileSync(resolve(root, rel), "utf8"), rel),
+    action: "human_verdict" as const, verdict,
+    ...(event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {}) };
 }
 function findRefForPath(root: string, path: string): string {
   const feature = path.match(/(?:^|[\\/])features[\\/]([^\\/]+)[\\/]([FT]\d+)-[^\\/]+[\\/]/i);

@@ -55,10 +55,14 @@ function requireGateEvidence(o: { root: string; path: string; ref: FeatureRef; t
   const verdicts = events.filter(event => event.type === "human_verdict");
   const latestHuman = verdicts.at(-1);
   const changedRequest = latestHuman && (data(latestHuman).verdict === "changes-requested" || data(latestHuman).verdict === "changes_requested");
-  const pathEntered = events.some(event => event.type === "escalation" || event.type === "human_path") ||
+  const criticPath = events.some(event => event.type === "escalation" ||
+    event.type === "human_path" && data(event).source !== "pre-opt-in ask");
+  const pathEntered = criticPath || events.some(event => event.type === "human_path") ||
     (o.preOptInClassification?.(events) ?? false);
+  const classifiedPreOptIn = o.preOptInClassification?.(events) ?? false;
   const humanApproval = latestHuman && data(latestHuman).verdict === "approve" && data(latestHuman).revision_hash === hash &&
-    (pathEntered || data(latestHuman).source === "pre-opt-in ask");
+    (criticPath ? pathEntered : classifiedPreOptIn ? data(latestHuman).source === "pre-opt-in ask" &&
+      data(latestHuman).path_reason === "pre-opt-in ask" : pathEntered);
   const critic = events.findLast(event => {
     if (event.type !== "round" || data(event).outcome !== "approve") return false;
     const round = data(event);

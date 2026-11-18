@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 import type { GateEvents } from "../store/store.ts";
 import { ClassificationError } from "../feature/check.ts";
@@ -227,8 +228,8 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     codexHome: process.env.CODEX_HOME || (homedir() ? join(homedir(), ".codex") : undefined),
     mainCheckout,
     dir,
+    configSource: committedPath,
   };
-  Object.assign(cfg, { configSource: committedPath });
   if (final.lease_max_wait_s !== undefined) cfg.lease_max_wait_s = final.lease_max_wait_s;
   if (capacity !== undefined) cfg.leaseCapacity = capacity;
   if (final.reference_tier !== undefined) cfg.reference_tier = final.reference_tier;
@@ -246,13 +247,29 @@ const OPT_IN_CONFIG_PATH = ".maestro/config.yml";
  * `loadConfig`, which stays pure; callers that gate on uncommitted opt-in must invoke this
  * explicitly before using it.
  */
-export function observeAutoApproveLoad(config: Config, store: { gateEvents: GateEvents }, now: () => number = Date.now): void {
+export function observeAutoApproveLoad(config: Config, store: { gateEvents: GateEvents }, now: () => number, env: Record<string, string | undefined> = process.env): void {
   try {
     const key = projectStoreKey(config.mainCheckout);
-    const source = (config as Config & { configSource?: string }).configSource ?? join(config.dir, "config.yml");
+    const source = config.configSource ?? join(config.dir, "config.yml");
     const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
+    const gitOptions = { encoding: "utf8" as const, env, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+    const gitRoot = execFileSync("git", ["-C", dirname(source), "rev-parse", "--show-toplevel"], gitOptions).trim();
+    const committedPath = relative(gitRoot, source);
+    if (committedPath === ".." || committedPath.startsWith(`..${sep}`) || isAbsolute(committedPath))
+      throw new Error(`config source ${source} is outside its repository`);
+    let committedStages: unknown[] = [];
+    try {
+      const committedText = execFileSync("git", ["-C", gitRoot, "show", `HEAD:${committedPath}`], gitOptions);
+      const committedDoc = parseDocument(committedText);
+      if (committedDoc.errors.length) throw new Error(`invalid committed ${COMMITTED}: ${committedDoc.errors[0]!.message}`);
+      const committed = committedDoc.toJS() as Obj | null;
+      committedStages = Array.isArray(committed?.workflow?.auto_approve) ? committed.workflow.auto_approve : [];
+    } catch (error) {
+      const stderr = error && typeof error === "object" && "stderr" in error ? String(error.stderr) : "";
+      if (!/path .* (?:does not exist in 'HEAD'|exists on disk, but not in 'HEAD')/.test(stderr)) throw error;
+    }
     for (const stage of AUTO_APPROVE_STAGES) {
-      if (!config.workflow.auto_approve.includes(stage)) continue;
+      if (!config.workflow.auto_approve.includes(stage) || committedStages.includes(stage)) continue;
       store.gateEvents.appendOnce({
         key, stage, path: OPT_IN_CONFIG_PATH, version: 1, type: "opt_in_load",
         unique_key: `opt-in-load:${stage}`, at: now(), data: { source, digest },

@@ -63,6 +63,46 @@ test("F12 S4 pre-opt-in gate is stable, reports ISO boundaries, and starts no re
   } finally { p.store.close(); }
 });
 
+test("F12 local auto-approve opt-in is observed when committed config is clean", async () => {
+  const p = gateRepo(false);
+  try {
+    const doc = join(p.root, p.path);
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    writeFileSync(join(p.root, ".maestro/config.local.yml"), "workflow:\n  auto_approve: [plan]\n");
+    const config = loadConfig(p.root);
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const result = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+      config, store: p.store, dispatch: p.dispatch, now: () => Date.parse("2030-01-01T00:00:00Z"), env: p.env });
+    assert.equal(result.action, "pre_opt_in_ask");
+    assert.equal(p.calls.length, 0);
+    const load = p.store.gateEvents.forGate(config.mainCheckout, "plan", ".maestro/config.yml")[0];
+    assert.equal(load?.type, "opt_in_load");
+    assert.equal(load?.at, Date.parse("2030-01-01T00:00:00Z"));
+  } finally { p.store.close(); }
+});
+
+test("F12 untracked config opt-in records load evidence and classifies the prior ready plan", async () => {
+  const p = gateRepo(false);
+  try {
+    const configText = readFileSync(join(p.root, ".maestro/config.yml"), "utf8").replace("auto_approve: []", "auto_approve: [plan]");
+    execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+      env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+    });
+    execFileSync("git", ["-C", p.root, "rm", "--cached", ".maestro/config.yml"]);
+    execFileSync("git", ["-C", p.root, "commit", "-qm", "remove committed config"]);
+    writeFileSync(join(p.root, ".maestro/config.yml"), configText);
+    const config = loadConfig(p.root);
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const result = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, authorRunId: p.authorId,
+      config, store: p.store, dispatch: p.dispatch, now: () => Date.parse("2030-01-01T00:00:00Z"), env: p.env });
+    assert.equal(result.action, "pre_opt_in_ask");
+    assert.equal(p.calls.length, 0);
+    assert.equal(p.store.gateEvents.forGate(config.mainCheckout, "plan", ".maestro/config.yml").length, 1);
+  } finally { p.store.close(); }
+});
+
 test("F12 S6 direct human verdict on a normal critic gate is rejected without a source-string bypass", async () => {
   const p = gateRepo();
   try {
@@ -126,6 +166,35 @@ test("F12 S5 and S8 pre-opt-in verdict stores the person's rationale and binds e
     const revisedVerdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed revised plan.");
     assert.equal(revisedVerdict.revision_hash, revised.revision_hash);
     assert.equal(revisedVerdict.reason, "Reviewed revised plan.");
+    const savedVerdict = events(p).filter(event => event.type === "human_verdict").at(-1);
+    assert.equal(savedVerdict?.data.source, "pre-opt-in ask");
+    assert.equal(savedVerdict?.data.path_reason, "pre-opt-in ask");
+    await featureApprove(p.root, p.env, p.path, ["dev"]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
+  } finally { p.store.close(); }
+});
+
+test("critic escalation takes precedence over a pre-opt-in classification for verdict and approval", async () => {
+  const p = preOptInRepo();
+  try {
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "escalation",
+      unique_key: "critic-escalation", at: 1, data: { revision_hash: "critic-opened" } });
+    const { featureGateVerdict, featureApprove } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed after escalation.");
+    assert.equal(verdict.source, "escalated");
+    await featureApprove(p.root, p.env, p.path, ["dev"]);
+    assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
+  } finally { p.store.close(); }
+});
+
+test("critic human_path takes precedence over a pre-opt-in classification for verdict and approval", async () => {
+  const p = preOptInRepo();
+  try {
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type: "human_path",
+      unique_key: "critic-human-path", at: 1, data: { revision_hash: "critic-opened", source: "critic" } });
+    const { featureGateVerdict, featureApprove } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env }, p.root, p.path, "approve", "Reviewed on human path.");
+    assert.equal(verdict.source, "human_path");
     await featureApprove(p.root, p.env, p.path, ["dev"]);
     assert.match(readFileSync(join(p.root, p.path), "utf8"), /\*\*Status:\*\* Approved/);
   } finally { p.store.close(); }

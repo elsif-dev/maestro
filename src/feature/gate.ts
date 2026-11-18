@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import type { Config } from "../config/schema.ts";
@@ -9,6 +10,8 @@ import { checkPath } from "./check.ts";
 import { revisionHash, renderGateAudit } from "./gate-doc.ts";
 import { GateError } from "./gate-error.ts";
 import { GATE_BLOCKING_REASONS, parseGateVerdict, type GateFinding } from "./gate-verdict.ts";
+import { classifyPreOptIn, type PreOptInClassification } from "./opt-in.ts";
+import { observeAutoApproveLoad } from "../config/load.ts";
 
 type Dispatch = (options: { role: string; brief: string; tags: Record<string, string>; cwd: string; worktree: false; detach: true }) => Promise<{ run_id: string }>;
 type Input = { root: string; path: string; ref: FeatureRef; authorRunId?: string; config: Config; store: Store;
@@ -21,6 +24,7 @@ type GateResult = Envelope & (
   | { action: "approved"; same_runtime?: boolean; strongest_objection?: string }
   | { action: "escalate"; author_position: string; critic_position: string; open_blocking_findings: string[]; strongest_objection: string }
   | { action: "human_path"; entry_reason: string }
+  | { action: "pre_opt_in_ask"; entry_reason: "pre-opt-in ask"; ready_at: string; opted_in_at: string }
   | { action: "resubmit"; previous_revision_hash: string; reason: "document_changed_during_review" }
 );
 
@@ -123,6 +127,25 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
   if (findings.length) throw new FeatureError("findings", `${findings.length} findings; run maestro feature check ${path}`);
   const file = join(o.root, path);
   const hash = revisionHash(readFileSync(file, "utf8"), path);
+  if (/^\*\*Status:\*\* Approved\s*$/m.test(readFileSync(file, "utf8")) &&
+      !execFileSync("git", ["-C", o.root, "status", "--porcelain", "--", path], { encoding: "utf8", env: o.env }).trim())
+    return { feature_key: o.ref.key, stage: gateStage, path, revision_hash: hash,
+      round_count: 0, action: "approved" };
+  let classification: PreOptInClassification;
+  try {
+    observeAutoApproveLoad(o.config, o.store, o.now, o.env);
+    classification = await classifyPreOptIn({ root: o.root, mainCheckout: o.config.mainCheckout, featureKey: o.ref.key,
+      stage: gateStage, path, currentStages: o.config.workflow.auto_approve, roles: Object.keys(o.config.roles),
+      events: o.store.gateEvents, env: o.env });
+  } catch (error) {
+    throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path });
+  }
+  let initialEvents: GateEvent[];
+  try { initialEvents = o.store.gateEvents.forGate(o.ref.key, gateStage, path); }
+  catch (error) {
+    if (classification.kind !== "normal") throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path });
+    throw error;
+  }
   const owner = randomUUID();
   let claimed = false;
   for (let i = 0; i < 18 && !claimed; i++) {
@@ -138,6 +161,10 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     repairAudit(file, events);
     const human = latest(events, "human_verdict");
     const humanPath = latest(events, "human_path");
+    const preOptInHumanPath = humanPath && eventData(humanPath).source === "pre-opt-in ask";
+    if (!latest(events, "escalation") && (!humanPath || preOptInHumanPath) && classification.kind === "pre_opt_in" &&
+        !(human && eventData(human).verdict === "approve" && eventData(human).revision_hash === hash))
+      return { ...base(), action: "pre_opt_in_ask", entry_reason: "pre-opt-in ask", ready_at: classification.readyAt, opted_in_at: classification.optedInAt };
     if (human || humanPath) {
       const verdict = human && eventData(human);
       if (verdict?.verdict === "approve" && verdict.revision_hash === hash) return { ...base(), action: "approved" };
@@ -235,6 +262,10 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     const author = authorId && o.store.getRun(authorId);
     if (!author || author.checkout !== o.root) throw new GateError("missing_author_run", `${path} needs a concluded author run in this checkout.`, { path });
     if (author.status !== "done") throw new GateError("missing_author_run", `${path}: author run has not concluded in this checkout.`, { path });
+    if (!events.some(e => e.type === "gate_start" && eventData(e).revision_hash === hash)) {
+      append(o, gateStage, path, "gate_start", `gate-start-${hash}`, { revision_hash: hash });
+      refresh();
+    }
     const attemptKey = randomUUID();
     const slot = `round-${rounds.length + 1}-attempt-${attemptNumber}`;
     const uniqueKey = events.some(e => e.unique_key === slot) ? `${slot}-${attemptKey}` : slot;
@@ -301,7 +332,7 @@ async function stepAfterLaunchFailure(o: Input, stage: string, path: string, has
 
 /** Record a person's decision only after escalation or an existing human path. */
 export function recordHumanVerdict(o: { root: string; path: string; ref: FeatureRef; store: Store; now: () => number;
-  verdict: "approve" | "changes-requested"; reason: string }): GateEvent {
+  verdict: "approve" | "changes-requested"; reason: string; preOptInClassification?: PreOptInClassification }): GateEvent {
   const path = normalize(o.path);
   const type = docType(path);
   const stage = type === "architecture" ? "hld" : type === "qa-plan" || type === "plan" ? type : null;
@@ -311,14 +342,18 @@ export function recordHumanVerdict(o: { root: string; path: string; ref: Feature
   const events = o.store.gateEvents.forGate(o.ref.key, stage, path);
   const escalated = latest(events, "escalation");
   const humanPath = latest(events, "human_path");
-  if (!escalated && !humanPath) throw new GateError("verdict_not_eligible", `${path} has not entered the human decision path.`, { path });
+  const criticHumanPath = humanPath && eventData(humanPath).source !== "pre-opt-in ask";
+  const preOptInClassification = o.preOptInClassification?.kind === "pre_opt_in" ? o.preOptInClassification : undefined;
+  const preOptIn = !escalated && !criticHumanPath ? preOptInClassification : undefined;
+  if (!escalated && !humanPath && !preOptIn) throw new GateError("verdict_not_eligible", `${path} has not entered the human decision path.`, { path });
   if (o.verdict === "changes-requested" && !o.reason.trim())
     throw new GateError("verdict_not_eligible", `${path} needs a reason for requested changes.`, { path });
   const key = `human-verdict-${hash}-${o.verdict}-${events.filter(e => e.type === "human_verdict").length + 1}`;
   const event = append(o, stage, path, "human_verdict", key,
-    { revision_hash: hash, verdict: o.verdict, reason: o.reason, source: humanPath ? "human_path" : "escalated" });
+    { revision_hash: hash, verdict: o.verdict, reason: o.reason, source: escalated ? "escalated" : criticHumanPath ? "human_path" : preOptIn ? "pre-opt-in ask" : humanPath ? "human_path" : "escalated",
+      ...(preOptIn ? { path_reason: "pre-opt-in ask", ready_at: preOptIn.readyAt, opted_in_at: preOptIn.optedInAt } : {}) });
   if (o.verdict === "changes-requested" && !humanPath) append(o, stage, path, "human_path", "human-path",
-    { revision_hash: hash, reason: o.reason });
+    { revision_hash: hash, reason: o.reason, ...(preOptIn ? { source: "pre-opt-in ask" } : {}) });
   repairAudit(join(o.root, path), o.store.gateEvents.forGate(o.ref.key, stage, path));
   return event;
 }
