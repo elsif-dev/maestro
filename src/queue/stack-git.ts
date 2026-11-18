@@ -3,10 +3,23 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { StackBoundary, StackApplyResult } from "./boundaries.ts";
 import { isEmptyStub } from "../runtimes/claude-stubs.ts";
+import { git as worktreeGit } from "../worktree/worktree.ts";
 
-type Entry = { id: number; branch: string; worktree: string };
-type Options = { repo: string; mainRef: string; currentRun: { id: string; emptySandboxStubs: string[] } };
+type Entry = { id: number; branch: string; worktree: string; sourceSha?: string };
+type Options = { repo: string; mainRef: string; currentRun: { id: string; emptySandboxStubs: string[] }; env?: Record<string, string> };
 type Prepared = { path: string; baseTree: string; baseCommit: string };
+
+export function stackCommitAt(stackPath: string, baseCommit: string, survivorIndex: number, env: Record<string, string>): string {
+  if (!Number.isSafeInteger(survivorIndex) || survivorIndex < 1) throw new Error("invalid survivor index");
+  const commits = worktreeGit(stackPath, env, "rev-list", "--first-parent", "--reverse", `${baseCommit}..HEAD`).split("\n").filter(Boolean);
+  const commit = commits[survivorIndex - 1];
+  if (!commit || !/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`no stack commit at survivor index ${survivorIndex}`);
+  return commit;
+}
+
+export async function pushStackHead(repo: string, branch: string, commit: string, expectedRemoteSha: string, env: Record<string, string>): Promise<void> {
+  worktreeGit(repo, env, "push", `--force-with-lease=${branch}:${expectedRemoteSha}`, "origin", `${commit}:refs/heads/${branch}`);
+}
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], {
@@ -25,7 +38,7 @@ function conflictedPaths(cwd: string): string[] {
   return [...new Set(out.split("\0").filter(Boolean))].sort();
 }
 
-export function createStackGitBoundary(options: Options): StackBoundary<Entry> {
+export function createStackGitBoundary(options: Options): StackBoundary<Entry> & { sourceHead(entry: Entry): string } {
   const repo = realpathSync(options.repo);
   const worktreesRoot = join(repo, ".maestro", "worktrees");
   const prepared = new Map<number, Prepared>();
@@ -49,6 +62,11 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> {
   }
 
   return {
+    sourceHead(entry) {
+      const sha = worktreeGit(entry.worktree, options.env ?? {}, "rev-parse", "--verify", "HEAD");
+      if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new Error("git returned no source commit");
+      return sha;
+    },
     mainTree() {
       const tree = git(repo, "rev-parse", "--verify", `${options.mainRef}^{tree}`);
       if (!/^[0-9a-f]{40,64}$/.test(tree)) throw new Error("git returned no main tree");
@@ -86,7 +104,7 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> {
     apply(entry, stackPath): StackApplyResult {
       const saved = [...prepared.values()].find(value => value.path === resolve(stackPath));
       if (!saved || realpathSync(stackPath) !== saved.path) throw new Error("unknown stack worktree");
-      const branch = git(repo, "rev-parse", "--verify", `refs/heads/${entry.branch}^{commit}`);
+      const branch = entry.sourceSha ?? git(repo, "rev-parse", "--verify", `refs/heads/${entry.branch}^{commit}`);
       try {
         git(stackPath, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "merge", "--no-ff", "--no-edit", branch);
       } catch (error) {

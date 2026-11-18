@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -62,4 +62,86 @@ test("S4 missing local branch fails without fabricating a tree or touching a rem
   assert.throws(() => boundary.apply({ id: 1, branch: "missing-local-branch", worktree: root }, stack));
   assert.deepEqual(git(root, "remote", "-v"), "");
   assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), baseTree);
+});
+
+test("F5 S12: stackCommitAt uses current survivor index after a middle-member removal", async t => {
+  const root = tempDir("stack-commit-at-");
+  git(root, "init", "-q", "-b", "main"); git(root, "config", "user.email", "test@example.invalid"); git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, "base.txt"), "base\n"); git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const base = git(root, "rev-parse", "HEAD");
+  for (const name of ["first", "middle", "last"]) {
+    writeFileSync(join(root, `${name}.txt`), `${name}\n`); git(root, "add", "."); git(root, "commit", "-qm", `original-${name}`);
+  }
+  git(root, "reset", "--hard", base);
+  const commits: string[] = [];
+  for (const name of ["first", "last"]) {
+    writeFileSync(join(root, `${name}.txt`), `${name}\n`); git(root, "add", "."); git(root, "commit", "-qm", name);
+    commits.push(git(root, "rev-parse", "HEAD"));
+  }
+  const stackGit = await import("../../src/queue/stack-git.ts") as Record<string, unknown>;
+  assert.equal(typeof stackGit.stackCommitAt, "function", "F5 stackCommitAt export is required");
+  const at = stackGit.stackCommitAt as (path: string, base: string, index: number, env: Record<string, string>) => string;
+  const env = { PATH: dirname(execFileSync("which", ["git"], { encoding: "utf8" }).trim()) };
+  assert.equal(at(root, base, 1, env), commits[0]);
+  assert.equal(at(root, base, 2, env), commits[1]);
+});
+
+test("F5 S12: pushStackHead uses leased exact branch ref and surfaces bare-origin rejection", async t => {
+  const root = tempDir("stack-push-"); const origin = tempDir("stack-origin-");
+  git(origin, "init", "-q", "--bare");
+  git(root, "init", "-q", "-b", "main"); git(root, "config", "user.email", "test@example.invalid"); git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, "base.txt"), "base\n"); git(root, "add", "."); git(root, "commit", "-qm", "base");
+  git(root, "remote", "add", "origin", origin);
+  git(root, "checkout", "-qb", "feature");
+  const old = git(root, "rev-parse", "HEAD");
+  git(root, "push", "-q", "origin", "HEAD:refs/heads/feature");
+  writeFileSync(join(root, "feature.txt"), "feature\n"); git(root, "add", "."); git(root, "commit", "-qm", "feature");
+  const next = git(root, "rev-parse", "HEAD");
+  const stackGit = await import("../../src/queue/stack-git.ts") as Record<string, unknown>;
+  assert.equal(typeof stackGit.pushStackHead, "function", "F5 pushStackHead export is required");
+  const push = stackGit.pushStackHead as (repo: string, branch: string, commit: string, lease: string, env: Record<string, string>) => Promise<void>;
+  const bin = tempDir("stack-git-bin-"); const log = join(bin, "git-args");
+  const systemGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${systemGit}' "$@"\n`, { mode: 0o755 });
+  const env = { PATH: `${bin}:${dirname(systemGit)}` };
+  await push(root, "feature", next, old, env);
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), next);
+  assert.match(readFileSync(log, "utf8"), new RegExp(`push --force-with-lease=feature:${old} origin ${next}:refs/heads/feature`));
+  writeFileSync(join(origin, "hooks", "pre-receive"), "#!/bin/sh\necho protected ref >&2\nexit 1\n", { mode: 0o755 });
+  await assert.rejects(push(root, "feature", old, next, env), /protected ref|rejected/i);
+  assert.equal(git(origin, "rev-parse", "refs/heads/feature"), next);
+});
+
+test("F5 S12: recorded source commits omit a bounced middle member after owner branches move", t => {
+  const root = tempDir("source-head-restack-"); const origin = tempDir("source-head-origin-");
+  git(origin, "init", "-q", "--bare");
+  git(root, "init", "-q", "-b", "main"); git(root, "config", "user.email", "test@example.invalid"); git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, "base.txt"), "base\n"); git(root, "add", "."); git(root, "commit", "-qm", "base");
+  git(root, "remote", "add", "origin", origin);
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  const sources = new Map<string, string>();
+  for (const name of ["a", "b", "c"]) {
+    git(root, "checkout", "-qb", name, "main");
+    writeFileSync(join(root, `${name}.txt`), `${name}-own-change\n`);
+    git(root, "add", "."); git(root, "commit", "-qm", name);
+    sources.set(name, git(root, "rev-parse", "HEAD"));
+    git(root, "checkout", "-q", "main");
+  }
+  const stack = join(root, ".maestro", "worktrees", "merge-queue-stack-31");
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { try { boundary.removeStack(31, stack); } catch {} });
+  boundary.prepareStack(31, stack, baseTree);
+  for (const [i, name] of ["a", "b", "c"].entries()) {
+    assert.equal(boundary.apply({ id: i + 1, branch: name, worktree: root }, stack).class, "clean");
+    const pushed = git(stack, "rev-parse", "HEAD");
+    git(root, "push", "-q", "origin", `${pushed}:refs/heads/${name}`);
+    git(root, "update-ref", `refs/heads/${name}`, pushed);
+  }
+  boundary.resetStack(31, stack, baseTree);
+  assert.equal(boundary.apply({ id: 1, branch: "a", worktree: root, sourceSha: sources.get("a")! } as never, stack).class, "clean");
+  assert.equal(boundary.apply({ id: 3, branch: "c", worktree: root, sourceSha: sources.get("c")! } as never, stack).class, "clean");
+  assert.equal(existsSync(join(stack, "b.txt")), false, "bounced member's content must not return");
+  assert.equal(readFileSync(join(stack, "a.txt"), "utf8"), "a-own-change\n");
+  assert.equal(readFileSync(join(stack, "c.txt"), "utf8"), "c-own-change\n");
 });

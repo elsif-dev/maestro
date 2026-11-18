@@ -34,6 +34,7 @@ import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { renderQueueStatus } from "../queue/render.ts";
 import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
@@ -849,7 +850,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         if (sub === "status") {
           const out = await queueStatus(ctx);
           if (v.json === true) json(io, out);
-          else io.stdout.write(`driver: ${out.driver.state}${out.driver.reason ? ` (${out.driver.reason})` : ""}${out.driver.next_step ? `; ${out.driver.next_step}` : ""}\n${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          else io.stdout.write(renderQueueStatus(out));
           return OK;
         }
         if (sub === "resume") {
