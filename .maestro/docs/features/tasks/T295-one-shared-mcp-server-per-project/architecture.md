@@ -28,6 +28,10 @@ Discovery/lifecycle moves to a **per-user** state dir: `$XDG_STATE_HOME/maestro/
 
 **Rejected: one daemon per project** (this doc's prior draft). Needs per-project ports/health records and a second discovery hop for sessions with no env set. A single process answers "which project" for free once Decision 3 is solved, at no isolation cost (`Ctx`s stay fully separate in the map).
 
+Rejected: a Unix domain socket instead of TCP — no new port-collision surface, but the SDK's streamable-HTTP transport and the `curl`/`fetch`-based hook contract (Decision 5) both assume HTTP over a socket address, so a Unix socket would need its own framing layer for no corresponding benefit on a single-user, loopback-only daemon.
+
+Rejected: hosting the daemon inside one coordinator session's process (the issue's literal "hosted by the coordinator session" framing, and an earlier draft of this doc) — ties every other session's and worker run's MCP access to that one coordinator's crash/lifetime; an independent daemon removes that coupling.
+
 ### 2. Transport, discovery, and `.mcp.json`
 
 **Decision:** `plugin/.mcp.json`'s single `maestro` entry (never renamed — skills reference `mcp__plugin_maestro_maestro__*`) becomes:
@@ -45,6 +49,8 @@ Starting the daemon is **not** the helper's job to wait out in full: `ensureMcpD
 
 **Rejected: a second always-present `maestro-stdio` entry as a fallback.** The helper already self-heals a missing/stale daemon on every connection attempt; a second entry would cover a gap that doesn't exist.
 
+Rejected: a per-user front door proxying to separate per-project daemons by token-hash routing (an earlier draft's resolution for discovery before Decision 1 dropped per-project daemons entirely) — once there is only one daemon, there is nothing left to route to, so the front door, its routing file, and the extra network hop all disappear along with the per-project-daemon topology itself.
+
 ### 3. Caller identity, token bootstrap, and trust
 
 Tokens live in each project's own `<main>/.maestro/maestro.db` (`src/store/sqlite.ts`'s `insertToken`/`findToken`, `src/cli/context.ts`'s `buildCtx`) — `resolveToken(store, token)` needs the right store *first*, and a bearer token is opaque hex with nothing in it to say which project it belongs to (`src/inbox/tokens.ts:33-37`). The daemon serves many projects, so **this has to be solved explicitly**, not assumed away:
@@ -56,6 +62,8 @@ Tokens live in each project's own `<main>/.maestro/maestro.db` (`src/store/sqlit
 **Controller session id**, for the lease-owner key (`controllerOwnerKey`, `src/lease/controller-owner.ts:32-37`, built from `src/mcp/tools.ts:117-131` today): `claudeSessionIdFor` reads `sessions/<pid>.json` where `<pid>` must be the real Claude process (`src/session/claude-session.ts:29-40`); today that works because `maestro mcp` is Claude's direct child (`main.ts:365-366`). Under the daemon, `maestro mcp` no longer exists as that child — but **`maestro _mcp-headers` does**, run by Claude Code as a subprocess of the same Claude process on **every** connection attempt, launched session or plain (Decision 2). So the helper reads `claudeSessionIdFor(configDir, process.ppid, env)` exactly as `main.ts` does today, from its own `process.ppid`, and **writes/refreshes it onto the token row on every connection** rather than once at mint time — a launcher-minted token's row only gets a correct `sessionId`/`{pid, start, bootId}` holder once the helper has run at least once for it, so the lease-owner key is only trustworthy after that, and must be re-checked (not cached from an earlier value) across a Claude session restart/reconnect, since the reconnecting process may have a new pid. This assumption (that `headersHelper` runs as a direct child of the Claude process) is not independently confirmed against Claude Code's docs in this pass and should be checked alongside the `http`-hooks-in-plugins question (Decision 5) before relying on it.
 
 **Rejected: explicit `caller` argument trusted at face value** — forgeable by anything shaping a tool call in the same session. **Rejected: mTLS** — adds a CA/cert lifecycle for a same-host, same-user daemon that a DB-backed bearer token (now checkout-scoped) already covers.
+
+Rejected: a daemon-level hash→checkout index file as the bootstrap mechanism, and a structured `<checkout-id>.<secret>` token — both need a durable lookup table the `X-Maestro-Checkout` header avoids (see the paragraph above); also rejected a per-caller trusted argument and mTLS for the reasons just given.
 
 **Worker/controller token never in argv.** The existing rule stays exactly as it is today and extends to the new HTTP header form: `src/runtimes/claude.ts:123-131` interpolates `${MAESTRO_RUN_TOKEN}` inside the `--mcp-config` JSON's `env`, not argv; `launch.ts:452-454` strips `MAESTRO_RUN_TOKEN` from `hostEnv` before the runner's own argv/logs/reports; `prepare.ts`'s wrapper scripts never see it either. The intent carries over unchanged to the HTTP form, but `${VAR}` expansion inside the `--mcp-config` JSON argument's `headers` field specifically (as opposed to the plugin's static `.mcp.json`, which **is** documented to expand there) is **not confirmed** against Claude Code's docs in this pass — flagged verify-at-implementation, with a fallback that still keeps the token out of argv either way: a 0600 per-run config file under the run's own dir holding the resolved `headers` object (written server-side, read by `--mcp-config <path>` instead of an inline JSON string), or a `headersHelper` for the worker's own `--mcp-config` entry that reads `MAESTRO_RUN_TOKEN` from its env and returns it, mirroring Decision 2's controller helper. Same env-only rule for controller tokens: `MAESTRO_MCP_TOKEN`/`MAESTRO_MCP_CHECKOUT` travel from launcher to Claude process to `headersHelper` and nowhere else.
 
@@ -71,6 +79,8 @@ Today, `createServer` (controller tools, `tools.ts:114`) and `createWorkerServer
 | `createWorkerServer(d)`'s `d.store`/`d.token` | Resolved per connection (Decision 3), not bound once at process start |
 | `lease?.parentPid`, `claudeSessionIdFor` | Refreshed on every connection from the headers-helper's own `process.ppid` (Decision 2/3), not cached from mint time |
 | `controllerCheckout(cwd)` (`inbox/controller.ts`) | Shelled once per token mint, cached on the row |
+
+Rejected: caching the resolved identity on the connection at construction time (the natural "once per connection" reading of moving `createServer`/`createWorkerServer` off per-process construction) — would make a revocation wait for a reconnect instead of taking effect on the very next call, regressing the guarantee `whoFor` already gives workers today.
 
 ### 5. Hooks
 
@@ -89,9 +99,13 @@ A **launched** session's hooks carry both and are fully authenticated and scoped
 
 **Contingency:** if plugin `hooks.json` doesn't support `"type": "http"` (unconfirmed for the plugin-specific schema), fall back to `curl`-based `"type": "command"` against the same two routes. Verify by a config-schema test before building both.
 
+Rejected: a `curl`-based `"type": "command"` hook as the primary plan (kept only as the contingency above) — functionally identical but spends one spawned process per hook call, which is exactly the cost this slice exists to remove; used only if `"type": "http"` turns out unsupported in plugin hooks.
+
 ### 6. Rebuild, drain, and crash
 
 **Decision:** a build-stamp mismatch triggers a single replace, picked up by the next `headersHelper` call, `session_restart`, or `maestro mcp --restart`. Before the old process exits, it **drains**: stop accepting new connections/tool calls, let in-flight mutating calls (`dispatch`, `create_worktree`, `remove_worktree`, `pr_merge`, and others that write to the store or filesystem) finish up to a bound (reusing the same deadline shape `startDetached` already has for `serve`'s stale-stop), then exit; a call that arrives after draining starts gets rejected and retried against the new instance rather than racing the old one's shutdown. The daemon's state is not "nothing" after a restart (the earlier draft's "stateless" claim overstated this) — it is **reconstructible**: the `Map<checkout, Ctx>` and per-token identity resolutions are caches rebuilt from each project's durable store on demand, not data that must survive in daemon memory, so a fresh process has nothing it needs to recover, only things it re-derives lazily on first use. A client holding an old streamable-HTTP session id gets 404 from the new process (unrecognized session, per the MCP spec), prompting reinitialize. A `wait` call in flight when the daemon restarts fails client-side; the run it watched is untouched (state lives in the store, not the daemon), so the caller reconnects and calls `wait` again.
+
+Rejected: killing the old process the instant a replacement starts, with no drain — simpler, but a mutating call like `dispatch`/`pr_merge` caught mid-write would be left in an unknown state instead of finishing cleanly before the handoff.
 
 ## Reuse
 
@@ -110,6 +124,15 @@ A **launched** session's hooks carry both and are fully authenticated and scoped
 - `TokenRow` gains `checkout`, `kind`, `scope` (migration, Decision 3); `resolveToken`'s return (`src/inbox/tokens.ts:33-37`, today `{runId, scopes}`) extends to `{runId, scopes, checkout, kind, scope?}` so callers get the full identity from one call, resolved fresh every time (Decision 4).
 - New daemon routes: `POST /mcp`, `POST /hooks/lease`, `POST /hooks/inbox-pending`, `GET /__maestro` (new work — Decision 1).
 - `plugin/.mcp.json` / `plugin/hooks/hooks.json` stay static, checked-in files.
+
+## Data flow
+
+1. **Launched session** (controller or claude worker): the launcher (`start_work`/`create_worktree`/`feature_start`/`kickoff`/`dispatch`) calls `ensureMcpDaemon()`, then sets `MAESTRO_MCP_URL`/`MAESTRO_MCP_TOKEN`/`MAESTRO_MCP_CHECKOUT` in the launched process's env.
+2. Claude Code starts, reads `plugin/.mcp.json`, runs `maestro _mcp-headers` for the first connection; the helper, running as a child of the Claude process, sees the env already set, records/refreshes the session id onto that token's row, and echoes the headers.
+3. **Plain session:** the helper finds no `MAESTRO_MCP_*` env, resolves the project from `$CLAUDE_PROJECT_DIR`/cwd, polls/starts the daemon, mints a token with `checkout`/`kind`/`scope`, and returns it.
+4. Every `/mcp` call: the daemon reads `X-Maestro-Checkout`, loads (or reuses) that project's `Ctx`/store from its map, resolves the bearer token fresh against that store, and dispatches to `createServer` or `createWorkerServer` with the resolved identity.
+5. Hooks: a launched session's hook POST carries the same two headers and is checked the same way; a plain session's hook POST carries neither and is routed, unauthenticated, to that payload's own `cwd`'s lease/inbox-pending state only (Decision 5).
+6. Rebuild: the next `headersHelper`/`maestro mcp --restart` call sees the build-stamp mismatch, drains the old daemon, starts a fresh one; clients holding the old streamable-HTTP session id get 404 and reinitialize.
 
 ## Failure handling
 
