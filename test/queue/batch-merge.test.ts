@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { BatchMergeDeps, BatchMergeResult, CreateHeadManifest, CreateMergeBoundary, MergeBoundary } from "../../src/queue/boundaries.ts";
+import { queueStatus, queueWait } from "../../src/queue/ops.ts";
 import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 type Fixture = ReturnType<typeof fixture>;
@@ -64,6 +66,27 @@ function scriptSuccess(x: Fixture) {
     result: { pr: entry.pr, kind: "backend", url: "", head: `head-${entry.id}`, mergeable: true, merged: true, gates: [], merge_sha: `merge-${entry.id}` },
     tree: x.trees[i]!.expected_tree,
   });
+}
+
+async function assertRestackActivity(t: { after(fn: () => void): void }, x: Fixture, survivors: typeof x.entries, reason: string) {
+  const project = makeProject();
+  t.after(() => project.store.close());
+  const ctx = project.ctx({ store: x.f.store });
+  for (const entry of survivors) {
+    const status = await queueStatus(ctx);
+    assert.equal(status.entries.find(row => row.id === entry.id)?.batch_activity, reason);
+    const wait = await queueWait(ctx, { pr: entry.pr, for: 0 });
+    assert.equal("batch_activity" in wait ? wait.batch_activity : undefined, reason);
+  }
+  const batch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  const trees = batch.members.filter(member => survivors.some(entry => entry.id === member.entry_id))
+    .map(member => ({ entry_id: member.entry_id, expected_tree: member.expected_tree! }));
+  assert.equal(x.f.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-2", 11), true);
+  assert.equal(x.f.store.mergeQueue.batches.recordQa(batch.id, {
+    qa_class: "green", tested_tree: trees.at(-1)!.expected_tree, qa_run_id: "qa-2", updated_at: 12,
+  }), true);
+  const status = await queueStatus(ctx);
+  for (const entry of survivors) assert.equal(status.entries.find(row => row.id === entry.id)?.batch_activity, undefined);
 }
 
 test("S1/S2: four approved members merge in FIFO order with distinct SHAs and verified prefix trees", async t => {
@@ -128,6 +151,7 @@ test("S3: external main move hands off to survivor-only restack without bouncing
   assert.equal(saved.base_tree, "external-tree");
   assert.equal(saved.qa_run_id, undefined);
   assert.ok(x.f.stackCalls.some(c => c.op === "apply"));
+  await assertRestackActivity(t, x, x.entries, "restacked on external main tree; new QA required");
 });
 
 test("S3: an external move leaves an already-merged prefix row and SHA untouched", async t => {
@@ -144,6 +168,17 @@ test("S3: an external move leaves an already-merged prefix row and SHA untouched
   assert.equal(saved.qa_run_id, undefined);
 });
 
+test("S3: a failed survivor reason write fails closed without partial reasons", async t => {
+  const x = fixture(t, 2);
+  x.f.moveMain("external-tree");
+  const cas = x.f.store.mergeQueue.cas;
+  x.f.store.mergeQueue.cas = (id, where, set) => id === x.entries[1]!.id && set.reason?.includes("restacked")
+    ? false : cas(id, where, set);
+  await assert.rejects(run(x), /could not record restack reason/);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, undefined);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, undefined);
+});
+
 test("S4: certain gate refusal bounces only that member and restacks survivors", async t => {
   const x = fixture(t, 2);
   x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false, gates: [{ name: "pr-open", ok: false, detail: "head moved" }] } });
@@ -152,6 +187,7 @@ test("S4: certain gate refusal bounces only that member and restacks survivors",
   assert.match(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason ?? "", /head moved/);
   assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
   assert.ok(x.f.stackCalls.some(c => c.op === "apply"));
+  await assertRestackActivity(t, x, x.entries.slice(1), `restacked after PR #${x.entries[0]!.pr} removal; new QA required`);
 });
 
 test("S4: refusal of the final non-terminal member closes without restacking", async t => {
@@ -238,6 +274,7 @@ test("S4: a refusal remains a gate-refused handoff if restack fails or is unavai
     assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
     assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === entry.id), false);
     assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+    assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, undefined);
   }
 });
 

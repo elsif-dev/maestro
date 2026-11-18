@@ -66,7 +66,7 @@ function batchActivity(batch: MergeQueueBatch, entry: QueueEntry): string | unde
   if (batch.resolve_cursor) return batch.resolve_cursor;
   if (entry.state !== "testing" && entry.state !== "integrating") return undefined;
   if (batch.qa_class === "real_red" || batch.qa_class === "inconclusive") return `${batch.qa_class}; handed to F6 bisect; no merge attempted`;
-  if (entry.reason?.includes("restack")) return entry.reason;
+  if (!batch.qa_class && entry.reason?.includes("restack")) return entry.reason;
   if (batch.stack_worktree && !batch.qa_class) return "stack ready; new QA required";
   return undefined;
 }

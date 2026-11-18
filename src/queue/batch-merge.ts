@@ -41,6 +41,19 @@ function readMain(deps: Deps): string | undefined {
   catch { return undefined; }
 }
 
+function recordRestackReason(batchId: number, deps: Deps, reason: string): void {
+  const batch = deps.store.mergeQueue.batches.readOpen({ id: batchId });
+  if (!batch) throw new Error(`merge queue: batch ${batchId} is not open after restack`);
+  deps.store.tx(() => {
+    for (const member of activeMembers(batch, deps)) {
+      const entry = deps.store.mergeQueue.get(member.entry_id);
+      if (!entry || !deps.store.mergeQueue.cas(entry.id, { state: entry.state }, {
+        state: entry.state, reason, updated_at: deps.clock.now(),
+      })) throw new Error(`merge queue: could not record restack reason for entry ${member.entry_id}`);
+    }
+  });
+}
+
 export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Promise<BatchMergeResult> {
   const { store, clock } = boundaries;
   let current = store.mergeQueue.batches.readOpen({ id: batch.id });
@@ -74,6 +87,7 @@ export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Prom
       if (!boundaries.restackSurvivors) return precondition;
       try { boundaries.restackSurvivors(batch.id, actual); }
       catch { return precondition; }
+      recordRestackReason(batch.id, boundaries, "restacked on external main tree; new QA required");
       return { kind: "handoff", reason: "external_move" };
     }
     if (entry.state !== "merging") transition(store, clock.now(), entry.pr, "merging");
@@ -100,6 +114,7 @@ export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Prom
       }
       try { boundaries.restackSurvivors?.(batch.id, base); }
       catch { return { kind: "handoff", reason: "gate_refused" }; }
+      if (boundaries.restackSurvivors) recordRestackReason(batch.id, boundaries, `restacked after PR #${entry.pr} removal; new QA required`);
       return { kind: "handoff", reason: "gate_refused" };
     }
     const mergeSha = result.merge_sha!.trim();
