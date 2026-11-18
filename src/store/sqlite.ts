@@ -6,7 +6,7 @@ import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
 import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
-import { featureAuditSchema } from "../feature/gate-audit-events.ts";
+import { isFeatureAudit } from "../feature/gate-audit-events.ts";
 import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
@@ -182,16 +182,13 @@ function captureFromRow(row: Row): SessionAuditCapture {
   let audit: FeatureAudit | undefined;
   if (row.audit_json !== null) {
     const raw = JSON.parse(row.audit_json as string);
-    const parsed = featureAuditSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new Error(`stored audit JSON for session ${row.session_id as number} path ${row.path as string} does not match FeatureAudit: ${parsed.error.message}`);
+    if (!isFeatureAudit(raw)) {
+      throw new Error(`stored audit JSON for session ${row.session_id as number} path ${row.path as string} does not match FeatureAudit`);
     }
-    if (row.feature_key !== null && parsed.data.feature_key !== row.feature_key) {
-      throw new Error(`stored audit feature_key "${parsed.data.feature_key}" does not match capture feature_key "${row.feature_key as string}"`);
+    if (row.feature_key !== null && raw.feature_key !== row.feature_key) {
+      throw new Error(`stored audit feature_key "${raw.feature_key}" does not match capture feature_key "${row.feature_key as string}"`);
     }
-    // Use the original parsed JSON, not zod's rebuilt object: zod reorders keys to
-    // schema declaration order, which would break byte/JSON equality with what featureAudit() emits.
-    audit = raw as FeatureAudit;
+    audit = raw;
   }
   return {
     sessionId: row.session_id as number,
