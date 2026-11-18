@@ -1,5 +1,5 @@
 # QA Plan: Plan-gate wait recording
-**Status:** Draft
+**Status:** Approved
 **Feature:** F5 Plan-gate wait recording (#266)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@d1dba1a
 
