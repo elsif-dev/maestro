@@ -12,7 +12,7 @@ import {
   type LeaseDeps,
 } from "./db.ts";
 import { effectiveThreshold, readSnapshot } from "./admission.ts";
-import { sizeExplicit, type HistoryReader } from "./size.ts";
+import { sizeExplicit, type ExplicitKind, type HistoryReader } from "./size.ts";
 
 export type OwnerIdentity = {
   ownerKey: string;
@@ -70,7 +70,7 @@ function outcome(result: { ok: "granted"; id: number } | { ok: "queued"; id: num
 }
 
 export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
-  acquire(command: string): AcquireResult;
+  acquire(command: string, kind?: ExplicitKind): AcquireResult;
   poll(leaseId: number): PollResult;
   cancel(leaseId: number): TerminalResult;
   release(leaseId: number): TerminalResult;
@@ -81,11 +81,11 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
   }
 
   return {
-    acquire(command) {
+    acquire(command, kind) {
       const owner = deps.resolveOwner(true);
       if (!owner.holder) throw serviceError("worker run has no live attempt");
       openLease(deps.dbPath, deps.leaseDeps);
-      const sized = sizeExplicit(command, owner.checkout, deps.sizeReader);
+      const sized = sizeExplicit(command, owner.checkout, deps.sizeReader, kind);
       const threshold = effectiveThreshold(deps.cap, readSnapshot(deps.leaseDeps.hostProbe).cores);
       if (threshold === undefined) throw serviceError(LEASE_THRESHOLD_UNKNOWN);
       if (sized.width > threshold) throw serviceError(LEASE_WIDER_THAN_CAPACITY);
@@ -97,6 +97,7 @@ export function createExplicitLeaseService(deps: ExplicitServiceDeps): {
         commands: sized.commands,
         width: sized.width,
         rssBytes: sized.rssBytes,
+        estDurationMs: sized.estDurationMs,
         priority: owner.priority ?? 0,
         runId: owner.runId,
         attemptN: owner.attemptN,
