@@ -170,6 +170,7 @@ test("S5/S6: mismatch stops, records landed SHA, and fails survivors with exact 
   assert.deepEqual(await run(x), { kind: "stop", reason: "confirmed_mismatch" });
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.merge_sha, "known-sha");
   assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, `batch stopped after tree mismatch; expected_tree=${x.trees[1]!.expected_tree}; actual_tree=wrong-tree`);
+  assert.equal(x.f.store.mergeQueue.batches.latestUnresolvedIncident()?.nextStep, "inspect the incident and reconcile main before deciding what to do next");
   assert.deepEqual(await run(x), { kind: "stop", reason: "confirmed_mismatch" });
   assert.equal(x.f.merges.length, 1);
 });
@@ -209,8 +210,35 @@ test("S9: post-merge read failure persists pending comparison and never repeats 
   assert.deepEqual(await run(x), { kind: "stop", reason: "pending_comparison" });
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.merge_sha, "known-sha");
+  assert.equal(x.f.store.mergeQueue.batches.latestUnresolvedIncident()?.nextStep, "inspect the incident and reconcile main before deciding what to do next");
   assert.deepEqual(await run(x), { kind: "stop", reason: "pending_comparison" });
   assert.equal(x.f.merges.length, 1);
+});
+
+test("S9: failed pending SHA write rolls back the incident", async t => {
+  const x = fixture(t, 1);
+  const entry = x.entries[0]!;
+  x.f.scriptPrMerge({ result: { pr: entry.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: x.trees[0]!.expected_tree });
+  x.f.scriptMainTree({ phase: "post", afterMerges: 1, error: new Error("fetch failed") });
+  const cas = x.f.store.mergeQueue.cas;
+  x.f.store.mergeQueue.cas = (id, where, set) => where.state === "merging" && set.state === "merging" ? false : cas(id, where, set);
+  await assert.rejects(run(x), /pending|merge.sha|record/i);
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.merge_sha, undefined);
+  assert.equal(x.f.store.mergeQueue.batches.latestUnresolvedIncident(), undefined);
+});
+
+test("S4: a refusal remains a gate-refused handoff if restack fails or is unavailable", async t => {
+  for (const restack of ["throws", "missing"] as const) {
+    const x = fixture(t, 2);
+    const entry = x.entries[0]!;
+    x.f.scriptPrMerge({ result: { pr: entry.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+      gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
+    x.deps.restackSurvivors = restack === "throws" ? () => { throw new Error("restack failed"); } : undefined;
+    assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
+    assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+    assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === entry.id), false);
+    assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+  }
 });
 
 test("S12: recorded head tree must equal the member's expected prefix", async t => {
