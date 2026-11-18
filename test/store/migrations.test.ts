@@ -96,7 +96,7 @@ test("S7 tokens checkout, kind and scope migration upgrades an existing DB and p
   migrate(db, migrations);
   const row = db.prepare("SELECT hash, run_id, scopes, issued_at, checkout, kind, scope FROM tokens WHERE hash = ?")
     .get("preserved-hash") as { hash: string; run_id: string; scopes: string; issued_at: number; checkout: string | null; kind: string; scope: string | null };
-  assert.deepEqual(row, { hash: "preserved-hash", run_id: "run-1", scopes: '["ask"]', issued_at: 17, checkout: null, kind: "worker", scope: null });
+  assert.deepEqual({ ...row }, { hash: "preserved-hash", run_id: "run-1", scopes: '["ask"]', issued_at: 17, checkout: null, kind: "worker", scope: null });
   db.close();
 });
 

@@ -304,7 +304,7 @@ export function buildAttempt(
   // Merge-queue children (qa, reviewer) only report results; they never record sign-off verdicts (#159).
   // A plain --test run keeps its role's scopes: the test output is context, not a narrower task (#176).
   const queueChild = run.tags[QUEUE_CHILD_TAG] !== undefined;
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && !queueChild ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && !queueChild ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])], { checkout: run.checkout, kind: "worker" });
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const binFile = binFileFor(ctx.self);

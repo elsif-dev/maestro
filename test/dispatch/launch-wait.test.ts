@@ -1288,7 +1288,7 @@ test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.ok(!a.argv.some((x) => x.includes(token)), "the literal token never appears in argv");
   // The token is valid before the run concludes.
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.status, "done");
   assert.equal(r.inbox, "ok");
@@ -1364,7 +1364,7 @@ test("Task 6: resume mints a fresh token", async () => {
   const secondToken = p.store.getAttempt(id, 1)!.env.MAESTRO_RUN_TOKEN;
   assert.notEqual(secondToken, firstToken);
   // Valid before this (second) run concludes, even though the first run's token is already revoked.
-  assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.inbox, "ok");
 });
@@ -1418,7 +1418,7 @@ test("Fix round 2 Important: normal conclusion is atomic — a crash after the c
   await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
   // The whole transaction rolled back: nothing committed, even though the CAS ran first.
   assert.equal(p.store.getRun(id)!.concluded_at, undefined);
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
   // The next (uncrashed) wait redoes the whole conclusion, including its cleanup.
   const r = (await wait(ctx, [id])).reports[0] as Report;
@@ -1444,7 +1444,7 @@ test("Fix round 2 Important: the stored-report-without-conclusion recovery path 
   const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
   await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
   assert.equal(p.store.getRun(id)!.concluded_at, undefined);
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], kind: "worker" });
   assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.run_id, id);
