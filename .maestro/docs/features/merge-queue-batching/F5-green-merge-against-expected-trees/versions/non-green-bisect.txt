@@ -1,0 +1,33 @@
+maestro merge-queue status
+
+ driver: running (bisect)
+ #481 testing: batch QA real_red; handed to F6 bisect; no merge attempted  batch_id=batch-204
+ #482 testing: batch QA real_red; handed to F6 bisect; no merge attempted  batch_id=batch-204
+ #483 testing: batch QA real_red; handed to F6 bisect; no merge attempted  batch_id=batch-204
+ #484 testing: batch QA real_red; handed to F6 bisect; no merge attempted  batch_id=batch-204
+
+merge_queue_status (JSON)
+{
+  "entries": [
+    { "pr": 481, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
+    { "pr": 482, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
+    { "pr": 483, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" },
+    { "pr": 484, "state": "testing", "batch_id": "batch-204", "batch_activity": "real_red; handed to F6 bisect; no merge attempted" }
+  ],
+  "queue": "same ordered entries as entries",
+  "lock": { "state": "running" },
+  "driver": { "state": "running", "phase": "bisect" },
+  "incident": null
+}
+
+merge_queue_wait (controller; PR 481)
+{
+  "entry_id": 9101,
+  "pr": 481,
+  "pending": true,
+  "state": "testing",
+  "position": 1,
+  "batch_id": "batch-204",
+  "eta_s": 1080,
+  "batch_activity": "real_red; handed to F6 bisect; no merge attempted"
+}
