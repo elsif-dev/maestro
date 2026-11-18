@@ -73,6 +73,7 @@ const QUEUE_COLS = ["id", "pr", "branch", "worktree", "report_to", "enqueued_at"
 const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "state", "driver_id", "driver_pid", "driver_start", "run_id", "pane_ref", "launch_at", "run_allowlist", "empty_seen_at", "stalled_reason", "stalled_at"];
 const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
+const BATCH_MEMBER_TERMINAL = ["merged", "failed"];
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -850,11 +851,13 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             batchRow = rows[0];
           }
           if (!batchRow) return undefined;
-          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
+          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
             const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number };
             if (r.expected_tree != null) m.expected_tree = r.expected_tree;
             if (r.review_run_id != null) m.review_run_id = r.review_run_id;
             if (r.removed_at != null) m.removed_at = r.removed_at;
+            if (r.head_sha != null) m.head_sha = r.head_sha;
+            if (r.source_sha != null) m.source_sha = r.source_sha;
             return m;
           });
           const b: Record<string, unknown> = {
@@ -951,6 +954,102 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           if ("tested_tree" in set) { cols.push("tested_tree = ?"); args.push(set.tested_tree ?? null); }
           args.push(id, "inconclusive", set.previousQaRunId ?? null, set.inconclusive_retries - 1);
           return Number(db.prepare(`UPDATE merge_queue_batches SET ${cols.join(", ")} WHERE id = ? AND state = 'open' AND qa_class = ? AND qa_run_id = ? AND inconclusive_retries = ?`).run(...args).changes) > 0;
+        },
+        replaceBaseAndExpectedTrees(id, previousBase, newBase, survivors, at) {
+          return tx(() => {
+            if (!newBase.trim()) return false;
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch || batch.base_tree !== previousBase) return false;
+            const nonTerminal = batch.members.filter(m => {
+              const entry = store.mergeQueue.get(m.entry_id);
+              return entry !== undefined && !BATCH_MEMBER_TERMINAL.includes(entry.state);
+            });
+            if (survivors.length !== nonTerminal.length) return false;
+            const survivorIds = new Set<number>();
+            for (const s of survivors) {
+              if (!s.expected_tree.trim() || survivorIds.has(s.entry_id)) return false;
+              survivorIds.add(s.entry_id);
+            }
+            for (const m of nonTerminal) if (!survivorIds.has(m.entry_id)) return false;
+            const update = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = ?, head_sha = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            for (const s of survivors) update.run(s.expected_tree, id, s.entry_id);
+            db.prepare(`UPDATE merge_queue_batches SET base_tree = ?, qa_class = NULL, tested_tree = NULL, qa_run_id = NULL,
+              inconclusive_retries = 0, resolve_cursor = NULL, updated_at = ? WHERE id = ? AND state = 'open'`).run(newBase, at, id);
+            return true;
+          });
+        },
+        closeTerminal(id, at) {
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch) return false;
+            for (const m of batch.members) {
+              const entry = store.mergeQueue.get(m.entry_id);
+              if (!entry || !BATCH_MEMBER_TERMINAL.includes(entry.state)) return false;
+            }
+            return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
+              duration_ms = ? - claimed_at, updated_at = ? WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+          });
+        },
+        recordIncident(input) {
+          return tx(() => {
+            const exists = db.prepare("SELECT 1 FROM merge_queue_batch_incidents WHERE batch_id = ?").get(input.batchId);
+            if (exists) return false;
+            db.prepare(`INSERT INTO merge_queue_batch_incidents
+              (batch_id, entry_id, landed_pr, merge_sha, expected_tree, actual_tree, state, drain, next_step, detected_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+              .run(input.batchId, input.entryId, input.landedPr, input.mergeSha, input.expectedTree,
+                input.actualTree, input.state, input.drain, input.nextStep, input.at);
+            return true;
+          });
+        },
+        latestUnresolvedIncident() {
+          const row = db.prepare("SELECT * FROM merge_queue_batch_incidents ORDER BY id DESC LIMIT 1").get() as Row | undefined;
+          if (!row) return undefined;
+          return {
+            id: row.id as number, batchId: row.batch_id as number, entryId: row.entry_id as number,
+            landedPr: row.landed_pr as number, mergeSha: row.merge_sha as string, expectedTree: row.expected_tree as string,
+            actualTree: (row.actual_tree as string | null) ?? null, state: row.state as "pending_comparison" | "confirmed_mismatch",
+            drain: row.drain as "stopped", nextStep: row.next_step as string, detectedAt: row.detected_at as number,
+          };
+        },
+        setResolveCursor(id, cursor, at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
+            WHERE id = ? AND state = 'open'`).run(cursor, at, id).changes) > 0;
+        },
+        recordHead(id, entryId, headSha, at) {
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET head_sha = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND head_sha IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(headSha, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        headOf(id, entryId) {
+          const row = db.prepare("SELECT head_sha FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?")
+            .get(id, entryId) as { head_sha: string | null } | undefined;
+          return row?.head_sha ?? undefined;
+        },
+        recordSourceSha(id, entryId, sourceSha, at) {
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET source_sha = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND source_sha IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(sourceSha, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        sourceShaOf(id, entryId) {
+          const row = db.prepare("SELECT source_sha FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?")
+            .get(id, entryId) as { source_sha: string | null } | undefined;
+          return row?.source_sha ?? undefined;
+        },
+        forEntry(entryId) {
+          const row = db.prepare("SELECT batch_id FROM merge_queue_batch_members WHERE entry_id = ? ORDER BY batch_id DESC LIMIT 1")
+            .get(entryId) as { batch_id: number } | undefined;
+          return row?.batch_id;
         },
       },
       lock() {

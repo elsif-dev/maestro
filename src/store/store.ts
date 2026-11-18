@@ -122,8 +122,13 @@ export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
-export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number };
+export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string };
 export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
+export type BatchIncidentState = "pending_comparison" | "confirmed_mismatch";
+export type BatchIncident = {
+  id: number; batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string;
+  actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; detectedAt: number;
+};
 export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number };
 export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized";
 export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
@@ -310,6 +315,16 @@ export interface Store {
       removeMember(id: number, entryId: number, at: number): boolean;
       closeEmpty(id: number, at: number): boolean;
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
+      replaceBaseAndExpectedTrees(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+      closeTerminal(id: number, at: number): boolean;
+      recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
+      latestUnresolvedIncident(): BatchIncident | undefined;
+      setResolveCursor(id: number, cursor: string | null, at: number): boolean;
+      recordHead(id: number, entryId: number, headSha: string, at: number): boolean;
+      headOf(id: number, entryId: number): string | undefined;
+      recordSourceSha(id: number, entryId: number, sourceSha: string, at: number): boolean;
+      sourceShaOf(id: number, entryId: number): string | undefined;
+      forEntry(entryId: number): number | undefined;
     };
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;
