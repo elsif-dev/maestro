@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ensureMcpDaemon, type EnsureMcpDaemonOptions, type Health } from "../../src/mcp/daemon-lifecycle.ts";
+import { createDaemon, type Daemon } from "../../src/mcp/daemon.ts";
+import { mintToken } from "../../src/inbox/tokens.ts";
+import { openStore } from "../../src/store/sqlite.ts";
+import type { Store } from "../../src/store/store.ts";
+import type { Run } from "../../src/store/store.ts";
+import { CONFIG, makeProject } from "../helpers/project.ts";
+import { tempDir } from "../helpers/tmp.ts";
+
+const initParams = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
+const recordPath = (stateDir: string) => join(stateDir, "maestro", "mcp-daemon.json");
+
+function lifecycle() {
+  const home = tempDir("maestro-mcp-home-");
+  const stateDir = tempDir("maestro-mcp-state-");
+  let now = 1_000;
+  let nextPid = 9000;
+  const alive = new Set<number>();
+  const health = new Map<number, Health>();
+  const spawned: Array<{ argv: string[]; logPath: string; pid: number }> = [];
+  const signals: Array<{ pid: number; sig: NodeJS.Signals }> = [];
+  const clock = { now: () => now, sleep: async (ms: number) => { now += ms; await Promise.resolve(); } };
+  const port = 47991;
+  const options: EnsureMcpDaemonOptions = {
+    env: { HOME: home, XDG_STATE_HOME: stateDir },
+    stateDir, port, build: "build-one", clock, startupWaitMs: 1_000, pollMs: 10,
+    spawn: (argv, logPath) => {
+      const pid = ++nextPid;
+      spawned.push({ argv, logPath, pid });
+      alive.add(pid);
+      health.set(pid, { build: options.build, pid });
+      return { pid };
+    },
+    isAlive: pid => alive.has(pid),
+    kill: (pid, sig) => { signals.push({ pid, sig }); alive.delete(pid); health.delete(pid); },
+    fetchHealth: async url => {
+      assert.equal(url, `http://127.0.0.1:${port}/__maestro`);
+      const pid = spawned.at(-1)?.pid;
+      return pid ? health.get(pid) ?? null : null;
+    },
+  };
+  return { options, spawned, signals, alive, health, stateDir, port };
+}
+
+function post(daemon: Daemon, checkout: string, token: string, method: string, params: unknown, sessionId?: string) {
+  return daemon.handle(new Request("http://127.0.0.1/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-maestro-checkout": checkout,
+      ...(sessionId ? { "mcp-session-id": sessionId } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  }));
+}
+
+async function session(daemon: Daemon, checkout: string, token: string) {
+  const response = await post(daemon, checkout, token, "initialize", initParams);
+  assert.equal(response.status, 200);
+  const id = response.headers.get("mcp-session-id");
+  assert.ok(id, "initialize must issue a streamable HTTP session id");
+  return id;
+}
+
+function controller(project: ReturnType<typeof makeProject>) {
+  return (mintToken as unknown as (store: Store, id: string, now: number, scopes: string[], identity: {
+    checkout: string; kind: "controller"; scope: "project";
+  }) => string)(project.store, `controller-${project.root}`, Date.now(), [], {
+    checkout: project.root, kind: "controller", scope: "project",
+  });
+}
+
+function run(id: string, checkout: string): Run {
+  return { id, role: "explorer", requested_tier: "sonnet", label: id, tags: {}, brief_path: "/tmp/brief",
+    checkout, cwd: checkout, timeout_s: 60, created_at: Date.now(), status: "pending" };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test("S1 cold start writes a per-user record and /__maestro identifies the daemon", async () => {
+  const f = lifecycle();
+  const started = await ensureMcpDaemon(f.options);
+  assert.deepEqual({ port: started.port, pid: started.pid, started: started.started, replaced: started.replaced },
+    { port: f.port, pid: f.spawned[0]?.pid, started: true, replaced: false });
+  assert.equal(started.url, `http://127.0.0.1:${f.port}/mcp`);
+  const record = JSON.parse(readFileSync(recordPath(f.stateDir), "utf8"));
+  assert.equal(record.port, f.port);
+  assert.equal(record.pid, started.pid);
+  assert.equal(record.build, "build-one");
+  assert.deepEqual(f.spawned[0]?.argv.slice(1), [
+    expectMain(f.spawned[0]!.argv[1]), "_mcp-daemon", f.stateDir, String(f.port),
+  ]);
+  assert.equal(f.spawned[0]?.argv[0], process.execPath);
+  const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: "build-one" });
+  const identity = await daemon.handle(new Request("http://127.0.0.1/__maestro"));
+  assert.equal(identity.status, 200);
+  assert.deepEqual(await identity.json(), { pid: process.pid, kind: "maestro-mcp-daemon" });
+  await daemon.close();
+});
+
+function expectMain(path: string) {
+  assert.match(path, /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/);
+  return path;
+}
+
+test("S2 foreign listener on the injected port refuses startup and names the conflict", async () => {
+  const f = lifecycle();
+  const foreign = createServer((_req, res) => { res.writeHead(200); res.end("{}"); });
+  await new Promise<void>(resolve => foreign.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = foreign.address();
+    assert.ok(address && typeof address !== "string");
+    f.options.port = address.port;
+    f.options.fetchHealth = async url => {
+      const response = await fetch(url);
+      const body = await response.json() as unknown;
+      return body && typeof body === "object" && "kind" in body && body.kind === "maestro-mcp-daemon" ? body as Health : null;
+    };
+    await assert.rejects(ensureMcpDaemon(f.options), new RegExp(`(?:conflict|occupied|port).*?${address.port}|${address.port}.*(?:conflict|occupied|port)`, "i"));
+    assert.equal(f.spawned.length, 0, "foreign listener must not trigger an attempted rebind");
+  } finally {
+    await new Promise<void>((resolve, reject) => foreign.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test("S3 healthy daemon is reused without changing its record", async () => {
+  const f = lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  const before = readFileSync(recordPath(f.stateDir), "utf8");
+  const second = await ensureMcpDaemon(f.options);
+  assert.deepEqual(second, { ...first, started: false, replaced: false });
+  assert.equal(readFileSync(recordPath(f.stateDir), "utf8"), before);
+  assert.equal(f.spawned.length, 1);
+});
+
+test("S4 concurrent ensure calls start exactly one daemon under the lock", async () => {
+  const f = lifecycle();
+  const [a, b] = await Promise.all([ensureMcpDaemon(f.options), ensureMcpDaemon(f.options)]);
+  assert.equal([a, b].filter(row => row.started).length, 1);
+  assert.equal(a.pid, b.pid);
+  assert.equal(f.spawned.length, 1);
+  assert.equal(JSON.parse(readFileSync(recordPath(f.stateDir), "utf8")).pid, a.pid);
+});
+
+test("S5 two project stores stay isolated and only changed config reloads and closes", async () => {
+  const a = makeProject();
+  const b = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  const loaded = new Map<string, number>();
+  const opened: Array<{ root: string; store: Store }> = [];
+  const daemon = createDaemon({
+    env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test",
+    loadCtx: root => {
+      loaded.set(root, (loaded.get(root) ?? 0) + 1);
+      const store = openStore(join(root, ".maestro", "maestro.db"));
+      opened.push({ root, store });
+      return (root === a.root ? a : b).ctx({ store });
+    },
+    runMutation: async (_name, args, ctx) => {
+      const id = String(args.brief);
+      ctx.store.insertRun(run(id, ctx.cfg.mainCheckout));
+      return { id };
+    },
+  });
+  try {
+    const ta = controller(a), tb = controller(b);
+    const sa = await session(daemon, a.root, ta);
+    const sb = await session(daemon, b.root, tb);
+    const write = await post(daemon, b.root, tb, "tools/call",
+      { name: "dispatch", arguments: { role: "explorer", brief: "b-only" } }, sb);
+    assert.equal(write.status, 200);
+    assert.equal(b.store.listRuns({}).length, 1);
+    assert.equal(a.store.listRuns({}).length, 0);
+    const cross = await post(daemon, b.root, ta, "tools/call",
+      { name: "dispatch", arguments: { role: "explorer", brief: "cross" } }, sa);
+    assert.equal(cross.status, 401);
+    assert.equal(b.store.listRuns({}).length, 1);
+    const config = join(a.root, ".maestro", "config.yml");
+    const before = statSync(config).mtimeMs;
+    writeFileSync(config, CONFIG + "\n# reload\n");
+    utimesSync(config, new Date(before + 2_000), new Date(before + 2_000));
+    const again = await post(daemon, a.root, ta, "tools/list", {}, sa);
+    assert.equal(again.status, 200);
+    assert.deepEqual(Object.fromEntries(loaded), { [a.root]: 2, [b.root]: 1 });
+    assert.throws(() => opened[0]!.store.listRuns({}), /closed|database/i);
+    assert.equal(opened[1]!.store.listRuns({}).length, 1);
+    assert.equal(opened[2]!.store.listRuns({}).length, 0);
+    assert.equal(a.store.listRuns({}).length, 0);
+  } finally { await daemon.close(); }
+});
+
+// The runMutation seam blocks a real JSON-RPC dispatch handler after admission,
+// so drain must wait for that handler rather than for a synthetic request counter.
+test("S25 build replacement waits for an in-flight mutation before old daemon exits", async () => {
+  const f = lifecycle();
+  const project = makeProject();
+  const entered = deferred<void>(), release = deferred<unknown>();
+  const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: "build-one",
+    loadCtx: () => project.ctx(),
+    runMutation: async () => { entered.resolve(); return release.promise; },
+  });
+  try {
+    const token = controller(project), sid = await session(daemon, project.root, token);
+    const call = post(daemon, project.root, token, "tools/call",
+      { name: "dispatch", arguments: { role: "explorer", brief: "blocked" } }, sid);
+    await entered.promise;
+    const draining = daemon.drain();
+    let drained = false;
+    void draining.then(() => { drained = true; });
+    await Promise.resolve();
+    assert.equal(drained, false);
+    release.resolve({ id: "finished" });
+    assert.equal((await call).status, 200);
+    await draining;
+    assert.equal(drained, true);
+    const first = await ensureMcpDaemon(f.options);
+    f.options.build = "build-two";
+    const second = await ensureMcpDaemon(f.options);
+    assert.equal(second.replaced, true);
+    assert.notEqual(second.pid, first.pid);
+    assert.equal(f.spawned.length, 2);
+    assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  } finally { release.resolve({ id: "finished" }); await daemon.close(); }
+});
+
+test("S26 post-drain call is rejected by old instance and succeeds on replacement", async () => {
+  const p = makeProject(), stateDir = tempDir("maestro-daemon-state-");
+  const opts = { env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "old",
+    loadCtx: () => p.ctx() };
+  const old = createDaemon(opts);
+  const token = controller(p);
+  try {
+    const sid = await session(old, p.root, token);
+    await old.drain();
+    const rejected = await post(old, p.root, token, "tools/call",
+      { name: "configure_check", arguments: {} }, sid);
+    assert.ok(rejected.status >= 400);
+    const replacement = createDaemon({ ...opts, build: "new" });
+    try {
+      const fresh = await session(replacement, p.root, token);
+      const retried = await post(replacement, p.root, token, "tools/call",
+        { name: "configure_check", arguments: {} }, fresh);
+      assert.equal(retried.status, 200);
+    } finally { await replacement.close(); }
+  } finally { await old.close(); }
+});
+
+test("S27 stale session id gets 404 on replacement, then reinitialize succeeds", async () => {
+  const p = makeProject(), stateDir = tempDir("maestro-daemon-state-");
+  const opts = { env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "old",
+    loadCtx: () => p.ctx() };
+  const old = createDaemon(opts), token = controller(p);
+  try {
+    const stale = await session(old, p.root, token);
+    await old.drain();
+    const replacement = createDaemon({ ...opts, build: "new" });
+    try {
+      assert.equal((await post(replacement, p.root, token, "tools/list", {}, stale)).status, 404);
+      const fresh = await session(replacement, p.root, token);
+      assert.notEqual(fresh, stale);
+      assert.equal((await post(replacement, p.root, token, "tools/list", {}, fresh)).status, 200);
+    } finally { await replacement.close(); }
+  } finally { await old.close(); }
+});
+
+test("S33 mcp restart signals recorded pid, waits for exit, and starts one replacement", async () => {
+  const f = lifecycle();
+  const first = await ensureMcpDaemon(f.options);
+  let oldGoneAtSpawn = false;
+  const spawn = f.options.spawn;
+  f.options.spawn = (argv, logPath) => {
+    if (f.spawned.length === 1) oldGoneAtSpawn = !f.alive.has(first.pid);
+    return spawn(argv, logPath);
+  };
+  const second = await ensureMcpDaemon({ ...f.options, restart: true });
+  assert.equal(oldGoneAtSpawn, true);
+  assert.deepEqual(f.signals, [{ pid: first.pid, sig: "SIGTERM" }]);
+  assert.equal(f.spawned.length, 2);
+  assert.deepEqual([...f.alive], [second.pid]);
+  assert.equal(second.replaced, true);
+  assert.equal(second.started, true);
+  assert.equal(JSON.parse(readFileSync(recordPath(f.stateDir), "utf8")).pid, second.pid);
+});

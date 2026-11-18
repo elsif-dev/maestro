@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { main } from "../../src/cli/main.ts";
@@ -11,6 +11,33 @@ import { ConfigError, envVar } from "../../src/config/schema.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { BASE, makeRepo, repoWith } from "./helpers.ts";
+
+test("S31 env reads stay in the approved boundaries and daemon inputs are passed explicitly", () => {
+  const src = join(process.cwd(), "src");
+  const files: string[] = [];
+  const visit = (dir: string) => {
+    for (const name of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, name.name);
+      if (name.isDirectory()) visit(path);
+      else if (name.name.endsWith(".ts")) files.push(path);
+    }
+  };
+  visit(src);
+  const cliBootstraps = new Set([join(src, "cli", "bin.ts"), join(src, "cli", "main.ts")]);
+  const forbidden = files.filter((path) => !["config", "runner", "runtimes/opencode-plugin"].some((allowed) => path.includes(`${join(src, allowed)}/`)) && !cliBootstraps.has(path))
+    .filter((path) => /process\.env/.test(readFileSync(path, "utf8")));
+  assert.deepEqual(forbidden, []);
+  for (const path of cliBootstraps) {
+    const source = readFileSync(path, "utf8").split("\n").filter(line => !line.trimStart().startsWith("//"));
+    assert.equal(source.filter(line => /process\.env/.test(line)).length, 1, `${path} must read env only at bootstrap`);
+  }
+  const bootstrap = [...cliBootstraps].map(path => readFileSync(path, "utf8")).join("\n");
+  const call = bootstrap.match(/ensureMcpDaemon\(\{([^}]+)\}\)/s)?.[1];
+  assert.ok(call, "CLI bootstrap must call ensureMcpDaemon with an options object");
+  for (const key of ["env", "stateDir", "port"]) {
+    assert.match(call, new RegExp(`\\b${key}\\b`), `ensureMcpDaemon must receive resolved ${key}`);
+  }
+});
 
 function errorsOf(repo: string): string[] {
   try {

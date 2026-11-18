@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { dispatch } from "../../src/dispatch/launch.ts";
+import { makeProject } from "../helpers/project.ts";
 import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { ROLE_PREAMBLE, taskPreamble } from "../../src/inbox/framing.ts";
@@ -400,9 +402,9 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   const mcpConfig = JSON.stringify({
     mcpServers: {
       maestro: {
-        command: "/usr/bin/node",
-        args: ["/w/main.js", "mcp", "--worker"],
-        env: { MAESTRO_RUN_TOKEN: "${MAESTRO_RUN_TOKEN}" },
+        type: "http",
+        url: "${MAESTRO_MCP_URL}",
+        headers: { Authorization: "Bearer ${MAESTRO_RUN_TOKEN}", "X-Maestro-Checkout": "/w/repo" },
       },
     },
   });
@@ -416,6 +418,30 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   ]);
   assert.deepEqual(c.env, {});
   assert.equal(c.stdin, "Fix the bug.");
+});
+
+test("S23: claude worker HTTP MCP config carries checkout and never leaks its bearer", async () => {
+  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const argv = c.argv;
+  const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
+  const entry = config.mcpServers.maestro;
+  assert.equal(entry.type, "http");
+  assert.equal(entry.url, "${MAESTRO_MCP_URL}");
+  assert.equal(entry.headers["X-Maestro-Checkout"], "/w/repo");
+  assert.equal(entry.headers.Authorization, "Bearer ${MAESTRO_RUN_TOKEN}");
+  assert.deepEqual(Object.keys(entry.headers).sort(), ["Authorization", "X-Maestro-Checkout"]);
+  const project = makeProject();
+  const report = await dispatch(project.ctx(), { role: "top", brief: "Inspect the project.", cwd: project.root, detach: false });
+  assert.ok("run_id" in report);
+  const attempt = project.store.getAttempt(report.run_id, 1)!;
+  const rawToken = attempt.env.MAESTRO_RUN_TOKEN;
+  assert.ok(rawToken);
+  const call = project.calls("claude")[0]!;
+  assert.equal(call.env.MAESTRO_RUN_TOKEN, rawToken);
+  assert.ok(!call.argv.join(" ").includes(rawToken));
+  assert.ok(!call.stdin.includes(rawToken));
+  assert.ok(!readFileSync(attempt.log_path, "utf8").includes(rawToken));
+  assert.ok(!JSON.stringify(report).includes(rawToken));
 });
 
 test("Task 6: without inbox, argv and prompt are unchanged", () => {

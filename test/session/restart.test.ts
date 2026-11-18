@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { namedWorktreePath } from "../../src/worktree/worktree.ts";
@@ -43,6 +44,7 @@ function fixture(branches = ["feat/a", "feat/b"]) {
   });
   const heldRuns = [{ id: "worker-1", status: "running", attempt: 2, lease: "lease-1" }];
   const replaceEnvs: Array<Record<string, string>> = [];
+  const tokenRows = new Map<string, unknown>();
   const ctx: any = {
     cfg: { mainCheckout: "/repo", multiplexer: "herdr" }, env: { HOME: "/home/test", CLAUDE_CONFIG_DIR: configDir },
     now: () => elapsed,
@@ -52,6 +54,9 @@ function fixture(branches = ["feat/a", "feat/b"]) {
         set: (_kind: string, path: string, value: string) => { calls.push(`save:${path}:${value}`); } },
       ports: { list: () => [{ service: "api-service", port: 4301 }, { service: "web", port: 4302 }] },
       listRuns: () => heldRuns,
+      insertToken: (row: { hash: string }) => { tokenRows.set(row.hash, row); },
+      findToken: (hash: string) => tokenRows.get(hash),
+      revokeTokens: () => {},
     },
   };
   const deps: any = {
@@ -72,7 +77,7 @@ function fixture(branches = ["feat/a", "feat/b"]) {
       try { return JSON.parse(readFileSync(join(configDir, "sessions", `${pid}.json`), "utf8")); } catch { return undefined; }
     },
   };
-  return { ctx, deps, calls, rows, heldRuns, configDir, replaceEnvs, setElapsed(value: number) { elapsed = value; }, lock() { locked = true; }, unlock() { locked = false; } };
+  return { ctx, deps, calls, rows, heldRuns, configDir, replaceEnvs, tokenRows, setElapsed(value: number) { elapsed = value; }, lock() { locked = true; }, unlock() { locked = false; } };
 }
 
 async function restartModule() {
@@ -97,10 +102,31 @@ test("restart enumerates live worktrees and filters exact requested branches", a
   assert.deepEqual(result.restarted.map((row: any) => [row.branch, row.sessionId]), [["feat/b", "session-102"]]);
   assert.ok(calls.includes("read-session:102"));
   assert.ok(calls.includes(`replace:old-feat/b:session-102:${worktree("feat/b")}`));
-  assert.deepEqual(replaceEnvs, [{ API_SERVICE_PORT: "4301", WEB_PORT: "4302" }]);
+  assert.equal(replaceEnvs[0]?.API_SERVICE_PORT, "4301");
+  assert.equal(replaceEnvs[0]?.WEB_PORT, "4302");
   assert.equal(calls.some((call) => call.startsWith("save:")), false);
   assert.deepEqual(result.skipped, []);
   assert.equal(calls.some((call) => call.includes("feat/a")), false);
+});
+
+test("S33 replacement controller receives a fresh shared-daemon identity", async () => {
+  const { ctx, deps, replaceEnvs, tokenRows } = fixture(["feat/a"]);
+  ctx.env.MAESTRO_MCP_URL = "http://127.0.0.1:47990/mcp";
+  ctx.env.MAESTRO_MCP_TOKEN = "stale-parent-token";
+  ctx.env.MAESTRO_MCP_CHECKOUT = "/wrong/checkout";
+  const { restart } = await restartModule();
+  const result = await restart(deps, ctx);
+  assert.equal(result.restarted.length, 1);
+  const env = replaceEnvs[0];
+  assert.ok(env);
+  assert.equal(env.API_SERVICE_PORT, "4301");
+  assert.equal(env.WEB_PORT, "4302");
+  assert.equal(env.MAESTRO_MCP_URL, "http://127.0.0.1:47990/mcp");
+  assert.equal(env.MAESTRO_MCP_CHECKOUT, worktree("feat/a"));
+  assert.match(env.MAESTRO_MCP_TOKEN, /^[a-f0-9]{64}$/);
+  assert.notEqual(env.MAESTRO_MCP_TOKEN, ctx.env.MAESTRO_MCP_TOKEN);
+  const hash = createHash("sha256").update(env.MAESTRO_MCP_TOKEN).digest("hex");
+  assert.ok(tokenRows.has(hash), "fresh replacement token must be persisted in the project store");
 });
 
 test("restart verifies pane PID, cwd, interactive kind, and process start before using its session id", async () => {
