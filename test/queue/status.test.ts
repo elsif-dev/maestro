@@ -46,3 +46,12 @@ test("S12: active batch status shows current member progress", async t => {
   assert.equal((result.entries[1] as typeof b & { batch_id?: string }).batch_id, `batch-${batch.id}`);
   assert.deepEqual((result.entries[1] as typeof b & { batch_progress?: unknown }).batch_progress, { member_index: 2, total: 4, merged: 1 });
 });
+
+test("F5 status shows uncertain merge cursor on a merging member", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const member = p.store.mergeQueue.insert({ pr: 485, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 1, state: "merging", updated_at: 1 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [member.id], at: 2 });
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, "uncertain_merge: PR #485 at 3", 3), true);
+  const result = await queueStatus(p.ctx());
+  assert.equal(result.entries[0]?.batch_activity, "uncertain_merge: PR #485 at 3");
+});
