@@ -162,7 +162,16 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     const human = latest(events, "human_verdict");
     const humanPath = latest(events, "human_path");
     const preOptInHumanPath = humanPath && eventData(humanPath).source === "pre-opt-in ask";
-    if (!latest(events, "escalation") && (!humanPath || preOptInHumanPath) && classification.kind === "pre_opt_in" &&
+    let rounds = events.filter(e => e.type === "round");
+    let lastRound = rounds.at(-1);
+    const pending = events.filter(e => e.type === "attempt_reserved").findLast(e =>
+      !events.some(done => done.type === "round" && eventData(done).round_number === eventData(e).round_number));
+    const abandoned = pending && events.some(done => eventData(done).attempt_key === eventData(pending).attempt_key &&
+      (done.type === "attempt_abandoned" || (done.type === "attempt_failed" && eventData(done).stale === true)));
+    const unresolvedAttempt = pending && !abandoned;
+    const hasRound = rounds.length > 0;
+    if (!latest(events, "escalation") && (!humanPath || preOptInHumanPath) && !unresolvedAttempt && !hasRound &&
+        classification.kind === "pre_opt_in" &&
         !(human && eventData(human).verdict === "approve" && eventData(human).revision_hash === hash))
       return { ...base(), action: "pre_opt_in_ask", entry_reason: "pre-opt-in ask", ready_at: classification.readyAt, opted_in_at: classification.optedInAt };
     if (human || humanPath) {
@@ -171,12 +180,6 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
       if (humanPath || verdict?.verdict === "changes-requested" || verdict?.verdict === "changes_requested")
         return { ...base(), action: "human_path", entry_reason: string(eventData(humanPath ?? human!).reason) || "Human decision required." };
     }
-    let rounds = events.filter(e => e.type === "round");
-    let lastRound = rounds.at(-1);
-    const pending = events.filter(e => e.type === "attempt_reserved").findLast(e =>
-      !events.some(done => done.type === "round" && eventData(done).round_number === eventData(e).round_number));
-    const abandoned = pending && events.some(done => eventData(done).attempt_key === eventData(pending).attempt_key &&
-      (done.type === "attempt_abandoned" || (done.type === "attempt_failed" && eventData(done).stale === true)));
     if (pending && !abandoned) {
       const reservation = eventData(pending);
       const key = string(reservation.attempt_key);

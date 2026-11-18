@@ -63,6 +63,41 @@ test("F12 S4 pre-opt-in gate is stable, reports ISO boundaries, and starts no re
   } finally { p.store.close(); }
 });
 
+test("F12 live critic reservation takes precedence over a newly discovered pre-opt-in ask", async () => {
+  const p = preOptInRepo();
+  try {
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    const attemptKey = "existing-in-flight-critic";
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "attempt_reserved", unique_key: "round-1-attempt-1", at: 12, revision_hash: hash,
+      data: { attempt_key: attemptKey, author_run_id: p.authorId, revision_hash: hash, round_number: 1, attempt_number: 1 } });
+    p.store.insertRun({ ...p.store.getRun(p.authorId)!, id: "critic-in-flight", role: "reviewer", status: "pending",
+      tags: { gate_attempt: attemptKey } });
+    const result = await step(p);
+    assert.equal(result.action, "wait");
+    assert.equal(result.critic_run_id, "critic-in-flight");
+    assert.equal(events(p).some(event => event.type === "human_path"), false);
+    assert.equal(p.calls.length, 0);
+  } finally { p.store.close(); }
+});
+
+test("F12 a prior round owns the gate after revision even when opt-in evidence is discovered", async () => {
+  const p = preOptInRepo();
+  try {
+    const oldHash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    writeFileSync(join(p.root, p.path), readFileSync(join(p.root, p.path), "utf8").replace("Keep the rollout safe.", "Keep the rollout safer."));
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "round", unique_key: "round-1", at: 12, revision_hash: oldHash,
+      data: { round_number: 1, revision_hash: oldHash, outcome: "revise", findings: [], strongest_objection: "Risk", same_runtime: false } });
+    const result = await step(p);
+    assert.equal(result.action, "wait");
+    assert.notEqual(result.action, "pre_opt_in_ask");
+    assert.equal(result.round_count, 1);
+    assert.equal(p.calls.length, 1);
+    assert.equal(events(p).some(event => event.type === "human_path"), false);
+  } finally { p.store.close(); }
+});
+
 test("F12 local auto-approve opt-in is observed when committed config is clean", async () => {
   const p = gateRepo(false);
   try {

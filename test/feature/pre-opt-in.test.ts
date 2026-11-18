@@ -39,6 +39,8 @@ test("F12 S1 committed opt-in classification distinguishes strict, equal, and af
     const before = await classify(input);
     assert.equal(before.kind, "pre_opt_in", "the valid document commit predates committed opt-in");
     assert.ok(epoch(before.readyAt) < epoch(before.optedInAt));
+    const removedStage = await classify({ ...input, currentStages: [] });
+    assert.equal(removedStage.kind, "normal", "historical opt-in evidence does not apply after removing the stage from current config");
   } finally { p.store.close(); }
 });
 
