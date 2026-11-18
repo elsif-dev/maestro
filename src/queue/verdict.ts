@@ -28,16 +28,16 @@ function validateFields(qa: ClassifiedQa, solo: boolean, entry: QueueEntry, stat
   const effect = soloTarget(qa);
   if (effect === undefined) {
     if (stateField !== undefined && stateField !== entry.state && stateField !== "reviewing") {
-      throw new QueueError(`illegal_transition: merge queue: cannot move pr ${entry.pr} from ${entry.state} to ${stateField}`, "illegal_transition");
+      throw new QueueError(`illegal_transition: merge queue: state ${stateField} conflicts with the green qa verdict for pr ${entry.pr}; a green qa result allows only reviewing; to ${stateField} for another reason, omit qa and pass state and reason`, "illegal_transition");
     }
     return;
   }
   const { target, reason } = effect;
   if (stateField !== undefined && stateField !== target) {
-    throw new QueueError(`illegal_transition: merge queue: cannot move pr ${entry.pr} from ${entry.state} to ${stateField}`, "illegal_transition");
+    throw new QueueError(`illegal_transition: merge queue: state ${stateField} conflicts with the ${qa.class} qa verdict for pr ${entry.pr}, which moves it to ${target}; omit state or pass ${target}, or omit qa and pass state and reason`, "illegal_transition");
   }
   if (reasonField !== undefined && reasonField !== reason) {
-    throw new QueueError(`illegal_transition: merge queue: cannot move pr ${entry.pr} from ${entry.state} to ${target}`, "illegal_transition");
+    throw new QueueError(`illegal_transition: merge queue: reason conflicts with the ${qa.class} qa verdict for pr ${entry.pr}, which sets reason ${JSON.stringify(reason)}; omit reason to store that, or omit qa and pass state ${target} with your own reason`, "illegal_transition");
   }
   if (entry.state === target && entry.reason !== reason) {
     throw new QueueError(`illegal_transition: merge queue: pr ${entry.pr} already ${target} for different reason`, "illegal_transition");

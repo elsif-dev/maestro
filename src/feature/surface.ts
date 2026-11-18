@@ -17,7 +17,7 @@ import { expandEnvFile } from "../serve/expand.ts";
 import { mirrorFor, requireTracker, resolveIssueRef, trackerFor } from "./tracker.ts";
 import { InboxError, resolveToken } from "../inbox/tokens.ts";
 import { openStore } from "../store/sqlite.ts";
-import { gateEventsFromStore, gateReaderFromStore, startUx, type UxGateEvents } from "./ux-gate.ts";
+import { classifyUxPath, gateEventsFromStore, gateReaderFromStore, startUx, type UxGateEvents } from "./ux-gate.ts";
 import type { GateEventsReader } from "./stage.ts";
 import { dispatch } from "../dispatch/launch.ts";
 import { stepFeatureGate, recordHumanVerdict } from "./gate.ts";
@@ -78,25 +78,50 @@ export async function featureUxStart(cwd: string, env: Record<string, string>, r
   events?: UxGateEvents, now: () => number = Date.now) {
   const feature = await refFor(cwd, env, ref, today);
   if (feature.kind !== 'feature' || !feature.folder) throw new FeatureError('not_found', 'UX start requires a feature ref');
-  if (!existsSync(join(featureRoot(cwd, env).root, feature.folder))) throw new FeatureError('not_found', `missing feature folder ${feature.folder}`);
+  const root = featureRoot(cwd, env).root;
+  if (!existsSync(join(root, feature.folder))) throw new FeatureError('not_found', `missing feature folder ${feature.folder}`);
   const docPath = join(feature.folder, 'ux.md').replaceAll('\\', '/');
-  let result: ReturnType<typeof startUx>;
-  if (events) result = startUx({ events, featureKey: feature.key, docPath, now });
-  else {
-    let store: ReturnType<typeof openStore> | undefined;
-    try {
-      store = openStore(join(findMainCheckout(featureRoot(cwd, env).root), '.maestro', 'maestro.db'));
-      const availableEvents = gateEventsFromStore(store);
-      result = availableEvents
-        ? startUx({ events: availableEvents, featureKey: feature.key, docPath, now })
-        : { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: 'maestro: feature UX start unavailable: UX gate event store is unavailable' };
-    } catch (error) {
+  const unavailable = (message: string) => ({
+    result: { error: 'store_unavailable' as const, stage: 'ux' as const, started: false },
+    stderr: `maestro: feature UX start unavailable: ${message}`,
+  });
+  const blocked = (reason: string) => ({
+    result: { error: 'ux_mockups_unavailable' as const, stage: 'ux' as const, started: false, reason },
+    stderr: `maestro: feature UX start blocked: ${reason}`,
+  });
+  const proseResult = () => ({ feature, stage: 'ux' as const, path: 'prose' as const, created: false });
+  const renderedResult = (started: { created: boolean; startedAt: number }) => ({
+    feature, stage: 'ux' as const, path: 'rendered' as const,
+    created: started.created, startedAt: new Date(started.startedAt).toISOString(),
+  });
+  const classifyAndStart = (port: UxGateEvents) => {
+    let readerFailed = false;
+    const reader: Pick<UxGateEvents, 'forGate'> = {
+      forGate: (key, stage, path) => {
+        try { return port.forGate(key, stage, path); }
+        catch (error) { readerFailed = true; throw error; }
+      },
+    };
+    let classified: ReturnType<typeof classifyUxPath>;
+    try { classified = classifyUxPath({ root, ref: feature, docPath, reader }); }
+    catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      result = { result: { error: 'store_unavailable', stage: 'ux', started: false }, stderr: `maestro: feature UX start unavailable: ${message}` };
-    } finally { store?.close(); }
-  }
-  if ('result' in result) return result;
-  return { feature, stage: 'ux' as const, startedAt: new Date(result.startedAt).toISOString(), created: result.created };
+      return readerFailed ? unavailable(message) : blocked(message);
+    }
+    if (classified.path === 'prose') return proseResult();
+    const started = startUx({ events: port, featureKey: feature.key, docPath, now });
+    return 'result' in started ? started : renderedResult(started);
+  };
+  if (events) return classifyAndStart(events);
+  let store: ReturnType<typeof openStore> | undefined;
+  try {
+    store = openStore(join(findMainCheckout(root), '.maestro', 'maestro.db'));
+    const availableEvents = gateEventsFromStore(store);
+    if (!availableEvents) return unavailable('UX gate event store is unavailable');
+    return classifyAndStart(availableEvents);
+  } catch (error) {
+    return unavailable(error instanceof Error ? error.message : String(error));
+  } finally { store?.close(); }
 }
 export async function featureCheck(cwd: string, env: Record<string, string>, target: string, roles: string[]): Promise<{ findings: Finding[] }> {
   const info = featureRoot(cwd, env);
@@ -130,10 +155,15 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const gated = config?.workflow.auto_approve.includes(listed as never) ?? false;
   const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
   if (!gated && (!ux || events)) return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
-  const store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db'));
+  let store: ReturnType<typeof openStore>;
+  try { store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
+  catch (error) {
+    if (ux) return { error: 'store_unavailable' as const, stage: 'ux' as const };
+    throw error;
+  }
   try {
     const approvalEvents = ux ? events ?? gateEventsFromStore(store) : undefined;
-    if (ux && !approvalEvents) throw new Error('UX gate event store is unavailable');
+    if (ux && !approvalEvents) return { error: 'store_unavailable' as const, stage: 'ux' as const };
     return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
       ...(approvalEvents ? { events: approvalEvents } : {}),
       ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents } : {}) });
