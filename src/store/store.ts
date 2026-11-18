@@ -122,7 +122,7 @@ export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
-export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string };
+export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string; pushed_sha?: string };
 export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
 export type BatchIncidentState = "pending_comparison" | "confirmed_mismatch";
 export type BatchIncident = {
@@ -322,6 +322,7 @@ export interface Store {
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
       recordHead(id: number, entryId: number, headSha: string, at: number): boolean;
       headOf(id: number, entryId: number): string | undefined;
+      pushedShaOf(id: number, entryId: number): string | undefined;
       recordSourceSha(id: number, entryId: number, sourceSha: string, at: number): boolean;
       sourceShaOf(id: number, entryId: number): string | undefined;
       forEntry(entryId: number): number | undefined;

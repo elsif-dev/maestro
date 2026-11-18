@@ -27,6 +27,12 @@ import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { batchSetupNeeded } from "../queue/batch-qa.ts";
 import { combinedDiffPaths, stackTipTree } from "../queue/combined-diff.ts";
 import { canonicalPath } from "../queue/stack.ts";
+import { createHeadManifest } from "../queue/head-manifest.ts";
+import type { WorkerBatchSeams } from "../queue/boundaries.ts";
+import { createStackGitBoundary } from "../queue/stack-git.ts";
+import { git as worktreeGit } from "../worktree/worktree.ts";
+import { prClient } from "../pr/github-pr.ts";
+import { resolveRepo } from "../pr/repo.ts";
 import { realProbe } from "../routing/probe.ts";
 import { isEmptyStub, queueStubsPath } from "../runtimes/claude-stubs.ts";
 import { requireTracker } from "../tracker/select.ts";
@@ -97,7 +103,7 @@ async function queueGuarded(fn: () => unknown | Promise<unknown>): Promise<ToolR
 }
 
 export type WorkerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader };
-type Deps = { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal; cfg?: Config; env?: Record<string, string>; ctx?: Ctx; lease?: WorkerLeaseDeps;
+type Deps = WorkerBatchSeams & { store: Store; token: string | undefined; now: () => number; runsDir: string; askWaitMs: number; signal?: AbortSignal; cfg?: Config; env?: Record<string, string>; ctx?: Ctx; lease?: WorkerLeaseDeps;
   childDispatch?: typeof dispatch; combinedDiffPaths?: typeof combinedDiffPaths; stackTipTree?: typeof stackTipTree };
 
 /** Whichever CLI entry is running: src/cli/main.ts or dist/cli/main.js. */
@@ -546,6 +552,26 @@ function registerQueueTools(server: McpServer, d: Deps): void {
         opts.setup = batchSetupNeeded(paths);
         opts.leasePriority = MERGE_QUEUE_LEASE_PRIORITY;
         key = `qa:${batch.id}:${fingerprint}`;
+        if (launched.has(key)) throw new QueueDenied("batch child launch already attempted");
+        const survivors = batch.members.filter(m => !m.removed_at)
+          .map(m => ctx.store.mergeQueue.get(m.entry_id))
+          .filter((entry): entry is QueueEntry => !!entry && !["merged", "failed", "bounced", "dequeued"].includes(entry.state));
+        const sources = survivors.map(entry => ctx.store.mergeQueue.batches.sourceShaOf(batch.id, entry.id));
+        if (sources.some(Boolean) && sources.some(source => !source)) throw new QueueDenied("batch source SHA sequence is incomplete");
+        if (d.headManifest || sources.some(Boolean)) {
+          const manifest = d.headManifest ?? createHeadManifest({
+            store: ctx.store,
+            stack: createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: "HEAD", currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env }),
+            repo: ctx.cfg.mainCheckout,
+            remoteHead: async pr => (await prClient({ repo: resolveRepo(ctx.cfg, ctx.cfg.mainCheckout, ctx.env), env: ctx.env }).get(pr)).head,
+            clock: { now: d.now }, env: ctx.env,
+          });
+          const baseCommit = d.headManifest ? "" : worktreeGit(stack, ctx.env, "rev-parse", "--verify", `HEAD~${survivors.length}`);
+          for (const [index, entry] of survivors.entries()) {
+            try { await manifest.pushAndRecord(batch, entry, index + 1, stack, baseCommit, ctx.env); }
+            catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
+          }
+        }
       } else {
         const matches = batch.members.filter(m => {
           const owner = ctx.store.mergeQueue.get(m.entry_id)?.worktree;
@@ -558,6 +584,10 @@ function registerQueueTools(server: McpServer, d: Deps): void {
         }
         const member = matches[0]!;
         if (member.review_run_id) throw new QueueDenied("batch member reviewer already dispatched");
+        if ((d.headManifest || ctx.store.mergeQueue.batches.sourceShaOf(batch.id, member.entry_id)) &&
+          !ctx.store.mergeQueue.batches.headOf(batch.id, member.entry_id)) {
+          throw new QueueDenied("batch member has no recorded stacked head");
+        }
         reviewerEntryId = member.entry_id;
         key = `reviewer:${batch.id}:${member.entry_id}:${fingerprint}`;
       }

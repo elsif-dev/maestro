@@ -27,6 +27,18 @@ test("S3: project batch migrations do not change the lease database major versio
   } finally { db.close(); }
 });
 
+test("F5 pushed head migration is appended after the incident migration", () => {
+  const id = "2026-11-18-merge-queue-batch-pushed-sha";
+  const position = migrations.findIndex(m => m.id === id);
+  assert.equal(position, migrations.length - 1);
+  assert.equal(migrations[position - 1]?.id, "2026-11-18-merge-queue-batch-incidents-and-heads");
+  const db = new DatabaseSync(":memory:");
+  try {
+    migrate(db);
+    assert.equal(hasColumn(db, "merge_queue_batch_members", "pushed_sha"), true);
+  } finally { db.close(); }
+});
+
 function tmpDb(): string {
   return join(tempDir("maestro-migrations-"), "maestro.db");
 }

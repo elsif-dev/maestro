@@ -605,6 +605,10 @@ export const migrations: Migration[] = [
       CREATE INDEX merge_queue_batch_incidents_batch ON merge_queue_batch_incidents (batch_id);
     `,
   },
+  {
+    id: "2026-11-18-merge-queue-batch-pushed-sha",
+    sql: "ALTER TABLE merge_queue_batch_members ADD COLUMN pushed_sha TEXT;",
+  },
 ];
 
 /**

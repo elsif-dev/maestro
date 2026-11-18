@@ -132,6 +132,7 @@ test("F5 S3/S4/S12: base replacement is atomic, survivor-only, and clears attemp
   const initial = [{ entry_id: a.id, expected_tree: "old-a" }, { entry_id: b.id, expected_tree: "old-b" }, { entry_id: c.id, expected_tree: "old-c" }];
   assert.equal(api.setExpectedTrees(batch.id, initial, 2), true);
   assert.equal(api.recordHead(batch.id, b.id, "head-b", 3), true);
+  assert.equal(api.pushedShaOf(batch.id, b.id), "head-b");
   assert.equal(api.recordHead(batch.id, b.id, "changed-b", 4), false);
   assert.equal(api.recordSourceSha(batch.id, b.id, "source-b", 3), true);
   assert.equal(api.recordSourceSha(batch.id, b.id, "changed-source", 4), false);
@@ -153,8 +154,10 @@ test("F5 S3/S4/S12: base replacement is atomic, survivor-only, and clears attemp
   assert.equal(f.store.mergeQueue.get(a.id)?.merge_sha, "merged-a");
   assert.equal(after.members.find(m => m.entry_id === a.id)?.position, before.members.find(m => m.entry_id === a.id)?.position);
   assert.equal(api.headOf(batch.id, b.id), undefined);
+  assert.equal(api.pushedShaOf(batch.id, b.id), "head-b");
   assert.equal(api.sourceShaOf(batch.id, b.id), "source-b");
   assert.equal(api.recordHead(batch.id, b.id, "new-head-b", 7), true);
+  assert.equal(api.pushedShaOf(batch.id, b.id), "new-head-b");
 });
 
 test("F5 S5/S6/S9: terminal close and durable immutable mismatch incidents", t => {

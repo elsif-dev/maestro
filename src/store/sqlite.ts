@@ -851,13 +851,14 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             batchRow = rows[0];
           }
           if (!batchRow) return undefined;
-          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
+          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha, pushed_sha FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
             const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number };
             if (r.expected_tree != null) m.expected_tree = r.expected_tree;
             if (r.review_run_id != null) m.review_run_id = r.review_run_id;
             if (r.removed_at != null) m.removed_at = r.removed_at;
             if (r.head_sha != null) m.head_sha = r.head_sha;
             if (r.source_sha != null) m.source_sha = r.source_sha;
+            if (r.pushed_sha != null) m.pushed_sha = r.pushed_sha;
             return m;
           });
           const b: Record<string, unknown> = {
@@ -1018,10 +1019,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         },
         recordHead(id, entryId, headSha, at) {
           return tx(() => {
-            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET head_sha = ?
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET head_sha = ?, pushed_sha = ?
               WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND head_sha IS NULL
                 AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
-              .run(headSha, id, entryId, id).changes) > 0;
+              .run(headSha, headSha, id, entryId, id).changes) > 0;
             if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
             return changed;
           });
@@ -1030,6 +1031,11 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const row = db.prepare("SELECT head_sha FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?")
             .get(id, entryId) as { head_sha: string | null } | undefined;
           return row?.head_sha ?? undefined;
+        },
+        pushedShaOf(id, entryId) {
+          const row = db.prepare("SELECT pushed_sha FROM merge_queue_batch_members WHERE batch_id = ? AND entry_id = ?")
+            .get(id, entryId) as { pushed_sha: string | null } | undefined;
+          return row?.pushed_sha ?? undefined;
         },
         recordSourceSha(id, entryId, sourceSha, at) {
           return tx(() => {
