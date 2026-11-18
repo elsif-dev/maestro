@@ -580,6 +580,21 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: "2026-11-18-session-audit-captures",
+    sql: `
+      CREATE TABLE session_audit_captures (
+        session_id INTEGER NOT NULL REFERENCES session_markers(id),
+        prepare_seq INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        feature_key TEXT,
+        audit_json TEXT,
+        state TEXT NOT NULL CHECK (state IN ('audit','none','resolution-failed')),
+        reason TEXT,
+        PRIMARY KEY (session_id, prepare_seq, path)
+      );
+    `,
+  },
 ];
 
 /**

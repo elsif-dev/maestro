@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { GateEvent } from "../store/store.ts";
 
 export type AuditFinding = { text: string; blocking: boolean; reason?: string };
@@ -33,6 +34,45 @@ export type AuditGate = {
 };
 
 export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
+
+const auditFindingSchema = z.object({
+  text: z.string(),
+  blocking: z.boolean(),
+  reason: z.string().optional(),
+});
+
+const auditRoundSchema = z.object({
+  round_number: z.number(),
+  findings: z.array(auditFindingSchema),
+  verdict: z.enum(["approved", "blocked", "failed"]),
+  strongest_objection: z.string().optional(),
+  same_runtime: z.boolean().optional(),
+  failure_reason: z.string().optional(),
+});
+
+const auditEscalationSchema = z.object({
+  author_position: z.string(),
+  critic_position: z.string(),
+  open_blocking_findings: z.array(z.string()),
+  strongest_objection: z.string(),
+});
+
+const auditGateSchema = z.object({
+  stage: z.enum(["hld", "qa-plan", "plan"]),
+  path: z.string(),
+  rounds: z.array(auditRoundSchema),
+  verdict: z.enum(["approved", "blocked", "failed", "escalated", "changes-requested"]),
+  escalation: auditEscalationSchema.optional(),
+  human_verdict: z.enum(["approved", "changes-requested"]).optional(),
+  human_reason: z.string().optional(),
+  human_path: z.literal(true).optional(),
+});
+
+/** Validates a stored audit snapshot's shape before it is trusted as a FeatureAudit. */
+export const featureAuditSchema: z.ZodType<FeatureAudit> = z.object({
+  feature_key: z.string(),
+  gates: z.array(auditGateSchema),
+});
 
 export type AuditEntry =
   | { kind: "round"; event: GateEvent; data: Record<string, unknown>; round: AuditRound }

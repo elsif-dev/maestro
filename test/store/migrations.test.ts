@@ -186,6 +186,26 @@ test("S7 capture rows round-trip in path order and invalid audit JSON is rejecte
       const isolated = readCaptures(store, sessionId, 4)?.map(row => row.path);
       if (!isolated || isolated.join() !== "/w/seq4") problems.push(`prepare sequence 4 read ${isolated?.join(", ") ?? "nothing"}`);
       if (readCaptures(store, sessionId, 3)?.some(row => row.path === "/w/seq4")) problems.push("prepare sequence 3 included a later sequence's row");
+
+      const escalated: FeatureAudit = {
+        feature_key: "demo/F1-one",
+        gates: [{
+          stage: "plan", path: "plan.md", verdict: "escalated",
+          rounds: [{ round_number: 1, verdict: "blocked", findings: [{ text: "missing requirement", blocking: true, reason: "missing requirement" }], same_runtime: false }],
+          escalation: {
+            author_position: "Capture when summary is written",
+            critic_position: "Capture must finish before cleanup starts",
+            open_blocking_findings: ["Retry behavior is unspecified"],
+            strongest_objection: "The plan cannot prove capture precedes removal",
+          },
+          human_verdict: "approved", human_reason: "signed off", human_path: true,
+        }],
+      };
+      writeCapture(store, { sessionId, prepareSeq: 5, path: "/w/escalated", feature_key: escalated.feature_key, audit: escalated, state: "audit" });
+      const escalatedRow = readCaptures(store, sessionId, 5)?.find(row => row.path === "/w/escalated");
+      if (!escalatedRow?.audit || JSON.stringify(escalatedRow.audit) !== JSON.stringify(escalated)) {
+        problems.push(`escalated audit round-trip changed shape: ${JSON.stringify(escalatedRow?.audit)}`);
+      }
     }
     store.close();
     const probe = new DatabaseSync(path);
@@ -205,6 +225,39 @@ test("S7 capture rows round-trip in path order and invalid audit JSON is rejecte
       if (!rejected) problems.push("invalid stored audit JSON was not rejected");
     }
     assert.deepEqual(problems, []);
+  } finally {
+    try { store.close(); } catch { /* closed before reopen */ }
+    reopened?.close();
+  }
+});
+
+test("S7 valid-JSON but wrong-shape or mismatched-feature_key audit payloads are rejected on read", () => {
+  const path = tmpDb();
+  const store = openStore(path);
+  let reopened: Store | undefined;
+  try {
+    const sessionId = store.session.start({ mainSha: "abc", startedAt: 1 });
+    const audit: FeatureAudit = {
+      feature_key: "demo/F1-one",
+      gates: [{ stage: "hld", path: "architecture.md", verdict: "approved", rounds: [{ round_number: 1, verdict: "approved", findings: [] }] }],
+    };
+    const wrote = writeCapture(store, { sessionId, prepareSeq: 9, path: "/w/good", feature_key: audit.feature_key, audit, state: "audit" });
+    assert.equal(wrote, true, "session.capture did not persist the control row");
+    store.close();
+
+    const raw = new DatabaseSync(path);
+    const insert = raw.prepare(`INSERT INTO session_audit_captures (session_id, prepare_seq, path, feature_key, audit_json, state)
+      VALUES (?, ?, ?, ?, ?, ?)`);
+    insert.run(sessionId, 10, "/w/empty-object", "demo/F1-one", "{}", "audit");
+    insert.run(sessionId, 11, "/w/wrong-type", "demo/F1-one", "[]", "audit");
+    insert.run(sessionId, 12, "/w/mismatched-key", "demo/F1-one", JSON.stringify({ ...audit, feature_key: "demo/F2-other" }), "audit");
+    raw.close();
+
+    reopened = openStore(path);
+    assert.deepEqual(readCaptures(reopened, sessionId, 9)?.map((row) => row.path), ["/w/good"]);
+    assert.throws(() => readCaptures(reopened, sessionId, 10), /FeatureAudit/, "an empty-object audit payload must be rejected");
+    assert.throws(() => readCaptures(reopened, sessionId, 11), /FeatureAudit/, "a non-object audit payload must be rejected");
+    assert.throws(() => readCaptures(reopened, sessionId, 12), /feature_key/, "a mismatched feature_key must be rejected");
   } finally {
     try { store.close(); } catch { /* closed before reopen */ }
     reopened?.close();
