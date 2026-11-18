@@ -20,7 +20,7 @@ test("S3: project batch migrations do not change the lease database major versio
   try {
     assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
-    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta"]);
+    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta", "lease_sample"]);
     const columns = (db.prepare("PRAGMA table_info(lease)").all() as { name: string }[]).map(r => r.name);
     assert.equal(columns.includes("priority"), true);
     assert.equal(columns.some(name => name.startsWith("batch_") || name === "qa_run_id" || name === "review_run_id"), false);

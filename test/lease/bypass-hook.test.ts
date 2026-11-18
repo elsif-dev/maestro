@@ -381,8 +381,8 @@ function realLeaseDeps(home: string, env: Record<string, string>): LeaseDeps {
   };
 }
 
-/** Grants an explicit lease in a real leases.db, the way `lease_acquire` would. */
-function grantExplicit(home: string, env: Record<string, string>, ownerKey: string, checkout: string, command: string, runId: string | null, holder: { pid: number; start: string; bootId: string }): void {
+/** Grants an explicit lease in a real leases.db, the way `lease_acquire` would; returns its id. */
+function grantExplicit(home: string, env: Record<string, string>, ownerKey: string, checkout: string, command: string, runId: string | null, holder: { pid: number; start: string; bootId: string }): number {
   const dbPath = leaseDbPath(env, () => home);
   const deps = realLeaseDeps(home, env);
   openLease(dbPath, deps);
@@ -391,40 +391,54 @@ function grantExplicit(home: string, env: Record<string, string>, ownerKey: stri
     width: 1, rssBytes: 0, priority: 0, runId, attemptN: runId === null ? null : 1, holder, proof: newProof(), waitUntil: null,
   }, undefined, "immediate");
   assert.equal(outcome.ok, "granted");
+  if (outcome.ok !== "granted") assert.fail("grantExplicit must return a granted id");
+  return outcome.id;
 }
 
-test("F10 S3 a real leases.db grant for a worker passes silently (no injected readGrants or store)", () => {
+/** The T296 rewrite wraps the original command in `lease exec --attach <id> ...` argv tokens. */
+function assertAttachRewrite(stdout: string, leaseId: number, command: string): void {
+  const parsed = JSON.parse(stdout) as { hookSpecificOutput: { permissionDecision: string; updatedInput: { command: string } } };
+  assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
+  assert.ok(
+    parsed.hookSpecificOutput.updatedInput.command.includes(
+      shellQuoteArgv([execPath, scriptPath, "lease", "exec", "--attach", String(leaseId), "--tool-use-id", "tu1", "--", command]),
+    ),
+    parsed.hookSpecificOutput.updatedInput.command,
+  );
+}
+
+test("F10 S3 a real leases.db grant for a worker rewrites to lease exec --attach", () => {
   const p = makeProject();
   const root = realpathSync(p.root);
   const home = tempDir("maestro-home-");
   const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
   p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
   const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
-  grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
+  const leaseId = grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
   const result = runLeaseHook({
     payload: JSON.stringify(basePayload("npm test")),
     cwd: root, env, ancestors: [{ pid: holder.pid, start: holder.start }],
     procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
   });
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stdout, "");
+  assertAttachRewrite(result.stdout, leaseId, "npm test");
   assert.equal(result.stderr, "");
 });
 
-test("F10 S3 a real leases.db grant for a controller holder in the ancestor list passes silently", () => {
+test("F10 S3 a real leases.db grant for a controller holder in the ancestor list rewrites to --attach", () => {
   const p = makeProject();
   const root = realpathSync(p.root);
   const home = tempDir("maestro-home-");
   const env = { MAESTRO_HOME: home };
   const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
-  grantExplicit(home, env, "sess-secret", root, "npm test", null, holder);
+  const leaseId = grantExplicit(home, env, "sess-secret", root, "npm test", null, holder);
   const result = runLeaseHook({
     payload: JSON.stringify(basePayload("npm test")),
     cwd: root, env, ancestors: [{ pid: 999999, start: "unrelated" }, { pid: holder.pid, start: holder.start }],
     procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
   });
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stdout, "");
+  assertAttachRewrite(result.stdout, leaseId, "npm test");
   assert.equal(result.stderr, "");
 });
 
@@ -438,13 +452,49 @@ test("F10 S3 the worker hook resolves the run store and lease database from the 
   const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
   p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
   const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
-  grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
+  const leaseId = grantExplicit(home, env, "run:r1", root, "npm test", "r1", holder);
   const result = runLeaseHook({
     payload: JSON.stringify(basePayload("npm test")),
     cwd: wt, env, ancestors: [{ pid: holder.pid, start: holder.start }],
     procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
   });
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stdout, "");
+  assertAttachRewrite(result.stdout, leaseId, "npm test");
   assert.equal(result.stderr, "");
+});
+
+// T296 S1/S2: the covered case is rewritten to `lease exec --attach`, carrying exactly the
+// bypass events a pass would have produced; a covering row without a lease id stays a pass.
+const coveredGrant = { ownerKey: "run:r1", runId: "r1", holderPid: 7, holderStart: "start-7", bootId: "boot-a" };
+const coveredEnv = { MAESTRO_RUN_ID: "r1" };
+const coveredAncestors = [{ pid: 7, start: "start-7" }];
+
+test("S1 S2 a covered grant with a leaseId rewrites to --attach and keeps the passed events", () => {
+  const pass = decide({ env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant }] });
+  const rewrite = decide({ env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant, leaseId: 123 }] });
+  assert.equal(pass.kind, "pass", "regression pin: no leaseId still passes");
+  assert.equal(rewrite.kind, "rewrite");
+  if (pass.kind !== "pass" || rewrite.kind !== "rewrite") return;
+  assert.deepEqual(rewrite.events, pass.events);
+  assert.equal(rewrite.events[0]!.outcome, "passed");
+  const parsed = JSON.parse(rewrite.json) as { hookSpecificOutput: { permissionDecision: string; updatedInput: { command: string } } };
+  assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
+  assert.ok(parsed.hookSpecificOutput.updatedInput.command.includes(
+    shellQuoteArgv([execPath, scriptPath, "lease", "exec", "--attach", "123", "--tool-use-id", "tu1", "--", "npm run test:quiet"]),
+  ), parsed.hookSpecificOutput.updatedInput.command);
+});
+
+test("S2 runLeaseHook records the passed event even when the covered result is a rewrite", () => {
+  const events: Array<{ outcome: string; command: string }> = [];
+  const result = runLeaseHook(adapterDeps({
+    env: coveredEnv,
+    ancestors: coveredAncestors,
+    procStart: (pid: number) => (pid === 7 ? "start-7" : null),
+    readGrants: () => [{ ...coveredGrant, leaseId: 77 }],
+    appendEvent: (event: { outcome: string; command: string }) => events.push(event),
+  }));
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /"permissionDecision":"allow"/);
+  assert.ok(result.stdout.includes(shellQuoteArgv(["--attach", "77"])), result.stdout);
+  assert.deepEqual(events, [{ outcome: "passed", command: "npm run test:quiet" }]);
 });

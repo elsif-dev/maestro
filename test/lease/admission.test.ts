@@ -106,3 +106,41 @@ test("F2 S24 override does not bypass load, reservations, or memory", () => {
   assert.equal(admissionChoice({ load1: () => 0, freeMemBytes: () => 0, cores: () => 24 }, 1, [], candidate), "queue");
   assert.equal(admissionChoice({ load1: () => 0, freeMemBytes: () => 1024, cores: () => 24 }, 1, [], candidate), "grant");
 });
+
+// T296 S8: reserved widths still bind, but a low CPU-pressure reading replaces a stale load1.
+test("S8 low cpuPressure grants when high stale load1 alone would queue", async () => {
+  const admission = await import("../../src/lease/admission.ts");
+  const low = (admission as unknown as { PSI_LOW_THRESHOLD: number }).PSI_LOW_THRESHOLD;
+  assert.equal(low, 20);
+  // load1 24 is stale; PSI says 10% of 24 cores = 2.4 busy. max(2.4, reserved 8) + 4 = 12 <= 21.6.
+  const snapshot = { load1: 24, freeMemBytes: ample, cpuPressure: 10, cores: 24 };
+  assert.equal(admits(snapshot, 21.6, [{ width: 8 }], { width: 4, rssBytes: 1024 }), true);
+  assert.equal(admits({ ...snapshot, cpuPressure: null }, 21.6, [{ width: 8 }], { width: 4, rssBytes: 1024 }), false);
+});
+
+test("S8 cpuPressure at or above the veto threshold queues even with free headroom", async () => {
+  const admission = await import("../../src/lease/admission.ts");
+  assert.equal((admission as unknown as { PSI_VETO_THRESHOLD: number }).PSI_VETO_THRESHOLD, 50);
+  const snapshot = { load1: 0, freeMemBytes: ample, cpuPressure: 50, cores: 24 };
+  assert.equal(admits(snapshot, 24, [], { width: 1, rssBytes: 1 }), false);
+  assert.equal(admits({ ...snapshot, cpuPressure: 49 }, 24, [], { width: 1, rssBytes: 1 }), true);
+});
+
+test("S8 a mid-range cpuPressure leaves the load1 formula unchanged", async () => {
+  const requestMid = { width: 4, rssBytes: 1 };
+  const base = { load1: 9, freeMemBytes: ample, cores: 24 };
+  const withPressure = admits({ ...base, cpuPressure: 35 }, 21.6, [{ width: 8 }], requestMid);
+  const withNull = admits({ ...base, cpuPressure: null }, 21.6, [{ width: 8 }], requestMid);
+  const without = admits(base, 21.6, [{ width: 8 }], requestMid);
+  assert.equal(withPressure, true);
+  assert.equal(withNull, true);
+  assert.equal(without, true);
+});
+
+test("S14 queueReason names the three resource failure modes", async () => {
+  const { queueReason } = await import("../../src/lease/admission.ts");
+  const probe = (over: Record<string, unknown> = {}) => ({ load1: () => 0, freeMemBytes: () => ample, cores: () => 24, ...over });
+  assert.equal(queueReason(probe({ cores: () => Number.NaN }), undefined, [], request), "lease threshold unknown");
+  assert.equal(queueReason(probe({ freeMemBytes: () => 0 }), 24, [], request), "insufficient memory");
+  assert.equal(queueReason(probe({ load1: () => 24 }), 24, [], request), "insufficient cpu headroom");
+});

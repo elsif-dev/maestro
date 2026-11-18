@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { admit, adopt, openLease, poll, readPrefixRow, release, type LeaseDeps } from "../../src/lease/db.ts";
+import { admit, adopt, admitExplicit, openLease, poll, readLeaseSummary, readPrefixRow, release, type LeaseDeps } from "../../src/lease/db.ts";
 import { parseDarwinMounts } from "../../src/runner/procs.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { fakeClock } from "../helpers/project.ts";
@@ -53,6 +53,16 @@ function leasePriority(path: string, runId: string): number | undefined {
   }
 }
 
+function leaseBypassCount(path: string, runId: string): number {
+  const db = rawDb(path);
+  try {
+    const row = db.prepare("SELECT bypass_count FROM lease WHERE run_id = ? AND kind = 'prefix'").get(runId) as { bypass_count: number } | undefined;
+    return Number(row?.bypass_count ?? -1);
+  } finally {
+    db.close();
+  }
+}
+
 test("F4 S3 priority waiter passes older and newer routine waiters", () => {
   const { dbPath, deps, clock } = setup();
   openLease(dbPath, deps);
@@ -91,11 +101,14 @@ test("F4 S4 equal-priority FIFO and non-fitting priority head blocks later rows"
   openLease(blockedBase.dbPath, blockedDeps);
   assert.equal(admit(blockedBase.dbPath, blockedDeps, request("blocked-holder", 101), 3).ok, "granted");
   assert.equal(admit(blockedBase.dbPath, blockedDeps, request("priority-head", 102, { priority: 1, width: 2 }), 3).ok, "queued");
-  assert.equal(admit(blockedBase.dbPath, blockedDeps, request("narrow-routine", 103), 3).ok, "queued");
+  // T296 S9: the narrow row advertises a short known duration, so packing grants it around the
+  // non-fitting priority head instead of blocking strictly FIFO behind it.
+  assert.equal(admit(blockedBase.dbPath, blockedDeps, request("narrow-routine", 103, { estDurationMs: 1_000 }), 3).ok, "queued");
   assert.equal(release(blockedBase.dbPath, blockedDeps, "proof-blocked-holder").deleted, true);
   poll(blockedBase.dbPath, blockedDeps, { runId: "narrow-routine", attemptN: 1 }, 3);
   assert.equal(readPrefixRow(blockedBase.dbPath, blockedDeps, "priority-head", 1)?.state, "queued");
-  assert.equal(readPrefixRow(blockedBase.dbPath, blockedDeps, "narrow-routine", 1)?.state, "queued");
+  assert.equal(readPrefixRow(blockedBase.dbPath, blockedDeps, "narrow-routine", 1)?.state, "granted");
+  assert.equal(leaseBypassCount(blockedBase.dbPath, "priority-head"), 1, "the blocked head was bypassed exactly once by packing");
 });
 
 test("F4 S5 repeated priority admissions do not age routine waiters", () => {
@@ -125,12 +138,12 @@ test("F4 S5 repeated priority admissions do not age routine waiters", () => {
   }
 });
 
-test("F1 S1 initializes a separate versioned lease store at major 1 minor 2", () => {
+test("F1 S1 initializes a separate versioned lease store at major 1 minor 3", () => {
   const { dbPath, deps } = setup();
   openLease(dbPath, deps);
   const db = rawDb(dbPath);
   assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
-  assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+  assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n, 1);
   assert.equal((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get() as { n: number }).n, 0);
   db.close();
@@ -401,7 +414,7 @@ test("F2 S14 lease transactions use only the injected HostProbe", () => {
   assert.ok(reads > 0);
 });
 
-test("F5 S7 adds minor-2 lease shape at user_version 1, preserving v1 prefix behavior and failing closed on newer majors", () => {
+test("F5 S7 adds minor-3 lease shape at user_version 1, preserving v1 prefix behavior and failing closed on newer majors", () => {
   const { dbPath, deps, root } = setup();
   // Build a real v1 database by hand, using the exact v1 schema (before any F5 code runs).
   const seed = rawDb(dbPath);
@@ -429,7 +442,7 @@ test("F5 S7 adds minor-2 lease shape at user_version 1, preserving v1 prefix beh
   const upgraded = rawDb(dbPath);
   try {
     assert.equal((upgraded.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
-    assert.equal((upgraded.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    assert.equal((upgraded.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
     const rows = upgraded.prepare("SELECT id, run_id, kind, state FROM lease ORDER BY id").all() as Array<{ id: number; run_id: string; kind: string; state: string }>;
     assert.deepEqual(rows.map((r) => [r.id, r.run_id, r.kind, r.state]), [
       [grantedId, "v1-granted", "prefix", "granted"],
@@ -443,13 +456,13 @@ test("F5 S7 adds minor-2 lease shape at user_version 1, preserving v1 prefix beh
   assert.deepEqual(poll(dbPath, deps, { runId: "v1-queued", attemptN: 1 }, 1), { state: "granted", id: queuedId });
   assert.equal(admit(dbPath, deps, request("post-migration", 103), 1).ok, "queued");
 
-  // A fresh database is created directly with major version 1 and minor revision 2.
+  // A fresh database is created directly with major version 1 and minor revision 3.
   const freshPath = join(root, "fresh-v1.db");
   openLease(freshPath, deps);
   const fresh = rawDb(freshPath);
   try {
     assert.equal((fresh.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
-    assert.equal((fresh.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    assert.equal((fresh.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
     assert.equal((fresh.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='explicit_receipt'").get() as { n: number }).n, 1);
   } finally { fresh.close(); }
 
@@ -469,7 +482,7 @@ test("F10 S11 opening the checkout database's bypass_events migration does not c
   const before = new DatabaseSync(dbPath);
   try {
     assert.equal((before.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
-    assert.equal((before.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    assert.equal((before.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
   } finally { before.close(); }
 
   // Opening and migrating a checkout database (src/store/sqlite.ts), which applies F10's
@@ -481,7 +494,7 @@ test("F10 S11 opening the checkout database's bypass_events migration does not c
   const after = new DatabaseSync(dbPath);
   try {
     assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
-    assert.equal((after.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 2);
+    assert.equal((after.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
   } finally { after.close(); }
 });
 
@@ -510,4 +523,193 @@ test("F1 S10 busy retry retries the whole operation through its five-second budg
     blocker.close();
   }
   assert.equal(readPrefixRow(dbPath, deps, "busy", 1), undefined);
+});
+
+// T296 S10: packing around a non-fitting head is capped at MAX_HEAD_BYPASS cycles; once the cap
+// is reached the queue waits for the head, and the head is granted as soon as headroom admits it.
+test("S10 packing stops at MAX_HEAD_BYPASS and never starves the queued head", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, load1: () => 5 } };
+  openLease(dbPath, deps);
+  // Under load1=5 with cap 10, head width 6 needs 11 > 10; each narrow width-1 row fits at 6.
+  assert.equal(admit(dbPath, deps, request("head", 101, { width: 6 }), 10).ok, "queued");
+  for (const id of ["narrow-1", "narrow-2", "narrow-3", "narrow-4"]) {
+    assert.equal(admit(dbPath, deps, request(id, 102, { estDurationMs: 1_000 }), 10).ok, "queued", id);
+  }
+  assert.equal(leaseBypassCount(dbPath, "head"), 3, "the head was bypassed up to the cap of 3");
+
+  // One more promotion cycle cannot pack another row once the cap is reached.
+  poll(dbPath, deps, { runId: "head", attemptN: 1 }, 10);
+  assert.equal(readPrefixRow(dbPath, deps, "head", 1)?.state, "queued");
+  assert.equal(readPrefixRow(dbPath, deps, "narrow-4", 1)?.state, "queued", "packing stopped at the cap");
+  assert.equal(leaseBypassCount(dbPath, "head"), 3, "the cap is not exceeded");
+
+  // Once headroom alone admits the head, it is granted on its own turn.
+  deps.hostProbe = { ...deps.hostProbe, load1: () => 0 };
+  assert.equal(poll(dbPath, deps, { runId: "head", attemptN: 1 }, 10).state, "granted");
+});
+
+// T296 S11: the persisted read model surfaces estimates for both prefix and explicit rows, and
+// omitting estDurationMs entirely still works and simply leaves est_duration absent.
+test("S11 readLeaseSummary exposes est_cores/est_rss/est_duration for prefix and explicit rows", () => {
+  const { dbPath, deps } = setup();
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("prefix-est", 101, { width: 3, rssBytes: 2048, estDurationMs: 3_000 }), undefined).ok, "granted");
+  const explicit = admitExplicit(dbPath, deps, {
+    ownerKey: "owner-explicit-est", runId: null, attemptN: null, checkout: "/checkout/explicit-est",
+    command: "npm run build", width: 2, rssBytes: 1024, priority: 0,
+    holder: { pid: 102, start: "start-102", bootId: "boot-a" }, proof: "proof-explicit-est", waitUntil: null,
+    estDurationMs: 1_500,
+  }, undefined);
+  assert.equal(explicit.ok, "granted");
+  // Omitting estDurationMs entirely must not throw; est_cores/est_rss are still always present.
+  assert.equal(admit(dbPath, deps, request("no-est", 103), undefined).ok, "granted");
+
+  const summary = readLeaseSummary(dbPath, deps);
+  const prefixRow = summary.holders.find((row) => row.run_id === "prefix-est");
+  const explicitRow = summary.holders.find((row) => row.checkout === "/checkout/explicit-est");
+  const noEstRow = summary.holders.find((row) => row.run_id === "no-est");
+  assert.ok(prefixRow && explicitRow && noEstRow);
+  assert.deepEqual([prefixRow.est_cores, prefixRow.est_rss, prefixRow.est_duration], [3, 2048, 3_000]);
+  assert.deepEqual([explicitRow.est_cores, explicitRow.est_rss, explicitRow.est_duration], [2, 1024, 1_500]);
+  assert.deepEqual([noEstRow.est_cores, noEstRow.est_rss], [1, 0]);
+  assert.equal("est_duration" in noEstRow, false, "no history means no fabricated zero duration");
+});
+
+// T296 S14 (persisted half): a queued row carries the short held-back reason in the summary.
+test("S14 a queued row's held-back reason is surfaced by readLeaseSummary", () => {
+  const { dbPath, deps: baseDeps } = setup();
+  const deps: LeaseDeps = { ...baseDeps, hostProbe: { ...baseDeps.hostProbe, freeMemBytes: () => 0 } };
+  openLease(dbPath, deps);
+  assert.equal(admit(dbPath, deps, request("held-back", 101, { rssBytes: 100 }), 24).ok, "queued");
+  const summary = readLeaseSummary(dbPath, deps);
+  const row = summary.queue.find((item) => item.run_id === "held-back");
+  assert.ok(row);
+  assert.equal(row.held_back_reason, "insufficient memory");
+});
+
+// T296 S16: the new storage is additive — major stays 1, minor advances to 3, and the new table
+// and columns are present with the documented names.
+test("S16 a fresh leases.db adds minor-3 sample storage without changing the major version", () => {
+  const { dbPath, deps } = setup();
+  openLease(dbPath, deps);
+  const db = rawDb(dbPath);
+  try {
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as { value: number }).value, 3);
+    const leaseColumns = (db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name);
+    for (const column of ["checkpoint_at", "checkpoint_wall_ms", "checkpoint_cpu_ms", "checkpoint_peak_cores", "checkpoint_rss_bytes", "held_back_reason", "bypass_count"]) {
+      assert.ok(leaseColumns.includes(column), `lease.${column} exists`);
+    }
+    const sampleColumns = (db.prepare("PRAGMA table_info(lease_sample)").all() as Array<{ name: string }>).map((column) => column.name).sort();
+    assert.deepEqual(sampleColumns, [
+      "avg_cores", "checkout", "command", "complete", "cpu_ms", "ended_at", "id", "lease_id",
+      "peak_cores", "peak_rss_bytes", "profile_key", "started_at", "terminal", "wall_ms",
+    ]);
+    const indexes = db.prepare("PRAGMA index_list(lease_sample)").all() as Array<{ name: string; partial: number }>;
+    const uniqueLease = indexes.find((index) => index.name === "lease_sample_lease_id");
+    assert.ok(uniqueLease, "the unique lease_id index exists");
+    assert.equal(uniqueLease.partial, 1, "uniqueness applies only where lease_id is not null");
+  } finally { db.close(); }
+});
+
+// T296 S18: a database written and reopened by the same build round-trips a sample and a
+// checkpoint, and a repeated checkpoint is an UPDATE of the single existing row's latest values.
+test("S18 a same-minor reopen round-trips samples and checkpoint rows", async () => {
+  const { dbPath, deps } = setup();
+  openLease(dbPath, deps);
+  const granted = admit(dbPath, deps, request("sample-target", 101), undefined);
+  if (granted.ok !== "granted") assert.fail("sample target must be granted");
+  const db = await import("../../src/lease/db.ts");
+  const checkpoint = {
+    checkpointAt: 9_500, checkpoint_at: 9_500,
+    wallMs: 1_000, wall_ms: 1_000,
+    cpuMs: 500, cpu_ms: 500,
+    peakCores: 2.5, peak_cores: 2.5,
+    peakRssBytes: 4_096, peak_rss_bytes: 4_096,
+  };
+  db.writeCheckpoint(dbPath, deps, granted.id, checkpoint as never);
+  const sample = {
+    leaseId: granted.id, lease_id: granted.id,
+    checkout: "/checkout/sample-target",
+    profileKey: "npm test <file>", profile_key: "npm test <file>",
+    command: "npm test test/foo_test.exs",
+    startedAt: 8_500, started_at: 8_500, endedAt: 9_500, ended_at: 9_500,
+    wallMs: 1_000, wall_ms: 1_000, cpuMs: 500, cpu_ms: 500,
+    peakCores: 2.5, peak_cores: 2.5, avgCores: 0.5, avg_cores: 0.5,
+    peakRssBytes: 4_096, peak_rss_bytes: 4_096,
+    complete: true, terminal: "exec",
+  };
+  db.insertSample(dbPath, deps, sample as never);
+  db.insertSample(dbPath, deps, sample as never); // INSERT OR IGNORE: no duplicate-key error
+
+  const read = () => {
+    const raw = rawDb(dbPath);
+    try {
+      return {
+        samples: raw.prepare("SELECT * FROM lease_sample").all() as Array<Record<string, unknown>>,
+        checkpoint: raw.prepare("SELECT checkpoint_at, checkpoint_wall_ms, checkpoint_cpu_ms, checkpoint_peak_cores, checkpoint_rss_bytes FROM lease WHERE id = ?").get(granted.id) as Record<string, unknown>,
+      };
+    } finally { raw.close(); }
+  };
+  const first = read();
+  assert.equal(first.samples.length, 1);
+  assert.equal(first.samples[0]!.terminal, "exec");
+  assert.equal(first.samples[0]!.lease_id, granted.id);
+  assert.equal(first.samples[0]!.wall_ms, 1_000);
+  assert.equal(first.checkpoint.checkpoint_at, 9_500);
+  assert.equal(first.checkpoint.checkpoint_cpu_ms, 500);
+
+  // Reopening the same file (the same-minor concurrent-build case) preserves both rows.
+  openLease(dbPath, deps);
+  const second = read();
+  assert.deepEqual(second, first, "a same-minor reopen preserves the sample and checkpoint");
+  db.writeCheckpoint(dbPath, deps, granted.id, { ...checkpoint, checkpointAt: 10_000, checkpoint_at: 10_000, cpuMs: 700, cpu_ms: 700 } as never);
+  const third = read();
+  assert.equal(third.samples.length, 1);
+  assert.equal(third.checkpoint.checkpoint_at, 10_000);
+  assert.equal(third.checkpoint.checkpoint_cpu_ms, 700, "a repeat checkpoint is an UPDATE to latest values");
+});
+
+// T296 S2: reclaiming a dying holder that has a checkpoint writes exactly one terminal sample,
+// built from that row's own command/checkpoint columns; no checkpoint means no sample at all.
+test("S2 reclaim of a checkpointed holder writes one reclaimed sample; no checkpoint writes none", async () => {
+  const { dbPath, deps, starts } = setup();
+  openLease(dbPath, deps);
+  const granted = admit(dbPath, deps, request("reclaim-me", 101, {
+    checkout: "/checkout/reclaim", commands: [{ kind: "test", command: "npm test test/foo_test.exs" }],
+  }), undefined);
+  if (granted.ok !== "granted") assert.fail("reclaim target must be granted");
+  const db = rawDb(dbPath);
+  db.prepare("UPDATE lease SET command_key = ?, checkpoint_at = ?, checkpoint_wall_ms = ?, checkpoint_cpu_ms = ?, checkpoint_peak_cores = ?, checkpoint_rss_bytes = ? WHERE id = ?")
+    .run("npm test <file>", 10_000, 1_000, 800, 2, 4_096, granted.id);
+  db.close();
+  starts.delete(101); // holder is now dead; the next lease operation reclaims it
+  const { profileKey } = await import("../../src/lease/command-key.ts");
+  poll(dbPath, deps, { runId: "reclaim-me", attemptN: 1 }, undefined);
+  const sampleDb = rawDb(dbPath);
+  const samples = sampleDb.prepare("SELECT * FROM lease_sample").all() as Array<Record<string, unknown>>;
+  sampleDb.close();
+  assert.equal(samples.length, 1);
+  const sample = samples[0]!;
+  assert.equal(sample.terminal, "reclaimed");
+  assert.equal(sample.complete, 0);
+  assert.equal(sample.checkout, "/checkout/reclaim");
+  assert.equal(sample.command, "npm test <file>");
+  assert.equal(sample.profile_key, profileKey("npm test <file>"));
+  assert.equal(sample.wall_ms, 1_000);
+  assert.equal(sample.cpu_ms, 800);
+  assert.equal(sample.avg_cores, 0.8);
+  assert.equal(sample.started_at, 9_000);
+  assert.equal(sample.ended_at, 10_000);
+  assert.equal(readPrefixRow(dbPath, deps, "reclaim-me", 1), undefined, "the reclaimed lease row is gone");
+
+  // A second holder reclaimed before any checkpoint produces no sample at all.
+  const second = admit(dbPath, deps, request("no-checkpoint", 102), undefined);
+  if (second.ok !== "granted") assert.fail("second reclaim target must be granted");
+  starts.delete(102);
+  poll(dbPath, deps, { runId: "no-checkpoint", attemptN: 1 }, undefined);
+  const finalDb = rawDb(dbPath);
+  assert.equal((finalDb.prepare("SELECT count(*) AS n FROM lease_sample").get() as { n: number }).n, 1, "no fabricated sample for a holder with no checkpoint");
+  finalDb.close();
 });
