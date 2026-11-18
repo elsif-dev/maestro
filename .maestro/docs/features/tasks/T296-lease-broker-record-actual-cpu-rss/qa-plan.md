@@ -1,6 +1,6 @@
 # QA Plan: Lease broker records actual CPU/RSS/duration
 
-**Status:** Draft
+**Status:** Approved
 **Task:** T296 Lease broker: record actual CPU/RSS/duration (#296)
 **PRD:** none@9f18d2e
 
