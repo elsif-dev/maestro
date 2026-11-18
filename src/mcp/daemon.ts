@@ -1,14 +1,19 @@
 import { createServer as createHttpServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { buildCtx } from "../cli/context.ts";
 import { runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resolveToken } from "../inbox/tokens.ts";
+import type { CallerIdentityResolver } from "../lease/controller-owner.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { createServer as createControllerServer } from "./tools.ts";
 import { createWorkerServer, DEFAULT_ASK_WAIT_MS } from "./worker.ts";
+import { hasDisplay, systemOpener } from "../serve/opener.ts";
+
+// These queue tools validate cwd against the run's frozen worktree allowlist and claimed entry.
+const WORKER_QUEUE_CWD_TOOLS = new Set(["dispatch", "pr_watch", "pr_fetch", "pr_push", "worktree_status", "pr_merge"]);
 
 export type DaemonOptions = {
   env: Record<string, string>;
@@ -34,6 +39,33 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   type McpSession = { transport: WebStandardStreamableHTTPServerTransport; token: string; checkout: string; ctx: Ctx };
   const projects = new Map<string, ProjectCtx>();
   const sessions = new Map<string, McpSession>();
+
+  const inside = (path: string, root: string): boolean => {
+    const rel = relative(root, path);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  };
+  const existingPath = (path: string): string => {
+    try { return realpathSync(path); }
+    catch {
+      const parent = dirname(path);
+      if (parent === path) throw new Error(`scope violation: ${path} cannot be resolved`);
+      return existingPath(parent);
+    }
+  };
+  const validatePath = (path: string, checkout: string, scope: string, key: string): void => {
+    const candidate = resolve(checkout, path);
+    const base = realpathSync(checkout);
+    const existing = existingPath(candidate);
+    let allowed = false;
+    try {
+      allowed = scope === "project"
+        ? realpathSync(findMainCheckout(existing)) === realpathSync(findMainCheckout(base))
+        : (key === "cwd" || key === "controllerCwd" || key === "worktree")
+          ? candidate === base && existing === base
+          : inside(candidate, base) && inside(existing, base);
+    } catch { /* An outside path may have no git checkout at all. */ }
+    if (!allowed) throw new Error(`scope violation: ${path} is outside the caller's checkout`);
+  };
 
   const closeCtxSessions = async (ctx: Ctx): Promise<void> => {
     const stale = [...sessions.entries()].filter(([, session]) => session.ctx === ctx);
@@ -69,7 +101,11 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       const checkout = realpathSync(checkoutHeader);
       const project = await getProject(checkout);
       const identity = resolveToken(project.ctx.store, match[1]);
-      if (identity.checkout !== checkout) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (!identity.checkout || !identity.kind ||
+        (identity.checkout !== checkout && !(identity.kind === "controller" && identity.scope === "project" &&
+          realpathSync(findMainCheckout(identity.checkout)) === realpathSync(findMainCheckout(checkout))))) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
       return { token: match[1]!, checkout, project, identity };
     } catch {
       return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -80,6 +116,16 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (!["POST", "GET", "DELETE"].includes(req.method)) return new Response("Method not allowed", { status: 405 });
     const auth = await authenticate(req);
     if (auth instanceof Response) return auth;
+    let message: { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
+    if (req.method === "POST") {
+      let body: unknown;
+      try { body = await req.clone().json(); }
+      catch { return Response.json({ error: "invalid JSON request" }, { status: 400 }); }
+      if (body === null || typeof body !== "object" || Array.isArray(body)) {
+        return Response.json({ error: "JSON-RPC request must be an object; batches are unsupported" }, { status: 400 });
+      }
+      message = body as typeof message;
+    }
     const sessionId = req.headers.get("mcp-session-id");
     let session = sessionId ? sessions.get(sessionId) : undefined;
     if (sessionId && (!session || session.token !== auth.token || session.checkout !== auth.checkout)) {
@@ -88,18 +134,47 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (!session) {
       if (req.method !== "POST") return Response.json({ error: "session required" }, { status: 400 });
       const ctx = auth.project.ctx;
+      const resolveCaller: CallerIdentityResolver = () => {
+        const identity = resolveToken(ctx.store, auth.token);
+        if (!identity.checkout || identity.kind !== auth.identity.kind) throw new Error("caller identity is unavailable");
+        const run = identity.kind === "worker" ? ctx.store.getRun(identity.runId) : undefined;
+        if (identity.kind === "worker" && (!run || run.checkout !== identity.checkout)) throw new Error("worker scope violation: run checkout changed");
+        return { cwd: run?.cwd ?? identity.checkout, checkout: identity.checkout,
+          ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
+          ...(identity.holder ? { holder: identity.holder } : {}) };
+      };
       const mcpServer = auth.identity.kind === "worker"
         ? createWorkerServer({
           store: ctx.store, token: auth.token, now: ctx.now, runsDir: runsDir(ctx.cfg),
-          askWaitMs: _o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg: ctx.cfg, env: ctx.env, ctx,
+          askWaitMs: _o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg: ctx.cfg, env: ctx.env, ctx, resolveCaller,
         })
-        : createControllerServer(() => ctx, auth.checkout, _o.env);
+        : createControllerServer(() => ctx, auth.identity.checkout!, _o.env,
+          { opener: systemOpener(_o.env, process.platform), hasDisplay: hasDisplay(_o.env, process.platform) },
+          undefined, undefined, resolveCaller);
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true, keepAliveMs: 0,
         onsessioninitialized: id => { sessions.set(id, { transport, token: auth.token, checkout: auth.checkout, ctx }); },
         onsessionclosed: id => { sessions.delete(id); },
       });
       await mcpServer.connect(transport);
       session = { transport, token: auth.token, checkout: auth.checkout, ctx };
+    }
+    if (message?.method === "tools/call") {
+      try {
+        const identity = resolveToken(session.ctx.store, session.token);
+        if (!identity.checkout || !identity.kind) throw new Error("caller identity is unavailable");
+        const run = identity.kind === "worker" ? session.ctx.store.getRun(identity.runId) : undefined;
+        if (identity.kind === "worker" && (!run || run.checkout !== identity.checkout)) throw new Error("worker scope violation: run checkout changed");
+        const args = message.params?.arguments ?? {};
+        const scope = identity.kind === "worker"
+          ? WORKER_QUEUE_CWD_TOOLS.has(message.params?.name ?? "") ? "project" : "worktree"
+          : identity.scope ?? "worktree";
+        for (const key of ["cwd", "controllerCwd", "path", "worktree"]) {
+          const value = args[key];
+          if (typeof value === "string") validatePath(value, identity.kind === "worker" ? run!.checkout : identity.checkout, scope, key);
+        }
+      } catch (error) {
+        return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 });
+      }
     }
     return session.transport.handleRequest(req);
   };

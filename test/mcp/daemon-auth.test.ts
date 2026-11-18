@@ -24,7 +24,13 @@ function setup(project = makeProject()) {
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...(tokenValue ? { authorization: `Bearer ${tokenValue}` } : {}), ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": checkout },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: args }),
   }));
-  return { project, daemon, token, request };
+  const raw = (body: string, tokenValue: string, sessionId: string) => daemon.handle(new Request("http://localhost/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream",
+      authorization: `Bearer ${tokenValue}`, "mcp-session-id": sessionId, "x-maestro-checkout": project.root },
+    body,
+  }));
+  return { project, daemon, token, request, raw };
 }
 
 async function directWorkerTools(project: Project, token: string): Promise<string[]> {
@@ -140,5 +146,29 @@ test("S12: revocation takes effect on the next call of an open connection", asyn
   f.project.store.revokeTokens("run-worker-worker", Date.now());
   const second = await f.request("tools/list", token, f.project.root, {}, sid);
   assert.equal(second.status, 401);
+  await f.daemon.close();
+});
+
+test("JSON-RPC batches are rejected before either scoped or unscoped tools run", async () => {
+  const f = setup(); const token = f.token("controller", "worktree");
+  const init = await f.request("initialize", token);
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  for (const cwd of [join(f.project.root, "foreign"), f.project.root]) {
+    const body = JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "dispatch", arguments: { role: "not-a-role", brief: "must not run", cwd } } }]);
+    const response = await f.raw(body, token, sid);
+    assert.equal(response.status, 400, `batch with ${cwd} must be rejected before tool handling`);
+    assert.equal(f.project.store.listRuns({}).length, 0);
+  }
+  await f.daemon.close();
+});
+
+test("non-object and malformed JSON-RPC bodies return 400", async () => {
+  const f = setup(); const token = f.token("controller", "worktree");
+  const init = await f.request("initialize", token);
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  for (const body of ["null", "42", '"text"', "{invalid"]) {
+    assert.equal((await f.raw(body, token, sid)).status, 400, body);
+  }
   await f.daemon.close();
 });

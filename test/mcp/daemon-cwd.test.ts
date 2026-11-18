@@ -16,12 +16,12 @@ function fixture(serverEntry = false) {
     loadCtx: () => project.ctx(serverEntry ? { self: [process.execPath, MAIN_FILE] } : {}) });
   const token = (kind: string, scope: string, scopes: string[] = []) =>
     (mintToken as any)(project.store, `cwd-${kind}`, Date.now(), scopes, { checkout: project.root, kind, scope });
-  const post = (method: string, value: string, params: unknown, sessionId?: string) => daemon.handle(new Request("http://localhost/mcp", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${value}`, ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": project.root }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
+  const post = (method: string, value: string, params: unknown, sessionId?: string) => daemon.handle(new Request("http://localhost/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${value}`, ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": project.root }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
   return { project, daemon, token, post };
 }
 
 test("S19: controller cwd resolution table is enforced through daemon calls", async () => {
-  const f = fixture(); const token = f.token("controller", "project");
+  const f = fixture(true); const token = f.token("controller", "project");
   const initialized = await f.post("initialize", token, { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
   const sid = initialized.headers.get("mcp-session-id"); assert.ok(sid);
   for (const [name, args] of [
@@ -32,7 +32,7 @@ test("S19: controller cwd resolution table is enforced through daemon calls", as
     const response = await f.post("tools/call", token, { name, arguments: args }, sid);
     assert.equal(response.status, 200, `${name} should resolve through controller identity`);
     const payload = await response.json() as { result?: { isError?: boolean } };
-    assert.notEqual(payload.result?.isError, true, `${name} should run with the identity checkout`);
+    assert.notEqual(payload.result?.isError, true, `${name} should run with the identity checkout: ${JSON.stringify(payload)}`);
   }
   await f.daemon.close();
 });
@@ -73,4 +73,31 @@ test("S20: worker serve resolves its token-bound run cwd on each call", async (t
   const record = recordPath(f.project.root, "worker-cwd");
   assert.equal(existsSync(record), true, "serve selected the run's worktree branch");
   assert.equal(JSON.parse(readFileSync(record, "utf8")).root, sibling);
+});
+
+test("queue worker cwd reaches handler for a sibling, but not another project", async t => {
+  const f = fixture();
+  const outside = makeProject();
+  t.after(async () => { await f.daemon.close(); outside.store.close(); });
+  commitInit(f.project.root);
+  const sibling = join(tempDir("maestro-queue-sibling-"), "worker");
+  execFileSync("git", ["-C", f.project.root, "worktree", "add", "-q", sibling, "-b", "queue-sibling"]);
+  f.project.store.insertRun({
+    id: "cwd-worker", role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {},
+    brief_path: join(f.project.root, "brief.md"), checkout: f.project.root, cwd: f.project.root,
+    timeout_s: 60, created_at: Date.now(), status: "running",
+  });
+  const token = f.token("worker", "worker", ["queue"]);
+  const init = await f.post("initialize", token, { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  const call = async (name: string, cwd: string) => f.post("tools/call", token,
+    { name, arguments: name === "dispatch" ? { role: "explorer", brief: "handler gate", cwd } : { cwd } }, sid);
+  const siblingResponse = await call("dispatch", sibling);
+  assert.equal(siblingResponse.status, 200, "same-project sibling reaches the worker handler");
+  assert.match(await siblingResponse.text(), /queue dispatch may only start qa or reviewer|stale_queue_run/);
+  const outsideResponse = await call("dispatch", outside.root);
+  assert.equal(outsideResponse.status, 403);
+  assert.match(await outsideResponse.text(), /scope violation/);
+  const ordinaryResponse = await call("inbox", sibling);
+  assert.equal(ordinaryResponse.status, 403, "ordinary worker tools remain bound to their own checkout");
 });
