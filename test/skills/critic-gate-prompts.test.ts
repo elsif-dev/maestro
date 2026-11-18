@@ -207,7 +207,10 @@ test("F4 S12 guarded prompts contain no critic-gate vocabulary", () => {
 test("F12 S12 shared gate prompt routes pre-opt-in asks through a matching human verdict without critic dispatch", () => {
   const body = critic();
   const action = actionEntry(body, "pre_opt_in_ask");
-  for (const phrase of ["existing ask stays with you", "Approve", "Request changes", "feature gate-verdict", "feature approve", "critic was not dispatched"])
+  for (const phrase of ["hld", "architecture", "qa-plan", "QA plan", "plan", "<document>",
+    "This <document> was ready before this stage was opted in for critic review. Its existing ask stays with you.",
+    "Approve this <document>, or request changes?", "feature gate-verdict", "feature approve",
+    "This revised <document> is ready for your decision. The critic was not dispatched."])
     assert.match(action, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `pre_opt_in_ask must include ${phrase}`);
   assert.match(action, /matching[\s\S]*verdict[\s\S]*feature approve/i);
   assert.doesNotMatch(action, /dispatch[^\n]*critic/i);
