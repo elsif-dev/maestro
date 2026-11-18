@@ -1,5 +1,5 @@
 # In-flight plan gates switch at the next gate
-**Status:** Draft
+**Status:** Approved
 **Feature:** F12 In-flight plan gates switch at the next gate (#273)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@9f18d2e328527ea17c1751cefbc33a4ebceade67
 **User-visible:** yes — `feature gate` directs an already-open plan gate to a person, and `feature approve` accepts that person's verdict; CLI/MCP output and the controller's ask change.
