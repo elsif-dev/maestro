@@ -287,6 +287,8 @@ maestro pr merge --json
 
 The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head` and `gates` fields, plus `merge_sha` after a successful merge. Each gate has `name`, `ok` and `detail`. Without `--json`, the CLI prints one line per gate and then `merged <sha>` or `not merged`. A PR must have been created from this worktree with `pr_create`; otherwise the command reports that no PR is recorded.
 
+`pr_create` adds or refreshes a marked `## Agent-approved gates` section in the PR body when the worktree's feature has recorded gate audits, and removes it when there is confirmed to be no audit. The section is placed after the caller's prose and before a final `Closes #N` line; that prose and the closing-issue line are kept. Each rerun supplies the full desired PR body, so text edited only on GitHub is lost on the next update unless the caller includes it in the new body.
+
 | Gate | Passes when |
 | --- | --- |
 | `pr-open` | The PR is open, not a draft, and its head matches the worktree's local `HEAD`. |
@@ -366,9 +368,31 @@ Wrapup has three phases. Run `maestro session wrapup --phase prepare` (or `sessi
 
 Finalize handles live and absent worktrees one at a time: it stops and verifies their active runs, then verifies the controller pane is gone, then checks Git status, makes a WIP commit if needed, stops the worktree server and closes its workspace. This run and controller stop sequence is the same for every outcome and for absent worktrees; the outcome sets only the recorded stop reason and summary status. A failed or unverifiable run/pane stop skips the remaining cleanup for that worktree and flags it in the result. Any WIP commit is local on that worktree's own branch; it refuses the main/base branch and detached HEAD, and never pushes. A worktree is removed only when its branch is merged and its checkout is clean; see the [worktree guidance](#start-a-feature-in-its-own-worktree) and [Merge queue](#merge-queue) for their respective lifecycle and merge procedures.
 
+Before any cleanup, finalize captures each prepared worktree's F2 plan-gate audit in path order and stores it with the session. No run is stopped, pane closed, commit made or worktree removed until every prepared path has a terminal capture. A worktree resolves by its branch first, then by its prepared `issue` when branch resolution fails. An unresolved ref, a PRD or task ref, or a feature with no reportable F2 events contributes no audit. A store or projection failure stops capture before cleanup instead of recording partial evidence; retry the finalize call as described below. The finalize result fields are unchanged.
+
 Use `maestro session wrapup --phase summary --session ID` after finalize. Kickoff, finalize and summary share one repository-wide lease; a concurrent call returns `{ busy: true }` and does no work. Finalize and summary are safe to rerun after an error or timeout: a step ledger tracks progress, and retries reconcile completed effects by the WIP commit trailer, digest's hidden marker or summary document path instead of repeating them. These commands are bounded: when a result has `done: false`, call the same operation again with its `next` value as `--cursor` until `done` is true. The skills follow this `{done, next}` cursor loop. Prepare is a single call that records the worktree snapshot. The tracker and PR client are optional, so kickoff/finalize and the summary still work without a GitHub remote; tracker-derived and PR-derived summary sections are omitted with a note when unavailable. Issue and bug searches cap at 50 each, and merged PR collection caps at 100 across two pages; a `truncated` flag in the summary identifies a cap that was reached.
 
 Summary documents are written under `.maestro/docs/sessions/`. For touched open issues, the summary phase posts a wrapup digest comment carrying a hidden session marker; it skips closed issues and avoids duplicate comments. These comments require both the tracker and PR client to be configured.
+
+The summary reads the stored captures, not live worktrees or F2 events, so a worktree removed during wrapup still contributes its audit. When at least one capture reports an audit, it adds a `## Plan-gate audits` section immediately after `## Worktrees` and before issue/PR activity. Each exact feature key appears once as a `### <feature_key>` heading, even when multiple prepared worktrees resolved to it; the first path in path order wins. Gates render in `hld`, `qa-plan`, `plan` order with their rounds, current verdict, findings, same-runtime mark and strongest objection. An escalated gate also shows the author and critic positions, open blocking findings and strongest objection; optional human verdict, reason and path follow the rounds. Untrusted text is escaped and line breaks are flattened so it stays literal. With no reportable audits the summary body is unchanged — no heading or extra blank lines — and the summary response (`done`, `next`, `docPath`, `note`) is unchanged. If a prepared path lacks a terminal capture, or stored captures cannot be read or validated, summary stops before writing rather than emitting a partial section.
+
+```markdown
+## Worktrees
+
+- /repo/wt/F7 (feat/agent-gates-mockup-ux-f7): merged
+
+## Plan-gate audits
+
+### agent-gates-mockup-ux/F7-audit-in-session-wrapup
+
+#### plan — escalated
+- Round 1: blocked; same runtime: no.
+  - Blocking finding (missing requirement): Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.
+- Escalation: author position: Capture when summary is written; critic position: Capture must finish before cleanup starts.
+  - Open blocking finding: Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.
+```
 
 ### Restart live controllers after a rebuild
 
@@ -484,7 +508,7 @@ workflow:
   signoff_url: http://127.0.0.1:${WEB_PORT}  # optional, linked from /signoff
 ```
 
-`workflow.auto_approve` lists the plan gates a critic may approve. The only legal names are `hld`, `qa-plan`, and `plan`. Omit the key, or set `[]`, and no stage is opted in; that empty list is the default. The sample above opts in all three. Any other name, including `ux`, `signoff`, `merge`, `prd`, and `idea`, fails config load, and the error names that entry. A repeated legal name is stored once, in the order first written. `auto_approve` in `.maestro/config.local.yml` replaces the committed list and does not append. Loading this list does not change approval or the feature-start prompts; later slices read the loaded value.
+`workflow.auto_approve` lists the plan gates a critic may approve. The only legal names are `hld`, `qa-plan`, and `plan`. Omit the key, or set `[]`, and no stage is opted in; that empty list is the default. The sample above opts in all three. Any other name, including `ux`, `signoff`, `merge`, `prd`, and `idea`, fails config load, and the error names that entry. A repeated legal name is stored once, in the order first written. `auto_approve` in `.maestro/config.local.yml` replaces the committed list and does not append. In feature-start, an opted-in stage runs the critic gate for up to three rounds; it asks the person if the gate escalates or is on the human path. An unlisted stage keeps its existing prompt. The controller instructions are in `plugin/skills/feature-start/stages/f3-hld.md`, `f4-qa-plan.md`, `f5-plan.md`, and `critic-gate.md`.
 
 `${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
 

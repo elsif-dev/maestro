@@ -1,0 +1,24 @@
+# Session summary
+
+Started: 2026-11-16T15:00:00.000Z
+
+## Throughput
+
+Throughput unavailable: no samples
+
+## Costs
+
+- sonnet / claude: 3 runs, $0.000000
+
+## Worktrees
+
+- /repo/wt/F5 (feat/agent-gates-mockup-ux-f5): merged
+
+## Plan-gate audits
+
+### agent-gates-mockup-ux/F5-agent-approved-plan-gates
+
+#### hld — approved
+- Round 1: approved; same runtime: yes.
+  - Finding (non-blocking): Clarify the capture boundary.
+  - Strongest objection: The summary could be read after the worktree is gone.

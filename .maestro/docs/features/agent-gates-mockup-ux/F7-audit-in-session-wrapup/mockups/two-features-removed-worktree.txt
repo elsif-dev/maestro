@@ -1,0 +1,32 @@
+# Session summary
+
+Started: 2026-11-16T15:00:00.000Z
+
+## Throughput
+
+Throughput unavailable: no samples
+
+## Costs
+
+- sonnet / claude: 8 runs, $0.000000
+
+## Worktrees
+
+- /repo/wt/alpha (feat/agent-gates-mockup-ux-f4): merged
+- /repo/wt/beta (feat/agent-gates-mockup-ux-f5): merged (worktree removed during wrapup)
+
+## Plan-gate audits
+
+### agent-gates-mockup-ux/F4-feature-stage-status
+
+#### hld — approved
+- Round 1: approved; same runtime: no.
+  - Finding (non-blocking): Document the fallback.
+  - Strongest objection: The fallback path is easy to overlook.
+
+### agent-gates-mockup-ux/F5-agent-approved-plan-gates
+
+#### plan — approved
+- Round 2: approved; same runtime: yes.
+  - Finding (non-blocking): Keep retries idempotent.
+  - Strongest objection: Repeated wrapup could duplicate summary sections.

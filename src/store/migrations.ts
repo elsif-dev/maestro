@@ -581,6 +581,21 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    id: "2026-11-18-session-audit-captures",
+    sql: `
+      CREATE TABLE session_audit_captures (
+        session_id INTEGER NOT NULL REFERENCES session_markers(id),
+        prepare_seq INTEGER NOT NULL,
+        path TEXT NOT NULL,
+        feature_key TEXT,
+        audit_json TEXT,
+        state TEXT NOT NULL CHECK (state IN ('audit','none','resolution-failed')),
+        reason TEXT,
+        PRIMARY KEY (session_id, prepare_seq, path)
+      );
+    `,
+  },
+  {
     // merge-queue-batching F5 (#244): per-attempt pushed head SHA and the permanent
     // source SHA (the member's own, pre-stacking-move diff), plus landed-but-unverified
     // merge incidents for the tree-mismatch stop path.

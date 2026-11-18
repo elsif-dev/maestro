@@ -7,6 +7,7 @@ import type { FinalStatus } from "../dispatch/report.ts";
 import type { LoadVerdict } from "../lease/load-verdict.ts";
 import type { Cohort, CommandSampleKind, ThroughputWindow } from "../lease/throughput-types.ts";
 import type { QaClass } from "../queue/boundaries.ts";
+import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 
 export type { Cohort, CommandSampleKind };
 export type CohortHistorySample = { endedAt: number; cohort: Cohort };
@@ -135,6 +136,16 @@ export type SessionMarker = { id: number; mainSha: string; startedAt: number; fi
 export type SessionPreparedWorktree = { path: string; branch: string; issue?: string; status: string; pane?: unknown };
 export type SessionStepState = "started" | "done" | "failed";
 export type SessionOutcome = { outcome: "safe" | "idle" | "timeout" | "unreachable"; status?: string };
+export type SessionAuditCaptureState = "audit" | "none" | "resolution-failed";
+export type SessionAuditCapture = {
+  sessionId: number;
+  prepareSeq: number;
+  path: string;
+  feature_key?: string;
+  audit?: FeatureAudit;
+  state: SessionAuditCaptureState;
+  reason?: string;
+};
 export type ModelUsage = { runtime: string; tier: string; model: string; attempts: number; counted: number; tokens: number; rateLimitedAt?: number };
 export type CommandSampleMethod = "linux-proc" | "darwin-ps";
 export type CommandSample = {
@@ -348,6 +359,8 @@ export interface Store {
     stepStarted(id: number, step: string, key: string, at: number): void;
     stepDone(id: number, step: string, key: string, at: number): void;
     stepFailed(id: number, step: string, key: string, at: number, reason: string): void;
+    capture(row: SessionAuditCapture): void;
+    captures(sessionId: number, prepareSeq: number): SessionAuditCapture[];
   };
   uxAnnotations: {
     insert(r: UxAnnotationInput): UxAnnotationRow;

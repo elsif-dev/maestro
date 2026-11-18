@@ -5,7 +5,9 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import { isFeatureAudit } from "../feature/gate-audit-events.ts";
+import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 import { createPaneRegistry } from "./panes.ts";
 import type { PaneRegistry } from "./panes.ts";
 import { BASELINE_MIN_SAMPLES, BASELINE_WINDOW_MS } from "../lease/baseline.ts";
@@ -174,6 +176,29 @@ function preparedFromRow(row: Row): SessionPreparedWorktree {
     ...(row.issue === null ? {} : { issue: row.issue as string }),
     status: row.status as string,
     ...(row.pane_json === null ? {} : { pane: JSON.parse(row.pane_json as string) as unknown }),
+  };
+}
+
+function captureFromRow(row: Row): SessionAuditCapture {
+  let audit: FeatureAudit | undefined;
+  if (row.audit_json !== null) {
+    const raw = JSON.parse(row.audit_json as string);
+    if (!isFeatureAudit(raw)) {
+      throw new Error(`stored audit JSON for session ${row.session_id as number} path ${row.path as string} does not match FeatureAudit`);
+    }
+    if (row.feature_key !== null && raw.feature_key !== row.feature_key) {
+      throw new Error(`stored audit feature_key "${raw.feature_key}" does not match capture feature_key "${row.feature_key as string}"`);
+    }
+    audit = raw;
+  }
+  return {
+    sessionId: row.session_id as number,
+    prepareSeq: row.prepare_seq as number,
+    path: row.path as string,
+    ...(row.feature_key === null ? {} : { feature_key: row.feature_key as string }),
+    ...(audit === undefined ? {} : { audit }),
+    state: row.state as SessionAuditCapture["state"],
+    ...(row.reason === null ? {} : { reason: row.reason as string }),
   };
 }
 
@@ -1133,6 +1158,27 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       stepStarted(id, step, key, at) { setSessionStep(id, step, key, "started", at); },
       stepDone(id, step, key, at) { setSessionStep(id, step, key, "done", at); },
       stepFailed(id, step, key, at, reason) { setSessionStep(id, step, key, "failed", at, reason); },
+      capture(row) {
+        if (row.state === "audit") {
+          if (row.feature_key === undefined || row.audit === undefined) {
+            throw new Error("an audit capture requires both feature_key and audit");
+          }
+          if (row.audit.feature_key !== row.feature_key) {
+            throw new Error(`capture feature_key "${row.feature_key}" does not match audit.feature_key "${row.audit.feature_key}"`);
+          }
+        } else if (row.feature_key !== undefined || row.audit !== undefined) {
+          throw new Error(`a "${row.state}" capture must not carry a feature key or audit`);
+        }
+        db.prepare(`INSERT INTO session_audit_captures (session_id, prepare_seq, path, feature_key, audit_json, state, reason)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (session_id, prepare_seq, path) DO NOTHING`)
+          .run(row.sessionId, row.prepareSeq, row.path, row.feature_key ?? null,
+            row.audit === undefined ? null : JSON.stringify(row.audit), row.state, row.reason ?? null);
+      },
+      captures(sessionId, prepareSeq) {
+        return db.prepare("SELECT * FROM session_audit_captures WHERE session_id = ? AND prepare_seq = ? ORDER BY path")
+          .all(sessionId, prepareSeq).map((row) => captureFromRow(row as Row));
+      },
     },
     uxAnnotations: {
       insert(r) {
