@@ -20,6 +20,15 @@ function gitFailure(operation: string, result: { error?: Error; status: number |
   throw new ClassificationError(`git ${operation} failed: ${detail}`);
 }
 
+function requireFullHistory(root: string, env: Record<string, string>): void {
+  const result = spawnSync('git', ['-C', root, 'rev-parse', '--is-shallow-repository'], {
+    encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error || result.status !== 0) gitFailure('rev-parse --is-shallow-repository', result);
+  if (result.stdout.trim() === 'true')
+    throw new ClassificationError('shallow clone: full history required; run git fetch --unshallow');
+}
+
 export const gitHistory: GitHistory = {
   log(root, relPath, env) {
     const result = spawnSync('git', ['-C', root, 'log', '--format=%H%x00%ct', '--topo-order', '--reverse', '--', relPath], { encoding: 'utf8', env });
@@ -51,6 +60,7 @@ function historyPath(relPath: string): string {
 }
 
 function* historyCommitStream(root: string, relPath: string, env: Record<string, string>, git: GitHistory): Generator<HistoryCommit> {
+  requireFullHistory(root, env);
   const path = historyPath(relPath);
   for (const { sha, at } of git.log(root, path, env)) {
     const text = git.show(root, sha, path, env);

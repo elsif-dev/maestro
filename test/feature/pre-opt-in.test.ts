@@ -185,6 +185,21 @@ test("F12 S7 schema-invalid committed opt-in history fails closed", async () => 
   } finally { p.store.close(); }
 });
 
+test("F12 pre-opt-in classification fails closed when the checkout is shallow", async () => {
+  const p = gateRepo(false);
+  try {
+    dateBaseCommit(p, "2029-01-01T00:00:00Z");
+    enableOptIn(p, "2030-01-01T00:00:00Z");
+    const shallowRoot = join(p.root, "shallow-clone");
+    execFileSync("git", ["clone", "--depth", "1", `file://${p.root}`, shallowRoot], { env: p.env, stdio: ["ignore", "pipe", "pipe"] });
+    await assert.rejects((await classifier())({ root: shallowRoot, mainCheckout: shallowRoot,
+      configSource: join(shallowRoot, ".maestro/config.yml"), featureKey: "demo/F2-gate", stage: "plan", path: gatePath,
+      currentStages: ["plan"], roles: ["dev"], events: p.store.gateEvents, env: p.env }),
+    (error: { code?: string; message?: string }) => error.code === "pre_opt_in_classification" &&
+      error.message?.includes("shallow clone: full history required; run git fetch --unshallow") === true);
+  } finally { p.store.close(); }
+});
+
 test("F12 rejects a committed config whose YAML top level is not a mapping", async () => {
   const p = gateRepo(false);
   try {
