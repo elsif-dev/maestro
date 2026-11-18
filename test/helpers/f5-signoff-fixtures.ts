@@ -46,6 +46,10 @@ function entry(pr: number, state: QueueState, at: number, extra: Partial<Omit<Qu
 
 function seedFrame(store: Store, frame: SignoffFrame): void {
   const batches = store.mergeQueue.batches;
+  const seedDriver = () => store.mergeQueue.setLock({
+    state: "running", generation: 1, driver_id: "signoff-driver", run_id: "signoff-run",
+    heartbeat_at: Date.now(),
+  });
   switch (frame) {
     case "green-progress": {
       const a = store.mergeQueue.insert(entry(481, "merged", 1, { merge_sha: SHA_481 }));
@@ -53,6 +57,7 @@ function seedFrame(store: Store, frame: SignoffFrame): void {
       const c = store.mergeQueue.insert(entry(483, "queued", 3));
       const d = store.mergeQueue.insert(entry(484, "queued", 4));
       batches.open({ base_tree: "batch-204-base", entry_ids: [a.id, b.id, c.id, d.id], at: 5 });
+      seedDriver();
       return;
     }
     case "batch-merged": {
@@ -76,6 +81,7 @@ function seedFrame(store: Store, frame: SignoffFrame): void {
         [b, c, d].map(e => ({ entry_id: e.id, expected_tree: `${e.pr}-restacked-tree` })),
         6,
       );
+      seedDriver();
       return;
     }
     case "member-bounced": {
@@ -91,6 +97,7 @@ function seedFrame(store: Store, frame: SignoffFrame): void {
         [c, d].map(e => ({ entry_id: e.id, expected_tree: `${e.pr}-restacked-tree` })),
         7,
       );
+      seedDriver();
       return;
     }
     case "tree-mismatch": {
@@ -115,6 +122,7 @@ function seedFrame(store: Store, frame: SignoffFrame): void {
       const d = store.mergeQueue.insert(entry(484, "testing", 4, { reason: activity }));
       const batch = batches.open({ base_tree: "batch-204-base", entry_ids: [a.id, b.id, c.id, d.id], at: 5 });
       batches.recordQa(batch.id, { qa_class: "real_red", updated_at: 6 });
+      seedDriver();
       return;
     }
   }
