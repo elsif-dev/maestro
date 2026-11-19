@@ -1,1 +1,1 @@
-{"mcpServers":{"maestro":{"command":"maestro","args":["mcp"]}}}
+{"mcpServers":{"maestro":{"type":"http","url":"${MAESTRO_MCP_URL:-http://127.0.0.1:47990/mcp}","headersHelper":"maestro _mcp-headers"}}}
