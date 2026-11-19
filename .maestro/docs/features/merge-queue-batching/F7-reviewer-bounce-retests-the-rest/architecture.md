@@ -1,5 +1,5 @@
 # Reviewer bounce retests the rest
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Reviewer bounce retests the rest (#246)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@b42e2f28dfb5c03de9d5b369fec073f2a16e2e65
 **User-visible:** no — F5 already renders `restacked after PR #<pr> removal; new QA required` and, when a batch member is `bounced`, `Only PR #<pr> was bounced. Remaining members are being retested.` This slice writes that same reason through the existing status projection and adds no status key, wait state, or sentence. No UX document and no sign-off seed.
