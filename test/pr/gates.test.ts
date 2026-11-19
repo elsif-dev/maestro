@@ -68,6 +68,17 @@ test("green feature has ordered passing gates", async t => {
   assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer", "signoff"]);
   assert.ok(result.gates.every(g => g.ok), JSON.stringify(result.gates));
   assert.equal(result.head, f.head); assert.equal(result.tree, f.tree);
+  assert.ok(result.gates.every(g => !("error" in g)), "ordinary gates carry no error provenance");
+});
+
+test("F5 read provenance: a failed pull read tags the existing pr-open gate only", async t => {
+  const f = fixture(t, false);
+  f.d.client = { ...f.d.client, get: async () => { throw new Error("pull read unavailable\nsecond line"); } };
+  const result = await f.run();
+  const open = result.gates.filter(g => g.name === "pr-open");
+  assert.equal(open.length, 1);
+  assert.equal(open[0]?.ok, false);
+  assert.deepEqual((open[0] as typeof open[number] & { error?: unknown }).error, { op: "read", detail: "pull read unavailable" });
 });
 
 test("PR, mergeability, checks and review thread failures keep exact details", async t => {

@@ -1,0 +1,16 @@
+$ maestro feature gate .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/architecture.md --author-run run_author_42
+ACTION: wait
+ROUND: 1 of 3
+CRITIC RUN: run_critic_51
+REVISION HASH: 9b1ac8309f22…cc17
+NEXT: maestro wait run_critic_51, then run maestro feature gate .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/architecture.md
+
+MCP: feature_gate
+{"feature_key":"agent-gates-mockup-ux:F12","stage":"hld","path":".maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/architecture.md","action":"wait","round":1,"critic_run_id":"run_critic_51","revision_hash":"9b1ac8309f22…cc17"}
+
+After the critic returns an unblocked approval:
+ACTION: approved
+ROUND: 1
+VERDICT: approve
+REVISION HASH: 9b1ac8309f22…cc17
+NEXT: maestro feature approve .maestro/docs/features/agent-gates-mockup-ux/F12-in-flight-plan-gates-switch-at-the-next/architecture.md

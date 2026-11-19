@@ -137,6 +137,23 @@ test("F6 audit store failure: featureAudit rejects an unsupported event version 
   } finally { world.close(); }
 });
 
+test("F12 S11 pre-opt-in audit is a flat branch with separate source and path reason", () => {
+  const hash = "f".repeat(64);
+  const event = { key: "demo/F12", stage: "plan", path: ".maestro/docs/features/demo/F12/plan.md", version: 1,
+    type: "human_verdict", unique_key: "human-1", at: 12, revision_hash: hash,
+    data: { verdict: "approve", source: "pre-opt-in ask", path_reason: "pre-opt-in ask", reason: "Reviewed rollback.",
+      revision_hash: hash, ready_at: "2026-11-10T18:42:00.000Z", opted_in_at: "2026-11-13T16:10:00.000Z" } };
+  const rendered = renderGateAudit(`${DOC}\n`, [event]);
+  assert.match(rendered, /Human verdict: approve · source: pre-opt-in ask/);
+  assert.match(rendered, /Path reason: pre-opt-in ask/);
+  assert.match(rendered, /Person's reason: “Reviewed rollback\.”/);
+  assert.match(rendered, new RegExp(`Revision hash: ${hash}`));
+  assert.match(rendered, /Ready at: 2026-11-10T18:42:00\.000Z/);
+  assert.match(rendered, /Opted in at: 2026-11-13T16:10:00\.000Z/);
+  assert.match(rendered, /Critic rounds: none/);
+  assert.doesNotMatch(rendered, /### Human verdict/);
+});
+
 for (const [label, data] of [["missing", {}], ["unknown", { outcome: "surprise" }]] as const) {
   test(`F6 audit rejects a round with ${label} outcome instead of approving it`, async () => {
     const world = auditWorld();

@@ -1,5 +1,5 @@
 export type GateErrorCode = "unlisted_stage" | "invalid_audit" | "missing_status" | "missing_author_run" |
-  "store_busy" | "verdict_not_eligible" | "stale_hash" | "gate_evidence";
+  "store_busy" | "verdict_not_eligible" | "stale_hash" | "gate_evidence" | "pre_opt_in_classification";
 
 export type GateErrorFields = {
   path?: string;

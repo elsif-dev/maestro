@@ -70,6 +70,7 @@ export type Config = {
   codexHome?: string;
   mainCheckout: string;
   dir: string;
+  configSource?: string;
 };
 
 export class ConfigError extends Error {

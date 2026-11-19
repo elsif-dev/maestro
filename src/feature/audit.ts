@@ -28,6 +28,13 @@ export function featureAudit(store: Store, ref: FeatureRef): FeatureAudit | unde
       verdict: normalized.verdict,
       ...(normalized.humanVerdict ? { human_verdict: normalized.humanVerdict } : {}),
       ...(normalized.humanReason !== undefined ? { human_reason: normalized.humanReason } : {}),
+      ...(normalized.preOptInVerdict ? {
+        source: normalized.preOptInVerdict.source,
+        path_reason: normalized.preOptInVerdict.path_reason,
+        revision_hash: normalized.preOptInVerdict.revision_hash,
+        ready_at: normalized.preOptInVerdict.ready_at,
+        opted_in_at: normalized.preOptInVerdict.opted_in_at,
+      } : {}),
       ...(normalized.humanPath ? { human_path: true as const } : {}),
     });
   }

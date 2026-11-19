@@ -28,6 +28,18 @@ test("S3: project batch migrations do not change the lease database major versio
   } finally { db.close(); }
 });
 
+test("F5 pushed SHA is included in the incident migration", () => {
+  const id = "2026-11-18-merge-queue-batch-incidents-and-heads";
+  assert.equal(migrations.filter(m => m.id === id).length, 1);
+  assert.equal(migrations.some(m => m.id === "2026-11-18-merge-queue-batch-pushed-sha"), false);
+  assert.match(migrations.find(m => m.id === id)?.sql ?? "", /ADD COLUMN pushed_sha TEXT/);
+  const db = new DatabaseSync(":memory:");
+  try {
+    migrate(db);
+    assert.equal(hasColumn(db, "merge_queue_batch_members", "pushed_sha"), true);
+  } finally { db.close(); }
+});
+
 function tmpDb(): string {
   return join(tempDir("maestro-migrations-"), "maestro.db");
 }

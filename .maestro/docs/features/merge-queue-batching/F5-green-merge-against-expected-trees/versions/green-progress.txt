@@ -1,0 +1,29 @@
+maestro merge-queue status
+
+ driver: running
+ #481 merged: merge_sha=7aa1e31f0478c921df9673645530b513b7ecb8a1  batch_id=batch-204
+ #482 merging                     batch_id=batch-204  (2 of 4)
+ #483 queued                      batch_id=batch-204
+ #484 queued                      batch_id=batch-204
+
+merge_queue_status (JSON)
+{
+  "entries": [
+    { "pr": 481, "state": "merged", "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1", "batch_id": "batch-204" },
+    { "pr": 482, "state": "merging", "batch_id": "batch-204", "batch_progress": { "merged": 1, "total": 4 } },
+    { "pr": 483, "state": "queued", "batch_id": "batch-204" },
+    { "pr": 484, "state": "queued", "batch_id": "batch-204" }
+  ],
+  "queue": "same ordered entries as entries",
+  "lock": { "state": "running" },
+  "driver": { "state": "running" },
+  "incident": null
+}
+
+merge_queue_wait (controller; PR 481)
+{
+  "entry_id": 9101,
+  "pr": 481,
+  "state": "merged",
+  "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1"
+}
