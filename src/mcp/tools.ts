@@ -34,7 +34,7 @@ import { FeatureError } from "../feature/ref.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage, featureUxStart } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureGate, featureGateAsk, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureStage, featureUxStart } from "../feature/surface.ts";
 
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { buildDeps } from "../session/deps.ts";
@@ -163,6 +163,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   server.registerTool("feature_new", { description: "Scaffold a workflow document.", inputSchema: z.object({ type: z.string(), ref: z.string().optional() }) }, (a) => guarded(() => { const c = getCtx(); return featureNew(cwd, c.env, a.type, a.ref, new Date(c.now()).toISOString().slice(0, 10)); }));
   server.registerTool("feature_approve", { description: "Approve a checked workflow document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => { const c = getCtx(); return featureApprove(cwd, c.env, a.path, Object.keys(c.cfg.roles), undefined, c.now); }));
   server.registerTool("feature_gate", { description: "Advance a listed feature gate and return its next action.", inputSchema: z.object({ path: z.string(), author_run_id: z.string().optional() }) }, (a) => guarded(() => featureGate(getCtx(), cwd, a.path, a.author_run_id)));
+  server.registerTool("feature_gate_ask", { description: "Record gate_start for this feature's current hld, qa-plan, or plan document.", inputSchema: z.object({ path: z.string() }) }, (a) => guarded(() => featureGateAsk(getCtx(), cwd, a.path)));
   server.registerTool("feature_gate_verdict", { description: "Record a person's explicit verdict for an eligible feature gate.", inputSchema: z.object({ path: z.string(), verdict: z.enum(["approve", "changes-requested"]), reason: z.string() }) }, (a) => guarded(() => featureGateVerdict(getCtx(), cwd, a.path, a.verdict, a.reason)));
   server.registerTool("feature_signoff", { description: "Read or update feature scenario sign-off.", inputSchema: z.object({ ref: z.string().optional(), set: z.record(z.string(), z.string()).optional(), by: z.enum(["qa", "user"]).optional(), note: z.string().optional(), readiness: z.enum(["Verified", "Unverified"]).optional() }) }, (a) => guarded(() => featureSignoff(cwd, getCtx().env, a.ref, Object.entries(a.set ?? {}).map(([id, verdict]) => `${id}=${verdict}`), a.by, a.note, a.readiness)));
   server.registerTool("signoff_open", { description: "Open the user sign-off sheet in the worktree workspace.", inputSchema: z.object({ ref: z.string().optional(), cwd: z.string().optional() }) }, (a) => guarded(() => featureSignoffOpen(getCtx(), { cwd: a.cwd ?? cwd, ref: a.ref })));

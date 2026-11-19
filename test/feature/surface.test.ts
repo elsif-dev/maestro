@@ -58,19 +58,40 @@ test("S2 S15 featureGate persists one detached reviewer dispatch in the feature 
 });
 
 test("F5 S13 gate-ask CLI and MCP share an idempotent result and reject a foreign document", async () => {
+  const paths = [[".maestro/docs/features/demo/F2-gate/architecture.md", "hld"],
+    [".maestro/docs/features/demo/F2-gate/qa-plan.md", "qa-plan"], [gatePath, "plan"]] as const;
+  for (const [path, stage] of paths) {
+    const pCli = gateRepo(false);
+    const pMcp = gateRepo(false);
+    const sCli = await surfaces(pCli);
+    const sMcp = await surfaces(pMcp);
+    try {
+      const cli = await sCli.cli("gate-ask", path, "--json");
+      const mcp = await sMcp.mcp("feature_gate_ask", { path });
+      assert.equal(cli.code, 0, cli.stderr);
+      assert.deepEqual(Object.keys(mcp.structuredContent).sort(), ["feature_key", "stage", "path", "revision_hash", "recorded"].sort());
+      const { recorded: cliRecorded, ...cliFields } = JSON.parse(cli.stdout);
+      const { recorded: mcpRecorded, ...mcpFields } = mcp.structuredContent;
+      assert.equal(cliRecorded, true);
+      assert.equal(mcpRecorded, true);
+      assert.deepEqual(cliFields, mcpFields);
+      // A repeat through the other surface on the same fixture is a no-op that keeps the first start.
+      const before = pCli.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_start");
+      assert.ok(before);
+      const repeated = await sCli.mcp("feature_gate_ask", { path });
+      assert.equal(repeated.structuredContent.recorded, false);
+      const after = pCli.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_start");
+      assert.equal(after?.at, before.at);
+    } finally {
+      await sCli.close();
+      await sMcp.close();
+      pCli.store.close();
+      pMcp.store.close();
+    }
+  }
   const p = gateRepo(false);
   const s = await surfaces(p);
   try {
-    for (const path of [".maestro/docs/features/demo/F2-gate/architecture.md", ".maestro/docs/features/demo/F2-gate/qa-plan.md", gatePath]) {
-      const cli = await s.cli("gate-ask", path, "--json");
-      const mcp = await s.mcp("feature_gate_ask", { path });
-      assert.equal(cli.code, 0, cli.stderr);
-      assert.deepEqual(JSON.parse(cli.stdout), mcp.structuredContent);
-      assert.deepEqual(Object.keys(mcp.structuredContent).sort(), ["feature_key", "stage", "path", "revision_hash", "recorded"].sort());
-      assert.equal(mcp.structuredContent.recorded, true);
-      const repeated = await s.mcp("feature_gate_ask", { path });
-      assert.equal(repeated.structuredContent.recorded, false);
-    }
     const invalid = await s.mcp("feature_gate_ask", { path: "README.md" });
     assert.equal(invalid.isError, true);
     assert.equal(invalid.structuredContent.error.code, "gate_evidence");
