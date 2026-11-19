@@ -1,64 +1,79 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ROLE_PREAMBLE } from "../src/inbox/framing.ts";
-import { tempDir } from "./helpers/tmp.ts";
 
+const mcpPath = new URL("../plugin/.mcp.json", import.meta.url);
 const hooksPath = new URL("../plugin/hooks/hooks.json", import.meta.url);
 
-test("controller plugin hooks remind after tool calls and prompts, without Stop", () => {
-  const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as {
-    hooks: Record<string, Array<{ hooks: Array<{ command: string; timeout: number }> }>>;
+test("S28 plugin config uses the shared HTTP MCP daemon and HTTP hooks", () => {
+  const mcp = JSON.parse(readFileSync(mcpPath, "utf8")) as {
+    mcpServers: Record<string, { type?: string; url?: string; headersHelper?: string }>;
   };
-  for (const event of ["PostToolUse", "UserPromptSubmit"]) {
-    const command = hooks.hooks[event]?.[0]?.hooks[0];
-    assert.ok(command?.command.includes("_inbox-pending --controller"));
-    assert.equal(command.timeout, 10);
-    // An older `maestro` on PATH exits 2 on the unknown command, which PostToolUse would feed to the model.
-    assert.ok(command.command.endsWith("2>/dev/null || true"));
+  assert.deepEqual(Object.keys(mcp.mcpServers), ["maestro"]);
+  assert.deepEqual(mcp.mcpServers.maestro, {
+    type: "http",
+    url: "${MAESTRO_MCP_URL:-http://127.0.0.1:47990/mcp}",
+    headersHelper: "maestro _mcp-headers --project ${CLAUDE_PROJECT_DIR}",
+  });
+
+  const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as {
+    hooks: Record<string, Array<{
+      matcher?: string;
+      hooks: Array<{
+        type: string;
+        command?: string;
+        url?: string;
+        headers?: Record<string, string>;
+        allowedEnvVars?: string[];
+        timeout?: number;
+        onFailure?: string;
+      }>;
+    }>>;
+  };
+  const sessionStart = hooks.hooks.SessionStart?.[0]?.hooks[0];
+  assert.deepEqual(sessionStart, {
+    type: "command",
+    command: "maestro configure check --hook 2>/dev/null || true",
+    timeout: 5,
+  });
+
+  const expected = [
+    { event: "PreToolUse", matcher: "Bash", url: "http://127.0.0.1:47990/hooks/lease", timeout: 5 },
+    { event: "PostToolUse", url: "http://127.0.0.1:47990/hooks/inbox-pending?event=PostToolUse", timeout: 10 },
+    { event: "UserPromptSubmit", url: "http://127.0.0.1:47990/hooks/inbox-pending?event=UserPromptSubmit", timeout: 10 },
+  ];
+  for (const { event, matcher, url, timeout } of expected) {
+    const entry = hooks.hooks[event]?.[0];
+    assert.ok(entry, `${event} hook exists`);
+    if (matcher) assert.equal(entry.matcher, matcher);
+    const hook = entry.hooks[0]!;
+    assert.equal(hook.type, "http");
+    assert.equal(hook.url, url);
+    assert.deepEqual(hook.headers, {
+      Authorization: "Bearer ${MAESTRO_MCP_CALLER}",
+      "X-Maestro-Checkout": "${MAESTRO_MCP_CHECKOUT}",
+    });
+    assert.deepEqual(hook.allowedEnvVars, ["MAESTRO_MCP_CALLER", "MAESTRO_MCP_CHECKOUT"]);
+    assert.equal(hook.timeout, timeout);
+    assert.equal(hook.onFailure, "continue");
   }
-  assert.equal("Stop" in hooks.hooks, false);
+
+  for (const entry of Object.values(hooks.hooks).flat()) {
+    for (const hook of entry.hooks) {
+      if (hook.type !== "http") continue;
+      const allowed = new Set(hook.allowedEnvVars ?? []);
+      for (const value of Object.values(hook.headers ?? {})) {
+        for (const [, variable] of value.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g)) {
+          assert.ok(allowed.has(variable), `${variable} in ${value} is listed in allowedEnvVars`);
+        }
+      }
+    }
+  }
+
+  assert.doesNotMatch(JSON.stringify(hooks), /maestro _inbox-pending|maestro _lease-hook/);
 });
 
 test("role preamble mentions inbox reminders", () => {
   assert.ok(ROLE_PREAMBLE.includes("may remind you"));
-});
-
-test("F10 S12 controller plugin registers Bash lease hook that tolerates stale CLIs", () => {
-  const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout: number }> }>> };
-  const entry = hooks.hooks.PreToolUse?.find((candidate) => candidate.matcher === "Bash");
-  assert.ok(entry, "Bash PreToolUse matcher");
-  const hook = entry.hooks[0]!;
-  assert.equal(hook.timeout, 5);
-  assert.equal(hook.command, "maestro _lease-hook || true");
-  for (const event of ["SessionStart", "PostToolUse", "UserPromptSubmit"]) assert.ok(hooks.hooks[event]);
-});
-
-
-test("F10 S12 plugin lease hook exits 0 when _lease-hook is unknown (stale CLI)", () => {
-  const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>> };
-  const command = hooks.hooks.PreToolUse?.find((candidate) => candidate.matcher === "Bash")?.hooks[0]?.command;
-  assert.equal(command, "maestro _lease-hook || true");
-  const root = tempDir("maestro-stale-hook-");
-  try {
-    const bin = join(root, "bin");
-    const home = join(root, "home");
-    const maestroHome = join(root, "maestro");
-    const claudeConfig = join(root, "claude");
-    const script = join(bin, "maestro");
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(home); mkdirSync(maestroHome); mkdirSync(claudeConfig);
-    writeFileSync(script, "#!/bin/sh\necho 'unknown command _lease-hook' >&2\nexit 2\n");
-    chmodSync(script, 0o755);
-    const result = spawnSync("/bin/sh", ["-c", command], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: bin, HOME: home, CLAUDE_CONFIG_DIR: claudeConfig, MAESTRO_HOME: maestroHome },
-    });
-    assert.equal(result.status, 0);
-    assert.equal(result.stdout, "");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });

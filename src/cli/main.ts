@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { constants as osConstants, homedir } from "node:os";
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -24,6 +24,8 @@ import { MuxUnavailable, type Multiplexer } from "../mux/mux.ts";
 import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
+import { createDaemon } from "../mcp/daemon.ts";
+import { daemonHostDefaults, ensureMcpDaemon } from "../mcp/daemon-lifecycle.ts";
 import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
@@ -34,6 +36,7 @@ import { prClient } from "../pr/github-pr.ts";
 import { poll } from "../pr/poll.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueWait } from "../queue/ops.ts";
+import { renderQueueStatus } from "../queue/render.ts";
 import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
 import { runAttempt } from "../runner/run.ts";
@@ -51,7 +54,10 @@ import { HEALTH_TIMEOUT_MS } from "../routing/settle.ts";
 import { realHostProbe } from "../routing/probe.ts";
 import type { WorkerLeaseDeps } from "../mcp/worker.ts";
 import type { ControllerLeaseDeps } from "../mcp/tools.ts";
-import type { HistoryReader } from "../lease/size.ts";
+import { PROFILE_MIN_SAMPLES } from "../lease/profile.ts";
+import type { ExplicitKind, HistoryReader } from "../lease/size.ts";
+import { profileKey } from "../lease/command-key.ts";
+import { recentSamples } from "../lease/db.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -70,7 +76,7 @@ import { buildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
-import { staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
+import { readBuildStamp, staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { subscriptions } from "../routing/rotate.ts";
 import { featureApprove, featureCheck, featureGate, featureGateAsk, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage, featureUxStart } from "../feature/surface.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
@@ -321,17 +327,37 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
   let runStore: Store | undefined;
   try {
     if (cmd === "lease") {
-      if (pos.length !== 1 || pos[0] !== "exec" || !commandTail?.length) throw new UsageError("usage: maestro lease exec [--tool-use-id ID] -- <command...>");
+      if (pos.length !== 1 || pos[0] !== "exec" || !commandTail?.length) throw new UsageError("usage: maestro lease exec [--kind suite|file|compile|install] [--attach ID] [--tool-use-id ID] -- <command...>");
+      const kind = v.kind;
+      if (kind !== undefined && kind !== "suite" && kind !== "file" && kind !== "compile" && kind !== "install") throw new UsageError("bad --kind; use suite, file, compile or install");
+      const attachToLeaseId = v.attach === undefined ? undefined : Number(v.attach);
+      if (attachToLeaseId !== undefined && (!Number.isSafeInteger(attachToLeaseId) || attachToLeaseId < 1)) throw new UsageError("--attach must be a positive integer");
       ctx = buildCtx(io.cwd, io.env, "none");
       const leaseDeps: LeaseDeps = { env: io.env, homedir, now: ctx.now, procStart, bootId, readMounts, hostProbe: realHostProbe() };
-      const sizeReader: HistoryReader = identity => (["setup", "prepare", "test"] as const).flatMap(kind => ctx!.store.commandSamples.recent(identity.checkout, kind, identity.command));
+      const dbPath = leaseDbPath(io.env, homedir);
+      const sizeReader: HistoryReader = identity => {
+        const samples = recentSamples(dbPath, leaseDeps, identity.checkout, profileKey(identity.command));
+        if (samples.length >= PROFILE_MIN_SAMPLES) return samples.map(sample => ({ id: sample.id, wallMs: sample.wallMs, cpuRatio: sample.cpuRatio, peakRssBytes: sample.peakRssBytes }));
+        return (["setup", "prepare", "test"] as const).flatMap(sampleKind => ctx!.store.commandSamples.recent(identity.checkout, sampleKind, identity.command));
+      };
       const runId = io.env.MAESTRO_RUN_ID;
       const run = runId ? ctx.store.getRun(runId) : undefined;
       const attempt = run ? ctx.store.attempts(run.id).at(-1) : undefined;
       const associated = run?.status === "running" && attempt && attempt.ended_at === undefined;
+      const reader = process.platform === "darwin"
+        ? createDarwinReader({ run: (args) => {
+          try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
+          catch (error) {
+            const failure = error as { stdout?: string; status?: number };
+            return { stdout: failure.stdout ?? "", status: failure.status ?? 1 };
+          }
+        } })
+        : createLinuxReader();
       const result = await runLeaseExec({
         command: commandTail.join(" "), ...(typeof v["tool-use-id"] === "string" ? { toolUseId: v["tool-use-id"] } : {}),
-        configured: configuredCommands(ctx.cfg), dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: ctx.cfg.leaseCapacity, sizeReader,
+        ...(kind !== undefined ? { kind: kind as ExplicitKind } : {}), ...(attachToLeaseId !== undefined ? { attachToLeaseId } : {}),
+        configured: configuredCommands(ctx.cfg), dbPath, leaseDeps, cap: ctx.cfg.leaseCapacity, sizeReader, reader,
+        clock: { now: () => performance.now(), sleep: (ms) => new Promise<void>(resolve => setTimeout(resolve, ms)) },
         holder: { pid: process.pid, start: procStart(process.pid) ?? "", bootId: bootId() ?? "" },
         runId: associated ? run!.id : null, attemptN: associated ? attempt!.n : null,
         priority: associated ? execLeasePriority(ctx.store, io.env.MAESTRO_RUN_TOKEN, run) : 0,
@@ -344,14 +370,27 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       return result.exitCode;
     }
     if (cmd === "mcp") {
-      if (pos.length) throw new UsageError("usage: maestro mcp [--worker]");
+      if (pos.length || (v.worker === true && v.restart === true)) throw new UsageError("usage: maestro mcp [--worker | --restart]");
+      if (v.restart === true) {
+        const result = await ensureMcpDaemon({
+          env: io.env, ...daemonHostDefaults(io.env), restart: true,
+        });
+        json(io, { url: result.url, pid: result.pid, replaced: result.replaced });
+        return OK;
+      }
       if (v.worker === true) {
         ctx = buildCtx(io.cwd, io.env, "none");
-        const sizeReader: HistoryReader = identity => identity.kind === "explicit"
-          ? (["setup", "prepare", "test"] as const).flatMap(kind => ctx!.store.commandSamples.recent(identity.checkout, kind, identity.command))
-          : ctx!.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+        const dbPath = leaseDbPath(io.env, homedir);
         const leaseDeps: LeaseDeps = { env: io.env, homedir, now: ctx.now, procStart, bootId, readMounts, hostProbe: realHostProbe() };
-        const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s, sizeReader } satisfies WorkerLeaseDeps;
+        const sizeReader: HistoryReader = identity => identity.kind === "explicit"
+          ? (() => {
+            const samples = recentSamples(dbPath, leaseDeps, identity.checkout, profileKey(identity.command));
+            return samples.length >= PROFILE_MIN_SAMPLES
+              ? samples.map(sample => ({ id: sample.id, wallMs: sample.wallMs, cpuRatio: sample.cpuRatio, peakRssBytes: sample.peakRssBytes }))
+              : (["setup", "prepare", "test"] as const).flatMap(kind => ctx!.store.commandSamples.recent(identity.checkout, kind, identity.command));
+          })()
+          : ctx!.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
+        const lease = { dbPath, leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s, sizeReader } satisfies WorkerLeaseDeps;
         let workerLease: WorkerLeaseDeps | undefined;
         try {
           const runId = resolveToken(ctx.store, io.env.MAESTRO_RUN_TOKEN).runId;
@@ -366,16 +405,22 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
       const liveCtx = ctx;
+      const dbPath = leaseDbPath(io.env, homedir);
+      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
       const sizeReader: HistoryReader = identity => {
         if (configError) throw configError;
         if (!liveCtx) throw new Error("MCP configuration is unavailable");
         return identity.kind === "explicit"
-          ? (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command))
+          ? (() => {
+            const samples = recentSamples(dbPath, leaseDeps, identity.checkout, profileKey(identity.command));
+            return samples.length >= PROFILE_MIN_SAMPLES
+              ? samples.map(sample => ({ id: sample.id, wallMs: sample.wallMs, cpuRatio: sample.cpuRatio, peakRssBytes: sample.peakRssBytes }))
+              : (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command));
+          })()
           : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
       };
-      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
       const sessionId = claudeSessionIdFor(claudeConfigDir(io.env), process.ppid, io.env);
-      const lease = { dbPath: leaseDbPath(io.env, homedir), leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
+      const lease = { dbPath, leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
         opener: systemOpener(io.env, process.platform),
         hasDisplay: hasDisplay(io.env, process.platform),
@@ -605,6 +650,18 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         const signoff = loadConfig(root, io.env).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
         return OK;
+      }
+      case "_mcp-daemon": {
+        if (pos.length !== 2 || !/^\d+$/.test(pos[1]!) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) {
+          throw new UsageError("usage: maestro _mcp-daemon <state-dir> <port>");
+        }
+        const stateDir = resolve(pos[0]!);
+        const daemon = createDaemon({ env: io.env, stateDir, build: readBuildStamp() ?? "development" });
+        await daemon.listen(Number(pos[1]));
+        const drainAndClose = () => { void daemon.drain().then(() => daemon.close()).finally(() => process.exit(0)); };
+        process.once("SIGTERM", drainAndClose);
+        process.once("SIGINT", drainAndClose);
+        return await new Promise<number>(() => {});
       }
       case "_proxy": {
         if (pos.length !== 4 || !/^\d+$/.test(pos[1]!) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) throw new UsageError("usage: maestro _proxy <root> <port> <target> <slug>");
@@ -859,7 +916,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         if (sub === "status") {
           const out = await queueStatus(ctx);
           if (v.json === true) json(io, out);
-          else io.stdout.write(`driver: ${out.driver.state}${out.driver.reason ? ` (${out.driver.reason})` : ""}${out.driver.next_step ? `; ${out.driver.next_step}` : ""}\n${out.entries.map(e => `#${e.pr} ${e.state}${e.reason ? `: ${e.reason}` : ""}`).join("\n")}\n`);
+          else io.stdout.write(renderQueueStatus(out));
           return OK;
         }
         if (sub === "resume") {

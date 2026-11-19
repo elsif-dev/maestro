@@ -66,6 +66,44 @@ test("queue status without --json prints driver health before entries", async t 
   assert.match(status.stdout, /^driver: dead \(no driver\); .*maestro queue resume\)\n#2 queued\n$/);
 });
 
+test("F5 S6: CLI mismatch block preserves full 40/64-character tree and SHA identifiers", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const sha = "1b2c3d4e5f60718293a4b5c6d7e8f90123456789";
+  const expected = "8a3f9c20d14b672e9f0c31a86bd47210c5e83f61";
+  const sha256Tree = "0123456789abcdef".repeat(4);
+  const a = p.store.mergeQueue.insert({ pr: 482, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "merged", merge_sha: sha, updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 483, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "failed", reason: `batch stopped after tree mismatch; expected_tree=${expected}; actual_tree=${sha256Tree}`, updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const api = p.store.mergeQueue.batches as typeof p.store.mergeQueue.batches & { recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string; state: "confirmed_mismatch"; drain: "stopped"; nextStep: string; at: number }): boolean };
+  assert.equal(api.recordIncident({ batchId: batch.id, entryId: a.id, landedPr: a.pr, mergeSha: sha, expectedTree: expected, actualTree: sha256Tree, state: "confirmed_mismatch", drain: "stopped", nextStep: "inspect the incident and reconcile main before deciding what to do next.", at: 4 }), true);
+  const shown = await maestro(p, ["queue", "status"]);
+  const json = await maestro(p, ["queue", "status", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(json.code, 0, json.stderr);
+  assert.match(shown.stdout, new RegExp(`TREE MISMATCH: batch=batch-${batch.id} landed_pr=482 merge_sha=${sha}`));
+  assert.match(shown.stdout, new RegExp(`expected_tree=${expected}`));
+  assert.match(shown.stdout, new RegExp(`actual_tree=${sha256Tree}`));
+  assert.match(shown.stdout, /DRAIN STOPPED: no further merges or automatic restack\./);
+  assert.match(shown.stdout, /NEXT STEP: inspect the incident and reconcile main before deciding what to do next\./);
+  assert.equal(json.json.incident.expected_tree, expected);
+  assert.equal(json.json.incident.actual_tree, sha256Tree);
+  assert.equal(json.json.entries[0].batch_id, `batch-${batch.id}`);
+  assert.equal(json.json.entries[1].batch_id, `batch-${batch.id}`);
+});
+
+test("F5 S12: CLI green progress prints batch id and member index", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const entries = ["merged", "merging", "queued", "queued"].map((state, i) => p.store.mergeQueue.insert({
+    pr: 481 + i, branch: `b${i}`, worktree: `/w/${i}`, report_to: "o", enqueued_at: i + 1,
+    state: state as "merged" | "merging" | "queued", ...(i === 0 ? { merge_sha: "7aa1e31f0478c921df9673645530b513b7ecb8a1" } : {}), updated_at: i + 1,
+  }));
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: entries.map(e => e.id), at: 5 });
+  const shown = await maestro(p, ["queue", "status"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, new RegExp(`#481 merged: merge_sha=7aa1e31f0478c921df9673645530b513b7ecb8a1\\s+batch_id=batch-${batch.id}`));
+  assert.match(shown.stdout, new RegExp(`#482 merging\\s+batch_id=batch-${batch.id}\\s+\\(2 of 4\\)`));
+});
+
 test("queue status exposes a retained idle lock without calling it a live driver", async t => {
   const p = makeProject();
   t.after(() => p.store.close());

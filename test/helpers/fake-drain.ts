@@ -28,9 +28,15 @@ export function createFakeDrain() {
   const combinedDiffScripts: Array<{ baseTree: string; tipTree: string; paths?: string[]; error?: Error }> = [];
   const launchFailures: Error[] = [];
   const launchAttempts: DispatchRequest[] = [];
+  const mainReads = new Map<string, { tree?: string; error?: Error }>();
+  const headPushes: Array<{ entryId: number; survivorIndex: number; sha: string; tree: string }> = [];
+  const heads = new Map<number, { sha: string; tree: string }>();
+  const ownerHeads = new Map<number, string>();
+  const remoteHeads = new Map<number, string>();
   let nextId = 1;
   let currentMain: string | null = null;
   let lastVerifiedTree: string | null = null;
+  let postMergeReadPending = false;
 
   const qaReport = (run_id: string, script: QaScript): FakeWait["reports"][number] => {
     const classified = classifyQa(script);
@@ -47,6 +53,7 @@ export function createFakeDrain() {
     calls,
     launchAttempts,
     merges,
+    headPushes,
     stackCalls,
     get currentMain() { return currentMain; },
     get lastVerifiedTree() { return lastVerifiedTree; },
@@ -66,6 +73,25 @@ export function createFakeDrain() {
       return [...script.paths];
     },
     scriptPrMerge(script: ScriptedMerge) { mergeScripts.push({ ...script, result: { ...script.result } }); },
+    scriptMainTree(read: { phase: "pre" | "post"; afterMerges: number; tree?: string; error?: Error }) {
+      mainReads.set(`${read.phase}:${read.afterMerges}`, { tree: read.tree, error: read.error });
+    },
+    scriptHeadPush(entryId: number, sha: string, tree: string, survivorIndex: number) {
+      headPushes.push({ entryId, sha, tree, survivorIndex });
+      heads.set(entryId, { sha, tree });
+      ownerHeads.set(entryId, sha);
+      remoteHeads.set(entryId, sha);
+    },
+    headOf(entryId: number) { return heads.get(entryId); },
+    changeRecordedHead(entryId: number, sha: string) {
+      const previous = heads.get(entryId);
+      if (!previous) throw new FakeDrainError("unscripted");
+      heads.set(entryId, { ...previous, sha });
+    },
+    ownerHeadOf(entryId: number) { return ownerHeads.get(entryId); },
+    remoteHeadOf(entryId: number) { return remoteHeads.get(entryId); },
+    moveOwnerHead(entryId: number, sha: string) { ownerHeads.set(entryId, sha); },
+    moveRemoteHead(entryId: number, sha: string) { remoteHeads.set(entryId, sha); },
     dispatchCount(role: string) { return calls.filter(call => call.role === role).length; },
     dispatch(req: DispatchRequest): DispatchReturn {
       launchAttempts.push(req);
@@ -140,7 +166,10 @@ export function createFakeDrain() {
       if (script.ci_wait_ms !== undefined) log.ci_wait_ms = script.ci_wait_ms;
       if (script.tree !== undefined) log.tree = script.tree;
       merges.push(log);
-      if (script.result.merged) currentMain = lastVerifiedTree = script.tree!;
+      if (script.result.merged) {
+        currentMain = lastVerifiedTree = script.tree!;
+        postMergeReadPending = true;
+      }
       return script.result;
     },
     setMain(tree: string) { currentMain = tree; },
@@ -158,7 +187,13 @@ export function createFakeDrain() {
     conflict(fixture: ConflictFixture) { return { class: fixture.class, paths: [...fixture.paths] }; },
     scriptOwnerDirty(entryId: number, paths: string[]) { ownerPaths.set(entryId, [...paths]); },
     scriptStack(script: StackScript) { stackScripts.push(script); },
-    mainTree() { return currentMain ?? "main-tree"; },
+    mainTree() {
+      const phase = postMergeReadPending ? "post" : "pre";
+      if (postMergeReadPending) postMergeReadPending = false;
+      const read = mainReads.get(`${phase}:${merges.length}`);
+      if (read?.error) throw read.error;
+      return read?.tree ?? currentMain ?? "main-tree";
+    },
     prepareStack(batchId: number, path: string, baseTree: string) { stackCalls.push({ op: "prepare", batchId, path, baseTree }); },
     ownerDirty(entry: { id: number }) { stackCalls.push({ op: "ownerDirty", entryId: entry.id }); return { dirty: (ownerPaths.get(entry.id)?.length ?? 0) > 0, paths: [...(ownerPaths.get(entry.id) ?? [])] }; },
     apply(entry: { id: number; pr?: number }, stackPath: string) {

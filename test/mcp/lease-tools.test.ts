@@ -137,7 +137,7 @@ test("F5 S11 both servers expose the four lease tools with byte-identical descri
     assert.deepEqual(onController.inputSchema, onWorker.inputSchema, `${name} schema must match across servers`);
   }
   const acquireSchema = controllerTools.find((tool: any) => tool.name === "lease_acquire").inputSchema;
-  assert.deepEqual(Object.keys(acquireSchema.properties), ["command"]);
+  assert.deepEqual(Object.keys(acquireSchema.properties), ["command", "kind"]);
   assert.equal(acquireSchema.additionalProperties, false, "lease_acquire must use a strict object schema");
   const pollSchema = controllerTools.find((tool: any) => tool.name === "lease_poll").inputSchema;
   assert.deepEqual(Object.keys(pollSchema.properties), ["lease_id"]);

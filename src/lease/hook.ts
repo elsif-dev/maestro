@@ -14,12 +14,12 @@ import { openStore } from "../store/sqlite.ts";
 import { shellQuoteArgv } from "../runtimes/runtime.ts";
 
 export type LeaseHookStrategy = "deny" | "grant";
-export type HeldGrant = { ownerKey: string; runId: string | null; holderPid: number; holderStart: string; bootId: string };
+export type HeldGrant = { ownerKey: string; runId: string | null; holderPid: number; holderStart: string; bootId: string; leaseId?: number };
 export type HeldLeaseReader = (checkout: string, command: string) => HeldGrant[];
 export type HookDecision =
   | { kind: "silent" }
   | { kind: "deny"; commands: string[]; json: string; events: BypassEvent[] }
-  | { kind: "rewrite"; json: string }
+  | { kind: "rewrite"; json: string; events?: BypassEvent[] }
   | { kind: "pass"; commands: string[]; events: BypassEvent[] };
 
 export function denyReason(commands: string): string {
@@ -63,18 +63,27 @@ export function decideLeaseHook(input: {
   if (fields.tool !== "Bash" || typeof fields.command !== "string" || !fields.command) return { kind: "silent" };
   const match = matchHeavyCommand(fields.command, input.configured);
   if (!match.matched) return { kind: "silent" };
-  const commands = match.commands.map(c => c.command);
+  const commands = match.commands.map(c => c.raw);
   const runId = input.env.MAESTRO_RUN_ID || null;
   const checkout = input.checkout ?? fields.cwd ?? "";
-  const covered = input.bootId !== null && commands.every(command => input.readGrants(checkout, command).some(row => {
-    const live = row.bootId === input.bootId && input.procStart(row.holderPid) === row.holderStart;
+  const bootId = input.bootId;
+  const coveringGrant = (command: string): HeldGrant | undefined => bootId === null ? undefined : input.readGrants(checkout, command).find(row => {
+    const live = row.bootId === bootId && input.procStart(row.holderPid) === row.holderStart;
     const belongsToCaller = runId
       ? row.ownerKey === `run:${runId}` && row.runId === runId
       : input.ancestors.some(a => a.pid === row.holderPid && a.start === row.holderStart);
     return live && belongsToCaller;
-  }));
+  });
+  const grantsByCommand = bootId === null ? [] : commands.map(command => coveringGrant(command));
+  const covered = bootId !== null && grantsByCommand.every(grant => grant !== undefined);
   if (covered) {
-    return { kind: "pass", commands, events: commands.map(command => ({ at: input.now ?? Date.now(), runtime: "claude", outcome: "passed", checkout, command, runId, toolUseId: fields.toolUseId })) };
+    const events: BypassEvent[] = commands.map(command => ({ at: input.now ?? Date.now(), runtime: "claude" as const, outcome: "passed" as const, checkout, command, runId, toolUseId: fields.toolUseId }));
+    const leaseId = grantsByCommand[0]?.leaseId;
+    if (leaseId !== undefined && !match.background) {
+      const wrapperArgs = [input.execPath, input.scriptPath, "lease", "exec", "--attach", String(leaseId), ...(fields.toolUseId ? ["--tool-use-id", fields.toolUseId] : []), "--", fields.command];
+      return { kind: "rewrite", json: hookJson("allow", undefined, { ...fields.input, command: shellQuoteArgv(wrapperArgs) }), events };
+    }
+    return { kind: "pass", commands, events };
   }
   if (input.strategy === "deny" || match.background) {
     const reason = input.strategy === "grant" && match.background
@@ -112,6 +121,7 @@ type HookOptions = {
   bootId?: string | null; execPath?: string; scriptPath?: string;
   appendEvent?: (event: BypassEvent) => void; homedir?: () => string;
   openStore?: typeof openStore;
+  checkout?: string;
   stdin?: unknown; stdout?: { write(value: string): unknown }; stderr?: { write(value: string): unknown };
 };
 
@@ -148,7 +158,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       checkout = run.checkout;
       leasePath = leaseDbPath(options.env, home);
     } else {
-      checkout = controllerCheckout(selected);
+      checkout = options.checkout ?? controllerCheckout(selected);
       leasePath = leaseDbPath(options.env, home);
     }
     const currentBoot = options.bootId === undefined ? systemBootId() : options.bootId;
@@ -160,9 +170,9 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       if (!existsSync(leasePath)) return [];
       const db = new DatabaseSync(leasePath, { readOnly: true, timeout: 0 });
       try {
-        const rows = db.prepare("SELECT owner_key, run_id, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND state='granted' AND checkout=? AND command_key=?").all(pathCheckout, command) as Array<Record<string, unknown>>;
+        const rows = db.prepare("SELECT id, owner_key, run_id, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND state='granted' AND checkout=? AND command_key=?").all(pathCheckout, command) as Array<Record<string, unknown>>;
         if ((options.now ?? Date.now)() - started > (options.deadlineMs ?? 500)) throw new Error("snapshot deadline exceeded");
-        return rows.filter(row => row.boot_id === currentBoot && proc(Number(row.holder_pid)) === String(row.holder_start)).map(row => ({ ownerKey: String(row.owner_key), runId: row.run_id == null ? null : String(row.run_id), holderPid: Number(row.holder_pid), holderStart: String(row.holder_start), bootId: String(row.boot_id) }));
+        return rows.filter(row => row.boot_id === currentBoot && proc(Number(row.holder_pid)) === String(row.holder_start)).map(row => ({ ownerKey: String(row.owner_key), runId: row.run_id == null ? null : String(row.run_id), holderPid: Number(row.holder_pid), holderStart: String(row.holder_start), bootId: String(row.boot_id), leaseId: Number(row.id) }));
       } finally { db.close(); }
     });
     const scriptPath = options.scriptPath ?? process.argv[1];
@@ -176,18 +186,21 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       scriptPath, checkout,
       now: (options.now ?? Date.now)() });
     if (result.kind === "silent") return finish(0, "", "");
+    const events = result.events;
+    if (events && events.length) {
+      if (!options.appendEvent && !store) {
+        try {
+          store = open(join(config.dir, "maestro.db"));
+        } catch { /* Event accounting is best effort after the decision is fixed. */ }
+      }
+      for (const event of events) {
+        try {
+          if (options.appendEvent) options.appendEvent(event);
+          else if (store) appendBypassEvent(store, event);
+        } catch { /* Accounting is best effort after the decision is fixed. */ }
+      }
+    }
     if (result.kind === "rewrite") return finish(0, result.json, "");
-    if (!options.appendEvent && !store) {
-      try {
-        store = open(join(config.dir, "maestro.db"));
-      } catch { /* Event accounting is best effort after the decision is fixed. */ }
-    }
-    for (const event of result.events) {
-      try {
-        if (options.appendEvent) options.appendEvent(event);
-        else if (store) appendBypassEvent(store, event);
-      } catch { /* Accounting is best effort after the decision is fixed. */ }
-    }
     return result.kind === "deny" ? finish(0, result.json, "") : finish(0, "", "");
   } catch (error) {
     return finish(0, "", `lease hook failed open: ${error instanceof Error ? error.message : String(error)}\n`);

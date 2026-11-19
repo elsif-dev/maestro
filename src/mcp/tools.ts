@@ -44,7 +44,7 @@ import { wrapupFinalize, wrapupPrepare, wrapupSummary } from "../session/wrapup.
 import type { Opener } from "../serve/opener.ts";
 import { createExplicitLeaseService, type ExplicitServiceDeps } from "../lease/explicit.ts";
 import { adoptExplicit, type Holder, type LeaseDeps } from "../lease/db.ts";
-import { controllerOwnerKey } from "../lease/controller-owner.ts";
+import { controllerOwnerKey, type CallerIdentityResolver } from "../lease/controller-owner.ts";
 import type { HistoryReader } from "../lease/size.ts";
 
 export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number; sessionId?: string };
@@ -58,7 +58,7 @@ const leaseDescriptions = {
 
 export function registerLeaseTools(server: McpServer, service: ReturnType<typeof createExplicitLeaseService>): void {
   const invoke = (fn: () => unknown) => { try { return ok(fn()); } catch (e) { return fail(e instanceof Error ? e.message : String(e)); } };
-  server.registerTool("lease_acquire", { description: leaseDescriptions.lease_acquire, inputSchema: z.object({ command: z.string() }).strict() }, a => invoke(() => service.acquire(a.command)));
+  server.registerTool("lease_acquire", { description: leaseDescriptions.lease_acquire, inputSchema: z.object({ command: z.string(), kind: z.enum(["suite", "file", "compile", "install"]).optional() }).strict() }, a => invoke(() => service.acquire(a.command, a.kind)));
   const idSchema = z.object({ lease_id: z.number().int().positive().refine(Number.isSafeInteger, "must be a positive safe integer") }).strict();
   server.registerTool("lease_poll", { description: leaseDescriptions.lease_poll, inputSchema: idSchema }, a => invoke(() => service.poll(a.lease_id)));
   server.registerTool("lease_cancel", { description: leaseDescriptions.lease_cancel, inputSchema: idSchema }, a => invoke(() => service.cancel(a.lease_id)));
@@ -111,28 +111,39 @@ const taskState = z.enum(["open", "in_progress", "done", "failed", "cancelled"])
  * The Maestro MCP server. `getCtx` is called per tool call, so the context
  * (store, config) is opened lazily and by whoever owns the environment.
  */
-export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps): McpServer {
+export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Record<string, string>, openDeps?: { opener: Opener; hasDisplay: boolean }, stale?: () => string | undefined, lease?: ControllerLeaseDeps, resolveCaller?: CallerIdentityResolver): McpServer {
   const server = new McpServer({ name: "maestro", version: VERSION });
   if (lease) {
     const checkout = controllerCheckout(cwd);
     const parentPid = lease.parentPid;
     // The owner key is bound to the Claude session (or, without one, the Claude process), never to this
     // server process, so an MCP reconnect or `session restart` keeps the session's leases (#225).
-    let owner: { key: string; holder: Holder; adopted: boolean } | undefined;
+    let stdioOwner: { key: string; holder: Holder; adopted: boolean } | undefined;
     const resolveOwner = () => {
-      if (!owner) {
-        const start = lease.leaseDeps.procStart(parentPid);
-        const boot = lease.leaseDeps.bootId();
-        if (start === null || boot === null) throw new Error("controller holder identity unavailable");
-        const holder = { pid: parentPid, start, bootId: boot };
-        owner = { key: controllerOwnerKey(lease.dbPath, lease.sessionId ? { sessionId: lease.sessionId } : { holder }, checkout), holder, adopted: false };
+      if (!resolveCaller) {
+        if (!stdioOwner) {
+          const start = lease.leaseDeps.procStart(parentPid);
+          const bootId = lease.leaseDeps.bootId();
+          if (start === null || bootId === null) throw new Error("controller holder identity unavailable");
+          const holder = { pid: parentPid, start, bootId };
+          stdioOwner = { key: controllerOwnerKey(lease.dbPath, lease.sessionId ? { sessionId: lease.sessionId } : { holder }, checkout), holder, adopted: false };
+        }
+        if (!stdioOwner.adopted) { adoptExplicit(lease.dbPath, lease.leaseDeps, stdioOwner.key, checkout, stdioOwner.holder); stdioOwner.adopted = true; }
+        return { ownerKey: stdioOwner.key, checkout, runId: null, attemptN: null, holder: stdioOwner.holder };
       }
-      if (!owner.adopted) { adoptExplicit(lease.dbPath, lease.leaseDeps, owner.key, checkout, owner.holder); owner.adopted = true; }
-      return { ownerKey: owner.key, checkout, runId: null, attemptN: null, holder: owner.holder };
+      const caller = resolveCaller?.();
+      const currentCheckout = caller?.checkout ?? checkout;
+      const currentHolder: Holder | undefined = caller?.holder;
+      if (!caller?.sessionId && !currentHolder) throw new Error("controller holder identity unavailable");
+      const identity = caller?.sessionId ? { sessionId: caller.sessionId } : { holder: currentHolder! };
+      const key = controllerOwnerKey(lease.dbPath, identity, currentCheckout);
+      // Adoption is idempotent, so refresh holder ownership on each resolver-backed call.
+      if ("holder" in identity && identity.holder && existsSync(lease.dbPath)) adoptExplicit(lease.dbPath, lease.leaseDeps, key, currentCheckout, identity.holder);
+      return { ownerKey: key, checkout: currentCheckout, runId: null, attemptN: null, ...(currentHolder ? { holder: currentHolder } : {}) };
     };
     // Take over the session's leases at startup, before another process reclaims them from an exited holder.
     // With no lease database there is nothing to take over, and startup must not write to the lease home.
-    if (existsSync(lease.dbPath)) try { resolveOwner(); } catch { /* retried on the first lease tool call */ }
+    if (!resolveCaller && existsSync(lease.dbPath)) try { resolveOwner(); } catch { /* retried on the first lease tool call */ }
     const svc = createExplicitLeaseService({ ...lease, resolveOwner });
     registerLeaseTools(server, svc);
   }
@@ -408,7 +419,8 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       task: z.string().optional().describe("Open task to bind to this run"),
     }),
   }, (a) => guarded(() => {
-    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? process.cwd(), controllerCwd: cwd, detach: true };
+    const callerCwd = resolveCaller?.().cwd ?? cwd;
+    const o: Parameters<typeof dispatch>[1] = { role: a.role, brief: a.brief, cwd: a.cwd ?? callerCwd, controllerCwd: callerCwd, detach: true };
     if (a.tier !== undefined) o.tier = a.tier;
     if (a.label !== undefined) o.label = a.label;
     if (a.tags !== undefined) o.tags = a.tags;

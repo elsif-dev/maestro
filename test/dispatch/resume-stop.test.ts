@@ -38,6 +38,14 @@ test("S40: a resume keeps tier, runtime and model, resumes the session, ignores 
   assert.deepEqual(Object.keys(d), ["run_id"]);
 });
 
+test("resume names the daemon startup error and stdio escape hatch", async () => {
+  const p = makeProject();
+  const first = await dispatch(p.ctx(), { role: "ts-writer", brief: "one", cwd: p.root, detach: false }) as Report;
+  const ctx = p.ctx({ mcpDaemon: async () => { throw new Error("pid 123 exited before becoming healthy"); } });
+  await assert.rejects(() => resume(ctx, { runId: first.run_id, brief: "again", detach: true }),
+    /pid 123 exited before becoming healthy.*MAESTRO_MCP_DAEMON=off/);
+});
+
 test("resume prepends sent parent messages oldest first and delivers them", async () => {
   const p = makeProject();
   const ctx = p.ctx();

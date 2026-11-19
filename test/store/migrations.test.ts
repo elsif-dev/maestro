@@ -21,10 +21,22 @@ test("S3: project batch migrations do not change the lease database major versio
   try {
     assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
-    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta"]);
+    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta", "lease_sample"]);
     const columns = (db.prepare("PRAGMA table_info(lease)").all() as { name: string }[]).map(r => r.name);
     assert.equal(columns.includes("priority"), true);
     assert.equal(columns.some(name => name.startsWith("batch_") || name === "qa_run_id" || name === "review_run_id"), false);
+  } finally { db.close(); }
+});
+
+test("F5 pushed SHA is included in the incident migration", () => {
+  const id = "2026-11-18-merge-queue-batch-incidents-and-heads";
+  assert.equal(migrations.filter(m => m.id === id).length, 1);
+  assert.equal(migrations.some(m => m.id === "2026-11-18-merge-queue-batch-pushed-sha"), false);
+  assert.match(migrations.find(m => m.id === id)?.sql ?? "", /ADD COLUMN pushed_sha TEXT/);
+  const db = new DatabaseSync(":memory:");
+  try {
+    migrate(db);
+    assert.equal(hasColumn(db, "merge_queue_batch_members", "pushed_sha"), true);
   } finally { db.close(); }
 });
 
@@ -75,6 +87,28 @@ test("S14 gate event schema is appended and stage accepts future free-text value
   const db = new DatabaseSync(":memory:");
   migrate(db);
   assert.equal(hasTable(db, "gate_events"), true);
+  db.close();
+});
+
+test("S7 tokens checkout, kind and scope migration upgrades an existing DB and preserves tokens", () => {
+  const tokenMigration = migrations.find(m => /ALTER TABLE tokens ADD COLUMN checkout/i.test(m.sql));
+  assert.ok(tokenMigration, "a new token identity migration must exist");
+  const tokensIndex = migrations.findIndex(m => /CREATE TABLE tokens/i.test(m.sql));
+  const tokenMigrationIndex = migrations.indexOf(tokenMigration);
+  assert.ok(tokenMigrationIndex > tokensIndex, "token identity migration follows token table creation");
+  assert.match(tokenMigration.sql, /checkout\s+TEXT/i);
+  assert.match(tokenMigration.sql, /kind\s+TEXT\s+NOT NULL\s+DEFAULT\s+'worker'/i);
+  assert.match(tokenMigration.sql, /scope\s+TEXT/i);
+
+  const path = tmpDb();
+  const db = new DatabaseSync(path);
+  migrate(db, migrations.slice(0, tokenMigrationIndex));
+  db.prepare("INSERT INTO tokens (hash, run_id, scopes, issued_at, revoked_at) VALUES (?, ?, ?, ?, NULL)")
+    .run("preserved-hash", "run-1", JSON.stringify(["ask"]), 17);
+  migrate(db, migrations);
+  const row = db.prepare("SELECT hash, run_id, scopes, issued_at, checkout, kind, scope FROM tokens WHERE hash = ?")
+    .get("preserved-hash") as { hash: string; run_id: string; scopes: string; issued_at: number; checkout: string | null; kind: string; scope: string | null };
+  assert.deepEqual({ ...row }, { hash: "preserved-hash", run_id: "run-1", scopes: '["ask"]', issued_at: 17, checkout: null, kind: "worker", scope: null });
   db.close();
 });
 

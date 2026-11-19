@@ -1,4 +1,5 @@
 import { redact } from "../bugreport/redact.ts";
+import type { QueueStatus, StatusEntry } from "./ops.ts";
 
 export type QueueHeader = { generation: number; driverId: string; runId: string; model: string; workspace: string; session: string; continuationOf?: string };
 export type QueueState = { pr: number; branch: string; state: string; testedTree?: string; sha?: string; reason?: string };
@@ -11,10 +12,44 @@ export type QueueRenderOptions = { header?: QueueHeader; states?: QueueState[]; 
 
 const emptyRedactionContext = { env: {}, projectRoot: "", home: "" };
 export function redactQueueText(value: string): string {
+  return redactQueueLine(value).replace(/\b[A-Fa-f0-9]{64}\b/g, "<redacted>");
+}
+export function redactQueueLine(value: string): string {
   return redact(value, emptyRedactionContext)
-    .replace(/\b[A-Fa-f0-9]{64}\b/g, "<redacted>")
     .replace(/\b(?:MAESTRO_RUN_TOKEN|MAESTRO_API_TOKEN)\s*[=:]\s*[^\s,;]+/gi, match => `${match.slice(0, match.search(/[=:]/))}=<redacted>`)
     .replace(/[\r\n\t]+/g, " ");
+}
+
+function statusEntryLine(entry: StatusEntry): string {
+  const detail = entry.merge_sha ? `: merge_sha=${redactQueueLine(entry.merge_sha)}`
+    : entry.reason ? `: ${entry.batch_activity?.includes("handed to F6") ? "batch QA " : ""}${redactQueueLine(entry.reason)}`
+      : entry.batch_activity ? `: ${entry.batch_activity.includes("handed to F6") ? "batch QA " : ""}${redactQueueLine(entry.batch_activity)}` : "";
+  const label = `#${entry.pr} ${entry.state}${detail}`;
+  const batch = entry.batch_id ? `${detail ? "  " : " ".repeat(Math.max(2, 33 - label.length))}batch_id=${redactQueueLine(entry.batch_id)}` : "";
+  const progress = entry.batch_progress ? `  (${entry.batch_progress.member_index} of ${entry.batch_progress.total})` : "";
+  return `${label}${batch}${progress}`;
+}
+
+export function renderQueueStatus(out: QueueStatus): string {
+  const lines = [`driver: ${out.driver.state}${out.driver.reason ? ` (${redactQueueLine(out.driver.reason)})` : ""}${"next_step" in out.driver && out.driver.next_step ? `; ${redactQueueLine(out.driver.next_step)}` : ""}`];
+  lines.push(...out.entries.map(statusEntryLine));
+  if (out.entries.some(entry => entry.batch_activity === "restacked on external main tree; new QA required")) {
+    lines.push("No member was bounced. No further merge until the new batch QA is green.");
+  } else if (out.entries.some(entry => entry.state === "bounced" && entry.batch_id)
+    && out.entries.some(entry => entry.batch_activity?.includes("removal; new QA required"))) {
+    const bounced = out.entries.find(entry => entry.state === "bounced" && entry.batch_id)!;
+    lines.push(`Only PR #${bounced.pr} was bounced. Remaining members are being retested.`);
+  }
+  if (out.incident) {
+    const incident = out.incident;
+    lines.push(`TREE MISMATCH: batch=${redactQueueLine(incident.batch_id)} landed_pr=${incident.landed_pr} merge_sha=${redactQueueLine(incident.merge_sha)}`);
+    lines.push(`expected_tree=${redactQueueLine(incident.expected_tree)}`);
+    lines.push(`actual_tree=${incident.actual_tree === null ? "unknown" : redactQueueLine(incident.actual_tree)}`);
+    lines.push("DRAIN STOPPED: no further merges or automatic restack.");
+    const nextStep = redactQueueLine(incident.next_step);
+    lines.push(`NEXT STEP: ${nextStep}${/[.!?]$/.test(nextStep) ? "" : "."}`);
+  }
+  return lines.join("\n") + "\n";
 }
 function clean(value: string): string { return redactQueueText(value); }
 function compact(value: string, max = 96): string {

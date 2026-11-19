@@ -1,5 +1,6 @@
 import type { MergeResult } from "../pr/merge.ts";
 import type { Gate, GateName } from "../pr/gates.ts";
+import type { MergeQueueBatch, QueueEntry, Store } from "../store/store.ts";
 
 export type { MergeResult, Gate, GateName };
 
@@ -40,7 +41,11 @@ export function classifyQa(input: QaInput): ClassifiedQa {
   return { class: "inconclusive", reason: "name_count" };
 }
 
-export type ScriptedMerge = { result: MergeResult; tree?: string; ci_wait_ms?: number };
+export type ScriptedMerge = {
+  result: Omit<MergeResult, "gates"> & { gates: Array<Gate & { error?: { op: "read" | "merge"; detail: string } }> };
+  tree?: string;
+  ci_wait_ms?: number;
+};
 export type ConflictClass = "clean" | "trivial" | "non_trivial";
 export type ConflictFixture = { class: ConflictClass; paths: string[] };
 export type TreeRef = { commit: string; tree: string };
@@ -58,6 +63,55 @@ export interface StackBoundary<Entry = { id: number; branch: string; worktree: s
   resetStack(batchId: number, path: string, baseTree: string): void;
   removeStack(batchId: number, path: string): void;
 }
+
+export type BatchMergeResult =
+  | { kind: "closed" }
+  | { kind: "handoff"; reason: "not_green" | "precondition" | "gate_refused" | "external_move" | "read_error" }
+  | { kind: "stop"; reason: "pending_comparison" | "confirmed_mismatch" | "uncertain_merge" };
+
+export interface MergeBoundary {
+  prMerge(member: QueueEntry): Promise<MergeResult>;
+  mainTree(): string;
+}
+
+export type CreateMergeBoundary = (deps: {
+  repo: string;
+  mainRef: string;
+  env: Record<string, string>;
+  prMerge(member: QueueEntry): Promise<MergeResult>;
+}) => MergeBoundary;
+
+export interface BatchMergeDeps {
+  store: Store;
+  clock: { now(): number };
+  approvalOf(member: QueueEntry): boolean;
+  stack: StackBoundary<QueueEntry & { sourceSha?: string }>;
+  checkoutRoot: string;
+  lockIdentity: { run_id: string; generation: number };
+  headManifest: HeadManifest;
+  // Injection seam for Task 5's restackSurvivors in no-network batch tests.
+  restackSurvivors?: (batchId: number, newBaseTree: string) => { expectedTrees: { entry_id: number; expected_tree: string }[] };
+}
+
+export interface HeadManifest {
+  pushAndRecord(batch: MergeQueueBatch, member: QueueEntry, survivorIndex: number, stackPath: string, baseCommit: string, env: Record<string, string>): Promise<void>;
+  validateHead(batch: MergeQueueBatch, member: QueueEntry): void | Promise<void>;
+  headOf(entryId: number): { sha: string; tree: string } | undefined;
+}
+
+export type CreateHeadManifest = (deps: {
+  store: Store;
+  stack: StackBoundary<QueueEntry & { sourceSha?: string }>;
+  repo: string;
+  remoteHead(pr: number): Promise<string>;
+  clock: { now(): number };
+  env: Record<string, string>;
+}) => HeadManifest;
+
+export type WorkerBatchSeams = {
+  headManifest?: HeadManifest;
+  mergeBoundaries?: (batch: MergeQueueBatch) => MergeBoundary & BatchMergeDeps;
+};
 
 export function compareTrees(actual: TreeRef, expected: TreeRef): { match: boolean; actualTree: string; expectedTree: string } {
   return { match: actual.tree === expected.tree, actualTree: actual.tree, expectedTree: expected.tree };
