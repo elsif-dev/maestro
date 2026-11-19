@@ -227,7 +227,7 @@ test('F5 S6 featureStage spreads top-level wait audit without changing the stage
   try {
     const path = world.alpha.plan;
     world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: 'plan', path, version: 1, type: 'gate_wait',
-      unique_key: 'gate-wait-current', at: 300, data: { stage: 'plan', path, revision_hash: 'a'.repeat(64), cohort: 'human-path',
+      unique_key: 'gate-wait-current', at: 300, data: { revision_hash: 'a'.repeat(64), cohort: 'human-path',
         ready_at: new Date(100).toISOString(), ready_source: 'gate_start', approval_commit: 'approval-sha', approval_at: new Date(300).toISOString(), wait_ms: 200 } });
     const report = await featureStage(world.alpha.cwd, world.env) as { audit?: { gates: unknown[]; waits?: Array<{ wait_ms: number }> } };
     assert.equal(report.audit?.waits?.[0]?.wait_ms, 200);
