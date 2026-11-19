@@ -13,6 +13,27 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { claimBatch, claimNext } from "../../src/queue/queue.ts";
+import { BATCH_ENABLED } from "../../src/queue/window.ts";
+
+test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  assert.equal(BATCH_ENABLED, false);
+  const a = f.store.mergeQueue.insert({ pr: 901, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 902, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const next = f.store.mergeQueue.insert({ pr: 903, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "queued", updated_at: 3 });
+  const later = f.store.mergeQueue.insert({ pr: 904, branch: "d", worktree: "/d", report_to: "o", enqueued_at: 4, state: "queued", updated_at: 4 });
+  f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 4 });
+  assert.equal(claimNext(f.store, 5, [next.worktree]), null);
+  assert.equal(claimBatch(f.store, 5, [next, later], "base", [next.worktree, later.worktree]), null);
+  const reopened = f.reopen();
+  assert.equal(claimNext(reopened, 6, [next.worktree]), null);
+  assert.equal(claimBatch(reopened, 6, [next, later], "base", [next.worktree, later.worktree]), null);
+  assert.equal(reopened.mergeQueue.get(next.id)?.state, "queued");
+  assert.deepEqual(f.merges, []);
+  assert.deepEqual(f.headPushes, []);
+  assert.deepEqual(f.stackCalls, []);
+});
 
 test("S3/S5/S6: the scripted batch attempt has one QA, no merge, and no merged-state write", t => {
   const f = createFakeDrain(); t.after(() => f.close());

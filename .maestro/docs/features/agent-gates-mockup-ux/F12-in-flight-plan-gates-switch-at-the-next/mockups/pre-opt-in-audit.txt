@@ -1,0 +1,12 @@
+feature stage agent-gates-mockup-ux F12
+STAGE: plan
+STATUS: Approved
+
+Gate audit
+Human verdict: approve · source: pre-opt-in ask
+Path reason: pre-opt-in ask
+Person's reason: “Reviewed the rollout and rollback steps.”
+Revision hash: 8a42c1e5d77b…f091
+Ready at: 2026-11-10T18:42:00.000Z
+Opted in at: 2026-11-13T16:10:00.000Z
+Critic rounds: none

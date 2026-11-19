@@ -596,6 +596,32 @@ export const migrations: Migration[] = [
     `,
   },
   {
+    // merge-queue-batching F5 (#244): per-attempt pushed head SHA and pushed SHA,
+    // the permanent source SHA (the member's own, pre-stacking-move diff), plus landed-but-unverified
+    // merge incidents for the tree-mismatch stop path.
+    id: "2026-11-18-merge-queue-batch-incidents-and-heads",
+    sql: `
+      ALTER TABLE merge_queue_batch_members ADD COLUMN head_sha TEXT;
+      ALTER TABLE merge_queue_batch_members ADD COLUMN source_sha TEXT;
+      ALTER TABLE merge_queue_batch_members ADD COLUMN pushed_sha TEXT;
+      CREATE TABLE merge_queue_batch_incidents (
+        id INTEGER PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES merge_queue_batches(id),
+        entry_id INTEGER NOT NULL REFERENCES merge_queue(id),
+        landed_pr INTEGER NOT NULL,
+        merge_sha TEXT NOT NULL,
+        expected_tree TEXT NOT NULL,
+        actual_tree TEXT,
+        state TEXT NOT NULL CHECK (state IN ('pending_comparison', 'confirmed_mismatch')),
+        drain TEXT NOT NULL CHECK (drain IN ('stopped')),
+        next_step TEXT NOT NULL,
+        detected_at INTEGER NOT NULL,
+        CHECK (state != 'confirmed_mismatch' OR actual_tree IS NOT NULL)
+      );
+      CREATE INDEX merge_queue_batch_incidents_batch ON merge_queue_batch_incidents (batch_id);
+    `,
+  },
+  {
     id: "2026-11-18-tokens-checkout-kind-scope-session",
     sql: `
       ALTER TABLE tokens ADD COLUMN checkout TEXT;

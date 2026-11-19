@@ -42,6 +42,27 @@ test("S5: batch verdict records only the final expected tree for the attached QA
   }
 });
 
+test("F5 S3/S7: a restack clears the consumed verdict and requires a fresh QA generation", t => {
+  const d = createFakeDrain(); t.after(() => d.close());
+  const a = entry(d, 570), b = entry(d, 571);
+  const batch = d.store.mergeQueue.batches.open({ entry_ids: [a.id, b.id], base_tree: "base", at: 1 });
+  const first = [{ entry_id: a.id, expected_tree: "first-a" }, { entry_id: b.id, expected_tree: "first-b" }];
+  assert.equal(d.store.mergeQueue.batches.setExpectedTrees(batch.id, first, 2), true);
+  assert.equal(d.store.mergeQueue.batches.attachQaRun(batch.id, first, "qa-1", 3), true);
+  const verdict = recordQaVerdict(d.store, { batchId: batch.id }, qa(d, { tests_run: 2, failures: 0 }), 4, { qaRunId: "qa-1", testedTree: "first-b" });
+  assert.equal(verdict.batch.qa_class, "green");
+  const api = d.store.mergeQueue.batches as typeof d.store.mergeQueue.batches & {
+    replaceBaseAndExpectedTrees(id: number, oldBase: string, newBase: string, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
+  };
+  const second = [{ entry_id: a.id, expected_tree: "second-a" }, { entry_id: b.id, expected_tree: "second-b" }];
+  assert.equal(api.replaceBaseAndExpectedTrees(batch.id, "base", "new-base", second, 5), true);
+  const saved = api.readOpen({ id: batch.id })!;
+  assert.deepEqual([saved.qa_class, saved.tested_tree, saved.qa_run_id], [undefined, undefined, undefined]);
+  assert.throws(() => recordQaVerdict(d.store, { batchId: batch.id }, qa(d, { tests_run: 2, failures: 0 }), 6, { qaRunId: "qa-1", testedTree: "second-b" }), QueueError);
+  assert.equal(api.attachQaRun(batch.id, second, "qa-2", 7), true);
+  assert.equal(recordQaVerdict(d.store, { batchId: batch.id }, qa(d, { tests_run: 2, failures: 0 }), 8, { qaRunId: "qa-2", testedTree: "second-b" }).batch.qa_class, "green");
+});
+
 test("S5: batch verdict refuses an unrecorded run and a shorter or stale tree", t => {
   const d = createFakeDrain(); t.after(() => d.close());
   const a = entry(d, 510), b = entry(d, 511);
