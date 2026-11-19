@@ -1,6 +1,6 @@
 # Reviewer bounce retests the rest build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Reviewer bounce retests the rest (#246)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@b42e2f28dfb5c03de9d5b369fec073f2a16e2e65
 **Architecture:** .maestro/docs/features/merge-queue-batching/F7-reviewer-bounce-retests-the-rest/architecture.md@a195aa92847a895a10e83a3836c9ca55296c09a7
