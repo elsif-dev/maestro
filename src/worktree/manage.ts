@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openWorktree, resolveMux, runsDir, UsageError, type Ctx } from "../dispatch/launch.ts";
+import { mintControllerEnv } from "../mcp/headers-helper.ts";
 import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { assignPorts } from "../ports/assign.ts";
@@ -112,7 +113,11 @@ export async function startWork(
   if (issue && !issue.claimed) process.stderr.write(`maestro: could not claim ${issue.ref}: ${issue.error}\n`);
   const result = { ...created, ...(issue ? { issue } : {}), ...(own ? { reopened: true as const } : {}) };
   const mux = resolveMux(ctx, o.mux ?? ctx.mux.name);
-  const env = Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)]));
+  const scope: "project" | "worktree" = realpathSync(created.path) === realpathSync(ctx.cfg.mainCheckout) ? "project" : "worktree";
+  const env = {
+    ...Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)])),
+    ...mintControllerEnv(ctx, created.path, scope),
+  };
   const serveResult = async (): Promise<{ url: string; port: number } | { reason: "disabled" | "not-a-worktree" | "no-mux" | "no-open-tab" | "lookup-failed" | "open-failed" | "ports" }> => {
     if (!ctx.cfg.serve_tab) return { reason: "disabled" };
     if (realpathSync(created.path) === realpathSync(ctx.cfg.mainCheckout)) return { reason: "not-a-worktree" };

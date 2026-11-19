@@ -90,6 +90,28 @@ test("S14 gate event schema is appended and stage accepts future free-text value
   db.close();
 });
 
+test("S7 tokens checkout, kind and scope migration upgrades an existing DB and preserves tokens", () => {
+  const tokenMigration = migrations.find(m => /ALTER TABLE tokens ADD COLUMN checkout/i.test(m.sql));
+  assert.ok(tokenMigration, "a new token identity migration must exist");
+  const tokensIndex = migrations.findIndex(m => /CREATE TABLE tokens/i.test(m.sql));
+  const tokenMigrationIndex = migrations.indexOf(tokenMigration);
+  assert.ok(tokenMigrationIndex > tokensIndex, "token identity migration follows token table creation");
+  assert.match(tokenMigration.sql, /checkout\s+TEXT/i);
+  assert.match(tokenMigration.sql, /kind\s+TEXT\s+NOT NULL\s+DEFAULT\s+'worker'/i);
+  assert.match(tokenMigration.sql, /scope\s+TEXT/i);
+
+  const path = tmpDb();
+  const db = new DatabaseSync(path);
+  migrate(db, migrations.slice(0, tokenMigrationIndex));
+  db.prepare("INSERT INTO tokens (hash, run_id, scopes, issued_at, revoked_at) VALUES (?, ?, ?, ?, NULL)")
+    .run("preserved-hash", "run-1", JSON.stringify(["ask"]), 17);
+  migrate(db, migrations);
+  const row = db.prepare("SELECT hash, run_id, scopes, issued_at, checkout, kind, scope FROM tokens WHERE hash = ?")
+    .get("preserved-hash") as { hash: string; run_id: string; scopes: string; issued_at: number; checkout: string | null; kind: string; scope: string | null };
+  assert.deepEqual({ ...row }, { hash: "preserved-hash", run_id: "run-1", scopes: '["ask"]', issued_at: 17, checkout: null, kind: "worker", scope: null });
+  db.close();
+});
+
 const PRIOR_MIGRATION_IDS = [
   "2026-10-16-initial",
   "2026-10-16-attempts-nullable-launched-at",

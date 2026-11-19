@@ -121,6 +121,7 @@ type HookOptions = {
   bootId?: string | null; execPath?: string; scriptPath?: string;
   appendEvent?: (event: BypassEvent) => void; homedir?: () => string;
   openStore?: typeof openStore;
+  checkout?: string;
   stdin?: unknown; stdout?: { write(value: string): unknown }; stderr?: { write(value: string): unknown };
 };
 
@@ -157,7 +158,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       checkout = run.checkout;
       leasePath = leaseDbPath(options.env, home);
     } else {
-      checkout = controllerCheckout(selected);
+      checkout = options.checkout ?? controllerCheckout(selected);
       leasePath = leaseDbPath(options.env, home);
     }
     const currentBoot = options.bootId === undefined ? systemBootId() : options.bootId;

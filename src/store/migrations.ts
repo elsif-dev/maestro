@@ -621,6 +621,16 @@ export const migrations: Migration[] = [
       CREATE INDEX merge_queue_batch_incidents_batch ON merge_queue_batch_incidents (batch_id);
     `,
   },
+  {
+    id: "2026-11-18-tokens-checkout-kind-scope-session",
+    sql: `
+      ALTER TABLE tokens ADD COLUMN checkout TEXT;
+      ALTER TABLE tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'worker';
+      ALTER TABLE tokens ADD COLUMN scope TEXT;
+      ALTER TABLE tokens ADD COLUMN session_id TEXT;
+      ALTER TABLE tokens ADD COLUMN holder TEXT;
+    `,
+  },
 ];
 
 /**

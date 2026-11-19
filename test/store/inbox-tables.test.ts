@@ -58,11 +58,12 @@ test("tokens round-trip, revoke, and dataVersion observes another connection", (
   const p = tmpDb(); const a = openStore(p); const b = openStore(p);
   const token: TokenRow = { hash: "a".repeat(64), run_id: "r1", scopes: ["ask", "inbox", "send:controller"], issued_at: 1 };
   a.insertToken(token);
-  assert.deepEqual(a.findToken(token.hash), token);
+  const extendedToken = { ...token, kind: "worker" };
+  assert.deepEqual(a.findToken(token.hash), extendedToken);
   const version = a.dataVersion();
   b.revokeTokens("r1", 9);
   assert.ok(a.dataVersion() > version);
-  assert.deepEqual(a.findToken(token.hash), { ...token, revoked_at: 9 });
+  assert.deepEqual(a.findToken(token.hash), { ...extendedToken, revoked_at: 9 });
 });
 
 test("reminded_at round-trips through casDelivery and deliveries()", () => {

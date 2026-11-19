@@ -5,6 +5,9 @@ import { claudeConfigDir as resolveClaudeConfigDir } from "../config/home.ts";
 import type { ClaudeSession } from "./claude-session.ts";
 import type { SessionDeps } from "./deps.ts";
 import { listWorktrees, type SessionWorktree } from "./enumerate.ts";
+import { mintControllerEnv } from "../mcp/headers-helper.ts";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 
 const LEASE_MS = 120_000;
 const WORK_BUDGET_MS = 90_000;
@@ -31,6 +34,11 @@ function parseCursor(value: string): Cursor {
 
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function samePath(left: string, right: string): boolean {
+  try { return realpathSync(left) === realpathSync(right); }
+  catch { return resolve(left) === resolve(right); }
 }
 
 type Identified = { session: ClaudeSession & { sessionId: string }; reason?: undefined } | { session?: undefined; reason: string };
@@ -106,8 +114,9 @@ async function restartOne(deps: SessionDeps, ctx: Ctx, target: Target): Promise<
 
     const ports = ctx.store.ports?.list(target.branch) ?? [];
     const portEnv = Object.fromEntries(ports.map(row => [envVar(row.service), String(row.port)]));
+    const scope = samePath(target.path, ctx.cfg.mainCheckout) ? "project" : "worktree";
     const pane = await mux.replaceController(ref, {
-      cwd: target.path, sessionId: session.sessionId, env: portEnv,
+      cwd: target.path, sessionId: session.sessionId, env: { ...portEnv, ...mintControllerEnv(ctx, target.path, scope) },
       beforeExit: async () => {
         const final = await recheck(deps, ctx, ref, info!, session.sessionId, target);
         if (!final.session) return final.reason;

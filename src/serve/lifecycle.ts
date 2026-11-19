@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type SpawnOptions } from 'node:child_process';
+import { spawn, type SpawnOptions } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:net';
@@ -14,8 +14,10 @@ import { openStore } from '../store/sqlite.ts';
 import { validSlug } from '../ux/paths.ts';
 import { readBuildStamp } from '../build-stamp.ts';
 import { expandEnvFile } from './expand.ts';
+import { ownsProcess, type ServeRecord } from './process-owner.ts';
 
-export type ServeRecord = { port: number; pid: number; started_at: number; root: string; build?: string };
+export { matchesPsServe, ownsProcess } from './process-owner.ts';
+export type { ServeRecord } from './process-owner.ts';
 
 export function recordPath(main: string, branch: string): string {
   return join(main, '.maestro', 'runs', 'serve', branch.replaceAll('/', '-') + '.json');
@@ -110,29 +112,6 @@ async function healthyProxy(record: ProxyRecord, root: string, target: string, s
 
 type ProxyRecord = ServeRecord & { target: string; slug: string };
 
-export function matchesPsServe(line: string, root: string): boolean {
-  const foreground = /\/cli\/main\.(?:ts|js) serve --foreground /.exec(line);
-  if (foreground) return line.slice(foreground.index + foreground[0].length) === root;
-  const match = /\/cli\/main\.(?:ts|js) _(?:serve|proxy) /.exec(line);
-  if (!match) return false;
-  const rest = line.slice(match.index + match[0].length);
-  return rest.startsWith(root + ' ') && /^\d+(?:\s|$)/.test(rest.slice(root.length + 1));
-}
-
-function ownsProcess(record: ServeRecord): boolean {
-  if (!existsSync('/proc')) {
-    try {
-      return matchesPsServe(execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(record.pid)], { encoding: 'utf8' }).trim(), record.root);
-    } catch { return false; }
-  }
-  try {
-    const argv = readFileSync(`/proc/${record.pid}/cmdline`, 'utf8').split('\0');
-    return /\/(?:src|dist)\/cli\/main\.(?:ts|js)$/.test(argv[1] ?? '') &&
-      ((argv[2] === '_serve' || argv[2] === '_proxy') && argv[3] === record.root ||
-        argv[2] === 'serve' && argv[3] === '--foreground' && argv[4] === record.root);
-  } catch { return false; }
-}
-
 function stopRecorded(record: ServeRecord): boolean {
   if (!ownsProcess(record)) return false;
   try {
@@ -142,10 +121,11 @@ function stopRecorded(record: ServeRecord): boolean {
   } catch { return false; }
 }
 
-async function stopStale(record: ServeRecord, deadline: number): Promise<void> {
-  stopRecorded(record);
-  while (ownsProcess(record) && Date.now() < deadline) await pause(50);
-  if (ownsProcess(record)) throw new UsageError('server did not stop');
+export async function stopStale(record: ServeRecord, deadline: number, matches?: (argv: string) => boolean): Promise<void> {
+  if (!ownsProcess(record, matches)) return;
+  try { process.kill(record.pid, 'SIGTERM'); process.kill(record.pid, 'SIGCONT'); } catch { /* already exited */ }
+  while (ownsProcess(record, matches) && Date.now() < deadline) await pause(50);
+  if (ownsProcess(record, matches)) throw new UsageError('server did not stop');
 }
 
 function result(record: ServeRecord, started: boolean) {
