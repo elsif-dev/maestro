@@ -1,6 +1,6 @@
 # Plan: Plan-gate wait recording
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F5 Plan-gate wait recording (#266)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@d1dba1a
 **Architecture:** .maestro/docs/features/agent-gates-mockup-ux/F5-plan-gate-wait-recording/architecture.md@985528c
