@@ -7,34 +7,30 @@ export type ProcessIdentity = { pid: number; start: string };
 export type TreeNode = { identity: ProcessIdentity; ppid: number; utime: number; stime: number; cutime: number; cstime: number; rssBytes: number };
 export type TreeSnapshot = { nodes: TreeNode[] };
 export type TreeReader = { read(root: ProcessIdentity, previouslySeen?: ProcessIdentity[]): TreeSnapshot | { error: string }; identity?(pid: number): ProcessIdentity | null };
-export type SampleArtifact = { version: 1; command: string; wallMs: number; cpuMs?: number; cpuRatio?: number; peakRssBytes?: number; complete: boolean; exitCode?: number; exitSignal?: string; method?: string; [key: string]: unknown };
-type Clock = { now(): number; sleep(ms: number): Promise<void> };
+export type SampleArtifact = { version: 1; command: string; wallMs: number; cpuMs?: number; cpuRatio?: number; peakRssBytes?: number; peakCores?: number; complete: boolean; exitCode?: number; exitSignal?: string; method?: string; [key: string]: unknown };
+export type Clock = { now(): number; sleep(ms: number): Promise<void> };
 
-export async function sampleCommand(input: { command: string; cwd: string; env: Record<string, string>; root?: ProcessIdentity; reader: TreeReader; clock: Clock; intervalMs?: number; loadTrail?: { probe: { load1(): number | null }; threshold: number; epochNow: () => number; onObservation: (observation: LoadObservation) => void } }): Promise<SampleArtifact> {
-  let lastLoadAt = Number.NEGATIVE_INFINITY;
-  const recordLoad = () => {
-    const loadTrail = input.loadTrail;
-    if (!loadTrail) return;
-    let value: number | null = null;
-    let valid = false;
-    try { value = loadTrail.probe.load1(); valid = typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isFinite(loadTrail.threshold) && loadTrail.threshold > 0; }
-    catch { /* A failed probe is still an observation. */ }
-    const at = loadTrail.epochNow();
-    lastLoadAt = at;
-    loadTrail.onObservation(valid ? { at, valid: true, load1: value!, threshold: loadTrail.threshold } : { at, valid: false });
-  };
-  recordLoad();
-  const start = input.clock.now();
-  let root = input.root;
+export async function sampleProcessTree(options: {
+  root: ProcessIdentity;
+  reader: TreeReader;
+  clock: Clock;
+  intervalMs?: number;
+  until: Promise<void>;
+  onTick?: (partial: { wallMs: number; cpuMs: number; peakCores: number; peakRssBytes: number }) => void;
+}): Promise<{ wallMs: number; cpuMs?: number; peakCores?: number; peakRssBytes?: number; complete: boolean }> {
+  const start = options.clock.now();
+  const root = options.root;
   let complete = true;
   let peakRssBytes = 0;
   let cpuMs = 0;
+  let peakCores = 0;
+  let lastTickAt = start;
+  let lastCpuMs = 0;
   const live = new Map<string, TreeNode>();
   const provisional = new Map<string, { cpu: number; ancestors: Set<string> }>();
   const read = () => {
-    if (!root) { complete = false; return; }
     let snapshot: ReturnType<TreeReader["read"]>;
-    try { snapshot = input.reader.read(root, [...live.values()].map((node) => node.identity)); }
+    try { snapshot = options.reader.read(root, [...live.values()].map((node) => node.identity)); }
     catch { complete = false; return; }
     if ("error" in snapshot) { complete = false; return; }
     let rss = 0;
@@ -70,33 +66,88 @@ export async function sampleCommand(input: { command: string; cwd: string; env: 
     else cpuMs = total;
     peakRssBytes = Math.max(peakRssBytes, rss);
   };
+  read();
+  lastCpuMs = cpuMs;
+  const updatePeak = (now: number) => {
+    const gapMs = Math.max(1, now - lastTickAt);
+    const delta = cpuMs - lastCpuMs;
+    if (delta > 0) peakCores = Math.max(peakCores, delta / gapMs);
+    lastTickAt = now;
+    lastCpuMs = cpuMs;
+  };
+  const DONE: unique symbol = Symbol("sampleProcessTree-until-done");
+  const untilDone = options.until.then((): typeof DONE => DONE);
+  while (true) {
+    const winner = await Promise.race([options.clock.sleep(options.intervalMs ?? 250).then((): "tick" => "tick"), untilDone]);
+    if (winner === DONE) break;
+    read();
+    updatePeak(options.clock.now());
+    options.onTick?.({ wallMs: Math.max(1, options.clock.now() - start), cpuMs, peakCores, peakRssBytes });
+  }
+  read();
+  updatePeak(options.clock.now());
+  const wallMs = Math.max(1, options.clock.now() - start);
+  if (!Number.isFinite(cpuMs) || cpuMs < 0) complete = false;
+  return { wallMs, ...(complete ? { cpuMs, peakCores, peakRssBytes } : {}), complete };
+}
+
+export async function sampleCommand(input: { command: string; cwd: string; env: Record<string, string>; root?: ProcessIdentity; reader: TreeReader; clock: Clock; intervalMs?: number; loadTrail?: { probe: { load1(): number | null }; threshold: number; epochNow: () => number; onObservation: (observation: LoadObservation) => void } }): Promise<SampleArtifact> {
+  let lastLoadAt = Number.NEGATIVE_INFINITY;
+  const recordLoad = () => {
+    const loadTrail = input.loadTrail;
+    if (!loadTrail) return;
+    let value: number | null = null;
+    let valid = false;
+    try { value = loadTrail.probe.load1(); valid = typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isFinite(loadTrail.threshold) && loadTrail.threshold > 0; }
+    catch { /* A failed probe is still an observation. */ }
+    const at = loadTrail.epochNow();
+    lastLoadAt = at;
+    loadTrail.onObservation(valid ? { at, valid: true, load1: value!, threshold: loadTrail.threshold } : { at, valid: false });
+  };
+  recordLoad();
+  const start = input.clock.now();
   const child = spawn("sh", ["-c", input.command], { cwd: input.cwd, env: cleanSampleEnv(input.env), stdio: ["ignore", "inherit", "inherit"] });
   if (!child.pid) throw new Error("failed to spawn command");
-  try { root = root ?? input.reader.identity?.(child.pid) ?? undefined; }
+  let root: ProcessIdentity | undefined;
+  try { root = input.root ?? input.reader.identity?.(child.pid) ?? undefined; }
   catch { root = undefined; }
-  if (!root) complete = false;
-  read();
-  let closed = false;
-  let childExited = false;
-  const exitSignal = new Promise<void>((resolve) => child.once("close", () => { childExited = true; resolve(); }));
-  const polling = (async () => {
-    while (!closed) {
-      await Promise.race([input.clock.sleep(input.intervalMs ?? 250), exitSignal]);
-      if (closed || childExited) break;
-      read();
-      if (input.loadTrail && input.loadTrail.epochNow() - lastLoadAt >= 1_000) recordLoad();
-    }
-  })();
-  const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-    child.once("error", reject);
+  const closeSignal = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     child.once("close", (code, signal) => resolve({ code, signal }));
-  }).finally(() => { closed = true; });
-  await polling;
-  read();
+  });
+  const errorSignal = new Promise<never>((_resolve, reject) => { child.once("error", reject); });
+  const until = closeSignal.then(() => undefined);
+  let sample: { wallMs: number; cpuMs?: number; peakCores?: number; peakRssBytes?: number; complete: boolean };
+  if (root) {
+    sample = await Promise.race([
+      sampleProcessTree({
+        root, reader: input.reader, clock: input.clock, intervalMs: input.intervalMs, until,
+        onTick: () => { if (input.loadTrail && input.loadTrail.epochNow() - lastLoadAt >= 1_000) recordLoad(); },
+      }),
+      errorSignal,
+    ]);
+  } else {
+    sample = await Promise.race([
+      (async (): Promise<{ wallMs: number; complete: boolean }> => {
+        const DONE: unique symbol = Symbol("sampleCommand-no-root-done");
+        const untilDone = until.then((): typeof DONE => DONE);
+        while (true) {
+          const winner = await Promise.race([input.clock.sleep(input.intervalMs ?? 250).then((): "tick" => "tick"), untilDone]);
+          if (winner === DONE) break;
+          if (input.loadTrail && input.loadTrail.epochNow() - lastLoadAt >= 1_000) recordLoad();
+        }
+        return { wallMs: Math.max(1, input.clock.now() - start), complete: false };
+      })(),
+      errorSignal,
+    ]);
+  }
   recordLoad();
+  const result = await closeSignal;
   const wallMs = Math.max(1, input.clock.now() - start);
-  if (!Number.isFinite(cpuMs) || cpuMs < 0) complete = false;
-  return { version: 1, command: input.command, wallMs, ...(complete ? { cpuMs, cpuRatio: cpuMs / wallMs, peakRssBytes } : {}), complete, exitCode: result.code ?? undefined, exitSignal: result.signal ?? undefined };
+  return {
+    version: 1, command: input.command, wallMs,
+    ...(sample.complete ? { cpuMs: sample.cpuMs, cpuRatio: (sample.cpuMs ?? 0) / wallMs, peakRssBytes: sample.peakRssBytes, peakCores: sample.peakCores } : {}),
+    complete: sample.complete, exitCode: result.code ?? undefined, exitSignal: result.signal ?? undefined,
+  };
 }
 
 const identityKey = (identity: ProcessIdentity) => `${identity.pid}:${identity.start}`;

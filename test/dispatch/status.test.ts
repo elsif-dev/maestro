@@ -198,6 +198,18 @@ function f6Lease(id: number, state: string, options: Record<string, unknown> = {
   };
 }
 
+/** Adds the T296 estimate/held-back columns to an otherwise ordinary F6 lease fixture. */
+function f6LeaseDbWithEstimates(path: string, rows: Array<Record<string, unknown>>, extras: Map<number, { estDurationMs: number | null; reason: string | null }>): void {
+  f6LeaseDb(path, rows);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("ALTER TABLE lease ADD COLUMN est_duration_ms INTEGER; ALTER TABLE lease ADD COLUMN held_back_reason TEXT");
+    for (const [id, extra] of extras) {
+      db.prepare("UPDATE lease SET est_duration_ms = ?, held_back_reason = ? WHERE id = ?").run(extra.estDurationMs, extra.reason, id);
+    }
+  } finally { db.close(); }
+}
+
 function f7HostedRun(p: Project, id: string, statusValue: "running" | "pending" | "input_required" = "running") {
   const brief_path = join(p.runsDir, `${id}.brief.md`);
   writeFileSync(brief_path, "brief");
@@ -504,6 +516,36 @@ test("F6 S6 null probe readings and threshold provenance stay explicit", async (
       const summary = f6Summary(await status(ctx, {}));
       assert.deepEqual(summary.machine.load, entry.expected);
     }
+  } finally { p.store.close(); }
+});
+
+// T296 S12/S13: the status read model carries the same estimate and held-back fields as the MCP
+// status tool, while `machine.load` deliberately keeps its original five-key shape.
+test("S12 S13 machine lease rows carry estimate and held-back fields without widening load", async () => {
+  const p = makeProject();
+  const { ctx } = f6Ctx(p);
+  try {
+    const path = f6DbPath(ctx);
+    f6LeaseDbWithEstimates(path, [
+      f6Lease(1, "granted", { width: 2, rss_bytes: 512 }),
+      f6Lease(2, "queued", { width: 4, rss_bytes: 1024 }),
+    ], new Map([
+      [1, { estDurationMs: 1_500, reason: null }],
+      [2, { estDurationMs: 2_500, reason: "insufficient cpu headroom" }],
+    ]));
+    const summary = f6Summary(await status(ctx, {}));
+    const holder = summary.machine.holders.find(row => row.run_id === "run-1");
+    assert.ok(holder);
+    assert.equal(holder.est_cores, 2);
+    assert.equal(holder.est_rss, 512);
+    assert.equal(holder.est_duration, 1_500);
+    const queued = summary.machine.queue.find(row => row.run_id === "run-2");
+    assert.ok(queued);
+    assert.equal(queued.est_cores, 4);
+    assert.equal(queued.est_rss, 1024);
+    assert.equal(queued.est_duration, 2_500);
+    assert.equal(queued.held_back_reason, "insufficient cpu headroom");
+    assert.deepEqual(Object.keys(summary.machine.load).sort(), ["cores", "freeMemBytes", "load1", "threshold", "thresholdSource"]);
   } finally { p.store.close(); }
 });
 

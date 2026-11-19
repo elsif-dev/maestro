@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { admissionChoice, effectiveThreshold, readSnapshot } from "./admission.ts";
+import { admissionChoice, effectiveThreshold, queueReason, readSnapshot } from "./admission.ts";
+import { profileKey } from "./command-key.ts";
+import { PROFILE_SAMPLE_CAP, PROFILE_WINDOW_MS } from "./profile.ts";
 import type { HostProbe } from "../routing/probe.ts";
 
 export type LeaseDeps = {
@@ -19,6 +21,7 @@ export type AdmitRequest = {
   runId: string; attemptN: number; checkout: string;
   commands: { kind: "setup" | "prepare" | "test"; command: string }[];
   width: number; rssBytes: number; priority: number;
+  estDurationMs?: number | null;
   holder: Holder; proof: string; waitUntil: number | null;
 };
 
@@ -26,6 +29,7 @@ export type ExplicitCommand = { kind: "explicit"; command: string };
 export type ExplicitAdmitRequest = {
   ownerKey: string; checkout: string; command: string; commands: ExplicitCommand[];
   width: number; rssBytes: number; priority: number;
+  estDurationMs?: number | null;
   runId: string | null; attemptN: number | null;
   holder: Holder; proof: string; waitUntil: number | null;
 };
@@ -59,6 +63,40 @@ CREATE TABLE explicit_receipt (
  terminal_state TEXT NOT NULL CHECK (terminal_state IN ('cancelled','released','expired','reclaimed')),
  ended_at INTEGER NOT NULL, PRIMARY KEY (lease_id, owner_key)
 ) STRICT`;
+
+export const MAX_HEAD_BYPASS = 3;
+export const PACK_MAX_DURATION_MS = 5 * 60 * 1000;
+
+// Additive minor-3 shape. No REFERENCES: lease_sample survives independently of the lease row
+// and a concurrent older build must still be able to read/write the base tables.
+const MINOR_3_COLUMNS = [
+  "est_duration_ms INTEGER",
+  "checkpoint_at INTEGER",
+  "checkpoint_wall_ms INTEGER",
+  "checkpoint_cpu_ms INTEGER",
+  "checkpoint_peak_cores REAL",
+  "checkpoint_rss_bytes INTEGER",
+  "held_back_reason TEXT",
+  "bypass_count INTEGER NOT NULL DEFAULT 0",
+];
+const MINOR_3_SAMPLE_SCHEMA = `CREATE TABLE IF NOT EXISTS lease_sample (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lease_id INTEGER,
+  checkout TEXT NOT NULL,
+  profile_key TEXT NOT NULL,
+  command TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  wall_ms INTEGER NOT NULL,
+  cpu_ms INTEGER NOT NULL,
+  peak_cores REAL NOT NULL,
+  avg_cores REAL NOT NULL,
+  peak_rss_bytes INTEGER NOT NULL,
+  complete INTEGER NOT NULL,
+  terminal TEXT NOT NULL CHECK (terminal IN ('exec','reclaimed'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS lease_sample_recent ON lease_sample(checkout, profile_key, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS lease_sample_lease_id ON lease_sample(lease_id) WHERE lease_id IS NOT NULL`;
 
 export function newProof(): string {
   return randomBytes(32).toString("hex");
@@ -103,9 +141,12 @@ function checkVersion(db: DatabaseSync, path: string): number {
     const expected = ["id", "kind", "owner_key", "run_id", "attempt_n", "checkout", "command_key", "commands", "width", "rss_bytes", "state", "priority", "enqueued_at", "granted_at", "holder_pid", "holder_start", "boot_id", "proof", "wait_until"];
     const columns = names.has("lease") ? (db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name) : [];
     const receiptColumns = names.has("explicit_receipt") ? (db.prepare("PRAGMA table_info(explicit_receipt)").all() as Array<{ name: string }>).map((column) => column.name) : [];
+    // A restored format-2 file may already carry some or all of the additive minor-3 columns.
+    const additive = new Set(MINOR_3_COLUMNS.map((definition) => definition.split(" ")[0]!));
+    const shapeOk = columns.length >= expected.length && expected.every((name, index) => columns[index] === name) &&
+      columns.slice(expected.length).every((name) => additive.has(name));
     if (!names.has("lease") || !names.has("explicit_receipt") || names.has("lease_meta") ||
-      columns.length !== expected.length || columns.some((column, index) => column !== expected[index]) ||
-      receiptColumns.join(",") !== "lease_id,owner_key,terminal_state,ended_at") throw newer();
+      !shapeOk || receiptColumns.join(",") !== "lease_id,owner_key,terminal_state,ended_at") throw newer();
   }
   if (found === 0) {
     const exists = Number((db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='lease'").get() as { n: number }).n) > 0;
@@ -138,6 +179,17 @@ function connection(path: string, deps: LeaseDeps): DatabaseSync {
       db.exec("DROP TABLE lease_v1; CREATE TABLE IF NOT EXISTS lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO lease_meta (key, value) VALUES ('minor', 2) ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value); PRAGMA user_version = 1");
     } else if (version === 2) {
       db.exec("CREATE TABLE IF NOT EXISTS lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO lease_meta (key, value) VALUES ('minor', 2) ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value); PRAGMA user_version = 1");
+    }
+    // One additive pass for every starting point. A database already at minor 3 (possibly
+    // written by another Maestro build sharing this file) skips all DDL entirely.
+    if (minorVersion(db) < 3) {
+      const present = new Set((db.prepare("PRAGMA table_info(lease)").all() as Array<{ name: string }>).map((column) => column.name));
+      for (const definition of MINOR_3_COLUMNS) {
+        const name = definition.split(" ")[0]!;
+        if (!present.has(name)) db.exec(`ALTER TABLE lease ADD COLUMN ${definition}`);
+      }
+      db.exec(MINOR_3_SAMPLE_SCHEMA);
+      db.prepare("INSERT INTO lease_meta (key, value) VALUES ('minor', 3) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
     }
     return db;
   } catch (error) { db.close(); throw error; }
@@ -186,8 +238,12 @@ export type LeaseSummaryRow = {
   enqueued_at: number;
   granted_at: number | null;
   holder_pid: number;
+  est_cores: number;
+  est_rss: number;
   position?: number;
   command_key?: string;
+  est_duration?: number;
+  held_back_reason?: string;
 };
 export type LeaseSummary = { holders: LeaseSummaryRow[]; queue: LeaseSummaryRow[] };
 
@@ -206,6 +262,8 @@ export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
     }
     const projection = selected.filter((name) => columns.has(name));
     if (columns.has("command_key")) projection.push("command_key");
+    if (columns.has("est_duration_ms")) projection.push("est_duration_ms");
+    if (columns.has("held_back_reason")) projection.push("held_back_reason");
     db.exec("BEGIN");
     const raw = rows(db, projection.join(", "));
     const currentBoot = boot(path, deps);
@@ -224,8 +282,12 @@ export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
         priority: Number(row.priority), kind: String(row.kind ?? "prefix"),
         enqueued_at: Number(row.enqueued_at), granted_at: row.granted_at == null ? null : Number(row.granted_at),
         holder_pid: Number(row.holder_pid),
+        est_cores: Number(row.width), est_rss: Number(row.rss_bytes),
       };
       if (row.command_key != null) item.command_key = String(row.command_key);
+      // The column itself may be absent in a database written by an older build.
+      if (columns.has("est_duration_ms") && row.est_duration_ms != null) item.est_duration = Number(row.est_duration_ms);
+      if (columns.has("held_back_reason") && row.held_back_reason != null) item.held_back_reason = String(row.held_back_reason);
       if (row.state === "granted") holders.push(item);
       else if (row.state === "queued") {
         if (live) item.position = ++position;
@@ -242,6 +304,29 @@ export function readLeaseSummary(path: string, deps: LeaseDeps): LeaseSummary {
 function reclaim(db: DatabaseSync, deps: LeaseDeps, currentBoot: string): void {
   for (const row of rows(db)) if (!alive(row, deps, currentBoot)) {
     if (row.kind === "explicit") receipt(db, Number(row.id), String(row.owner_key), "reclaimed", deps.now());
+    // A holder reclaimed before any checkpoint was written has nothing to preserve. Both this
+    // insert and lease exec's own finish use INSERT OR IGNORE on lease_id, so a dying --attach
+    // holder cannot produce two samples for the same lease.
+    if (row.checkpoint_at != null) {
+      const wallMs = Number(row.checkpoint_wall_ms ?? 0);
+      const cpuMs = Number(row.checkpoint_cpu_ms ?? 0);
+      const endedAt = Number(row.checkpoint_at);
+      insertSampleRow(db, {
+        leaseId: Number(row.id),
+        checkout: String(row.checkout),
+        profileKey: profileKey(String(row.command_key ?? "")),
+        command: String(row.command_key ?? ""),
+        startedAt: endedAt - wallMs,
+        endedAt,
+        wallMs,
+        cpuMs,
+        peakCores: Number(row.checkpoint_peak_cores ?? 0),
+        avgCores: wallMs > 0 ? cpuMs / wallMs : 0,
+        peakRssBytes: Number(row.checkpoint_rss_bytes ?? 0),
+        complete: 0,
+        terminal: "reclaimed",
+      });
+    }
     db.prepare("DELETE FROM lease WHERE id = ?").run(Number(row.id));
   }
 }
@@ -262,11 +347,48 @@ function promote(db: DatabaseSync, deps: LeaseDeps, cap: number | undefined): vo
   const ordered = rows(db);
   const granted = ordered.filter((r) => r.state === "granted");
   const live = () => granted.map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
-  for (const row of ordered.filter((r) => r.state === "queued")) {
-    const req = { width: Number(row.width), rssBytes: Number(row.rss_bytes) };
-    if (admissionChoice(deps.hostProbe, cap, live(), req) !== "grant") break;
-    db.prepare("UPDATE lease SET state = 'granted', granted_at = ? WHERE id = ? AND state = 'queued'").run(deps.now(), Number(row.id));
+  const fits = (row: Record<string, unknown>) => admissionChoice(deps.hostProbe, cap, live(), {
+    width: Number(row.width), rssBytes: Number(row.rss_bytes),
+  }) === "grant";
+  const grant = (row: Record<string, unknown>) => {
+    db.prepare("UPDATE lease SET state = 'granted', granted_at = ?, held_back_reason = NULL WHERE id = ? AND state = 'queued'")
+      .run(deps.now(), Number(row.id));
     granted.push({ ...row, state: "granted" });
+  };
+  const queued = ordered.filter((r) => r.state === "queued");
+  const head = queued[0];
+  if (!head) return;
+  if (fits(head)) {
+    // Head fits: today's stop-at-first-miss order is unchanged for the rest of the queue.
+    grant(head);
+    for (const row of queued.slice(1)) {
+      if (!fits(row)) break;
+      grant(row);
+    }
+  } else if (Number(head.bypass_count ?? 0) < MAX_HEAD_BYPASS) {
+    // The blocked head is skipped, but only for known-short rows. Reserving the head's own
+    // width here would make packing impossible, so it is deliberately not added to `granted`.
+    const headDuration = head.est_duration_ms == null ? null : Number(head.est_duration_ms);
+    let packed = 0;
+    for (const row of queued.slice(1)) {
+      const duration = row.est_duration_ms == null ? null : Number(row.est_duration_ms);
+      if (duration === null || !(duration <= PACK_MAX_DURATION_MS || (headDuration !== null && duration < headDuration))) break;
+      if (!fits(row)) break;
+      grant(row);
+      packed += 1;
+    }
+    if (packed > 0) db.prepare("UPDATE lease SET bypass_count = bypass_count + 1 WHERE id = ?").run(Number(head.id));
+  }
+  setQueueReasons(db, deps, cap);
+}
+function setQueueReasons(db: DatabaseSync, deps: LeaseDeps, cap: number | undefined): void {
+  const all = rows(db);
+  const granted = all.filter((r) => r.state === "granted").map((r) => ({ width: Number(r.width), rssBytes: Number(r.rss_bytes) }));
+  for (const row of all.filter((r) => r.state === "queued")) {
+    const request = { width: Number(row.width), rssBytes: Number(row.rss_bytes) };
+    const reason = admissionChoice(deps.hostProbe, cap, granted, request) === "grant"
+      ? "behind queued head" : queueReason(deps.hostProbe, cap, granted, request);
+    db.prepare("UPDATE lease SET held_back_reason = ? WHERE id = ?").run(reason, Number(row.id));
   }
 }
 function position(db: DatabaseSync, id: number): number {
@@ -295,10 +417,12 @@ export function admit(dbPath: string, deps: LeaseDeps, request: AdmitRequest, ca
     if (choice === "reject") return { ok: "rejected", reason: "lease wider than capacity" };
     const granted = !currentRows.some((r) => r.state === "queued") && choice === "grant";
     const normalized = request.commands.map((c) => ({ ...c, command: c.command.trim().replace(/\s+/g, " ") }));
-    const result = db.prepare("INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    const reason = granted ? null : choice === "grant" ? "behind queued head" : queueReason(deps.hostProbe, cap, liveRows, request);
+    const result = db.prepare("INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until, est_duration_ms, held_back_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       request.runId, request.attemptN, request.checkout, JSON.stringify(normalized), request.width, request.rssBytes,
       granted ? "granted" : "queued", request.priority, deps.now(), granted ? deps.now() : null,
       request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,
+      request.estDurationMs ?? null, reason,
     );
     const id = Number(result.lastInsertRowid);
     return granted ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
@@ -375,9 +499,11 @@ export function admitExplicit(dbPath: string, deps: LeaseDeps, request: Explicit
     const choice = admissionChoice(deps.hostProbe, cap, granted, request);
     const canGrant = choice === "grant" && !current.some((r) => r.state === "queued");
     if (mode === "immediate" && !canGrant) return { ok: "refused", reason: "at capacity" };
-    const inserted = db.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until) VALUES ('explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    const reason = canGrant ? null : choice === "grant" ? "behind queued head" : queueReason(deps.hostProbe, cap, granted, request);
+    const inserted = db.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until, est_duration_ms, held_back_reason) VALUES ('explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
       request.ownerKey, request.runId, request.attemptN, request.checkout, normalized, JSON.stringify([{ kind: "explicit", command: normalized }]), request.width, request.rssBytes,
       canGrant ? "granted" : "queued", request.priority, deps.now(), canGrant ? deps.now() : null, request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,
+      request.estDurationMs ?? null, reason,
     );
     const id = Number(inserted.lastInsertRowid);
     return canGrant ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
@@ -405,7 +531,91 @@ export function pollExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerK
     return terminal ? { ok: "receipt", id, state: terminal } : { ok: "unavailable" };
   });
 }
-function explicitAction(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, action: "cancel" | "release", cap: number | undefined): ExplicitActionResult {
+export type LeaseCheckpoint = {
+  checkpointAt?: number; checkpoint_at?: number;
+  wallMs?: number; wall_ms?: number;
+  cpuMs?: number; cpu_ms?: number;
+  peakCores?: number; peak_cores?: number;
+  peakRssBytes?: number; peak_rss_bytes?: number;
+};
+export type LeaseSample = LeaseCheckpoint & {
+  leaseId?: number | null; lease_id?: number | null;
+  checkout: string;
+  profileKey?: string; profile_key?: string;
+  command: string;
+  startedAt?: number; started_at?: number;
+  endedAt?: number; ended_at?: number;
+  avgCores?: number; avg_cores?: number;
+  complete?: boolean | number;
+  terminal: "exec" | "reclaimed";
+};
+export type RecentSample = {
+  id: number; leaseId: number | null; checkout: string; profileKey: string; command: string;
+  startedAt: number; endedAt: number; atMs: number;
+  wallMs: number; cpuMs: number; peakCores: number; avgCores: number; peakRssBytes: number;
+  complete: number; terminal: string;
+  cores: number; rssBytes: number; durationMs: number; cpuRatio: number;
+};
+function alias(source: Record<string, unknown>, camel: string, snake: string): unknown {
+  return source[camel] ?? source[snake];
+}
+function aliasNumber(source: Record<string, unknown>, camel: string, snake: string): number {
+  const value = alias(source, camel, snake);
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+function insertSampleRow(db: DatabaseSync, sample: LeaseSample): void {
+  const source = sample as Record<string, unknown>;
+  const leaseId = alias(source, "leaseId", "lease_id");
+  const profileKeyText = String(alias(source, "profileKey", "profile_key") ?? "");
+  const complete = alias(source, "complete", "complete");
+  db.prepare("INSERT OR IGNORE INTO lease_sample (lease_id, checkout, profile_key, command, started_at, ended_at, wall_ms, cpu_ms, peak_cores, avg_cores, peak_rss_bytes, complete, terminal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    typeof leaseId === "number" ? leaseId : null,
+    sample.checkout, profileKeyText, sample.command,
+    aliasNumber(source, "startedAt", "started_at"), aliasNumber(source, "endedAt", "ended_at"),
+    aliasNumber(source, "wallMs", "wall_ms"), aliasNumber(source, "cpuMs", "cpu_ms"),
+    aliasNumber(source, "peakCores", "peak_cores"), aliasNumber(source, "avgCores", "avg_cores"),
+    aliasNumber(source, "peakRssBytes", "peak_rss_bytes"),
+    complete ? 1 : 0, sample.terminal,
+  );
+}
+export function writeCheckpoint(dbPath: string, deps: LeaseDeps, leaseId: number, checkpoint: LeaseCheckpoint): void {
+  const source = checkpoint as Record<string, unknown>;
+  run(dbPath, deps, (db) => {
+    db.prepare("UPDATE lease SET checkpoint_at = ?, checkpoint_wall_ms = ?, checkpoint_cpu_ms = ?, checkpoint_peak_cores = ?, checkpoint_rss_bytes = ? WHERE id = ?").run(
+      aliasNumber(source, "checkpointAt", "checkpoint_at"), aliasNumber(source, "wallMs", "wall_ms"),
+      aliasNumber(source, "cpuMs", "cpu_ms"), aliasNumber(source, "peakCores", "peak_cores"),
+      aliasNumber(source, "peakRssBytes", "peak_rss_bytes"), leaseId,
+    );
+  });
+}
+export function clearCheckpoint(dbPath: string, deps: LeaseDeps, leaseId: number): void {
+  run(dbPath, deps, (db) => {
+    db.prepare("UPDATE lease SET checkpoint_at = NULL, checkpoint_wall_ms = NULL, checkpoint_cpu_ms = NULL, checkpoint_peak_cores = NULL, checkpoint_rss_bytes = NULL WHERE id = ?").run(leaseId);
+  });
+}
+export function insertSample(dbPath: string, deps: LeaseDeps, sample: LeaseSample): void {
+  run(dbPath, deps, (db) => { insertSampleRow(db, sample); });
+}
+export function recentSamples(dbPath: string, deps: LeaseDeps, checkout: string, key: string, limit: number = PROFILE_SAMPLE_CAP): RecentSample[] {
+  return run(dbPath, deps, (db) => {
+    const rowsFound = db.prepare("SELECT * FROM lease_sample WHERE checkout = ? AND profile_key = ? AND ended_at >= ? ORDER BY id DESC LIMIT ?")
+      .all(checkout, key, deps.now() - PROFILE_WINDOW_MS, limit) as Array<Record<string, unknown>>;
+    return rowsFound.map((row) => {
+      const endedAt = Number(row.ended_at);
+      const wallMs = Number(row.wall_ms);
+      return {
+        id: Number(row.id), leaseId: row.lease_id === null ? null : Number(row.lease_id),
+        checkout: String(row.checkout), profileKey: String(row.profile_key), command: String(row.command),
+        startedAt: Number(row.started_at), endedAt, atMs: endedAt,
+        wallMs, cpuMs: Number(row.cpu_ms), peakCores: Number(row.peak_cores), avgCores: Number(row.avg_cores),
+        peakRssBytes: Number(row.peak_rss_bytes), complete: Number(row.complete), terminal: String(row.terminal),
+        cores: Number(row.peak_cores), rssBytes: Number(row.peak_rss_bytes), durationMs: wallMs,
+        cpuRatio: Number(row.avg_cores),
+      };
+    });
+  });
+}
+function explicitAction(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, action: "cancel" | "release", cap: number | undefined, sample?: LeaseSample): ExplicitActionResult {
   const currentBoot = boot(dbPath, deps);
   return run(dbPath, deps, (db) => {
     reclaim(db, deps, currentBoot); pruneAndExpire(db, deps);
@@ -421,12 +631,17 @@ function explicitAction(dbPath: string, deps: LeaseDeps, id: number, ownerKey: s
     const state = action === "cancel" ? "cancelled" : "released";
     receipt(db, id, ownerKey, state, deps.now());
     db.prepare("DELETE FROM lease WHERE id=? AND owner_key=?").run(id, ownerKey);
+    if (sample) insertSampleRow(db, sample);
     promoteAfterChange(db, deps, cap);
     return { ok: state, id };
   });
 }
 export function cancelExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult { return explicitAction(dbPath, deps, id, ownerKey, "cancel", cap); }
 export function releaseExplicit(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined): ExplicitActionResult { return explicitAction(dbPath, deps, id, ownerKey, "release", cap); }
+/** Final sample and lease release in one transaction, for the admitting `lease exec` path. */
+export function releaseExplicitWithSample(dbPath: string, deps: LeaseDeps, id: number, ownerKey: string, cap: number | undefined, sample: LeaseSample): ExplicitActionResult {
+  return explicitAction(dbPath, deps, id, ownerKey, "release", cap, sample);
+}
 export function cleanupOwner(dbPath: string, deps: LeaseDeps, ownerKey: string, cap: number | undefined): { removed: number } {
   const currentBoot = boot(dbPath, deps);
   return run(dbPath, deps, (db) => {
