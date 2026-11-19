@@ -1,5 +1,5 @@
 # Batch ETA in status and wait
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Batch ETA in status and wait (#248)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **User-visible:** yes — operators read batch id, queue position, and ETA on `maestro queue status` text, including a human hint, and feature controllers read integer `eta_s` on status JSON and on pending `merge_queue_wait`. Approved `ux.md` @5fb3938 and the frames under `mockups/` are the sign-off pictures.
