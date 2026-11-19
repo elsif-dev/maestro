@@ -1,10 +1,37 @@
-export type ProbeSnapshot = { load1: number | null; freeMemBytes: number | null };
+export type ProbeSnapshot = {
+  load1: number | null;
+  freeMemBytes: number | null;
+  cpuPressure?: number | null;
+  cores?: number | null;
+};
 
 type HostProbe = {
   load1: () => number | null;
   freeMemBytes: () => number | null;
   cores: () => number;
+  cpuPressure?: () => number | null;
 };
+
+export const PSI_LOW_THRESHOLD = 20;
+export const PSI_VETO_THRESHOLD = 50;
+
+export type QueueReason = "insufficient cpu headroom" | "insufficient memory" | "lease threshold unknown";
+
+function hasCpuHeadroom(
+  snapshot: ProbeSnapshot,
+  threshold: number,
+  granted: readonly { width: number }[],
+  request: { width: number },
+): boolean {
+  let cpuBusy = snapshot.load1 ?? 0;
+  const pressure = snapshot.cpuPressure;
+  if (pressure != null && snapshot.cores != null) {
+    if (pressure >= PSI_VETO_THRESHOLD) return false;
+    if (pressure <= PSI_LOW_THRESHOLD) cpuBusy = (pressure / 100) * snapshot.cores;
+  }
+  const reservedWidth = granted.reduce((total, lease) => total + lease.width, 0);
+  return Math.max(cpuBusy, reservedWidth) + request.width <= threshold;
+}
 
 export function admits(
   snapshot: ProbeSnapshot,
@@ -12,9 +39,7 @@ export function admits(
   granted: readonly { width: number }[],
   request: { width: number; rssBytes: number },
 ): boolean {
-  const reservedWidth = granted.reduce((total, lease) => total + lease.width, 0);
-  const cpuPasses = Math.max(snapshot.load1 ?? 0, reservedWidth) + request.width <= threshold;
-  if (!cpuPasses) return false;
+  if (!hasCpuHeadroom(snapshot, threshold, granted, request)) return false;
 
   if (request.rssBytes <= 0) return true;
   if (snapshot.freeMemBytes !== null) return snapshot.freeMemBytes >= request.rssBytes;
@@ -47,7 +72,18 @@ export function readSnapshot(probe: HostProbe): ProbeSnapshot & { cores: number 
     // A failed probe reading is unknown; the other readings remain usable.
   }
 
-  return { load1, freeMemBytes, cores };
+  const snapshot: ProbeSnapshot & { cores: number | null } = { load1, freeMemBytes, cores };
+  if (typeof probe.cpuPressure === "function") {
+    let cpuPressure: number | null = null;
+    try {
+      const value = probe.cpuPressure();
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100) cpuPressure = value;
+    } catch {
+      // A failed probe reading is unknown; the other readings remain usable.
+    }
+    snapshot.cpuPressure = cpuPressure;
+  }
+  return snapshot;
 }
 
 export function effectiveThreshold(override: number | undefined, cores: number | null): number | undefined {
@@ -66,4 +102,17 @@ export function admissionChoice(
   if (threshold === undefined) return "queue";
   if (request.width > threshold) return "reject";
   return admits(snapshot, threshold, granted, request) ? "grant" : "queue";
+}
+
+export function queueReason(
+  probe: HostProbe,
+  override: number | undefined,
+  granted: readonly { width: number }[],
+  request: { width: number; rssBytes: number },
+): QueueReason {
+  const snapshot = readSnapshot(probe);
+  const threshold = effectiveThreshold(override, snapshot.cores);
+  if (threshold === undefined) return "lease threshold unknown";
+  if (!hasCpuHeadroom(snapshot, threshold, granted, request)) return "insufficient cpu headroom";
+  return "insufficient memory";
 }
