@@ -1,8 +1,12 @@
 # Setting up Maestro
 
-Maestro is a CLI (`maestro`) and an MCP server (`maestro mcp`). Register the server with each host you dispatch from. The server finds the project from its working directory, so hosts must launch it in the project.
+Maestro is a CLI (`maestro`) and an MCP server. Claude Code normally connects over HTTP to one on-demand daemon per user, shared by all projects. The daemon listens on `127.0.0.1:47990`; its record is `$XDG_STATE_HOME/maestro/mcp-daemon.json` (or `~/.local/state/maestro/mcp-daemon.json` when `XDG_STATE_HOME` is unset), and its log is beside it as `mcp-daemon.log`. It starts when Claude runs the plugin's `maestro _mcp-headers` helper to connect, or when Maestro launches a controller or Claude worker. The plugin's MCP entry uses `type: "http"`, the daemon URL, and `headersHelper: "maestro _mcp-headers"`; the helper returns per-session bearer and checkout headers. Launched sessions receive `MAESTRO_MCP_URL`, `MAESTRO_MCP_TOKEN` and `MAESTRO_MCP_CHECKOUT`; a plain Claude session gets a token minted by the helper.
 
-There is a second, per-run MCP server, `maestro mcp --worker`: it gives a dispatched worker its `ask`, `inbox` and `send` tools, scoped to that one run by a token in its env. You never register or launch this one yourself — Maestro's runtime adapters inject it into each worker's own launch (argv, MCP config and env) automatically.
+The plugin's hooks also use HTTP: Bash lease admission posts to `/hooks/lease`, and inbox notifications post to `/hooks/inbox-pending`. They call the shared daemon directly, without spawning a Node process for each tool call.
+
+After rebuilding Maestro, replace the daemon once with `maestro mcp --restart`, or let the next connection replace it when it detects the build change. Sessions reconnect automatically or with `/mcp reconnect all`. `maestro mcp --restart` reports the replacement daemon's URL and pid. If the daemon cannot start because another process holds port 47990, check that process and read the daemon log at the path above. An `unknown command` error usually means a stale build; rebuild Maestro, then run `maestro mcp --restart`.
+
+For Claude workers, set `MAESTRO_MCP_DAEMON=off` to keep using stdio. You can also add a separate MCP entry under another name to run the old per-session server, for example `{"command":"maestro","args":["mcp"]}`; its tool names use that entry's name (`mcp__<name>__*`), so they differ from the plugin's. `MAESTRO_MCP_URL` can override the daemon port for launched sessions; hooks continue to use port 47990. Codex, Grok and OpenCode workers still use stdio `maestro mcp --worker`; routing them through the daemon is follow-up issue #299.
 
 ## Install
 
@@ -12,7 +16,7 @@ npm run build
 npm link        # puts `maestro` on PATH
 ```
 
-`npm run build` writes `dist/build-stamp.json` after compilation completes. A long-lived `maestro mcp` server refuses tool calls after a rebuild; reconnect the server with `/mcp` to load the new build. `maestro serve` restarts a stale server the next time it is used.
+`npm run build` writes `dist/build-stamp.json` after compilation completes. The shared MCP daemon is replaced on `maestro mcp --restart` or its next connection after a rebuild. `maestro serve` restarts a stale server the next time it is used.
 
 Each project needs `.maestro/config.yml`. This repo's own config is the reference example. Create `.maestro/config.yml` by hand (copy this repo's `.maestro/config.yml` and adapt it), then validate it with `maestro config check`.
 
