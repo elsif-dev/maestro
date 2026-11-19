@@ -228,6 +228,13 @@ test("F5 S13 shared and stage prompts record gate-start immediately before every
   const reask = changed.indexOf("Approve this document on the human path?");
   assert.ok(reask >= 0);
   assert.ok(changed.slice(0, reask).includes("gate-ask"), "changes-requested re-ask must gate-ask first");
+  const escalate = actionEntry(body, "escalate");
+  const changedAt = escalate.indexOf("--verdict changes-requested");
+  assert.ok(changedAt >= 0, "escalate: missing changes-requested verdict");
+  const reaskAt = escalate.indexOf("ask directly with the human-path question below", changedAt);
+  assert.ok(reaskAt >= 0, "escalate: missing human-path re-ask");
+  const reaskGate = escalate.lastIndexOf("gate-ask", reaskAt);
+  assert.ok(reaskGate > changedAt && reaskAt - reaskGate < 180, "escalate: changes-requested re-ask must gate-ask first");
   for (const name of ["f3-hld", "f4-qa-plan", "f5-plan"]) {
     const gate = section(stage(name), "Gate");
     const split = gate.indexOf("unlisted_stage");
