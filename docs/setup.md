@@ -2,7 +2,7 @@
 
 Maestro is a CLI (`maestro`) and an MCP server. Claude Code normally connects over HTTP to one on-demand daemon per user, shared by all projects. The daemon listens on `127.0.0.1:47990`; its record is `$XDG_STATE_HOME/maestro/mcp-daemon.json` (or `~/.local/state/maestro/mcp-daemon.json` when `XDG_STATE_HOME` is unset), and its log is beside it as `mcp-daemon.log`. It starts when Claude runs the plugin's `maestro _mcp-headers` helper to connect, or when Maestro launches a controller or Claude worker. The plugin's MCP entry uses `type: "http"`, the daemon URL, and `headersHelper: "maestro _mcp-headers --project ${CLAUDE_PROJECT_DIR}"`; the helper returns per-session bearer and checkout headers. Launched sessions receive `MAESTRO_MCP_URL`, `MAESTRO_MCP_CALLER` and `MAESTRO_MCP_CHECKOUT`; a plain Claude session gets a token minted by the helper.
 
-The plugin's hooks also use HTTP: Bash lease admission posts to `/hooks/lease`, and inbox notifications post to `/hooks/inbox-pending`. They call the shared daemon directly, without spawning a Node process for each tool call.
+The plugin's hooks also use HTTP: Bash lease admission posts to `/hooks/lease`, and inbox notifications post to `/hooks/inbox-pending`. They call the shared daemon directly, without spawning a Node process for each tool call. Unauthenticated hooks from plain sessions require a TCP peer owned by the daemon's user. On non-Linux systems, plain sessions receive no hook nudges because this peer check is unavailable; launched sessions with `MAESTRO_MCP_CALLER` continue to use authenticated hooks.
 
 ### Upgrading to the shared daemon
 

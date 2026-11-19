@@ -1,6 +1,6 @@
 import { createServer as createHttpServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { buildCtx } from "../cli/context.ts";
@@ -19,6 +19,42 @@ const WORKER_QUEUE_CWD_TOOLS = new Set(["dispatch", "pr_watch", "pr_fetch", "pr_
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_SESSIONS = 512;
+const UNAUTHENTICATED_HOOKS_DENIED = "unauthenticated hooks need a same-user peer check; launch the session with maestro start or set MAESTRO_MCP_CALLER";
+
+function procAddressMatches(address: string, socketAddress: string): boolean {
+  const normalized = socketAddress.toLowerCase();
+  if (address === "0100007F" || address === "0000000000000000FFFF00000100007F") {
+    return normalized === "127.0.0.1" || normalized === "::ffff:127.0.0.1";
+  }
+  return address === "00000000000000000000000001000000" && normalized === "::1";
+}
+
+export function parseProcNetTcpUid(contents: string, remotePort: number, localPort: number,
+  remoteAddress: string, localAddress: string): number | undefined {
+  for (const line of contents.split("\n").slice(1)) {
+    const columns = line.trim().split(/\s+/);
+    const [address, port] = (columns[1] ?? "").split(":");
+    const [destination, destinationPort] = (columns[2] ?? "").split(":");
+    if (!procAddressMatches(address ?? "", remoteAddress) || !procAddressMatches(destination ?? "", localAddress)) continue;
+    if (Number.parseInt(port ?? "", 16) !== remotePort || Number.parseInt(destinationPort ?? "", 16) !== localPort) continue;
+    if (columns[3] !== "01") continue;
+    const uid = Number(columns[7]);
+    if (Number.isSafeInteger(uid) && uid >= 0) return uid;
+  }
+  return undefined;
+}
+
+function procPeerUid(remotePort: number, localPort: number, remoteAddress: string, localAddress: string): number | undefined {
+  for (const path of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    try {
+      const uid = parseProcNetTcpUid(readFileSync(path, "utf8"), remotePort, localPort, remoteAddress, localAddress);
+      if (uid !== undefined) return uid;
+    } catch { /* Missing or unreadable proc tables deny unauthenticated hooks. */ }
+  }
+  return undefined;
+}
+
+type PeerConnection = { remotePort: number; localPort: number; remoteAddress: string; localAddress: string };
 
 export type DaemonOptions = {
   env: Record<string, string>;
@@ -30,9 +66,11 @@ export type DaemonOptions = {
   runMutation?: (name: string, args: Record<string, unknown>, ctx: Ctx) => Promise<unknown>;
   /** Test seam for worker ask timeout; production uses DEFAULT_ASK_WAIT_MS. */
   askWaitMs?: number;
+  peerUid?: (remotePort: number, localPort: number, remoteAddress: string, localAddress: string) => number | undefined;
+  ownUid?: number;
 };
 export type Daemon = {
-  handle(req: Request): Promise<Response>;
+  handle(req: Request, peer?: PeerConnection): Promise<Response>;
   listen(port: number, host?: string): Promise<{ port: number }>;
   drain(): Promise<void>;
   close(): Promise<void>;
@@ -250,7 +288,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     await Promise.all(evictions);
     return response;
   };
-  const handle = async (req: Request): Promise<Response> => {
+  const handle = async (req: Request, peer?: PeerConnection): Promise<Response> => {
     const url = new URL(req.url);
     if (req.method === "GET" && url.pathname === "/__maestro") {
       return Response.json({ pid: process.pid, kind: "maestro-mcp-daemon", build: _o.build });
@@ -287,6 +325,15 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       let cwd: string;
       try { cwd = realpathSync((payload as { cwd: string }).cwd); }
       catch { return Response.json({ error: "hook cwd does not exist" }, { status: 400 }); }
+      if (!auth) {
+        const ownUid = _o.ownUid ?? process.getuid?.();
+        let uid: number | undefined;
+        if (process.platform === "linux" && peer && ownUid !== undefined) {
+          try { uid = (_o.peerUid ?? procPeerUid)(peer.remotePort, peer.localPort, peer.remoteAddress, peer.localAddress); }
+          catch { /* A failed peer lookup denies the hook. */ }
+        }
+        if (uid === undefined || uid !== ownUid) return new Response(UNAUTHENTICATED_HOOKS_DENIED, { status: 403 });
+      }
       let project: ProjectCtx;
       try {
         project = auth?.project ?? await getProject(cwd);
@@ -330,7 +377,10 @@ export function createDaemon(_o: DaemonOptions): Daemon {
           method: req.method,
           headers,
           ...(chunks.length && req.method !== "GET" && req.method !== "HEAD" ? { body: Buffer.concat(chunks) } : {}),
-        }));
+        }), req.socket.remotePort !== undefined && req.socket.localPort !== undefined &&
+          req.socket.remoteAddress !== undefined && req.socket.localAddress !== undefined
+          ? { remotePort: req.socket.remotePort, localPort: req.socket.localPort,
+            remoteAddress: req.socket.remoteAddress, localAddress: req.socket.localAddress } : undefined);
         res.writeHead(response.status, Object.fromEntries(response.headers));
         res.end(Buffer.from(await response.arrayBuffer()));
       });
