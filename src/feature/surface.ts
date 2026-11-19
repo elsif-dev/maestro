@@ -158,13 +158,13 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
   if (!gated && (!ux || events)) {
     if (listed !== "hld" && listed !== "qa-plan" && listed !== "plan")
-      return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
+      return approve({ root: info.root, path: rel, ref, roles, env, mirror, now, ...(events ? { events } : {}) });
     // Unlisted plan gates had no store dependency before F5: a failed open only skips wait recording.
     let optionalStore: ReturnType<typeof openStore> | undefined;
     try { optionalStore = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
     catch { /* approval proceeds without wait recording */ }
     try {
-      return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+      return await approve({ root: info.root, path: rel, ref, roles, env, mirror, now,
         ...(events ? { events } : {}),
         ...(optionalStore ? { gateWaitEvents: optionalStore.gateEvents } : {}) });
     } finally { optionalStore?.close(); }
@@ -189,7 +189,7 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
         throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path: rel });
       }
     }
-    return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+    return await approve({ root: info.root, path: rel, ref, roles, env, mirror, now,
       ...(approvalEvents ? { events: approvalEvents } : {}),
       ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents,
         preOptInClassification: () => preOptIn.kind === "pre_opt_in" } : {}) });

@@ -699,6 +699,18 @@ test("F5 S4 pre-opt-in uses gate_start when F12 persisted that winning instant",
   finally { p.store.close(); }
 });
 
+test("F5 S4 ready_source is gate_start when ready_at matches any revision start", async () => {
+  const earlierStart = F5_READY_AT - 60_000;
+  const { p, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", "gate-start-earlier-revision", { revision_hash: "older-hash" }, earlierStart);
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision }, F5_READY_AT);
+    f5Event(world, "human_verdict", "pre-opt-in-earlier-ready", { revision_hash: revision, verdict: "approve",
+      source: "pre-opt-in ask", path_reason: "pre-opt-in ask", ready_at: new Date(earlierStart).toISOString() }, F5_READY_AT + 1000);
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt: earlierStart, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
 test("F5 S2 plain approving human verdict and gate_start produce human-path", async () => {
   const { p, hash, rows } = await f5ApproveWith((world, revision) => {
     f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });

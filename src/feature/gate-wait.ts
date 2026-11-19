@@ -54,7 +54,8 @@ export function recordGateWait(o: GateWaitInput): void {
     cohort = "human-path";
     const parsed = Date.parse(string(data(humanVerdict).ready_at));
     readyAt = Number.isNaN(parsed) ? undefined : parsed;
-    readySource = readyAt !== undefined && readyAt !== gateStart?.at ? "ready_commit" : "gate_start";
+    const anyGateStart = events.some((event) => event.type === "gate_start" && event.at === readyAt);
+    readySource = readyAt !== undefined && !anyGateStart ? "ready_commit" : "gate_start";
   } else if (humanVerdict) {
     cohort = "human-path";
     readyAt = gateStart?.at;

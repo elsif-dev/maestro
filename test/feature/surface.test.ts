@@ -105,11 +105,14 @@ test("F5 S11-S12 unlisted direct approval records human-path when the optional s
     assert.equal(typeof ask.featureGateAsk, "function", "surface must export featureGateAsk");
     const docs = [[".maestro/docs/features/demo/F2-gate/architecture.md", "hld"],
       [".maestro/docs/features/demo/F2-gate/qa-plan.md", "qa-plan"], [gatePath, "plan"]] as const;
-    for (const [path] of docs) {
+    for (const [path, stage] of docs) {
       const started = await ask.featureGateAsk({ store: p.store, env: p.env }, p.root, path);
       assert.equal(started.recorded, true);
-      const result = await (await import("../../src/feature/surface.ts")).featureApprove(p.root, p.env, path, ["dev"]);
+      const fixedNow = Date.parse("2031-04-05T06:08:09Z");
+      const result = await (await import("../../src/feature/surface.ts")).featureApprove(p.root, p.env, path, ["dev"], undefined, () => fixedNow);
       assert.ok(result.commit);
+      const wait = p.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_wait");
+      assert.equal(wait?.at, fixedNow, "gate_wait.at must use featureApprove's injected clock");
     }
     const { featureAudit } = await import("../../src/feature/audit.ts");
     const audit = featureAudit(p.store, p.ref);
