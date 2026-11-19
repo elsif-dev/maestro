@@ -1,5 +1,5 @@
 # QA Plan: Reviewer bounce retests the rest
-**Status:** Draft
+**Status:** Approved
 **Feature:** F7 Reviewer bounce retests the rest (#246)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@b42e2f28dfb5c03de9d5b369fec073f2a16e2e65
 
