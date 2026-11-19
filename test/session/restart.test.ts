@@ -112,7 +112,7 @@ test("restart enumerates live worktrees and filters exact requested branches", a
 test("S33 replacement controller receives a fresh shared-daemon identity", async () => {
   const { ctx, deps, replaceEnvs, tokenRows } = fixture(["feat/a"]);
   ctx.env.MAESTRO_MCP_URL = "http://127.0.0.1:47990/mcp";
-  ctx.env.MAESTRO_MCP_TOKEN = "stale-parent-token";
+  ctx.env.MAESTRO_MCP_CALLER = "stale-parent-token";
   ctx.env.MAESTRO_MCP_CHECKOUT = "/wrong/checkout";
   const { restart } = await restartModule();
   const result = await restart(deps, ctx);
@@ -123,9 +123,9 @@ test("S33 replacement controller receives a fresh shared-daemon identity", async
   assert.equal(env.WEB_PORT, "4302");
   assert.equal(env.MAESTRO_MCP_URL, "http://127.0.0.1:47990/mcp");
   assert.equal(env.MAESTRO_MCP_CHECKOUT, worktree("feat/a"));
-  assert.match(env.MAESTRO_MCP_TOKEN, /^[a-f0-9]{64}$/);
-  assert.notEqual(env.MAESTRO_MCP_TOKEN, ctx.env.MAESTRO_MCP_TOKEN);
-  const hash = createHash("sha256").update(env.MAESTRO_MCP_TOKEN).digest("hex");
+  assert.match(env.MAESTRO_MCP_CALLER, /^[a-f0-9]{64}$/);
+  assert.notEqual(env.MAESTRO_MCP_CALLER, ctx.env.MAESTRO_MCP_CALLER);
+  const hash = createHash("sha256").update(env.MAESTRO_MCP_CALLER).digest("hex");
   assert.ok(tokenRows.has(hash), "fresh replacement token must be persisted in the project store");
 });
 

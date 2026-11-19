@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { createDaemon } from "../../src/mcp/daemon.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import { controllerRecipient } from "../../src/inbox/inbox.ts";
@@ -49,6 +50,34 @@ test("S18: token from A with checkout B is 401 and never downgraded to local tru
   assert.equal(response.status, 401);
   assert.doesNotMatch(await response.text(), /hookSpecificOutput/, "a mismatch must not return a local-trust hook result");
   await f.daemon.close();
+});
+
+test("malformed or duplicated hook credentials never fall through to local trust", async () => {
+  const f = fixture();
+  const body = { cwd: f.a.root, tool_name: "Read", tool_input: {} };
+  try {
+    for (const headers of [
+      { authorization: "Bearer , Bearer fake", "x-maestro-checkout": "" },
+      { authorization: "Basic fake", "x-maestro-checkout": "" },
+      { authorization: "Bearer", "x-maestro-checkout": `${f.a.root}, ${f.a.root}` },
+    ]) assert.equal((await f.post("/hooks/lease", body, headers)).status, 401);
+
+    const { port } = await f.daemon.listen(0);
+    for (const duplicate of [
+      { Authorization: ["Bearer", "Bearer fake"], "X-Maestro-Checkout": "" },
+      { Authorization: "Bearer", "X-Maestro-Checkout": [f.a.root, f.a.root] },
+    ]) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: "/hooks/lease", method: "POST",
+          headers: { "Content-Type": "application/json", ...duplicate } }, res => {
+          res.resume(); res.on("end", () => resolve(res.statusCode!));
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify(body));
+      });
+      assert.equal(status, 401, JSON.stringify(duplicate));
+    }
+  } finally { await f.daemon.close(); }
 });
 
 test("S21: lease and inbox route bodies equal existing CLI output, including empty 2xx", async () => {

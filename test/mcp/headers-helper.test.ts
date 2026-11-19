@@ -16,6 +16,15 @@ test("daemon entry follows the source or built module extension", () => {
   assert.equal(resolveDaemonMainEntry("file:///app/dist/mcp/daemon-lifecycle.js"), "/app/dist/cli/main.js");
 });
 
+test("headers helper reads only env names Claude forwards to helpers", () => {
+  const source = readFileSync(fileURLToPath(new URL("../../src/mcp/headers-helper.ts", import.meta.url)), "utf8");
+  const names = [...source.matchAll(/\b(?:o|ctx)\.env\.([A-Z][A-Z0-9_]*)\b/g)].map(match => match[1]!);
+  assert.ok(names.includes("MAESTRO_MCP_CALLER"));
+  assert.ok(names.includes("MAESTRO_MCP_CHECKOUT"));
+  assert.ok(names.includes("MAESTRO_MCP_URL"));
+  for (const name of names) assert.doesNotMatch(name, /TOKEN|SECRET|PASSWORD|KEY|AUTH/i);
+});
+
 test("_mcp-headers fast path has no main, daemon, serve server, or MCP SDK imports", () => {
   const bin = readFileSync(fileURLToPath(new URL("../../src/cli/bin.ts", import.meta.url)), "utf8");
   const arm = bin.split('args[0] === "_mcp-headers"')[1]?.split("} else {")[0];
@@ -75,7 +84,7 @@ test("S13: an 8s helper timeout leaves a 15s daemon startup alive for retry", as
   let kills = 0;
   const ensure = async () => { starts++; return { url: "http://127.0.0.1:47990/mcp", port: 47990, pid: 9001, started: starts === 1 }; };
   const healthy = async () => f.clock.now() >= 16_000;
-  const env = { MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: f.project.root };
+  const env = { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root };
   const first = await Promise.allSettled([runMcpHeaders({ ...f.options, env, ensure, healthy, kill: () => { kills++; } })]);
   assert.equal(first[0]?.status, "rejected");
   assert.ok(f.clock.now() >= 8_000, "helper must poll while startup is still in progress");
@@ -91,7 +100,7 @@ test("S13: an 8s helper timeout leaves a 15s daemon startup alive for retry", as
 test("S14: launcher headers are echoed and the persisted session id refreshes each time", async () => {
   const f = fixture();
   const token = f.token("launcher");
-  const env = { MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: f.project.root };
+  const env = { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root };
   f.session(4101, "first");
   const first = await runMcpHeaders({ ...f.options, env });
   assert.deepEqual(first.headers, { Authorization: `Bearer ${token}`, "X-Maestro-Checkout": f.project.root });
@@ -119,7 +128,7 @@ test("S15: plain session starts daemon and persists a project-scoped controller 
 test("S16: new Claude parent pid changes the persisted lease owner identity", async () => {
   const f = fixture();
   const token = f.token("restart");
-  const env = { MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: f.project.root };
+  const env = { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root };
   f.session(4101, "first");
   f.session(4202, "second");
   await runMcpHeaders({ ...f.options, env });
@@ -138,6 +147,6 @@ test("S32: helper parent identity is written onto a launcher-minted token row", 
   const f = fixture();
   const token = f.token("helper-parent");
   f.session(5101, "from-helper-parent");
-  await runMcpHeaders({ ...f.options, env: { MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: f.project.root }, parentPid: 5101 });
+  await runMcpHeaders({ ...f.options, env: { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root }, parentPid: 5101 });
   assert.equal(f.row("helper-parent")?.session_id, "from-helper-parent");
 });

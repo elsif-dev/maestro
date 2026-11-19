@@ -231,8 +231,9 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
       if (await oversized(req)) return new Response("Request body too large", { status: 413 });
       if (draining) return Response.json({ error: "daemon is draining" }, { status: 503 });
-      const bearer = /^Bearer(?:\s+(.+))?$/i.exec(req.headers.get("authorization") ?? "")?.[1]?.trim() ?? "";
-      const hasCredentials = bearer !== "" || (req.headers.get("x-maestro-checkout")?.trim() ?? "") !== "";
+      const authorization = (req.headers.get("authorization") ?? "").trim();
+      const hasCredentials = (authorization !== "" && !/^Bearer$/i.test(authorization)) ||
+        (req.headers.get("x-maestro-checkout")?.trim() ?? "") !== "";
       const auth = hasCredentials ? await authenticate(req) : undefined;
       if (auth instanceof Response) return auth;
       if (url.pathname === "/hooks/inbox-pending" &&
@@ -287,9 +288,11 @@ export function createDaemon(_o: DaemonOptions): Daemon {
           }
           chunks.push(Buffer.from(chunk));
         }
+        const headers = new Headers();
+        for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
         const response = await handle(new Request(`http://${host}:${port}${req.url ?? "/"}`, {
           method: req.method,
-          headers: Object.fromEntries(Object.entries(req.headers).flatMap(([key, value]) => value === undefined ? [] : [[key, Array.isArray(value) ? value.join(", ") : value]])),
+          headers,
           ...(chunks.length && req.method !== "GET" && req.method !== "HEAD" ? { body: Buffer.concat(chunks) } : {}),
         }));
         res.writeHead(response.status, Object.fromEntries(response.headers));

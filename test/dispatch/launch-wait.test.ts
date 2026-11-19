@@ -644,6 +644,38 @@ test("a daemon startup failure on rerun concludes that run and wait reports the 
   assert.equal(success?.status, "done");
 });
 
+test("a daemon failure during rerun does not overwrite a newer attempt or concluded run", async () => {
+  for (const race of ["newer", "concluded"] as const) {
+    const p = makeProject();
+    const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
+    p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
+    let id = "";
+    let failures = 0;
+    const ctx = p.ctx({ probe, mcpDaemon: async () => {
+      failures++;
+      if (race === "newer") {
+        const run = p.store.getRun(id)!;
+        const tier = ctx.cfg.tiers.find(t => t.runtime === "opencode")!;
+        p.store.insertAttempt(buildAttempt(ctx, run, 3, { tier, model: "opencode/nemotron-free" },
+          ctx.cfg.roles.explorer!, "b", "model_unavailable"));
+      } else {
+        p.store.casRun(id, {}, { concluded_at: ctx.now() });
+      }
+      throw new Error("daemon race");
+    } });
+    id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+    await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+    await wait(ctx, [id], 0);
+    await until(() => p.store.getAttempt(id, 2)?.exit_code !== undefined);
+    await wait(ctx, [id], 0);
+    assert.equal(failures, 1);
+    assert.equal(p.store.getAttempt(id, 1)?.stop_reason, undefined);
+    assert.equal(p.store.getAttempt(id, 2)?.stop_reason, undefined);
+    if (race === "newer") assert.equal(p.store.getAttempt(id, 3)?.stop_reason, undefined);
+    else assert.ok(p.store.getRun(id)?.concluded_at !== undefined);
+  }
+});
+
 test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async () => {
   const p = makeProject();
   const ownerDir = queueOwner(p.root);

@@ -55,7 +55,7 @@ export async function runMcpHeaders(o: McpHeadersOptions): Promise<{ headers: Re
   const ensured = await o.ensure({ env: o.env as Record<string, string>, stateDir: o.stateDir, port: o.port, build: o.build, clock: o.clock });
   await waitHealthy(`http://127.0.0.1:${ensured.port}/__maestro`, o.clock, o.healthy);
 
-  const envToken = o.env.MAESTRO_MCP_TOKEN;
+  const envToken = o.env.MAESTRO_MCP_CALLER;
   const envCheckout = o.env.MAESTRO_MCP_CHECKOUT;
   if (envToken && envCheckout) {
     const mainCheckout = findMainCheckout(envCheckout);
@@ -86,8 +86,8 @@ export function mintControllerEnv(
   ctx: { store: Store; now: () => number; env: Record<string, string> },
   checkout: string,
   scope: "project" | "worktree",
-): { MAESTRO_MCP_URL: string; MAESTRO_MCP_TOKEN: string; MAESTRO_MCP_CHECKOUT: string } {
+): { MAESTRO_MCP_URL: string; MAESTRO_MCP_CALLER: string; MAESTRO_MCP_CHECKOUT: string } {
   const url = ctx.env.MAESTRO_MCP_URL ?? "http://127.0.0.1:47990/mcp";
   const token = mintToken(ctx.store, newRunId("controller", ctx.now()), ctx.now(), [], { checkout, kind: "controller", scope });
-  return { MAESTRO_MCP_URL: url, MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: checkout };
+  return { MAESTRO_MCP_URL: url, MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: checkout };
 }

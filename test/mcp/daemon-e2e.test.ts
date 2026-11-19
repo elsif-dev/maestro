@@ -99,7 +99,7 @@ test("production daemon entry starts, reuses, restarts, and accepts a controller
   await response.body?.cancel();
 
   const { stdout: headersOutput } = await exec(process.execPath, [cli, "_mcp-headers"], {
-    cwd: project.root, env: { ...env, MAESTRO_MCP_TOKEN: token, MAESTRO_MCP_CHECKOUT: project.root }, timeout: 15_000,
+    cwd: project.root, env: { ...env, MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: project.root }, timeout: 15_000,
   });
   assert.deepEqual(JSON.parse(headersOutput), {
     Authorization: `Bearer ${token}`, "X-Maestro-Checkout": project.root,
