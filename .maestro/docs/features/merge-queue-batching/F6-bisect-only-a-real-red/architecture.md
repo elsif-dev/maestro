@@ -1,5 +1,5 @@
 # Bisect only a real red
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Bisect only a real red (#245)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **User-visible:** yes — approved `ux.md` (b1df21b). Status and pending wait replace F5's steady "handed to F6 bisect" sentence with `bisect PRs #<pr> … on <full base tree>`. An operator abort projects `driver: stopped (aborted)` on the existing `driver` object, and a half-merge tree mismatch keeps F5's `driver: stopped (tree mismatch)` and incident. Terminal reasons gain isolation evidence. No new status key and no new wait terminal state.
