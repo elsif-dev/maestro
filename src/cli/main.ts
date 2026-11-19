@@ -614,9 +614,9 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         const stateDir = resolve(pos[0]!);
         const daemon = createDaemon({ env: io.env, stateDir, build: readBuildStamp() ?? "development" });
         await daemon.listen(Number(pos[1]));
-        const close = () => { void daemon.close().finally(() => process.exit(0)); };
-        process.once("SIGTERM", close);
-        process.once("SIGINT", close);
+        const drainAndClose = () => { void daemon.drain().then(() => daemon.close()).finally(() => process.exit(0)); };
+        process.once("SIGTERM", drainAndClose);
+        process.once("SIGINT", drainAndClose);
         return await new Promise<number>(() => {});
       }
       case "_proxy": {

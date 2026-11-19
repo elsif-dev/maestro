@@ -84,6 +84,15 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+async function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("daemon operation did not settle")), 2_000);
+    })]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
 test("S1 cold start writes a per-user record and /__maestro identifies the daemon", async () => {
   const f = lifecycle();
   const started = await ensureMcpDaemon(f.options);
@@ -243,8 +252,7 @@ test("config reload invalidates sessions tied to the old Ctx", async () => {
   } finally { await daemon.close(); }
 });
 
-// The runMutation seam blocks a real JSON-RPC dispatch handler after admission,
-// so drain must wait for that handler rather than for a synthetic request counter.
+// The runMutation seam blocks an admitted JSON-RPC dispatch call after scope checks.
 test("S25 build replacement waits for an in-flight mutation before old daemon exits", async () => {
   const f = lifecycle();
   const project = makeProject();
@@ -257,14 +265,14 @@ test("S25 build replacement waits for an in-flight mutation before old daemon ex
     const token = controller(project), sid = await session(daemon, project.root, token);
     const call = post(daemon, project.root, token, "tools/call",
       { name: "dispatch", arguments: { role: "explorer", brief: "blocked" } }, sid);
-    await entered.promise;
-    const draining = daemon.drain();
+    await bounded(entered.promise);
+    const draining = bounded(daemon.drain());
     let drained = false;
     void draining.then(() => { drained = true; });
     await Promise.resolve();
     assert.equal(drained, false);
     release.resolve({ id: "finished" });
-    assert.equal((await call).status, 200);
+    assert.equal((await bounded(call)).status, 200);
     await draining;
     assert.equal(drained, true);
     const first = await ensureMcpDaemon(f.options);
@@ -288,8 +296,9 @@ test("S26 post-drain call is rejected by old instance and succeeds on replacemen
     await old.drain();
     const rejected = await post(old, p.root, token, "tools/call",
       { name: "configure_check", arguments: {} }, sid);
-    assert.ok(rejected.status >= 400);
-    const replacement = createDaemon({ ...opts, build: "new" });
+    assert.equal(rejected.status, 503);
+    const replacementStore = openStore(join(p.root, ".maestro", "maestro.db"));
+    const replacement = createDaemon({ ...opts, build: "new", loadCtx: () => p.ctx({ store: replacementStore }) });
     try {
       const fresh = await session(replacement, p.root, token);
       const retried = await post(replacement, p.root, token, "tools/call",
@@ -297,6 +306,22 @@ test("S26 post-drain call is rejected by old instance and succeeds on replacemen
       assert.equal(retried.status, 200);
     } finally { await replacement.close(); }
   } finally { await old.close(); }
+});
+
+test("drain deadline releases shutdown when an admitted mutation stays blocked", async () => {
+  const p = makeProject(), stateDir = tempDir("maestro-daemon-state-");
+  const entered = deferred<void>(), release = deferred<unknown>();
+  const daemon = createDaemon({ env: { HOME: stateDir }, stateDir, build: "old", drainMs: 0,
+    loadCtx: () => p.ctx(), runMutation: async () => { entered.resolve(); return release.promise; } });
+  try {
+    const token = controller(p), sid = await session(daemon, p.root, token);
+    const call = post(daemon, p.root, token, "tools/call", { name: "dispatch", arguments: {} }, sid);
+    await bounded(entered.promise);
+    await bounded(daemon.drain());
+    assert.equal((await post(daemon, p.root, token, "tools/list", {}, sid)).status, 503);
+    release.resolve({ id: "finished" });
+    assert.equal((await bounded(call)).status, 200);
+  } finally { release.resolve({ id: "finished" }); await daemon.close(); }
 });
 
 test("S27 stale session id gets 404 on replacement, then reinitialize succeeds", async () => {
@@ -307,7 +332,8 @@ test("S27 stale session id gets 404 on replacement, then reinitialize succeeds",
   try {
     const stale = await session(old, p.root, token);
     await old.drain();
-    const replacement = createDaemon({ ...opts, build: "new" });
+    const replacementStore = openStore(join(p.root, ".maestro", "maestro.db"));
+    const replacement = createDaemon({ ...opts, build: "new", loadCtx: () => p.ctx({ store: replacementStore }) });
     try {
       assert.equal((await post(replacement, p.root, token, "tools/list", {}, stale)).status, 404);
       const fresh = await session(replacement, p.root, token);

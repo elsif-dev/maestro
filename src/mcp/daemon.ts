@@ -39,6 +39,10 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   type McpSession = { transport: WebStandardStreamableHTTPServerTransport; token: string; checkout: string; ctx: Ctx };
   const projects = new Map<string, ProjectCtx>();
   const sessions = new Map<string, McpSession>();
+  const inFlight = new Set<Promise<Response>>();
+  let draining = false;
+  let drainTimedOut = false;
+  let drainPromise: Promise<void> | undefined;
 
   const inside = (path: string, root: string): boolean => {
     const rel = relative(root, path);
@@ -116,7 +120,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (!["POST", "GET", "DELETE"].includes(req.method)) return new Response("Method not allowed", { status: 405 });
     const auth = await authenticate(req);
     if (auth instanceof Response) return auth;
-    let message: { method?: string; params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
+    let message: { id?: string | number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
     if (req.method === "POST") {
       let body: unknown;
       try { body = await req.clone().json(); }
@@ -176,6 +180,10 @@ export function createDaemon(_o: DaemonOptions): Daemon {
         return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 403 });
       }
     }
+    if (_o.runMutation && message?.method === "tools/call") {
+      const result = await _o.runMutation(message.params?.name ?? "", message.params?.arguments ?? {}, session.ctx);
+      return Response.json({ jsonrpc: "2.0", id: message.id ?? null, result });
+    }
     return session.transport.handleRequest(req);
   };
   const handle = async (req: Request): Promise<Response> => {
@@ -183,7 +191,13 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (req.method === "GET" && url.pathname === "/__maestro") {
       return Response.json({ pid: process.pid, kind: "maestro-mcp-daemon", build: _o.build });
     }
-    if (url.pathname === "/mcp") return mcp(req);
+    if (url.pathname === "/mcp") {
+      if (draining) return Response.json({ error: "daemon is draining" }, { status: 503, headers: { "retry-after": "1" } });
+      const request = mcp(req);
+      inFlight.add(request);
+      try { return await request; }
+      finally { inFlight.delete(request); }
+    }
     return new Response("Not found", { status: 404 });
   };
   return {
@@ -209,8 +223,22 @@ export function createDaemon(_o: DaemonOptions): Daemon {
         });
       });
     },
-    drain: async () => {},
+    drain: () => {
+      if (drainPromise) return drainPromise;
+      draining = true;
+      drainPromise = (async () => {
+        const pending = Promise.allSettled([...inFlight]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([pending, new Promise<void>(resolve => {
+            timer = setTimeout(() => { drainTimedOut = true; resolve(); }, _o.drainMs ?? 5_000);
+          })]);
+        } finally { if (timer) clearTimeout(timer); }
+      })();
+      return drainPromise;
+    },
     close: async () => {
+      if (drainTimedOut) server?.closeAllConnections();
       await Promise.all([...new Set([...sessions.values()].map(session => session.transport))].map(transport => transport.close()));
       sessions.clear();
       for (const store of new Set([...projects.values()].map(project => project.ctx.store))) store.close();
