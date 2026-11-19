@@ -1,5 +1,5 @@
 # Plan-gate wait recording
-**Status:** Draft
+**Status:** Approved
 **Feature:** F5 Plan-gate wait recording (#266)
 **PRD:** .maestro/docs/prd/2026-11-13-agent-gates-mockup-ux.md@d1dba1a
 **User-visible:** no — F5 only appends and projects durable records; F6/F7/F8's existing surfaces are the only readers, and this slice does not change their rendered output.
