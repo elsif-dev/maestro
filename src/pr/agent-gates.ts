@@ -112,10 +112,11 @@ export function applyAgentGatesSection(body: string, audit: FeatureAudit | undef
   validateAgentGatesMarkers(body);
   const newline = body.includes("\r\n") ? "\r\n" : "\n";
   const { pair } = markerLines(body);
+  const reportableAudit = audit && audit.gates.length > 0 ? audit : undefined;
   if (pair) {
-    const rendered = audit ? `${newline}${renderAgentGates(audit).replace(/\n/g, newline)}${newline}` : "";
-    if (audit) return body.slice(0, pair.startEnd) + rendered + body.slice(pair.end);
+    const rendered = reportableAudit ? `${newline}${renderAgentGates(reportableAudit).replace(/\n/g, newline)}${newline}` : "";
+    if (reportableAudit) return body.slice(0, pair.startEnd) + rendered + body.slice(pair.end);
     return removeInsertionSeparators(body.slice(0, pair.start), body.slice(pair.endEnd), newline);
   }
-  return audit ? insert(body, audit, newline) : body;
+  return reportableAudit ? insert(body, reportableAudit, newline) : body;
 }

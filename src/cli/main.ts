@@ -78,7 +78,7 @@ import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
 import { readBuildStamp, staleBuildCheck, STALE_WATCH_MESSAGE } from "../build-stamp.ts";
 import { subscriptions } from "../routing/rotate.ts";
-import { featureApprove, featureCheck, featureGate, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage, featureUxStart } from "../feature/surface.ts";
+import { featureApprove, featureCheck, featureGate, featureGateAsk, featureGateVerdict, featureNew, featureResolve, featureSignoff, featureSignoffOpen, featureSignoffSheet, featureStage, featureUxStart } from "../feature/surface.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
 import { revisionHash } from "../feature/gate-doc.ts";
 import { docType } from "../feature/doc.ts";
@@ -169,6 +169,10 @@ function renderGate(result: Awaited<ReturnType<typeof featureGate>>): string {
   if (result.action === "human_path") lines.push(`ENTRY REASON: ${result.entry_reason}`);
   if (result.action === "resubmit") lines.push(`PREVIOUS REVISION: sha256:${result.previous_revision_hash}`);
   return lines.join("\n") + "\n";
+}
+
+function renderGateAsk(result: Awaited<ReturnType<typeof featureGateAsk>>): string {
+  return `FEATURE: ${result.feature_key}\nSTAGE: ${result.stage}\nPATH: ${result.path}\nREVISION: sha256:${result.revision_hash}\nRECORDED: ${result.recorded ? "yes" : "no"}\n`;
 }
 
 function leaseBusyDiagnostic(io: IO): void {
@@ -496,7 +500,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "feature": {
         const sub = pos[0];
-        if (sub !== "gate" && sub !== "gate-verdict") {
+        if (sub !== "gate" && sub !== "gate-ask" && sub !== "gate-verdict") {
           for (const flag of ["author-run", "verdict", "reason", ...(sub === "approve" ? [] : ["json"])]) {
             if (v[flag] !== undefined) throw new UsageError(`--${flag} is not valid for feature ${sub ?? "command"}`);
           }
@@ -528,6 +532,12 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           const result = await featureGate(ctx, cwd, pos[1]!, v["author-run"] as string | undefined);
           if (v.json) json(io, result); else io.stdout.write(renderGate(result));
+          return OK;
+        } else if (sub === "gate-ask" && pos.length === 2) {
+          for (const flag of Object.keys(v)) if (flag !== "json") throw new UsageError(`--${flag} is not valid for feature gate-ask`);
+          ctx = buildCtx(cwd, io.env, io.mux, io.ports);
+          const result = await featureGateAsk(ctx, cwd, pos[1]!);
+          if (v.json) json(io, result); else io.stdout.write(renderGateAsk(result));
           return OK;
         } else if (sub === "gate-verdict" && pos.length === 2) {
           for (const flag of Object.keys(v)) if (flag !== "verdict" && flag !== "reason" && flag !== "json") throw new UsageError(`--${flag} is not valid for feature gate-verdict`);
@@ -571,7 +581,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         } else if (sub === "finish" && pos.length <= 2) {
           ctx = buildCtx(cwd, io.env, io.mux, io.ports);
           out = await finishFeature(ctx, { cwd, ref: pos[1] });
-        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] | finish [REF]");
+        } else throw new UsageError("usage: maestro feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-ask DOC [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] | finish [REF]");
 
         json(io, out);
         return OK;

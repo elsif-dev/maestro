@@ -70,6 +70,18 @@ test("F8 S4 removes a valid stale block and its insertion separators", async () 
   assert.equal(applyAgentGatesSection(original, undefined), original);
 });
 
+test("F8 wait-only audit preserves the PR body and removes a stale marked section", async () => {
+  const { applyAgentGatesSection } = await editor();
+  const waitOnly: FeatureAudit = { feature_key: audit.feature_key, gates: [], waits: [{
+    stage: "plan", path: "features/demo/F8/plan.md", revision_hash: "hash", cohort: "human-path",
+    ready_at: "2031-01-01T00:00:00.000Z", ready_source: "gate_start", approval_commit: "commit",
+    approval_at: "2031-01-01T01:00:00.000Z", wait_ms: 3600000,
+  }] };
+  const body = "Caller prose\n\nCloses #269";
+  assert.equal(applyAgentGatesSection(body, waitOnly), body);
+  assert.equal(applyAgentGatesSection(applyAgentGatesSection(body, audit), waitOnly), body);
+});
+
 test("F8 S8 validates exact whole-line markers and rejects malformed structures", async () => {
   const { validateAgentGatesMarkers, applyAgentGatesSection } = await editor();
   const valid = `prefix\n${START}\ninterior\n${END}\nsuffix`;

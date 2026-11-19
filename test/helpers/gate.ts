@@ -39,7 +39,7 @@ export function gateRepo(listed = true) {
   mkdirSync(join(root, ".maestro/docs/prd"), { recursive: true });
   writeFileSync(join(root, gatePath), gateDoc);
   writeFileSync(join(root, ".maestro/docs/features/demo/F2-gate/qa-plan.md"), "# QA Plan\n**Status:** Draft\n\n## Scenarios\n\n| Id | Scenario | Source | Mode | User-facing | Test |\n|---|---|---|---|---|---|\n\n## Risk areas\nNone.\n");
-  writeFileSync(join(root, ".maestro/docs/features/demo/F2-gate/architecture.md"), "# Architecture\n**Status:** Draft\n\n## Decisions\nSafe gate.\n\n## Reuse\nStore.\n\n## Interfaces\nStep.\n\n## Data flow\nEvents.\n\n## Failure handling\nRetry.\n\n## Risks\nCrash.\n");
+  writeFileSync(join(root, ".maestro/docs/features/demo/F2-gate/architecture.md"), "# Architecture\n**Status:** Draft\n**User-visible:** no — internal workflow\n\n## Decisions\nSafe gate.\n\n## Reuse\nStore.\n\n## Interfaces\nStep.\n\n## Data flow\nEvents.\n\n## Failure handling\nRetry.\n\n## Risks\nCrash.\n");
   writeFileSync(join(root, ".maestro/docs/prd/2026-10-20-demo.md"), "# Demo\n**Status:** Approved\n\n## Sub-features\n| Id | Sub-feature | Issue |\n|---|---|---|\n| F2 | Gate | #263 |\n");
   writeFileSync(join(root, ".maestro/config.yml"), CONFIG + "\nworkflow:\n  auto_approve: " + (listed ? "[plan]" : "[]") + "\n");
   execFileSync("git", ["-C", root, "add", "-A"]);

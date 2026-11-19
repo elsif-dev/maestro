@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, resolve, relative, sep } from "node:path";
+import { isAbsolute, join, resolve, relative, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { loadConfig, observeAutoApproveLoad } from "../config/load.ts";
 import { QUEUE_CHILD_TAG, UsageError, type Ctx } from "../dispatch/launch.ts";
@@ -20,7 +20,7 @@ import { openStore } from "../store/sqlite.ts";
 import { classifyUxPath, gateEventsFromStore, gateReaderFromStore, startUx, type UxGateEvents } from "./ux-gate.ts";
 import type { GateEventsReader } from "./stage.ts";
 import { dispatch } from "../dispatch/launch.ts";
-import { stepFeatureGate, recordHumanVerdict } from "./gate.ts";
+import { stepFeatureGate, recordHumanVerdict, recordGateStart, isFeatureStageDoc } from "./gate.ts";
 import { revisionHash } from "./gate-doc.ts";
 import { classifyPreOptIn, type PreOptInClassification } from "./opt-in.ts";
 import { GateError } from "./gate-error.ts";
@@ -156,7 +156,19 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const listed = (type === "architecture" ? "hld" : type) as string;
   const gated = config?.workflow.auto_approve.includes(listed as never) ?? false;
   const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
-  if (!gated && (!ux || events)) return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
+  if (!gated && (!ux || events)) {
+    if (listed !== "hld" && listed !== "qa-plan" && listed !== "plan")
+      return approve({ root: info.root, path: rel, ref, roles, env, mirror, now, ...(events ? { events } : {}) });
+    // Unlisted plan gates had no store dependency before F5: a failed open only skips wait recording.
+    let optionalStore: ReturnType<typeof openStore> | undefined;
+    try { optionalStore = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
+    catch { /* approval proceeds without wait recording */ }
+    try {
+      return await approve({ root: info.root, path: rel, ref, roles, env, mirror, now,
+        ...(events ? { events } : {}),
+        ...(optionalStore ? { gateWaitEvents: optionalStore.gateEvents } : {}) });
+    } finally { optionalStore?.close(); }
+  }
   let store: ReturnType<typeof openStore>;
   try { store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
   catch (error) {
@@ -177,7 +189,7 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
         throw new GateError("pre_opt_in_classification", error instanceof Error ? error.message : String(error), { path: rel });
       }
     }
-    return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+    return await approve({ root: info.root, path: rel, ref, roles, env, mirror, now,
       ...(approvalEvents ? { events: approvalEvents } : {}),
       ...(gated ? { autoApprove: config!.workflow.auto_approve, gateEvents: store.gateEvents,
         preOptInClassification: () => preOptIn.kind === "pre_opt_in" } : {}) });
@@ -204,6 +216,29 @@ export async function featureGate(ctx: Ctx, cwd: string, path: string, authorRun
       const result = await dispatch(ctx, { ...options, worktree: false, detach: true });
       return { run_id: result.run_id };
     }, now: ctx.now, env: ctx.env });
+}
+
+/** Record `gate_start` for a plan-gate document without a listing check, claim, or critic dispatch. */
+export async function featureGateAsk(ctx: { store: import("../store/store.ts").Store; env: Record<string, string>; now?: () => number },
+  cwd: string, path: string) {
+  const type = docType(path);
+  const stage = type === "architecture" ? "hld" as const : type === "qa-plan" || type === "plan" ? type : null;
+  if (!stage || !type || isAbsolute(path) || path === ".." || path.startsWith(".." + sep))
+    throw new GateError("gate_evidence", `${path} is not this feature's hld, qa-plan or plan document.`, { path });
+  const info = featureRoot(cwd, ctx.env);
+  let rel: string;
+  try { rel = safeFeatureDocPath(info.root, path); }
+  catch { throw new GateError("gate_evidence", `${path} is not this feature's ${stage} document.`, { path }); }
+  let ref: FeatureRef;
+  try { ref = await refFor(info.root, ctx.env, findRefForPath(info.root, rel)); }
+  catch (error) {
+    if (error instanceof FeatureError && error.code === "not_found")
+      throw new GateError("gate_evidence", `${path} is not this feature's ${stage} document.`, { path: rel });
+    throw error;
+  }
+  if (!isFeatureStageDoc(ref, rel, type))
+    throw new GateError("gate_evidence", `${path} is not this feature's ${stage} document.`, { path: rel });
+  return recordGateStart({ root: info.root, env: ctx.env, ref, path: rel, store: ctx.store, now: ctx.now ?? Date.now });
 }
 
 /** Record an explicit human decision; caller text never classifies a pre-opt-in ask. */
