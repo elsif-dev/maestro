@@ -1,0 +1,14 @@
+maestro queue wait --pr 490 --for 0
+
+{"entry_id":31,"pr":490,"pending":true,"state":"queued","position":3,"batch_id":"projected-31","eta_s":40}
+
+merge_queue_wait (same object)
+{
+  "entry_id": 31,
+  "pr": 490,
+  "pending": true,
+  "state": "queued",
+  "position": 3,
+  "batch_id": "projected-31",
+  "eta_s": 40
+}
