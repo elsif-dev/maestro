@@ -627,6 +627,23 @@ test("S18/S21: last model unavailable climbs to the next usable rung, skipping u
   assert.equal(r.fell_back_reason, "model_unavailable");
 });
 
+test("a daemon startup failure on rerun concludes that run and wait reports the other run", async () => {
+  const p = makeProject();
+  const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
+  const ctx = p.ctx({ probe, mcpDaemon: async () => { throw new Error("pid 123 exited before becoming healthy"); } });
+  const good = runIdOf(await dispatch(ctx, { role: "explorer", brief: "good", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(good, 1)?.exit_code !== undefined);
+  p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
+  const bad = runIdOf(await dispatch(ctx, { role: "explorer", brief: "bad", cwd: p.root, detach: true }));
+  const result = await wait(ctx, [bad, good]);
+  assert.deepEqual(result.pending, []);
+  const [failure, success] = result.reports as Report[];
+  assert.equal(failure?.status, "error");
+  assert.match(failure?.result ?? "", /pid 123 exited before becoming healthy/);
+  assert.match(failure?.result ?? "", /MAESTRO_MCP_DAEMON=off/);
+  assert.equal(success?.status, "done");
+});
+
 test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async () => {
   const p = makeProject();
   const ownerDir = queueOwner(p.root);

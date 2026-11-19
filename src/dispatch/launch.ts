@@ -68,6 +68,11 @@ export async function mcpUrlForAttempt(ctx: Ctx, runtime: string): Promise<strin
   return (await ctx.mcpDaemon()).url;
 }
 
+export function mcpDaemonFailure(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  return `MCP daemon startup failed: ${reason}. Set MAESTRO_MCP_DAEMON=off to use stdio MCP.`;
+}
+
 export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
   if (ctx.budgetRefresh) return ctx.budgetRefresh;
   return createBudgetRefresher({ store: ctx.store, sources: Object.fromEntries([...subscriptions(ctx.cfg.billing)].map((runtime) => {

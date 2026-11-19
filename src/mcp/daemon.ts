@@ -16,6 +16,7 @@ import { handleHookRequest } from "./hook-routes.ts";
 
 // These queue tools validate cwd against the run's frozen worktree allowlist and claimed entry.
 const WORKER_QUEUE_CWD_TOOLS = new Set(["dispatch", "pr_watch", "pr_fetch", "pr_push", "worktree_status", "pr_merge"]);
+const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
 export type DaemonOptions = {
   env: Record<string, string>;
@@ -40,6 +41,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   type ProjectCtx = { ctx: Ctx; mtime: number };
   type McpSession = { transport: WebStandardStreamableHTTPServerTransport; token: string; checkout: string; ctx: Ctx };
   const projects = new Map<string, ProjectCtx>();
+  // These path caches deliberately bound stale checkout data to 10 seconds.
   const checkoutMains = new Map<string, { main: string; expires: number }>();
   const hookPaths = new Map<string, { main: string; toplevel: string; expires: number }>();
   const sessions = new Map<string, McpSession>();
@@ -47,6 +49,22 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   let draining = false;
   let drainTimedOut = false;
   let drainPromise: Promise<void> | undefined;
+
+  const oversized = async (req: Request): Promise<boolean> => {
+    if (Number(req.headers.get("content-length")) > MAX_REQUEST_BODY_BYTES) return true;
+    const reader = req.clone().body?.getReader();
+    if (!reader) return false;
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      size += value.byteLength;
+      if (size > MAX_REQUEST_BODY_BYTES) {
+        void reader.cancel().catch(() => {});
+        return true;
+      }
+    }
+  };
 
   const inside = (path: string, root: string): boolean => {
     const rel = relative(root, path);
@@ -202,6 +220,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       return Response.json({ pid: process.pid, kind: "maestro-mcp-daemon", build: _o.build });
     }
     if (url.pathname === "/mcp") {
+      if (req.method === "POST" && await oversized(req)) return new Response("Request body too large", { status: 413 });
       if (draining) return Response.json({ error: "daemon is draining" }, { status: 503, headers: { "retry-after": "1" } });
       const request = mcp(req);
       inFlight.add(request);
@@ -210,10 +229,16 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     }
     if (url.pathname === "/hooks/lease" || url.pathname === "/hooks/inbox-pending") {
       if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (await oversized(req)) return new Response("Request body too large", { status: 413 });
       if (draining) return Response.json({ error: "daemon is draining" }, { status: 503 });
-      const hasCredentials = req.headers.has("authorization") || req.headers.has("x-maestro-checkout");
+      const bearer = /^Bearer(?:\s+(.+))?$/i.exec(req.headers.get("authorization") ?? "")?.[1]?.trim() ?? "";
+      const hasCredentials = bearer !== "" || (req.headers.get("x-maestro-checkout")?.trim() ?? "") !== "";
       const auth = hasCredentials ? await authenticate(req) : undefined;
       if (auth instanceof Response) return auth;
+      if (url.pathname === "/hooks/inbox-pending" &&
+        !["PostToolUse", "UserPromptSubmit"].includes(url.searchParams.get("event") ?? "")) {
+        return Response.json({ error: "invalid hook event" }, { status: 400 });
+      }
       let payload: unknown;
       try { payload = await req.json(); }
       catch { return Response.json({ error: "invalid JSON request" }, { status: 400 }); }
@@ -252,7 +277,16 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     listen(port, host = "127.0.0.1") {
       server = createHttpServer(async (req, res) => {
         const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > MAX_REQUEST_BODY_BYTES && (req.url?.startsWith("/mcp") || req.url?.startsWith("/hooks/"))) {
+            res.writeHead(413);
+            res.end("Request body too large");
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        }
         const response = await handle(new Request(`http://${host}:${port}${req.url ?? "/"}`, {
           method: req.method,
           headers: Object.fromEntries(Object.entries(req.headers).flatMap(([key, value]) => value === undefined ? [] : [[key, Array.isArray(value) ? value.join(", ") : value]])),

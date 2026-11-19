@@ -126,3 +126,59 @@ test("repeat hook calls use cached checkout paths without invoking git", async (
     } finally { process.env.PATH = originalPath; }
   } finally { await f.daemon.close(); }
 });
+
+test("invalid hook requests return 400 without loading a project or creating state", async () => {
+  const f = fixture();
+  try {
+    const malformed = await f.daemon.handle(new Request("http://127.0.0.1/hooks/lease", {
+      method: "POST", body: "{not json", headers: { "content-type": "application/json" },
+    }));
+    assert.equal(malformed.status, 400);
+    assert.equal((await f.post("/hooks/inbox-pending?event=Wrong", { cwd: f.a.root })).status, 400);
+    assert.equal((await f.post("/hooks/lease", { cwd: "relative/path" })).status, 400);
+    assert.equal((await f.post("/hooks/lease", { cwd: `${f.a.root}/missing` })).status, 400);
+    assert.deepEqual(f.loaded, []);
+    assert.deepEqual(f.a.store.deliveries({ recipient: controllerRecipient(f.a.root) }), []);
+  } finally { await f.daemon.close(); }
+});
+
+test("oversized MCP and hook request bodies return 413 before loading a project", async () => {
+  const f = fixture();
+  try {
+    const body = JSON.stringify({ cwd: f.a.root, padding: "x".repeat(1024 * 1024) });
+    for (const path of ["/mcp", "/hooks/lease", "/hooks/inbox-pending?event=PostToolUse"]) {
+      const response = await f.daemon.handle(new Request(`http://127.0.0.1${path}`, {
+        method: "POST", body, headers: { "content-type": "application/json" },
+      }));
+      assert.equal(response.status, 413, path);
+    }
+    assert.deepEqual(f.loaded, []);
+  } finally { await f.daemon.close(); }
+});
+
+test("the listening HTTP route rejects an oversized hook body", async () => {
+  const f = fixture();
+  try {
+    const { port } = await f.daemon.listen(0);
+    const response = await fetch(`http://127.0.0.1:${port}/hooks/lease`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: f.a.root, padding: "x".repeat(1024 * 1024) }),
+    });
+    assert.equal(response.status, 413);
+    assert.deepEqual(f.loaded, []);
+  } finally { await f.daemon.close(); }
+});
+
+test("empty plugin credentials use local hook trust, while partial credentials fail closed", async () => {
+  const f = fixture();
+  try {
+    const payload = { cwd: f.a.root, tool_name: "Read", tool_input: {} };
+    const empty = { authorization: "Bearer ", "x-maestro-checkout": "" };
+    assert.equal((await f.post("/hooks/lease", payload, empty)).status, 200);
+    assert.deepEqual(f.loaded, [f.a.root]);
+    assert.equal((await f.post("/hooks/lease", payload, { authorization: "Bearer token", "x-maestro-checkout": "" })).status, 401);
+    assert.equal((await f.post("/hooks/lease", payload, { authorization: "Bearer ", "x-maestro-checkout": f.a.root })).status, 401);
+    const mcp = await f.post("/mcp", { jsonrpc: "2.0", id: 1, method: "initialize" }, empty);
+    assert.equal(mcp.status, 401);
+  } finally { await f.daemon.close(); }
+});

@@ -31,11 +31,20 @@ test("S31 env reads stay in the approved boundaries and daemon inputs are passed
     const source = readFileSync(path, "utf8").split("\n").filter(line => !line.trimStart().startsWith("//"));
     assert.equal(source.filter(line => /process\.env/.test(line)).length, 1, `${path} must read env only at bootstrap`);
   }
-  const bootstrap = [...cliBootstraps].map(path => readFileSync(path, "utf8")).join("\n");
-  const call = bootstrap.match(/ensureMcpDaemon\(\{([^}]+)\}\)/s)?.[1];
-  assert.ok(call, "CLI bootstrap must call ensureMcpDaemon with an options object");
-  for (const key of ["env", "stateDir", "port"]) {
-    assert.match(call, new RegExp(`\\b${key}\\b`), `ensureMcpDaemon must receive resolved ${key}`);
+  for (const path of [...cliBootstraps, join(src, "cli", "context.ts")]) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /ensureMcpDaemon\s*\(/, `${path} must start the daemon`);
+    assert.match(source, /daemonHostDefaults\s*\(\s*(?:io\.)?env\s*\)/,
+      `${path} must derive daemon host defaults from the passed env`);
+    assert.match(source, /ensureMcpDaemon\s*\(\s*\{\s*env\s*(?::|,)/,
+      `${path} must pass env explicitly to ensureMcpDaemon`);
+  }
+  const lifecycle = readFileSync(join(src, "mcp", "daemon-lifecycle.ts"), "utf8");
+  assert.match(lifecycle, /env\.XDG_STATE_HOME/);
+  assert.match(lifecycle, /env\.MAESTRO_MCP_URL/);
+  assert.match(lifecycle, /\bport\s*:/);
+  for (const name of ["daemon-lifecycle.ts", "daemon.ts", "headers-helper.ts", "hook-routes.ts"]) {
+    assert.doesNotMatch(readFileSync(join(src, "mcp", name), "utf8"), /process\s*\.\s*env/);
   }
 });
 

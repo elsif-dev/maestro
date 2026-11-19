@@ -17,7 +17,7 @@ import type { Attempt, Run } from "../store/store.ts";
 import type { TaskEvent } from "../store/store.ts";
 import { taskEvents, WAKING } from "../tasks/tree.ts";
 import { finishing, finishWorktree } from "../worktree/finish.ts";
-import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, mcpUrlForAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
+import { BRIEF_FILE_BYTES, buildAttempt, budgetRefresherFor, mcpDaemonFailure, mcpUrlForAttempt, queueWorktreesOf, resolveMux, runsDir, type Ctx } from "./launch.ts";
 import { concludeRun } from "./conclude.ts";
 import { failureReading, resolveAttemptLoadVerdict } from "./load-finalize.ts";
 import { realHostProbe } from "../routing/probe.ts";
@@ -255,7 +255,17 @@ function waiter(ctx: Ctx) {
     let queueWorktrees: string[] | undefined;
     try { queueWorktrees = queueWorktreesOf(run, cfg.mainCheckout); }
     catch { return null; }
-    const mcpUrl = await mcpUrlForAttempt(ctx, place.tier.runtime);
+    let mcpUrl: string | undefined;
+    try { mcpUrl = await mcpUrlForAttempt(ctx, place.tier.runtime); }
+    catch (error) {
+      store.tx(() => {
+        if (store.getRun(run.id)?.concluded_at !== undefined || store.attempts(run.id).at(-1)?.n !== a.n) return;
+        store.casAttempt(run.id, a.n, { stop_reason: undefined }, {
+          stop_reason: `host failed: ${mcpDaemonFailure(error)}`,
+        });
+      });
+      return null;
+    }
     return store.tx(() => {
       if (store.getRun(run.id)?.concluded_at !== undefined) return null;
       // A stop on any attempt (e.g. one landing while the rerun was chosen) wins: no new attempt.

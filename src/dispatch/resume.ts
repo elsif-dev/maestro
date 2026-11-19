@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runtimeFor } from "../runtimes/index.ts";
 import type { Run } from "../store/store.ts";
 import { newRunId } from "./ids.ts";
-import { buildAttempt, concludeHostFailure, hostAttempt, mcpUrlForAttempt, openWorktree, runsDir, MERGE_QUEUE_LEASE_PRIORITY, ROUTINE_LEASE_PRIORITY, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
+import { buildAttempt, concludeHostFailure, hostAttempt, mcpDaemonFailure, mcpUrlForAttempt, openWorktree, runsDir, MERGE_QUEUE_LEASE_PRIORITY, ROUTINE_LEASE_PRIORITY, UsageError, type Ctx, type QuestionPending } from "./launch.ts";
 import { NEVER_STARTED, outcomeOf } from "./report.ts";
 import type { Report } from "./report.ts";
 import { wait } from "./wait.ts";
@@ -124,7 +124,9 @@ export async function resume(ctx: Ctx, o: ResumeOpts): Promise<{ run_id: string 
     lease_priority: leasePriority,
     ...(parent.task_tree ? { task_tree: parent.task_tree } : {}),
   };
-  const mcpUrl = await mcpUrlForAttempt(ctx, tier.runtime);
+  let mcpUrl: string | undefined;
+  try { mcpUrl = await mcpUrlForAttempt(ctx, tier.runtime); }
+  catch (error) { throw new UsageError(mcpDaemonFailure(error)); }
   let leasePreflightBusy = false;
   const first = store.tx(() => {
     rebindTasks(store, parent.id, run.id, now);
