@@ -1,5 +1,5 @@
 # QA Plan: Batch ETA in status and wait
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Batch ETA in status and wait (#248)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 
