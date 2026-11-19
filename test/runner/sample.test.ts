@@ -234,3 +234,81 @@ test("F8 S10 three-command load trail appends every command boundary", async () 
   assert.ok(entries.length >= 3, "each invocation records its own start boundary");
   assert.deepEqual(entries.map((entry: any) => entry.at), [...entries.map((entry: any) => entry.at)].sort((a: number, b: number) => a - b));
 });
+
+// T296 S1: peakCores is the largest single-tick inclusive CPU delta divided by that tick's
+// wall gap, guarded by Math.max(1, gap) — deliberately distinct from the whole-run cpuRatio.
+test("S1 peakCores is the max per-tick CPU delta over the tick wall gap", async () => {
+  let now = 0;
+  const tickingClock = { now: () => (now += 10), sleep: async (_ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 0)) };
+  const snapshots = [
+    { nodes: [node(1, 0, 0, 100)] }, // baseline: no prior, delta 0
+    { nodes: [node(1, 0, 40, 100)] }, // one tick: 40 CPU / 10 ms = 4 cores
+    { nodes: [node(1, 0, 40, 200)] }, // final: delta 0
+  ];
+  let i = 0;
+  const result = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },
+    reader: { read: () => snapshots[Math.min(i++, snapshots.length - 1)]! }, clock: tickingClock });
+  assert.equal(result.complete, true);
+  assert.equal(result.cpuMs, 40);
+  assert.equal(result.peakCores, 4, "40 CPU / 10 ms wall gap = 4 cores");
+  assert.notEqual(result.peakCores, result.cpuRatio, "peakCores is a per-tick peak, not the whole-run ratio");
+});
+
+test("S1 peakCores is omitted on an incomplete sample, matching cpuMs", async () => {
+  const snapshots = [
+    { nodes: [node(1, 0, 10, 10)] },
+    { nodes: [node(1, 0, 8, 10)] }, // regressed cumulative CPU -> incomplete
+  ];
+  const result = await sampleCommand({ command: "true", cwd: "/tmp", env: {}, root: { pid: 1, start: "1" },
+    reader: { read: () => snapshots.shift()! }, clock: clock([0, 10, 20]) });
+  assert.equal(result.complete, false);
+  assert.equal(result.cpuMs, undefined, "existing incomplete assertion, unchanged");
+  assert.equal(result.peakCores, undefined, "peakCores lives in the same complete-only spread as cpuMs");
+});
+
+// T296 S2: sampleProcessTree polls an already-live root; it takes no command/cwd/env and never
+// spawns (asserted by construction — those keys are not part of the options object at all).
+test("S2 sampleProcessTree polls a supplied root with no spawn and reports the five-field shape", async () => {
+  const { sampleProcessTree } = await import("../../src/runner/sample.ts");
+  const snapshots = [
+    { nodes: [node(1, 0, 0, 100)] },
+    { nodes: [node(1, 0, 40, 100)] },
+    { nodes: [node(1, 0, 40, 200)] },
+  ];
+  let index = 0;
+  let resolveUntil!: () => void;
+  const until = new Promise<void>((resolve) => { resolveUntil = resolve; });
+  let reads = 0;
+  const reader = { read: () => {
+    const snapshot = snapshots[Math.min(index++, snapshots.length - 1)]!;
+    if (++reads >= 2) resolveUntil();
+    return snapshot;
+  } };
+  let now = 0;
+  const fakeClock = { now: () => (now += 10), sleep: async (_ms: number) => Promise.resolve() };
+  const onTickValues: Array<{ wallMs: number; cpuMs: number; peakCores: number; peakRssBytes: number }> = [];
+  const result = await sampleProcessTree({
+    root: { pid: 1, start: "1" }, reader, clock: fakeClock, until, intervalMs: 1,
+    onTick: (partial: { wallMs: number; cpuMs: number; peakCores: number; peakRssBytes: number }) => { onTickValues.push(partial); },
+  });
+  assert.deepEqual(Object.keys(result).sort(), ["complete", "cpuMs", "peakCores", "peakRssBytes", "wallMs"]);
+  assert.equal(result.complete, true);
+  assert.equal(result.cpuMs, 40);
+  assert.equal(result.peakRssBytes, 200);
+  assert.equal(result.peakCores, 4);
+  assert.ok(onTickValues.length >= 1, "onTick is called at least once per tick");
+  assert.equal(onTickValues.at(-1)!.cpuMs, result.cpuMs, "the last onTick carries the final running total");
+  assert.ok(onTickValues.every((value, at) => at === 0 || value.cpuMs >= onTickValues[at - 1]!.cpuMs), "onTick totals are cumulative");
+});
+
+test("S2 sampleProcessTree reports an incomplete result when the reader errors", async () => {
+  const { sampleProcessTree } = await import("../../src/runner/sample.ts");
+  let resolveUntil!: () => void;
+  const until = new Promise<void>((resolve) => { resolveUntil = resolve; });
+  const reader = { read: () => { resolveUntil(); return { error: "unreadable" }; } };
+  const fakeClock = { now: () => 0, sleep: async (_ms: number) => Promise.resolve() };
+  const result = await sampleProcessTree({ root: { pid: 1, start: "1" }, reader, clock: fakeClock, until });
+  assert.equal(result.complete, false);
+  assert.equal(result.cpuMs, undefined);
+  assert.equal(result.peakCores, undefined);
+});

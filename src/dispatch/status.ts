@@ -40,8 +40,9 @@ function leaseDeps(ctx: Ctx): LeaseDeps {
 function machineSummary(ctx: Ctx, snapshot: LeaseSummary, error?: string): MachineSummary {
   const deps = leaseDeps(ctx);
   const loadSnapshot = readSnapshot(deps.hostProbe);
+  const { cpuPressure: _cpuPressure, ...loadFields } = loadSnapshot;
   const threshold = effectiveThreshold(ctx.cfg.leaseCapacity, loadSnapshot.cores);
-  const load = { ...loadSnapshot, threshold: threshold ?? null, thresholdSource: threshold === undefined ? "unavailable" as const : ctx.cfg.leaseCapacity !== undefined ? "override" as const : "auto" as const };
+  const load = { ...loadFields, threshold: threshold ?? null, thresholdSource: threshold === undefined ? "unavailable" as const : ctx.cfg.leaseCapacity !== undefined ? "override" as const : "auto" as const };
   return { ...snapshot, load, ...(error ? { error } : {}) };
 }
 

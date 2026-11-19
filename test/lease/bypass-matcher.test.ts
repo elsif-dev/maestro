@@ -129,3 +129,52 @@ test("F10 S1 matchHeavyCommand is pure: the same raw and configured produce equa
   const b = matchHeavyCommand("npm run test:quiet &", configured);
   assert.deepEqual(a, b);
 });
+
+// T296 S3: a single trailing file-like word is allowed, and `raw` reports the words actually
+// matched so sampling and sizing can key off the real invocation rather than the configured text.
+test("S3 a single trailing file argument matches and is reported as raw", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  const result = matchHeavyCommand("mix test test/foo_test.exs", mix);
+  assert.equal(result.matched, true);
+  if (!result.matched) return;
+  assert.equal(result.commands[0]!.command, "mix test");
+  assert.equal(result.commands[0]!.raw, "mix test test/foo_test.exs");
+  const withPath = matchHeavyCommand("mix test test/foo_test.exs --trace", mix);
+  assert.equal(withPath.matched, false, "two extra words are not a file argument");
+});
+
+test("S3 the file-argument allowance does not loosen the existing lookalike rejections", () => {
+  // Regression pin: the lookalikes table above stays unchanged, and in particular a non-file
+  // trailing word or a bare single word must not start matching.
+  for (const command of ["npm run test:quiet extra", "npm run test:quiet -- --grep x", "test/foo_test.exs"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, false, command);
+  }
+});
+
+test("S3 an already-wrapped lease exec --attach invocation (with or without a tool-use id) is reported wrapped", () => {
+  for (const command of [
+    "lease exec --attach 7 -- npm run test:quiet",
+    "lease exec --attach 7 --tool-use-id x -- npm run test:quiet",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, false, command);
+    assert.equal(result.wrapped, true, command);
+  }
+  for (const command of ["maestro lease exec -- npm run test:quiet", "lease exec --tool-use-id x -- npm run test:quiet"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, false, command);
+    assert.equal(result.wrapped, true, command);
+  }
+});
+
+// Regression: dedup must key on the actual raw invocation, not just kind+configured command,
+// so two distinct file-argument invocations of the same configured command are not collapsed
+// into one match (the hook must check coverage for each one separately).
+test("S3 two distinct file-argument invocations of the same configured command both appear in commands, keyed by raw", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  const result = matchHeavyCommand("mix test test/a_test.exs && mix test test/b_test.exs", mix);
+  assert.equal(result.matched, true);
+  if (!result.matched) return;
+  assert.deepEqual(result.commands.map((c) => c.raw), ["mix test test/a_test.exs", "mix test test/b_test.exs"]);
+});

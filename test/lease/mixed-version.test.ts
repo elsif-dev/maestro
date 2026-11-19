@@ -33,7 +33,7 @@ test("F5 #218 mixed v1/v2 leases preserve the major format and shared capacity",
   openLease(f.dbPath, f.deps);
   let db = raw(f.dbPath);
   assert.equal((db.prepare("PRAGMA user_version").get() as any).user_version, 1);
-  assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as any).value, 2);
+  assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as any).value, 3);
   assert.equal((db.prepare("SELECT id FROM lease WHERE run_id='old-prefix'").get() as any).id, first.ok === "granted" ? first.id : -1);
   db.close();
   assert.equal(admitV1(f.dbPath, f.deps, prefix("new-prefix", 202), 2).ok, "granted");
@@ -113,4 +113,75 @@ test("F5 #218 rejects unrelated major-2 files before changing them", () => {
   const before = readFileSync(path);
   assert.throws(() => openLease(path, f.deps), /has format version 2, newer than supported version 1/);
   assert.deepEqual(readFileSync(path), before);
+});
+
+// T296 S17: each of the four upgrade starting points reaches minor 3 in one openLease() call,
+// and the frozen pre-#296 db-v1.ts helpers keep admitting/polling/releasing prefix leases against
+// the upgraded file — they simply ignore lease_sample and the checkpoint columns.
+const MINOR_2_SCHEMA = `CREATE TABLE lease (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL DEFAULT 'prefix' CHECK (kind IN ('prefix','explicit')),
+  owner_key TEXT, run_id TEXT, attempt_n INTEGER, checkout TEXT NOT NULL, command_key TEXT,
+  commands TEXT NOT NULL, width INTEGER NOT NULL CHECK (width > 0), rss_bytes INTEGER NOT NULL CHECK (rss_bytes >= 0),
+  state TEXT NOT NULL CHECK (state IN ('queued', 'granted')), priority INTEGER NOT NULL DEFAULT 0,
+  enqueued_at INTEGER NOT NULL, granted_at INTEGER, holder_pid INTEGER NOT NULL, holder_start TEXT NOT NULL,
+  boot_id TEXT NOT NULL, proof TEXT NOT NULL, wait_until INTEGER,
+  CHECK ((kind='prefix' AND owner_key IS NULL AND command_key IS NULL AND run_id IS NOT NULL AND attempt_n IS NOT NULL) OR
+         (kind='explicit' AND owner_key IS NOT NULL AND command_key IS NOT NULL AND ((run_id IS NULL AND attempt_n IS NULL) OR (run_id IS NOT NULL AND attempt_n IS NOT NULL)))),
+  CHECK ((state='queued' AND granted_at IS NULL) OR (state='granted' AND granted_at IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX lease_prefix_identity ON lease(run_id, attempt_n) WHERE kind='prefix';
+CREATE UNIQUE INDEX lease_explicit_identity ON lease(owner_key, checkout, command_key) WHERE kind='explicit';
+CREATE TABLE explicit_receipt (
+  lease_id INTEGER NOT NULL, owner_key TEXT NOT NULL,
+  terminal_state TEXT NOT NULL CHECK (terminal_state IN ('cancelled','released','expired','reclaimed')),
+  ended_at INTEGER NOT NULL, PRIMARY KEY (lease_id, owner_key)
+) STRICT;
+CREATE TABLE lease_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+INSERT INTO lease_meta (key, value) VALUES ('minor', 2);
+PRAGMA user_version = 1`;
+
+function assertUpgradedAndFrozenV1Works(f: ReturnType<typeof setup>, label: string): void {
+  const db = raw(f.dbPath);
+  try {
+    assert.equal((db.prepare("PRAGMA user_version").get() as any).user_version, 1, label);
+    assert.equal((db.prepare("SELECT value FROM lease_meta WHERE key='minor'").get() as any).value, 3, label);
+  } finally { db.close(); }
+  const grant = admitV1(f.dbPath, f.deps, prefix(`v1-${label}`, 201), 2);
+  assert.equal(grant.ok, "granted", label);
+  assert.equal(pollV1(f.dbPath, f.deps, { runId: `v1-${label}`, attemptN: 1 }, 2).state, "granted", label);
+  assert.equal(releaseV1(f.dbPath, f.deps, `proof-v1-${label}`).deleted, true, label);
+}
+
+test("S17 a fresh version-0 database opens at minor 3 and still serves frozen v1 helpers", () => {
+  const f = setup();
+  openLease(f.dbPath, f.deps);
+  assertUpgradedAndFrozenV1Works(f, "fresh");
+});
+
+test("S17 a version-1 database with no lease_meta migrates to minor 3 and still serves frozen v1 helpers", () => {
+  const f = setup();
+  openLeaseV1(f.dbPath, f.deps);
+  openLease(f.dbPath, f.deps);
+  assertUpgradedAndFrozenV1Works(f, "v1-nometa");
+});
+
+test("S17 a version-1 minor-2 database migrates to minor 3 in one call and still serves frozen v1 helpers", () => {
+  const f = setup();
+  const db = raw(f.dbPath);
+  db.exec(MINOR_2_SCHEMA);
+  db.close();
+  openLease(f.dbPath, f.deps);
+  assertUpgradedAndFrozenV1Works(f, "minor2");
+});
+
+test("S17 a legacy version-2 database migrates to minor 3 and still serves frozen v1 helpers", () => {
+  const f = setup();
+  const old = admitExplicit(f.dbPath, f.deps, explicit("owner", 201), 2);
+  assert.equal(old.ok, "granted");
+  if (old.ok === "granted") assert.equal(releaseExplicit(f.dbPath, f.deps, old.id, "owner", 2).ok, "released");
+  const db = raw(f.dbPath);
+  db.exec("DROP TABLE lease_meta; PRAGMA user_version=2");
+  db.close();
+  openLease(f.dbPath, f.deps);
+  assertUpgradedAndFrozenV1Works(f, "legacy2");
 });

@@ -11,6 +11,7 @@ export interface HostProbe {
   load1(): number | null;
   freeMemBytes(): number | null;
   cores(): number;
+  cpuPressure?(): number | null;
 }
 
 type HostProbeIo = {
@@ -73,6 +74,17 @@ export function realHostProbe(io: Partial<HostProbeIo> = {}): HostProbe {
 
     cores() {
       return getAvailableParallelism();
+    },
+
+    cpuPressure() {
+      const contents = readProc("/proc/pressure/cpu");
+      if (contents === null) return null;
+      const line = contents.split(/\r?\n/).find((item) => /^some\s/.test(item.trim()));
+      if (!line) return null;
+      const match = /\bavg10=(\S+)/.exec(line);
+      if (!match) return null;
+      const value = Number(match[1]);
+      return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
     },
   };
 }
