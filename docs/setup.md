@@ -4,7 +4,13 @@ Maestro is a CLI (`maestro`) and an MCP server. Claude Code normally connects ov
 
 The plugin's hooks also use HTTP: Bash lease admission posts to `/hooks/lease`, and inbox notifications post to `/hooks/inbox-pending`. They call the shared daemon directly, without spawning a Node process for each tool call.
 
-After rebuilding Maestro, replace the daemon once with `maestro mcp --restart`, or let the next connection replace it when it detects the build change. Sessions reconnect automatically or with `/mcp reconnect all`. `maestro mcp --restart` reports the replacement daemon's URL and pid. If the daemon cannot start because another process holds port 47990, check that process and read the daemon log at the path above. An `unknown command` error usually means a stale build; rebuild Maestro, then run `maestro mcp --restart`.
+### Upgrading to the shared daemon
+
+1. Rebuild Maestro with `npm run build` so the global `maestro` command has `_mcp-headers` and `_mcp-daemon`.
+2. Run `maestro mcp --restart` to replace the daemon.
+3. Reload the plugin, or restart Claude sessions, then use `/mcp reconnect all`.
+
+Until step 1, the new plugin's helper command and hooks fail. The hooks fail non-blocking, and the MCP server shows failed until the rebuild. `maestro mcp --restart` reports the replacement daemon's URL and pid. If another process holds port 47990, check that process and read the daemon log at the path above. An unwritable state directory also prevents daemon startup; a user-scope stdio MCP entry is an escape hatch.
 
 For Claude workers, set `MAESTRO_MCP_DAEMON=off` to keep using stdio. You can also add a separate MCP entry under another name to run the old per-session server, for example `{"command":"maestro","args":["mcp"]}`; its tool names use that entry's name (`mcp__<name>__*`), so they differ from the plugin's. `MAESTRO_MCP_URL` can override the daemon port for launched sessions; hooks continue to use port 47990. Codex, Grok and OpenCode workers still use stdio `maestro mcp --worker`; routing them through the daemon is follow-up issue #299.
 

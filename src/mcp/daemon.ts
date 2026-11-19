@@ -17,6 +17,8 @@ import { handleHookRequest } from "./hook-routes.ts";
 // These queue tools validate cwd against the run's frozen worktree allowlist and claimed entry.
 const WORKER_QUEUE_CWD_TOOLS = new Set(["dispatch", "pr_watch", "pr_fetch", "pr_push", "worktree_status", "pr_merge"]);
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+const SESSION_IDLE_MS = 30 * 60_000;
+const MAX_SESSIONS = 512;
 
 export type DaemonOptions = {
   env: Record<string, string>;
@@ -39,7 +41,8 @@ export type Daemon = {
 export function createDaemon(_o: DaemonOptions): Daemon {
   let server: Server | undefined;
   type ProjectCtx = { ctx: Ctx; mtime: number };
-  type McpSession = { transport: WebStandardStreamableHTTPServerTransport; token: string; checkout: string; ctx: Ctx };
+  type McpSession = { transport: WebStandardStreamableHTTPServerTransport; server: { close(): Promise<void> };
+    token: string; checkout: string; ctx: Ctx; lastUsed: number };
   const projects = new Map<string, ProjectCtx>();
   // These path caches deliberately bound stale checkout data to 10 seconds.
   const checkoutMains = new Map<string, { main: string; expires: number }>();
@@ -85,7 +88,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     let allowed = false;
     try {
       allowed = scope === "project"
-        ? realpathSync(findMainCheckout(existing)) === realpathSync(findMainCheckout(base))
+        ? realpathSync(findMainCheckout(statSync(existing).isDirectory() ? existing : dirname(existing))) === realpathSync(findMainCheckout(base))
         : (key === "cwd" || key === "controllerCwd" || key === "worktree")
           ? candidate === base && existing === base
           : inside(candidate, base) && inside(existing, base);
@@ -93,10 +96,21 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (!allowed) throw new Error(`scope violation: ${path} is outside the caller's checkout`);
   };
 
+  const closeSession = async (id: string, session: McpSession): Promise<void> => {
+    sessions.delete(id);
+    try { await session.transport.close(); }
+    finally { await session.server.close(); }
+  };
+  const reapIdleSessions = async (): Promise<void> => {
+    const now = (_o.clock?.now ?? Date.now)();
+    for (const [id, session] of sessions) {
+      if (now - session.lastUsed >= SESSION_IDLE_MS) await closeSession(id, session);
+    }
+  };
+
   const closeCtxSessions = async (ctx: Ctx): Promise<void> => {
     const stale = [...sessions.entries()].filter(([, session]) => session.ctx === ctx);
-    for (const [id] of stale) sessions.delete(id);
-    await Promise.all(stale.map(([, session]) => session.transport.close()));
+    await Promise.all(stale.map(([id, session]) => closeSession(id, session)));
   };
 
   const getProject = async (checkout: string): Promise<ProjectCtx> => {
@@ -148,6 +162,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     if (!["POST", "GET", "DELETE"].includes(req.method)) return new Response("Method not allowed", { status: 405 });
     const auth = await authenticate(req);
     if (auth instanceof Response) return auth;
+    await reapIdleSessions();
     let message: { id?: string | number; method?: string; params?: { name?: string; arguments?: Record<string, unknown> } } | undefined;
     if (req.method === "POST") {
       let body: unknown;
@@ -159,12 +174,22 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       message = body as typeof message;
     }
     const sessionId = req.headers.get("mcp-session-id");
+    const evictions: Promise<void>[] = [];
     let session = sessionId ? sessions.get(sessionId) : undefined;
     if (sessionId && (!session || session.token !== auth.token || session.checkout !== auth.checkout)) {
       return Response.json({ error: "invalid session" }, { status: 404 });
     }
+    if (sessionId && session) {
+      session.lastUsed = (_o.clock?.now ?? Date.now)();
+      sessions.delete(sessionId);
+      sessions.set(sessionId, session);
+    }
     if (!session) {
       if (req.method !== "POST") return Response.json({ error: "session required" }, { status: 400 });
+      if (sessions.size >= MAX_SESSIONS) {
+        const oldest = sessions.entries().next().value;
+        if (oldest) await closeSession(oldest[0], oldest[1]);
+      }
       const ctx = auth.project.ctx;
       const resolveCaller: CallerIdentityResolver = () => {
         const identity = resolveToken(ctx.store, auth.token);
@@ -184,11 +209,20 @@ export function createDaemon(_o: DaemonOptions): Daemon {
           { opener: systemOpener(_o.env, process.platform), hasDisplay: hasDisplay(_o.env, process.platform) },
           undefined, undefined, resolveCaller);
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true, keepAliveMs: 0,
-        onsessioninitialized: id => { sessions.set(id, { transport, token: auth.token, checkout: auth.checkout, ctx }); },
+        onsessioninitialized: id => {
+          // Admission can overlap; enforce the cap when each ID is registered too.
+          if (sessions.size >= MAX_SESSIONS) {
+            const oldest = sessions.entries().next().value;
+            if (oldest) evictions.push(closeSession(oldest[0], oldest[1]));
+          }
+          sessions.set(id, { transport, server: mcpServer, token: auth.token, checkout: auth.checkout,
+            ctx, lastUsed: (_o.clock?.now ?? Date.now)() });
+        },
         onsessionclosed: id => { sessions.delete(id); },
       });
       await mcpServer.connect(transport);
-      session = { transport, token: auth.token, checkout: auth.checkout, ctx };
+      session = { transport, server: mcpServer, token: auth.token, checkout: auth.checkout, ctx,
+        lastUsed: (_o.clock?.now ?? Date.now)() };
     }
     if (message?.method === "tools/call") {
       try {
@@ -212,7 +246,9 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       const result = await _o.runMutation(message.params?.name ?? "", message.params?.arguments ?? {}, session.ctx);
       return Response.json({ jsonrpc: "2.0", id: message.id ?? null, result });
     }
-    return session.transport.handleRequest(req);
+    const response = await session.transport.handleRequest(req);
+    await Promise.all(evictions);
+    return response;
   };
   const handle = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
@@ -323,7 +359,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
     },
     close: async () => {
       if (drainTimedOut) server?.closeAllConnections();
-      await Promise.all([...new Set([...sessions.values()].map(session => session.transport))].map(transport => transport.close()));
+      await Promise.all([...sessions.entries()].map(([id, session]) => closeSession(id, session)));
       sessions.clear();
       for (const store of new Set([...projects.values()].map(project => project.ctx.store))) store.close();
       projects.clear();

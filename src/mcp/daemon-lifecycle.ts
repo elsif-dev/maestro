@@ -1,4 +1,4 @@
-import { mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,9 +36,11 @@ export function daemonHostDefaults(env: Record<string, string>): DaemonHostDefau
     stateDir, port, build: readBuildStamp() ?? "development", clock,
     spawn: (argv, logPath) => {
       const fd = openSync(logPath, "a");
-      const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd], env });
-      child.unref();
-      return { pid: child.pid! };
+      try {
+        const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd], env });
+        child.unref();
+        return { pid: child.pid! };
+      } finally { closeSync(fd); }
     },
     isAlive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid, signal) => { process.kill(pid, signal); },

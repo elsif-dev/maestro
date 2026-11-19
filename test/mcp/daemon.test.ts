@@ -252,6 +252,40 @@ test("config reload invalidates sessions tied to the old Ctx", async () => {
   } finally { await daemon.close(); }
 });
 
+test("idle MCP sessions expire by the injected clock and can reconnect", async () => {
+  const project = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  let now = 1_000;
+  const daemon = createDaemon({ env: { HOME: stateDir }, stateDir, build: "test",
+    clock: { now: () => now, sleep: async () => {} }, loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    const stale = await session(daemon, project.root, token);
+    now += 30 * 60_000 + 1;
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, stale)).status, 404);
+    const fresh = await session(daemon, project.root, token);
+    assert.notEqual(fresh, stale);
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, fresh)).status, 200);
+  } finally { await daemon.close(); }
+});
+
+test("MCP session cap evicts the least recently used session", async () => {
+  const project = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir }, stateDir, build: "test",
+    loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    const first = await session(daemon, project.root, token);
+    const second = await session(daemon, project.root, token);
+    for (let i = 2; i < 512; i++) await session(daemon, project.root, token);
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, first)).status, 200);
+    await session(daemon, project.root, token);
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, second)).status, 404);
+    assert.equal((await post(daemon, project.root, token, "tools/list", {}, first)).status, 200);
+  } finally { await daemon.close(); }
+});
+
 // The runMutation seam blocks an admitted JSON-RPC dispatch call after scope checks.
 test("S25 build replacement waits for an in-flight mutation before old daemon exits", async () => {
   const f = lifecycle();

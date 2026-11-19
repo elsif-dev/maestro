@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { createDaemon } from "../../src/mcp/daemon.ts";
@@ -98,6 +98,25 @@ test("S9: project scope allows sibling worktrees and rejects an outside checkout
   const outside = await f.request("initialize", token, join(tempDir("maestro-outside-"), "repo"));
   assert.equal(outside.status, 401);
   await f.daemon.close();
+});
+
+test("project scope accepts a file in its checkout and rejects outside and escaping files", async () => {
+  const f = setup(); const token = f.token("controller", "project");
+  const init = await f.request("initialize", token);
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  const inside = join(f.project.root, "inside.md");
+  const outside = join(tempDir("maestro-outside-file-"), "outside.md");
+  const escape = join(f.project.root, "escape.md");
+  writeFileSync(inside, "inside");
+  writeFileSync(outside, "outside");
+  symlinkSync(outside, escape);
+  try {
+    for (const [path, expected] of [[inside, 200], [outside, 403], [escape, 403]] as const) {
+      const response = await f.request("tools/call", token, f.project.root,
+        { name: "open_page", arguments: { path } }, sid);
+      assert.equal(response.status, expected, path);
+    }
+  } finally { await f.daemon.close(); }
 });
 
 test("S10: worker token exposes only worker tools for its own run checkout", async () => {
