@@ -1,6 +1,6 @@
 # Bisect only a real red build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Bisect only a real red (#245)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **Architecture:** .maestro/docs/features/merge-queue-batching/F6-bisect-only-a-real-red/architecture.md@2e806dd6c73a201c7f7b5153beaf8833cb228ddb
