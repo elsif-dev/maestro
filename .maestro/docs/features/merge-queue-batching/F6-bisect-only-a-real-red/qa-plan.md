@@ -1,5 +1,5 @@
 # QA Plan: Bisect only a real red
-**Status:** Draft
+**Status:** Approved
 **Feature:** F6 Bisect only a real red (#245)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 
