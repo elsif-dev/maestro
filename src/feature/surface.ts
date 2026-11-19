@@ -156,7 +156,19 @@ export async function featureApprove(cwd: string, env: Record<string, string>, p
   const listed = (type === "architecture" ? "hld" : type) as string;
   const gated = config?.workflow.auto_approve.includes(listed as never) ?? false;
   const ux = type === 'ux' && ref.kind === 'feature' && !!ref.folder && !ref.id?.toUpperCase().startsWith('T');
-  if (!gated && (!ux || events)) return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
+  if (!gated && (!ux || events)) {
+    if (listed !== "hld" && listed !== "qa-plan" && listed !== "plan")
+      return approve({ root: info.root, path: rel, ref, roles, env, mirror, ...(events ? { events } : {}) });
+    // Unlisted plan gates had no store dependency before F5: a failed open only skips wait recording.
+    let optionalStore: ReturnType<typeof openStore> | undefined;
+    try { optionalStore = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
+    catch { /* approval proceeds without wait recording */ }
+    try {
+      return await approve({ root: info.root, path: rel, ref, roles, env, mirror,
+        ...(events ? { events } : {}),
+        ...(optionalStore ? { gateWaitEvents: optionalStore.gateEvents } : {}) });
+    } finally { optionalStore?.close(); }
+  }
   let store: ReturnType<typeof openStore>;
   try { store = openStore(join(findMainCheckout(info.root), '.maestro', 'maestro.db')); }
   catch (error) {
