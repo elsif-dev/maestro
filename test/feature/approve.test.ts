@@ -576,3 +576,326 @@ test('F13 S7 approval commits for UX and another stage keep their SHAs', async (
   assert.equal(approvalCommit(root, f13UxPath, 'ux', f13Ref.key, env), uxSha);
   assert.equal(approvalCommit(root, f13ArchPath, 'architecture', f13Ref.key, env), archSha);
 });
+
+test("F5 S2-S12 recordGateWait derives hash-scoped cohorts in precedence order and is retry-safe", async () => {
+  const p = gateRepo();
+  try {
+    const mod = await import("../../src/feature/gate-wait.ts").catch((error: unknown) => {
+      assert.fail(`recordGateWait module must be loadable (${error instanceof Error ? error.message : String(error)})`);
+    });
+    assert.equal(typeof mod.recordGateWait, "function", "gate-wait.ts must export recordGateWait");
+    const hash = "b".repeat(64);
+    const events = p.store.gateEvents;
+    const append = (type: string, unique_key: string, data: Record<string, unknown>, at: number) => events.appendOnce({
+      key: gateKey, stage: "plan", path: gatePath, version: 1, type, unique_key, at, data,
+    });
+    append("gate_start", `gate-start-${hash}`, { revision_hash: hash }, 100);
+    append("round", "round-b", { revision_hash: hash, outcome: "approve" }, 110);
+    const write = () => mod.recordGateWait({ root: p.root, env: p.env, ref: p.ref, stage: "plan", path: gatePath,
+      events, hash, commit: "HEAD", now: () => 200 });
+    await write();
+    const row = events.forGate(gateKey, "plan", gatePath).find((event) => event.type === "gate_wait");
+    assert.equal(row?.data.cohort, "critic-approved");
+    assert.equal(row?.data.ready_at, new Date(100).toISOString());
+    await write();
+    assert.equal(events.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait").length, 1);
+  } finally { p.store.close(); }
+});
+
+test("F5 S2 approval records critic wait from gate_start to controlled committer time", async () => {
+  const p = gateRepo();
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.GIT_COMMITTER_DATE = "2031-04-05T06:07:08Z";
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "gate_start", unique_key: `gate-start-${hash}`, at: Date.parse("2031-04-05T06:00:00Z"), data: { revision_hash: hash } });
+    p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1,
+      type: "round", unique_key: "round-1", at: Date.parse("2031-04-05T06:01:00Z"),
+      data: { round_number: 1, revision_hash: hash, outcome: "approve", findings: [], strongest_objection: "Rollback risk",
+        same_runtime: false, critic_run_id: "critic-1", attempt_run_ids: ["critic-1"] } });
+    const result = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env,
+      autoApprove: ["plan"], gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents, now: () => Date.parse("2031-04-05T06:02:00Z") } as never);
+    const row = p.store.gateEvents.forGate(gateKey, "plan", gatePath).find((event) => event.type === "gate_wait");
+    assert.ok(result.commit);
+    assert.equal(row?.data.revision_hash, hash);
+    assertWait(row, { cohort: "critic-approved", readyAt: Date.parse("2031-04-05T06:00:00Z"), readySource: "gate_start" });
+  } finally { p.store.close(); }
+});
+
+const F5_APPROVAL_AT = Date.parse("2031-04-05T06:07:08.000Z");
+const F5_READY_AT = Date.parse("2031-04-05T06:00:00.000Z");
+
+function f5Event(p: ReturnType<typeof gateRepo>, type: string, unique_key: string, data: Record<string, unknown>, at = F5_READY_AT) {
+  p.store.gateEvents.appendOnce({ key: gateKey, stage: "plan", path: gatePath, version: 1, type, unique_key, at, data });
+}
+
+async function f5ApproveWith(setup: (p: ReturnType<typeof gateRepo>, hash: string) => void) {
+  const p = gateRepo(false);
+  const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+  const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+  p.env.GIT_COMMITTER_DATE = new Date(F5_APPROVAL_AT).toISOString();
+  p.env.GIT_AUTHOR_DATE = new Date(F5_APPROVAL_AT - 3_600_000).toISOString();
+  setup(p, hash);
+  const result = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env,
+    autoApprove: [], gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents,
+    now: () => F5_APPROVAL_AT + 9000 } as never);
+  const rows = p.store.gateEvents.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait");
+  return { p, hash, result, rows };
+}
+
+function assertWait(row: { data: Record<string, unknown> } | undefined, expected: {
+  cohort: string; readyAt: number; readySource: string; approvalAt?: number;
+}) {
+  assert.ok(row, "approval must append gate_wait");
+  const approvalAt = expected.approvalAt ?? F5_APPROVAL_AT;
+  assert.equal(row.data.cohort, expected.cohort);
+  assert.equal(row.data.ready_at, new Date(expected.readyAt).toISOString());
+  assert.equal(row.data.ready_source, expected.readySource);
+  assert.equal(row.data.approval_at, new Date(approvalAt).toISOString());
+  assert.equal(row.data.wait_ms, approvalAt - expected.readyAt);
+}
+
+test("F5 S2 precedence selects human-path when this hash has both an approving round and human verdict", async () => {
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });
+    f5Event(world, "round", "round-current", { revision_hash: revision, outcome: "approve" }, F5_READY_AT + 1000);
+    f5Event(world, "human_verdict", "human-current", { revision_hash: revision, verdict: "approve", source: "human_path" }, F5_READY_AT + 2000);
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S2 escalation in the open episode takes precedence over a pre-opt-in verdict", async () => {
+  const readyAt = Date.parse("2031-04-05T06:02:00.000Z");
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });
+    f5Event(world, "escalation", "escalation", { revision_hash: revision }, F5_READY_AT + 1000);
+    f5Event(world, "human_verdict", "pre-opt-in-current", { revision_hash: revision, verdict: "approve", source: "pre-opt-in ask",
+      path_reason: "pre-opt-in ask", ready_at: new Date(readyAt).toISOString() }, F5_READY_AT + 2000);
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "escalated", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S2 plain pre-opt-in verdict is human-path and its persisted ready_at supplies ready_commit", async () => {
+  const readyAt = Date.parse("2031-04-05T06:02:00.000Z");
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "human_verdict", "pre-opt-in-no-start", { revision_hash: revision, verdict: "approve", source: "pre-opt-in ask",
+      path_reason: "pre-opt-in ask", ready_at: new Date(readyAt).toISOString() });
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt, readySource: "ready_commit" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S4 pre-opt-in uses gate_start when F12 persisted that winning instant", async () => {
+  const { p, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision }, F5_READY_AT);
+    f5Event(world, "human_verdict", "pre-opt-in-later", { revision_hash: revision, verdict: "approve", source: "pre-opt-in ask",
+      path_reason: "pre-opt-in ask", ready_at: new Date(F5_READY_AT).toISOString() }, F5_READY_AT + 1000);
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S2 plain approving human verdict and gate_start produce human-path", async () => {
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });
+    f5Event(world, "human_verdict", "human-approve", { revision_hash: revision, verdict: "approved", source: "escalated" }, F5_READY_AT + 1000);
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S11 same-hash gate_start without rounds or human verdict records unlisted human-path", async () => {
+  const { p, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });
+  });
+  try { assert.equal(rows.length, 1); assertWait(rows[0], { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S5 no matching evidence writes no gate_wait while approval still returns its commit", async () => {
+  const { p, result, rows } = await f5ApproveWith(() => {});
+  try { assert.ok(result.commit); assert.deepEqual(rows, []); }
+  finally { p.store.close(); }
+});
+
+test("F5 S3 escalated revised approval uses the revised hash's own gate_start", async () => {
+  const hashA = "a".repeat(64);
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${hashA}`, { revision_hash: hashA }, F5_READY_AT - 60000);
+    f5Event(world, "escalation", "escalation", { revision_hash: hashA }, F5_READY_AT - 59000);
+    f5Event(world, "human_verdict", "changes-a", { revision_hash: hashA, verdict: "changes-requested" }, F5_READY_AT - 58000);
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision }, F5_READY_AT);
+    f5Event(world, "human_verdict", "approve-b", { revision_hash: revision, verdict: "approve", source: "escalated" }, F5_READY_AT + 1000);
+  });
+  try { assert.equal(rows[0]?.data.revision_hash, hash); assertWait(rows[0], { cohort: "escalated", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S8 approval of hash A closes its episode before clean critic approval of revised hash B", async () => {
+  const p = gateRepo(false);
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hashA = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.GIT_COMMITTER_DATE = new Date(F5_APPROVAL_AT - 60000).toISOString();
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    f5Event(p, "gate_start", `gate-start-${hashA}`, { revision_hash: hashA }, F5_READY_AT - 60000);
+    f5Event(p, "escalation", "escalation", { revision_hash: hashA }, F5_READY_AT - 59000);
+    f5Event(p, "human_verdict", "approve-a", { revision_hash: hashA, verdict: "approve", source: "escalated" }, F5_READY_AT - 58000);
+    const approvalA = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    const firstRows = p.store.gateEvents.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait");
+    assert.ok(approvalA.commit);
+    assert.equal(firstRows.length, 1);
+    assertWait(firstRows[0], { cohort: "escalated", readyAt: F5_READY_AT - 60000, readySource: "gate_start", approvalAt: F5_APPROVAL_AT - 60000 });
+    writeFileSync(join(p.root, p.path), readFileSync(join(p.root, p.path), "utf8").replace("Keep the rollout safe.", "Keep the rollout revised."));
+    const hashB = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.GIT_COMMITTER_DATE = new Date(F5_APPROVAL_AT).toISOString();
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    f5Event(p, "gate_start", `gate-start-${hashB}`, { revision_hash: hashB }, F5_READY_AT);
+    f5Event(p, "round", "round-b", { revision_hash: hashB, outcome: "approve" }, F5_READY_AT + 1000);
+    const approvalB = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    const rows = p.store.gateEvents.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait");
+    assert.ok(approvalB.commit);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0]?.data.revision_hash, hashA);
+    assert.equal(rows[1]?.data.revision_hash, hashB);
+    assertWait(rows[1], { cohort: "critic-approved", readyAt: F5_READY_AT, readySource: "gate_start" });
+  } finally { p.store.close(); }
+});
+
+test("F5 S9 escalation remains open across changes-requested and human approval of revised hash B", async () => {
+  const hashA = "a".repeat(64);
+  const { p, hash, rows } = await f5ApproveWith((world, revision) => {
+    f5Event(world, "gate_start", `gate-start-${hashA}`, { revision_hash: hashA }, F5_READY_AT - 60000);
+    f5Event(world, "escalation", "escalation", { revision_hash: hashA }, F5_READY_AT - 59000);
+    f5Event(world, "human_verdict", "changes-a", { revision_hash: hashA, verdict: "changes-requested" }, F5_READY_AT - 58000);
+    f5Event(world, "gate_start", `gate-start-${revision}`, { revision_hash: revision });
+    f5Event(world, "human_verdict", "approve-b", { revision_hash: revision, verdict: "approve" }, F5_READY_AT + 1000);
+  });
+  try { assert.equal(rows[0]?.data.revision_hash, hash); assertWait(rows[0], { cohort: "escalated", readyAt: F5_READY_AT, readySource: "gate_start" }); }
+  finally { p.store.close(); }
+});
+
+test("F5 S10 prior approving round closes episode so B is human-path despite A's escalation", async () => {
+  const p = gateRepo(false);
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hashA = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.GIT_COMMITTER_DATE = new Date(F5_APPROVAL_AT - 60000).toISOString();
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    f5Event(p, "gate_start", `gate-start-${hashA}`, { revision_hash: hashA }, F5_READY_AT - 60000);
+    f5Event(p, "escalation", "escalation", { revision_hash: hashA }, F5_READY_AT - 59000);
+    f5Event(p, "round", "approve-a", { revision_hash: hashA, outcome: "approve" }, F5_READY_AT - 58000);
+    const failingEvents = { forGate: (...args: Parameters<typeof p.store.gateEvents.forGate>) => p.store.gateEvents.forGate(...args),
+      appendOnce() { throw new Error("injected A gate_wait append failure"); } };
+    const approvalA = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: failingEvents } as never);
+    assert.equal(p.store.gateEvents.forGate(gateKey, "plan", gatePath).some((event) => event.unique_key === `gate-wait-${hashA}`), false);
+    writeFileSync(join(p.root, p.path), readFileSync(join(p.root, p.path), "utf8").replace("Keep the rollout safe.", "Keep the rollout revised."));
+    const hashB = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.GIT_COMMITTER_DATE = new Date(F5_APPROVAL_AT).toISOString();
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    f5Event(p, "gate_start", `gate-start-${hashB}`, { revision_hash: hashB }, F5_READY_AT);
+    f5Event(p, "human_verdict", "approve-b", { revision_hash: hashB, verdict: "approve" }, F5_READY_AT + 1000);
+    const approvalB = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    assert.ok(approvalA.commit);
+    assert.ok(approvalB.commit);
+    const rows = p.store.gateEvents.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.data.revision_hash, hashB);
+    assertWait(rows[0], { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" });
+  } finally { p.store.close(); }
+});
+
+test("F5 S7 unchanged reapproval is idempotent without another git show; revised approval appends a second row", async () => {
+  const p = gateRepo(false);
+  const shim = join(p.root, "bin/git");
+  const countFile = join(p.root, "show-count");
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  mkdirSync(join(p.root, "bin"), { recursive: true });
+  writeFileSync(shim, `#!/bin/sh\ncase " $* " in *" show -s --format=%ct "*) echo show >> '${countFile}';; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const firstHash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    p.env.PATH = `${join(p.root, "bin")}:${p.env.PATH ?? ""}`;
+    p.env.GIT_COMMITTER_DATE = "2031-04-05T06:07:08Z";
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    f5Event(p, "gate_start", `gate-start-${firstHash}`, { revision_hash: firstHash });
+    const first = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    const firstRow = p.store.gateEvents.forGate(gateKey, "plan", gatePath).find((event) => event.type === "gate_wait");
+    const showCount = () => existsSync(countFile) ? readFileSync(countFile, "utf8").trim().split("\n").filter(Boolean).length : 0;
+    const countAfterFirst = showCount();
+    const same = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    assert.deepEqual(same, first);
+    assert.equal(showCount(), countAfterFirst, "same-hash retry must skip git show");
+    writeFileSync(join(p.root, p.path), readFileSync(join(p.root, p.path), "utf8").replace("Keep the rollout safe.", "Keep the rollout reversible."));
+    const nextHash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    f5Event(p, "gate_start", `gate-start-${nextHash}`, { revision_hash: nextHash }, F5_READY_AT + 1000);
+    const next = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    const rows = p.store.gateEvents.forGate(gateKey, "plan", gatePath).filter((event) => event.type === "gate_wait");
+    assert.ok(next.commit);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0], firstRow);
+    assert.equal(rows[1]?.data.revision_hash, nextHash);
+    assert.equal(rows[1]?.data.ready_at, new Date(F5_READY_AT + 1000).toISOString());
+  } finally { p.store.close(); }
+});
+
+test("F5 S12 append failure preserves approval result and later retry fills the omitted row", async () => {
+  const p = gateRepo(false);
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    f5Event(p, "gate_start", `gate-start-${hash}`, { revision_hash: hash });
+    p.env.GIT_COMMITTER_DATE = "2031-04-05T06:07:08Z";
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    const failingWriter = { forGate: (...args: Parameters<typeof p.store.gateEvents.forGate>) => p.store.gateEvents.forGate(...args),
+      appendOnce() { throw new Error("injected gate_wait append failure"); } };
+    const first = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: failingWriter } as never);
+    assert.ok(first.commit);
+    assert.deepEqual(Object.keys(first).sort(), ["commit", "key", "mirror", "type"].sort());
+    assert.equal(p.store.gateEvents.forGate(gateKey, "plan", gatePath).some((event) => event.type === "gate_wait"), false);
+    const retry = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    assert.deepEqual(retry, first);
+    assertWait(p.store.gateEvents.forGate(gateKey, "plan", gatePath).find((event) => event.type === "gate_wait"),
+      { cohort: "human-path", readyAt: Date.parse("2031-04-05T06:00:00Z"), readySource: "gate_start" });
+  } finally { p.store.close(); }
+});
+
+test("F5 S12 git show failure preserves the approval result and retry records the wait", async () => {
+  const p = gateRepo(false);
+  const originalPath = p.env.PATH ?? "";
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  mkdirSync(join(p.root, "bin"), { recursive: true });
+  writeFileSync(join(p.root, "bin/git"), `#!/bin/sh\ncase " $* " in *" show -s --format=%ct "*) exit 1;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  try {
+    const { revisionHash } = await import("../../src/feature/gate-doc.ts");
+    const hash = revisionHash(readFileSync(join(p.root, p.path), "utf8"), p.path);
+    f5Event(p, "gate_start", `gate-start-${hash}`, { revision_hash: hash });
+    p.env.GIT_COMMITTER_DATE = "2031-04-05T06:07:08Z";
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    p.env.PATH = `${join(p.root, "bin")}:${originalPath}`;
+    const first = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    assert.ok(first.commit);
+    assert.deepEqual(Object.keys(first).sort(), ["commit", "key", "mirror", "type"].sort());
+    assert.equal(p.store.gateEvents.forGate(gateKey, "plan", gatePath).some((event) => event.type === "gate_wait"), false);
+    p.env.PATH = originalPath;
+    const retry = await approve({ root: p.root, path: p.path, ref: p.ref, roles: ["dev"], env: p.env, autoApprove: [],
+      gateEvents: p.store.gateEvents, gateWaitEvents: p.store.gateEvents } as never);
+    assert.deepEqual(retry, first);
+    assertWait(p.store.gateEvents.forGate(gateKey, "plan", gatePath).find((event) => event.type === "gate_wait"),
+      { cohort: "human-path", readyAt: F5_READY_AT, readySource: "gate_start" });
+  } finally { p.store.close(); }
+});

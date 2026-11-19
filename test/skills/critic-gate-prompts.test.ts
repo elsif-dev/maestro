@@ -174,7 +174,7 @@ test("F4 S11 critic-gate.md's request-changes path never starts another critic r
   const direct = loop.slice(0, reask);
   assert.doesNotMatch(direct, /Approve this document after the critic escalation\?/i);
   for (const line of direct.split("\n")) {
-    const callsGate = /\bcall\b[^\n]*(?:feature gate|feature_gate)(?!-verdict|_verdict)/i.test(line);
+    const callsGate = /\bcall\b[^\n]*(?:feature gate|feature_gate)(?!-verdict|_verdict|-ask|_ask)/i.test(line);
     const forbidsGate = /\b(?:do not|don't|never|no|without)\b[^\n]*\bcall\b/i.test(line);
     assert.ok(!callsGate || forbidsGate, "changes-requested must not call feature gate before the human-path re-ask");
   }
@@ -214,4 +214,26 @@ test("F12 S12 shared gate prompt routes pre-opt-in asks through a matching human
     assert.match(action, new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), `pre_opt_in_ask must include ${phrase}`);
   assert.match(action, /matching[\s\S]*verdict[\s\S]*feature approve/i);
   assert.doesNotMatch(action, /dispatch[^\n]*critic/i);
+});
+
+test("F5 S13 shared and stage prompts record gate-start immediately before every human ask", () => {
+  const body = critic();
+  for (const action of ["escalate", "human_path", "pre_opt_in_ask"]) {
+    const text = actionEntry(body, action);
+    const question = text.indexOf("AskUserQuestion");
+    const ask = text.lastIndexOf("gate-ask", question);
+    assert.ok(ask >= 0 && question - ask < 180, `${action}: gate-ask must immediately precede the person ask`);
+  }
+  const changed = body.slice(body.indexOf("--verdict changes-requested"));
+  const reask = changed.indexOf("Approve this document on the human path?");
+  assert.ok(reask >= 0);
+  assert.ok(changed.slice(0, reask).includes("gate-ask"), "changes-requested re-ask must gate-ask first");
+  for (const name of ["f3-hld", "f4-qa-plan", "f5-plan"]) {
+    const gate = section(stage(name), "Gate");
+    const split = gate.indexOf("unlisted_stage");
+    const ask = gate.indexOf("gate-ask", split);
+    const question = gate.indexOf("AskUserQuestion", split);
+    assert.ok(split >= 0 && ask >= split && question > ask, `${name}: unlisted fallback must gate-ask before its question`);
+  }
+  assert.match(body, /feature gate(?:-ask|\s+ask)|feature_gate_ask/);
 });

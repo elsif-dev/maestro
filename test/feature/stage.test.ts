@@ -14,6 +14,7 @@ import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
 import { makeProject } from '../helpers/project.ts';
 import { hashRenderables } from '../../src/ux/renderables.ts';
+import { auditWorld } from '../helpers/audit-fixture.ts';
 import type { GateEvent } from '../../src/feature/ux-gate.ts';
 
 const env = { PATH: process.env.PATH ?? '' };
@@ -219,6 +220,18 @@ test('F10 S10-S11 deriveStage reopens UX for artifact drift and incomplete gate 
     assert.deepEqual(report.mockupDrift, { added: ['mockups/a.html'], changed: ['mockups/z.txt'], removed: ['mockups/gone.ansi'] });
     assert.equal(deriveStage(f.root, ref, f.base, env).stage, 'qa-plan');
   } finally { f.cleanup(); }
+});
+
+test('F5 S6 featureStage spreads top-level wait audit without changing the stage report otherwise', async () => {
+  const world = auditWorld();
+  try {
+    const path = world.alpha.plan;
+    world.store.gateEvents.appendOnce({ key: world.alpha.ref.key, stage: 'plan', path, version: 1, type: 'gate_wait',
+      unique_key: 'gate-wait-current', at: 300, data: { stage: 'plan', path, revision_hash: 'a'.repeat(64), cohort: 'human-path',
+        ready_at: new Date(100).toISOString(), ready_source: 'gate_start', approval_commit: 'approval-sha', approval_at: new Date(300).toISOString(), wait_ms: 200 } });
+    const report = await featureStage(world.alpha.cwd, world.env) as { audit?: { gates: unknown[]; waits?: Array<{ wait_ms: number }> } };
+    assert.equal(report.audit?.waits?.[0]?.wait_ms, 200);
+  } finally { world.close(); }
 });
 
 test('production featureStage preserves legacy approval when the store has no gateEvents capability', async () => {
