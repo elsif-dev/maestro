@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { dispatch } from "../../src/dispatch/launch.ts";
+import { resume } from "../../src/dispatch/resume.ts";
 import { makeProject } from "../helpers/project.ts";
 import { initRepo } from "../helpers/git.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -394,7 +395,7 @@ test("recorded runs are not context_exceeded", () => {
 });
 
 test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not selected flags", () => {
-  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "${MAESTRO_MCP_URL}" } });
   const prompt = `You are a writer.\n\n${ROLE_PREAMBLE}`;
   const settings = JSON.stringify({
     sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
@@ -421,7 +422,7 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
 });
 
 test("S23: claude worker HTTP MCP config carries checkout and never leaks its bearer", async () => {
-  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js" } });
+  const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "${MAESTRO_MCP_URL}" } });
   const argv = c.argv;
   const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
   const entry = config.mcpServers.maestro;
@@ -431,17 +432,69 @@ test("S23: claude worker HTTP MCP config carries checkout and never leaks its be
   assert.equal(entry.headers.Authorization, "Bearer ${MAESTRO_RUN_TOKEN}");
   assert.deepEqual(Object.keys(entry.headers).sort(), ["Authorization", "X-Maestro-Checkout"]);
   const project = makeProject();
-  const report = await dispatch(project.ctx(), { role: "top", brief: "Inspect the project.", cwd: project.root, detach: false });
+  const report = await dispatch(project.ctx({ mcpDaemon: async () => ({ url: "http://127.0.0.1:47990/mcp" }) }),
+    { role: "top", brief: "Inspect the project.", cwd: project.root, detach: false });
   assert.ok("run_id" in report);
   const attempt = project.store.getAttempt(report.run_id, 1)!;
   const rawToken = attempt.env.MAESTRO_RUN_TOKEN;
   assert.ok(rawToken);
   const call = project.calls("claude")[0]!;
   assert.equal(call.env.MAESTRO_RUN_TOKEN, rawToken);
+  const dispatchedConfig = JSON.parse(call.argv[call.argv.indexOf("--mcp-config") + 1]!);
+  assert.equal(dispatchedConfig.mcpServers.maestro.url, "http://127.0.0.1:47990/mcp");
   assert.ok(!call.argv.join(" ").includes(rawToken));
   assert.ok(!call.stdin.includes(rawToken));
   assert.ok(!readFileSync(attempt.log_path, "utf8").includes(rawToken));
   assert.ok(!JSON.stringify(report).includes(rawToken));
+});
+
+test("each Claude dispatch ensures a fresh daemon URL without caching it on ctx.env", async () => {
+  const project = makeProject();
+  const urls = ["http://127.0.0.1:48021/mcp", "http://127.0.0.1:48022/mcp"];
+  let ensures = 0;
+  const ctx = project.ctx({ mcpDaemon: async () => ({ url: urls[ensures++]! }) });
+  for (let n = 0; n < 2; n++) {
+    await dispatch(ctx, { role: "top", brief: `Pass ${n}.`, cwd: project.root, detach: false });
+  }
+  assert.equal(ensures, 2);
+  assert.equal(ctx.env.MAESTRO_MCP_URL, undefined);
+  for (const [i, call] of project.calls("claude").entries()) {
+    const config = JSON.parse(call.argv[call.argv.indexOf("--mcp-config") + 1]!);
+    assert.equal(config.mcpServers.maestro.url, urls[i]);
+  }
+});
+
+test("Claude resume ensures the daemon again and uses its fresh URL", async () => {
+  const project = makeProject();
+  const urls = ["http://127.0.0.1:48001/mcp", "http://127.0.0.1:48002/mcp"];
+  let ensures = 0;
+  const ctx = project.ctx({ mcpDaemon: async () => ({ url: urls[ensures++]! }) });
+  const parent = await dispatch(ctx, { role: "top", brief: "First pass.", cwd: project.root, detach: false });
+  assert.ok("run_id" in parent);
+  const continued = await resume(ctx, { runId: parent.run_id, brief: "Continue.", detach: false });
+  assert.ok("run_id" in continued);
+  assert.equal(ensures, 2);
+  const resumed = project.store.getAttempt(continued.run_id, 1);
+  assert.ok(resumed);
+  const calls = project.calls("claude");
+  const config = JSON.parse(calls.at(-1)!.argv[calls.at(-1)!.argv.indexOf("--mcp-config") + 1]!);
+  assert.equal(config.mcpServers.maestro.url, urls[1]);
+});
+
+test("Claude automatic retry ensures the daemon again and uses its fresh URL", async () => {
+  const project = makeProject();
+  project.bin("claude", { stdout: fixture("success"),
+    byArgs: { "claude-sonnet-5": { stdout: fixture("model_unavailable"), status: 1 } } });
+  const urls = ["http://127.0.0.1:48011/mcp", "http://127.0.0.1:48012/mcp"];
+  let ensures = 0;
+  const report = await dispatch(project.ctx({ mcpDaemon: async () => ({ url: urls[ensures++]! }) }),
+    { role: "ts-writer", brief: "Inspect the project.", cwd: project.root, detach: false });
+  assert.ok("run_id" in report);
+  assert.equal(ensures, 2);
+  const calls = project.calls("claude");
+  assert.equal(calls.length, 2);
+  const retryConfig = JSON.parse(calls[1]!.argv[calls[1]!.argv.indexOf("--mcp-config") + 1]!);
+  assert.equal(retryConfig.mcpServers.maestro.url, urls[1]);
 });
 
 test("Task 6: without inbox, argv and prompt are unchanged", () => {

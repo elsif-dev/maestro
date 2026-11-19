@@ -1,8 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "node:net";
 import { ownsProcess } from "../serve/process-owner.ts";
+import { readBuildStamp } from "../build-stamp.ts";
 
 export function resolveDaemonMainEntry(moduleUrl: string): string {
   return fileURLToPath(new URL(`../cli/main${moduleUrl.endsWith(".ts") ? ".ts" : ".js"}`, moduleUrl));
@@ -21,6 +24,27 @@ export type EnsureMcpDaemonOptions = {
   wallNow?: () => number;
 };
 export type EnsureResult = { url: string; port: number; pid: number; started: boolean; replaced: boolean };
+export type DaemonHostDefaults = Pick<EnsureMcpDaemonOptions, "stateDir" | "port" | "build" | "clock" | "spawn" | "isAlive" | "kill">;
+
+/** Production host dependencies shared by launcher, headers helper, and dispatch paths. */
+export function daemonHostDefaults(env: Record<string, string>): DaemonHostDefaults {
+  const parsedPort = env.MAESTRO_MCP_URL ? Number(new URL(env.MAESTRO_MCP_URL).port) : NaN;
+  const port = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 47990;
+  const stateDir = env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local", "state");
+  const clock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
+  return {
+    stateDir, port, build: readBuildStamp() ?? "development", clock,
+    spawn: (argv, logPath) => {
+      const fd = openSync(logPath, "a");
+      const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd], env });
+      child.unref();
+      return { pid: child.pid! };
+    },
+    isAlive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
+    kill: (pid, signal) => { process.kill(pid, signal); },
+  };
+}
+
 type DaemonRecord = { port: number; pid: number; started_at: number; build: string };
 const STARTUP_WAIT_MS = 20_000;
 const REUSE_PROBE_MS = 500;

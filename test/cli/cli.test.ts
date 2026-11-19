@@ -318,8 +318,8 @@ async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDe
 
 test("CLI context carries an injected port probe", () => {
   const p = makeProject();
-  const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts);
-  try { assert.equal(ctx.ports, freePorts); }
+  const ctx = buildCtx(p.root, p.ctx().env, "none", freePorts, { mcpDaemon: false });
+  try { assert.equal(ctx.ports, freePorts); assert.equal(ctx.mcpDaemon, undefined); }
   finally { ctx.store.close(); }
 });
 

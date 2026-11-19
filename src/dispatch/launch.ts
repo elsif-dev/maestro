@@ -59,7 +59,14 @@ export type Ctx = {
   spawnWaiter?: (options: { argv: string[]; cwd: string; env: Record<string, string>; detached: true; stderr: number }) => Promise<{ pid: number }>;
   budgetRefresh?: BudgetRefresher;
   hostProbe?: Pick<HostProbe, "load1" | "cores">;
+  mcpDaemon?: () => Promise<{ url: string }>;
 };
+
+/** Resolve a Claude worker's daemon URL for this attempt; other runtimes stay on stdio. */
+export async function mcpUrlForAttempt(ctx: Ctx, runtime: string): Promise<string | undefined> {
+  if (runtime !== "claude" || !ctx.mcpDaemon) return undefined;
+  return (await ctx.mcpDaemon()).url;
+}
 
 export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
   if (ctx.budgetRefresh) return ctx.budgetRefresh;
@@ -292,6 +299,7 @@ export function buildAttempt(
   briefFile?: string,
   /** Queue role only: this run's realpath-validated owner worktrees, frozen for the drain. */
   queueWorktrees?: string[],
+  mcpUrl?: string,
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
@@ -336,7 +344,7 @@ export function buildAttempt(
     grants: role.grants,
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
-    inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
+    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(place.tier.runtime === "claude" && mcpUrl ? { url: mcpUrl } : {}) },
     agentEvent,
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
@@ -601,6 +609,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     probe: ctx.probe,
     budgets: { snapshots, overrides: store.budget.overrides() },
   });
+  const mcpUrl = await mcpUrlForAttempt(ctx, place.tier.runtime);
   budgetRefresherFor(ctx).kick([...subscriptions(cfg.billing)], ctx.now());
 
   const now = ctx.now();
@@ -650,7 +659,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     if (bound) run.task_tree = bound.tree_id;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
-    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
+    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees, mcpUrl);
     writeFileSync(run.brief_path, brief);
     const commands = commandsFor(ctx, run, a);
     if (commands.length > 0) {

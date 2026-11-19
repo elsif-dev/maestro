@@ -25,7 +25,7 @@ import { attemptMux, noticeBody } from "../mux/agent-notify.ts";
 import { runStdio } from "../mcp/server.ts";
 import { runWorkerStdio } from "../mcp/worker.ts";
 import { createDaemon } from "../mcp/daemon.ts";
-import { ensureMcpDaemon } from "../mcp/daemon-lifecycle.ts";
+import { daemonHostDefaults, ensureMcpDaemon } from "../mcp/daemon-lifecycle.ts";
 import { portsFor } from "../ports/assign.ts";
 import { envVar } from "../ports/envfile.ts";
 import type { PortProbe } from "../ports/probe.ts";
@@ -336,20 +336,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
     if (cmd === "mcp") {
       if (pos.length || (v.worker === true && v.restart === true)) throw new UsageError("usage: maestro mcp [--worker | --restart]");
       if (v.restart === true) {
-        const portValue = io.env.MAESTRO_MCP_URL ? Number(new URL(io.env.MAESTRO_MCP_URL).port) : NaN;
-        const port = Number.isInteger(portValue) && portValue > 0 ? portValue : 47990;
-        const stateDir = io.env.XDG_STATE_HOME ?? join(io.env.HOME ?? homedir(), ".local", "state");
-        const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>(done => setTimeout(done, ms)) };
         const result = await ensureMcpDaemon({
-          env: io.env, stateDir, port, build: readBuildStamp() ?? "development", clock, restart: true,
-          spawn: (argv, logPath) => {
-            const fd = openSync(logPath, "a");
-            const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd], env: io.env });
-            child.unref();
-            return { pid: child.pid! };
-          },
-          isAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } },
-          kill: (pid, signal) => { process.kill(pid, signal); },
+          env: io.env, ...daemonHostDefaults(io.env), restart: true,
         });
         json(io, { url: result.url, pid: result.pid, replaced: result.replaced });
         return OK;

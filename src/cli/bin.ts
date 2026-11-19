@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
-import { openSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 // The package's bin. `_inbox-pending` runs from agent hooks on every tool call, so it
 // skips main.ts and its import graph (MCP SDK, zod, yaml); everything else goes to main.
@@ -30,26 +26,10 @@ if (args[0] === "_tool-guard") {
   process.exitCode = result.exitCode;
 } else if (args[0] === "_mcp-headers") {
   // Imports only daemon-lifecycle.ts and headers-helper.ts (and their light deps), never main.ts or daemon.ts's MCP SDK import.
-  const { ensureMcpDaemon } = await import("../mcp/daemon-lifecycle.ts");
+  const { daemonHostDefaults, ensureMcpDaemon } = await import("../mcp/daemon-lifecycle.ts");
   const { runMcpHeaders } = await import("../mcp/headers-helper.ts");
-  const { readBuildStamp } = await import("../build-stamp.ts");
   const { claudeConfigDir } = await import("../config/home.ts");
-  const daemonSpawn = (argv: string[], logPath: string): { pid: number } => {
-    const fd = openSync(logPath, "a");
-    const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ["ignore", fd, fd] });
-    child.unref();
-    return { pid: child.pid! };
-  };
-  const daemonIsAlive = (pid: number): boolean => {
-    try { process.kill(pid, 0); return true; } catch { return false; }
-  };
-  const daemonKill = (pid: number, sig: NodeJS.Signals): void => { process.kill(pid, sig); };
-  const port = (() => {
-    const parsed = env.MAESTRO_MCP_URL ? Number(new URL(env.MAESTRO_MCP_URL).port) : NaN;
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : 47990;
-  })();
-  const stateDir = env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), ".local", "state");
-  const clock = { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
+  const host = daemonHostDefaults(env);
   const healthy = async (url: string) => {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
@@ -58,9 +38,9 @@ if (args[0] === "_tool-guard") {
   };
   try {
     const result = await runMcpHeaders({
-      env, cwd: process.cwd(), configDir: claudeConfigDir(env) ?? "", parentPid: process.ppid, clock,
-      stateDir, port, build: readBuildStamp() ?? "development", healthy,
-      ensure: (input) => ensureMcpDaemon({ env: input.env, stateDir: input.stateDir, port: input.port, build: input.build, clock: input.clock, spawn: daemonSpawn, isAlive: daemonIsAlive, kill: daemonKill }),
+      env, cwd: process.cwd(), configDir: claudeConfigDir(env) ?? "", parentPid: process.ppid,
+      stateDir: host.stateDir, port: host.port, build: host.build, clock: host.clock, healthy,
+      ensure: (input) => ensureMcpDaemon({ env: input.env, ...host }),
     });
     process.stdout.write(JSON.stringify(result.headers));
   } catch (error) {

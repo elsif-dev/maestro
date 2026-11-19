@@ -101,7 +101,7 @@ export type Project = {
   bin(name: "claude" | "codex" | "opencode", cfg: FakeConfig): void;
   /** The JSON lines a fake recorded, one per call. */
   calls(name: string): Array<{ argv: string[]; env: Record<string, string>; cwd: string; stdin: string }>;
-  ctx(over?: Partial<Ctx>): Ctx;
+  ctx(over?: Partial<Ctx>, options?: { mcpDaemon?: false }): Ctx;
 };
 
 /** A temp git repo with a six-tier `.maestro/config.yml` and fake runtimes replaying the Shin fixtures. */
@@ -122,6 +122,7 @@ export function makeProject(config = CONFIG): Project {
     PATH: [binDir, dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     HOME: root,
     LANG: "C.UTF-8",
+    MAESTRO_MCP_DAEMON: "off",
     CLAUDE_CODE_ENTRYPOINT: "cli",
     // Set by test/global-setup.ts; CLI and MCP subprocesses load their config from this env.
     ...(process.env.MAESTRO_PORTS_RANGE ? { MAESTRO_PORTS_RANGE: process.env.MAESTRO_PORTS_RANGE } : {}),
@@ -137,7 +138,7 @@ export function makeProject(config = CONFIG): Project {
       if (!existsSync(p)) return [];
       return readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
     },
-    ctx(over = {}) {
+    ctx(over = {}, options = { mcpDaemon: false }) {
       return {
         cfg: loadConfig(root),
         store,
@@ -146,6 +147,7 @@ export function makeProject(config = CONFIG): Project {
         now: Date.now,
         env,
         self: [process.execPath, RUN_ENTRY],
+        ...(options.mcpDaemon === false ? { mcpDaemon: undefined } : {}),
         ...over,
       };
     },
