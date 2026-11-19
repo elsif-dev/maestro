@@ -27,7 +27,7 @@ if (args[0] === "_tool-guard") {
 } else if (args[0] === "_mcp-headers") {
   // Imports only daemon-lifecycle.ts and headers-helper.ts (and their light deps), never main.ts or daemon.ts's MCP SDK import.
   const { daemonHostDefaults, ensureMcpDaemon } = await import("../mcp/daemon-lifecycle.ts");
-  const { runMcpHeaders } = await import("../mcp/headers-helper.ts");
+  const { runMcpHeaders, projectDirFromArgs } = await import("../mcp/headers-helper.ts");
   const { claudeConfigDir } = await import("../config/home.ts");
   const host = daemonHostDefaults(env);
   const healthy = async (url: string) => {
@@ -38,7 +38,7 @@ if (args[0] === "_tool-guard") {
   };
   try {
     const result = await runMcpHeaders({
-      env, cwd: process.cwd(), configDir: claudeConfigDir(env) ?? "", parentPid: process.ppid,
+      env, cwd: process.cwd(), projectDir: projectDirFromArgs(args.slice(1)), configDir: claudeConfigDir(env) ?? "", parentPid: process.ppid,
       stateDir: host.stateDir, port: host.port, build: host.build, clock: host.clock, healthy,
       ensure: (input) => ensureMcpDaemon({ env: input.env, ...host }),
     });

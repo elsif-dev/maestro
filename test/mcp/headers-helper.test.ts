@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import { controllerOwnerKey } from "../../src/lease/controller-owner.ts";
-import { runMcpHeaders } from "../../src/mcp/headers-helper.ts";
+import { projectDirFromArgs, runMcpHeaders } from "../../src/mcp/headers-helper.ts";
 import { resolveDaemonMainEntry } from "../../src/mcp/daemon-lifecycle.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -31,6 +31,7 @@ test("_mcp-headers fast path has no main, daemon, serve server, or MCP SDK impor
   assert.ok(arm, "bin must have a dedicated headers arm");
   assert.match(arm, /import\("\.\.\/mcp\/headers-helper\.ts"\)/);
   assert.match(arm, /import\("\.\.\/mcp\/daemon-lifecycle\.ts"\)/);
+  assert.match(arm, /projectDir: projectDirFromArgs\(args\.slice\(1\)\)/, "fast path forwards --project to the helper");
   assert.doesNotMatch(arm, /import\("\.\/main\.ts"\)/);
 
   const visited = new Set<string>();
@@ -50,6 +51,30 @@ test("_mcp-headers fast path has no main, daemon, serve server, or MCP SDK impor
   };
   visit(fileURLToPath(new URL("../../src/mcp/headers-helper.ts", import.meta.url)));
   visit(fileURLToPath(new URL("../../src/mcp/daemon-lifecycle.ts", import.meta.url)));
+});
+
+test("--project accepts expanded paths with spaces and falls back when empty", () => {
+  assert.equal(projectDirFromArgs(["--project", "/some/project with spaces"]), "/some/project with spaces");
+  assert.equal(projectDirFromArgs(["--project", "/some/project", "with", "spaces"]), "/some/project with spaces");
+  assert.equal(projectDirFromArgs(["--project"]), undefined);
+  assert.equal(projectDirFromArgs(["--project", ""]), undefined);
+  assert.equal(projectDirFromArgs([]), undefined);
+});
+
+test("explicit project wins over Claude's project env and helper cwd", async () => {
+  const f = fixture();
+  const other = tempDir("maestro-header-other-");
+  const result = await runMcpHeaders({ ...f.options, cwd: other, projectDir: f.project.root,
+    env: { CLAUDE_PROJECT_DIR: other } });
+  assert.equal(result.headers["X-Maestro-Checkout"], f.project.root);
+});
+
+test("plain helper succeeds from a non-checkout cwd when --project points to a checkout", async () => {
+  const f = fixture();
+  const pluginDir = tempDir("maestro-header-plugin-");
+  const result = await runMcpHeaders({ ...f.options, cwd: pluginDir, projectDir: f.project.root, env: {} });
+  assert.equal(result.headers["X-Maestro-Checkout"], f.project.root);
+  assert.match(result.headers.Authorization, /^Bearer [0-9a-f]{64}$/);
 });
 
 function fixture() {

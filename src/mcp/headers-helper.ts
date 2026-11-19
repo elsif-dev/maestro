@@ -13,6 +13,7 @@ export type EnsureResult = { url: string; port: number; pid: number; started: bo
 export type McpHeadersOptions = {
   env: Record<string, string | undefined>;
   cwd: string;
+  projectDir?: string;
   configDir: string;
   parentPid: number;
   clock: Clock;
@@ -28,6 +29,12 @@ export type McpHeadersOptions = {
 /** The spawner (`ensureMcpDaemon`) owns the full startup deadline; the helper only polls within its own shorter budget. */
 const HELPER_POLL_BUDGET_MS = 8_000;
 const HELPER_POLL_INTERVAL_MS = 250;
+
+export function projectDirFromArgs(args: string[]): string | undefined {
+  const index = args.indexOf("--project");
+  // Claude may split an expanded path on spaces; all following words belong to the path.
+  return index < 0 ? undefined : args.slice(index + 1).join(" ") || undefined;
+}
 
 async function waitHealthy(url: string, clock: Clock, healthy: (url: string) => Promise<boolean>): Promise<void> {
   const deadline = clock.now() + HELPER_POLL_BUDGET_MS;
@@ -68,7 +75,7 @@ export async function runMcpHeaders(o: McpHeadersOptions): Promise<{ headers: Re
     return { headers: { Authorization: `Bearer ${envToken}`, "X-Maestro-Checkout": envCheckout } };
   }
 
-  const dir = o.env.CLAUDE_PROJECT_DIR ?? o.cwd;
+  const dir = o.projectDir || o.env.CLAUDE_PROJECT_DIR || o.cwd;
   const { main, toplevel } = findCheckouts(dir);
   const scope = toplevel === main ? "project" : "worktree";
   const store = openStore(join(main, ".maestro", "maestro.db"));

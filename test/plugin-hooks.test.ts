@@ -14,7 +14,7 @@ test("S28 plugin config uses the shared HTTP MCP daemon and HTTP hooks", () => {
   assert.deepEqual(mcp.mcpServers.maestro, {
     type: "http",
     url: "${MAESTRO_MCP_URL:-http://127.0.0.1:47990/mcp}",
-    headersHelper: "maestro _mcp-headers",
+    headersHelper: "maestro _mcp-headers --project ${CLAUDE_PROJECT_DIR}",
   });
 
   const hooks = JSON.parse(readFileSync(hooksPath, "utf8")) as {
