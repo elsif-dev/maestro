@@ -1,5 +1,5 @@
 # Bisect only a real red
-**Status:** Approved
+**Status:** Draft
 **Feature:** F6 Bisect only a real red (#245)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **User-visible:** yes — approved `ux.md` (b1df21b). Status and pending wait replace F5's steady "handed to F6 bisect" sentence with `bisect PRs #<pr> … on <full base tree>`. An operator abort projects `driver: stopped (aborted)` on the existing `driver` object, and a half-merge tree mismatch keeps F5's `driver: stopped (tree mismatch)` and incident. Terminal reasons gain isolation evidence. No new status key and no new wait terminal state.
@@ -75,6 +75,30 @@ Terminal rows keep today's states. The reason strings match the approved mockups
 
 Rejected: leaving `real_red; handed to F6 bisect; no merge attempted` as the steady activity. Operators cannot see which subset is open, and the line stays after F6 has started. Also rejected: a new status envelope, or a second mismatch renderer for a half merge. F5's frames already use `batch_activity`, `driver.reason`, and the incident block.
 
+### Record each qa run's class with worker tool qa_result
+
+Production has no structured class for a qa run F6 dispatches. The merge-queue role reads the qa report text and calls `merge_queue_update` with `{tests_run, failures, failure_names, error}` (`plugin/skills/merge-queue/SKILL.md` steps 4–6, `queueUpdate` in `src/queue/ops.ts`, `classifyQa` in `src/queue/boundaries.ts`). `Report` (`src/dispatch/report.ts`) has no `qa` field, and conclude writes that report through `casRun`. A `report.qa` property exists only when a test puts it there. `buildAttempt` mints the `queue` scope only when `role.name` is `merge-queue` (`src/dispatch/launch.ts:303-307`). A qa child does not have it, so `registerQueueTools` never shows that child `merge_queue_update` (`src/mcp/worker.ts:389-393`).
+
+Add worker tool `qa_result` in `src/mcp/worker.ts`, registered on the worker server beside the queue tools but not inside `registerQueueTools` and not in `src/mcp/tools.ts`. No new public MCP tool. The handler takes `{tests_run, failures, failure_names, error}` with the same strict object `merge_queue_update` uses for `qa`. It identifies the caller with `resolveToken` (`src/inbox/tokens.ts`), the same token-to-run binding `whoFor` uses, and does not check the `queue` scope and does not take `session`. It refuses unless that run's role is `qa`. It runs `classifyQa` before any write. The stored value is the classified result, not the raw object and not a field of `Report`.
+
+Storage is a new table in the existing migration `2026-11-19-merge-queue-bisect`, not a column on `runs` and not a change to `runs.report`:
+
+```sql
+CREATE TABLE run_qa_results (
+  run_id TEXT PRIMARY KEY REFERENCES runs (id),
+  qa_result TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+);
+```
+
+`qa_result` is the canonical JSON of the `ClassifiedQa` value (`class`, then `tests_run`, `failures`, `failure_names`, or `class` and `reason`). One store accessor, `recordRunQaResult(runId, qa, at)`, does the write, and `readRunQaResult(runId)` does the read. The tool and the F13 fakes both call that accessor. In one transaction, no row inserts the JSON; the same canonical JSON returns the stored row and does not update `recorded_at`; any other JSON is refused and the row stays. The write commits before the tool returns.
+
+The driver's classify port reads `readRunQaResult` by the dispatched run id only after that run has concluded. A classified row is the attempt's class, including an inconclusive `classifyQa` reason such as `missing_totals`, `name_count`, or `timeout` when the worker did call the tool. A concluded run with no row is one inconclusive attempt whose reason token is `missing_qa_result`. That token is not added to `QaErrorKind` and is not a `classifyQa` result. It counts as the one retry for that memo key: attempt 1 may dispatch attempt 2, and a second `missing_qa_result` fails the non-terminal members of `S` with reason `missing_qa_result`. A vanished run stays `inconclusive_reason=timeout`. A live run with no row is waited on. Abort does not turn an open dispatch into `missing_qa_result`.
+
+`f4Evidence(batch.qa_run_id)` uses the same read. It returns `{failures, failure_names}` only when the stored class is `real_red`. F6 does not edit `plugin/skills/merge-queue/SKILL.md`. F11 (#249) owns that prose and should mention `qa_result` when it describes the batch qa brief. F6 does change the brief a qa worker actually receives: the driver-dispatched brief tells the worker to call `qa_result` exactly once with the totals and the failing test names, and `buildAttempt` appends that same sentence to the host test suffix it already adds for a queue-child qa (`src/dispatch/launch.ts:326-327`). That suffix covers the F4 qa the merge-queue role dispatches, whose caller brief F4 leaves unchanged. A consumed F4 class whose run has no row keeps the documented no-names behavior: the class is still copied and a multi-member `real_red` still splits, with no invented names; a one-entry backstop or an original-base leaf that still has no names is `failed` with `qa report missing` when `qa_run_id` is null or blank, otherwise `qa report missing for run <qa_run_id>`, and is not bounced. `missing_qa_result` is not used for that consumed class. F13 tests record and omit the row through `recordRunQaResult`. They do not write `report.qa` and they do not start a model CLI.
+
+Rejected: reading `store.getRun(qa_run_id).report.qa`. Conclude replaces that JSON with a `Report` that has no `qa` field, so production stays empty. Also rejected: a `qa_result` column on `runs`, which the next full-table runs migration has to remember and which `casRun` does not own. Also rejected: registering the tool inside `registerQueueTools`. The qa worker has no `queue` scope and would not see it. Also rejected: an F6 edit to the merge-queue skill. F11 owns that file; the host suffix is the brief F4's qa run sees without that edit.
+
 ## Reuse
 
 - F4's stack cwd, `test: true`, `batchSetupNeeded`, priority 1, and `queue_child_of` tag for every qa. `classifyQa` is the only classifier. No second verdict vocabulary.
@@ -105,7 +129,7 @@ mergeStack(batch: MergeQueueBatch, entryIds: readonly number[], base: string, te
 derivePrefixTrees(boundary: StackBoundary, stackPath: string, base: string, members: readonly QueueEntry[]): { entry_id: number; expected_tree: string }[];
 ```
 
-`classify(S, base, phase)` returns the memoized class or dispatches one qa. A memo row is unique on `(batch_id, member_key, base_tree, phase, attempt)` with `attempt` in `{1, 2}` and `state` in `dispatched | classified | vanished`. `member_key` is the entry ids in order, joined by commas. A row moves from `dispatched` to `classified` or `vanished` once. `classified` holds `class`, `tested_tree`, `qa_run_id`, and, for `real_red`, `failure_count` plus `failure_names` copied from the qa report. `vanished` is `class=inconclusive` and `inconclusive_reason=timeout`. Ports also provide `bounce`, `fail`, `aborted`, `originalBase`, `batchBase`, and `deadlineAt`. No port reads `process.env`.
+`classify(S, base, phase)` returns the memoized class or dispatches one qa. A memo row is unique on `(batch_id, member_key, base_tree, phase, attempt)` with `attempt` in `{1, 2}` and `state` in `dispatched | classified | vanished`. `member_key` is the entry ids in order, joined by commas. A row moves from `dispatched` to `classified` or `vanished` once. `classified` holds `class`, `tested_tree`, `qa_run_id`, and, for `real_red`, `failure_count` plus `failure_names` copied from that run's `run_qa_results` row. `vanished` is `class=inconclusive` and `inconclusive_reason=timeout`. Ports also provide `bounce`, `fail`, `aborted`, `originalBase`, `batchBase`, and `deadlineAt`. No port reads `process.env`.
 
 Invariants: one retry per memo key; F4's class is consumed once for the full list and is not the confirming class; both-green does not merge the halves; B's class is used only when the current base equals the base on B's `classify` row; `stop` and `handoff` start no sibling; `uncertain_merge:` is never overwritten; `original_base_tree` and `aborted_at` survive restack; a vanished or live `dispatched` row is not a second dispatch; already-terminal members are not rewritten. Splits of 4, 3, and 2 are 2+2, 2+1, and 1+1. A `real_red` recurse is on a shorter list. Both-green does not split again.
 
@@ -137,6 +161,11 @@ CREATE TABLE merge_queue_batch_qa (
 );
 CREATE INDEX merge_queue_batch_qa_lookup
   ON merge_queue_batch_qa (batch_id, member_key, base_tree, phase);
+CREATE TABLE run_qa_results (
+  run_id TEXT PRIMARY KEY REFERENCES runs (id),
+  qa_result TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL
+);
 ```
 
 Sign-off uses a throwaway project store and the F13 fakes. No GitHub token, no model CLI, no test account, and no live service. No feature flag. `BATCH_ENABLED` stays false; the harness calls `resolve` and the driver branch directly. Seed four ordered entries in one batch plus a separate one-entry batch, script the qa map for each approved frame, and script `pr_merge` and main trees for the mismatch frame. Reset by deleting that store and its stack worktree. Reach the nine frames under `mockups/`: `bisect-in-progress.txt` (`driver: running (bisect)` and the exact bisect activity on every row); `red-isolated.txt` and `one-pr-real-red.txt` (F1 `realRedReason`, wait `next_step` unchanged); `red-did-not-isolate.txt` (the exact `red did not isolate; base=…; tested_tree=…` reason, none bounced); `confirming-green.txt` (four `merged`, bisect line gone); `infra-fail-earlier-half.txt` (`reason` exactly `timeout` on the earlier half, later half `merged`); `combination-not-bounced.txt` (the exact `combination:` reason, not bounced); `tree-mismatch-during-half.txt` (F5's `driver: stopped (tree mismatch)`, the same incident block, later half `failed` and not merged by a sibling); `operator-abort.txt` (`driver: stopped (aborted)`, lock left `legacy`, the bisect activity still on every row, unmarked members still `testing`). `eta_s` on pending wait is F9's, present when that slice is in the build.
