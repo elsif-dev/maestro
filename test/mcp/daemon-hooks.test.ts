@@ -108,3 +108,21 @@ test("S22: unauthenticated A hooks cannot read or mark B's pending inbox state",
   assert.deepEqual(f.b.store.deliveries({ recipient: controllerRecipient(f.b.root) }), bBefore);
   await f.daemon.close();
 });
+
+test("repeat hook calls use cached checkout paths without invoking git", async () => {
+  const f = fixture();
+  const payload = { cwd: f.a.root, tool_name: "Bash", tool_input: { command: "npm test" } };
+  try {
+    assert.equal((await f.post("/hooks/lease", payload)).status, 200);
+    f.note(f.a, "cached-note");
+    const originalPath = process.env.PATH;
+    try {
+      process.env.PATH = tempDir("maestro-no-git-");
+      const lease = await f.post("/hooks/lease", payload);
+      assert.equal(lease.status, 200);
+      assert.equal((await lease.json() as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny");
+      const inbox = await f.post("/hooks/inbox-pending?event=PostToolUse", { cwd: f.a.root });
+      assert.match(await inbox.text(), /cached-note/);
+    } finally { process.env.PATH = originalPath; }
+  } finally { await f.daemon.close(); }
+});

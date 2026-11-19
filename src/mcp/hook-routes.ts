@@ -1,12 +1,43 @@
 import type { Ctx } from "../dispatch/launch.ts";
+import { runLeaseHook } from "../lease/hook.ts";
+import { configuredCommands } from "../lease/match.ts";
+import { runInboxPending } from "../inbox/nudge-cli.ts";
 
-/** Daemon calls this after selecting the request's checkout and validating any supplied bearer. */
 export type HookRouteOptions = {
+  payload: Record<string, unknown>;
+  cwd: string;
+  ctx: Ctx;
   env: Record<string, string>;
-  clock: { now(): number };
-  loadCtx: (mainCheckout: string) => Ctx;
+  now: () => number;
+  runId?: string;
+  paths: { main: string; toplevel: string };
 };
 
-export function handleHookRequest(_request: Request, _options: HookRouteOptions): Promise<Response> {
-  throw new Error("not implemented");
+export async function handleHookRequest(request: Request, options: HookRouteOptions): Promise<Response> {
+  const path = new URL(request.url);
+  let output = "";
+  if (path.pathname === "/hooks/lease") {
+    output = runLeaseHook({
+      payload: options.payload, cwd: options.cwd, env: options.env,
+      strategy: options.ctx.cfg.workflow.lease_hook,
+      configured: configuredCommands(options.ctx.cfg), now: options.now,
+      checkout: options.paths.toplevel,
+      loadConfig: () => options.ctx.cfg,
+    }).stdout;
+  } else if (path.pathname === "/hooks/inbox-pending") {
+    const event = path.searchParams.get("event");
+    if (event !== "PostToolUse" && event !== "UserPromptSubmit") {
+      return Response.json({ error: "invalid hook event" }, { status: 400 });
+    }
+    const chunks: string[] = [];
+    await runInboxPending(["--event", event, ...(options.runId ? ["--run", options.runId] : ["--controller"])], {
+      cwd: options.cwd, env: options.env, now: options.now,
+      paths: options.paths,
+      stdin: (async function* () { yield JSON.stringify(options.payload); })(),
+      stdout: { write: value => { chunks.push(value); } },
+    });
+    output = chunks.join("");
+  }
+  return new Response(output, { status: 200,
+    ...(output ? { headers: { "content-type": "application/json" } } : {}) });
 }

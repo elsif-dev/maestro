@@ -6,11 +6,13 @@ import { findMainCheckout } from "../config/checkout.ts";
 import { buildCtx } from "../cli/context.ts";
 import { runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resolveToken } from "../inbox/tokens.ts";
+import { controllerCheckout } from "../inbox/controller.ts";
 import type { CallerIdentityResolver } from "../lease/controller-owner.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { createServer as createControllerServer } from "./tools.ts";
 import { createWorkerServer, DEFAULT_ASK_WAIT_MS } from "./worker.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
+import { handleHookRequest } from "./hook-routes.ts";
 
 // These queue tools validate cwd against the run's frozen worktree allowlist and claimed entry.
 const WORKER_QUEUE_CWD_TOOLS = new Set(["dispatch", "pr_watch", "pr_fetch", "pr_push", "worktree_status", "pr_merge"]);
@@ -38,6 +40,8 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   type ProjectCtx = { ctx: Ctx; mtime: number };
   type McpSession = { transport: WebStandardStreamableHTTPServerTransport; token: string; checkout: string; ctx: Ctx };
   const projects = new Map<string, ProjectCtx>();
+  const checkoutMains = new Map<string, { main: string; expires: number }>();
+  const hookPaths = new Map<string, { main: string; toplevel: string; expires: number }>();
   const sessions = new Map<string, McpSession>();
   const inFlight = new Set<Promise<Response>>();
   let draining = false;
@@ -79,7 +83,13 @@ export function createDaemon(_o: DaemonOptions): Daemon {
 
   const getProject = async (checkout: string): Promise<ProjectCtx> => {
     const realCheckout = realpathSync(checkout);
-    const main = realpathSync(findMainCheckout(realCheckout));
+    let cached = checkoutMains.get(realCheckout);
+    if (!cached || cached.expires <= Date.now()) {
+      const main = realpathSync(findMainCheckout(realCheckout));
+      cached = { main, expires: Date.now() + 10_000 };
+      checkoutMains.set(realCheckout, cached);
+    }
+    const main = cached.main;
     const config = join(main, ".maestro", "config.yml");
     const mtime = statSync(config).mtimeMs;
     let project = projects.get(main);
@@ -198,6 +208,43 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       try { return await request; }
       finally { inFlight.delete(request); }
     }
+    if (url.pathname === "/hooks/lease" || url.pathname === "/hooks/inbox-pending") {
+      if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (draining) return Response.json({ error: "daemon is draining" }, { status: 503 });
+      const hasCredentials = req.headers.has("authorization") || req.headers.has("x-maestro-checkout");
+      const auth = hasCredentials ? await authenticate(req) : undefined;
+      if (auth instanceof Response) return auth;
+      let payload: unknown;
+      try { payload = await req.json(); }
+      catch { return Response.json({ error: "invalid JSON request" }, { status: 400 }); }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+        typeof (payload as Record<string, unknown>).cwd !== "string" ||
+        !isAbsolute((payload as { cwd: string }).cwd)) {
+        return Response.json({ error: "hook cwd must be an absolute path" }, { status: 400 });
+      }
+      let cwd: string;
+      try { cwd = realpathSync((payload as { cwd: string }).cwd); }
+      catch { return Response.json({ error: "hook cwd does not exist" }, { status: 400 }); }
+      let project: ProjectCtx;
+      try {
+        project = auth?.project ?? await getProject(cwd);
+        if (auth) {
+          const scope = auth.identity.kind === "worker" ? "worktree" : auth.identity.scope ?? "worktree";
+          validatePath(cwd, auth.identity.checkout!, scope, "cwd");
+        }
+      } catch {
+        return Response.json({ error: "hook cwd is outside caller scope" }, { status: 403 });
+      }
+      const env = { ..._o.env, MAESTRO_RUN_ID: auth?.identity.kind === "worker" ? auth.identity.runId : "", MAESTRO_RUN_TOKEN: "" };
+      let paths = hookPaths.get(cwd);
+      if (!paths || paths.expires <= Date.now()) {
+        paths = { main: dirname(project.ctx.cfg.dir), toplevel: controllerCheckout(cwd), expires: Date.now() + 10_000 };
+        hookPaths.set(cwd, paths);
+      }
+      return handleHookRequest(req, { payload: payload as Record<string, unknown>, cwd,
+        ctx: project.ctx, env, now: _o.clock?.now ?? Date.now, paths,
+        ...(auth?.identity.kind === "worker" ? { runId: auth.identity.runId } : {}) });
+    }
     return new Response("Not found", { status: 404 });
   };
   return {
@@ -243,6 +290,8 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       sessions.clear();
       for (const store of new Set([...projects.values()].map(project => project.ctx.store))) store.close();
       projects.clear();
+      checkoutMains.clear();
+      hookPaths.clear();
       if (!server?.listening) return;
       await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
     },

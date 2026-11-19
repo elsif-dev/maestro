@@ -324,6 +324,25 @@ test("drain deadline releases shutdown when an admitted mutation stays blocked",
   } finally { release.resolve({ id: "finished" }); await daemon.close(); }
 });
 
+test("close after a timed-out drain lets an admitted mutation settle", async () => {
+  const p = makeProject(), stateDir = tempDir("maestro-daemon-state-");
+  const entered = deferred<void>(), release = deferred<unknown>();
+  const daemon = createDaemon({ env: { HOME: stateDir }, stateDir, build: "old", drainMs: 0,
+    loadCtx: () => p.ctx(), runMutation: async () => { entered.resolve(); return release.promise; } });
+  const token = controller(p), sid = await session(daemon, p.root, token);
+  const call = post(daemon, p.root, token, "tools/call", { name: "dispatch", arguments: {} }, sid);
+  try {
+    await bounded(entered.promise);
+    await bounded(daemon.drain());
+    await bounded(daemon.close());
+    release.resolve({ id: "finished" });
+    assert.equal((await bounded(call)).status, 200);
+  } finally {
+    release.resolve({ id: "finished" });
+    await daemon.close();
+  }
+});
+
 test("S27 stale session id gets 404 on replacement, then reinitialize succeeds", async () => {
   const p = makeProject(), stateDir = tempDir("maestro-daemon-state-");
   const opts = { env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "old",
