@@ -151,6 +151,7 @@ const SPECS: Record<string, Spec> = {
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
+  "_mcp-daemon": {},
   _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
   "_pr-poll": {
