@@ -618,8 +618,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         if (rows.length === 0) return undefined;
         const sorted = rows.map((row) => row.wallMs).sort((a, b) => a - b);
         const middle = Math.floor(sorted.length / 2);
-        // Whole milliseconds: the even-count average can be x.5, and lease.est_duration_ms is INTEGER STRICT (#306).
-        return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1]! + sorted[middle]!) / 2);
+        // Whole milliseconds: lease.est_duration_ms is INTEGER STRICT (#306). The even-count average can be
+        // x.5, and command_samples is not STRICT, so a stored wall_ms can itself be fractional.
+        return Math.round(sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2);
       },
     },
     bypassEvents: {

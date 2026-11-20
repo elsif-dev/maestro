@@ -683,7 +683,7 @@ test("#306 fractional durations, cpu and rss round into INTEGER lease columns", 
     width: 1, rssBytes: 0, priority: 0, estDurationMs: 2_000.5, holder: { pid: 102, start: "start-102", bootId: "boot-a" },
     proof: "proof-frac-x", waitUntil: null,
   }, undefined, "immediate");
-  assert.equal(explicit.ok, "granted");
+  if (explicit.ok !== "granted") assert.fail("fractional explicit request must be granted");
   const db = await import("../../src/lease/db.ts");
   db.writeCheckpoint(dbPath, deps, granted.id, { checkpointAt: 9_500, wallMs: 1_000.5, cpuMs: 70.00000000000001, peakCores: 2.5, peakRssBytes: 4_096.5 });
   db.insertSample(dbPath, deps, {
@@ -697,6 +697,8 @@ test("#306 fractional durations, cpu and rss round into INTEGER lease columns", 
     assert.deepEqual({ ...lease }, { est_duration_ms: 1_001, rss_bytes: 4_097, checkpoint_wall_ms: 1_001, checkpoint_cpu_ms: 70, checkpoint_rss_bytes: 4_097 });
     const sample = raw.prepare("SELECT wall_ms, cpu_ms, peak_rss_bytes FROM lease_sample").get() as Record<string, unknown>;
     assert.deepEqual({ ...sample }, { wall_ms: 1_001, cpu_ms: 70, peak_rss_bytes: 4_097 });
+    const explicitRow = raw.prepare("SELECT est_duration_ms FROM lease WHERE id = ?").get(explicit.id) as Record<string, unknown>;
+    assert.equal(explicitRow.est_duration_ms, 2_001, "admitExplicit rounds its estimate too");
   } finally { raw.close(); }
 });
 
