@@ -8,8 +8,9 @@ import { runsDir, type Ctx } from "../dispatch/launch.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import { controllerCheckout } from "../inbox/controller.ts";
 import type { CallerIdentityResolver } from "../lease/controller-owner.ts";
+import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-deps.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
-import { createServer as createControllerServer } from "./tools.ts";
+import { createServer as createControllerServer, type ControllerLeaseDeps } from "./tools.ts";
 import { createWorkerServer, DEFAULT_ASK_WAIT_MS } from "./worker.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { handleHookRequest } from "./hook-routes.ts";
@@ -90,6 +91,13 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   let draining = false;
   let drainTimedOut = false;
   let drainPromise: Promise<void> | undefined;
+
+  // Controllers own leases per call through resolveCaller, so no parentPid or sessionId is bound here (#307).
+  const controllerLease = (ctx: Ctx): ControllerLeaseDeps => {
+    const { dbPath, leaseDeps } = productionLeaseDeps(_o.env, ctx.now);
+    return { dbPath, leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s,
+      sizeReader: controllerSizeReader(dbPath, leaseDeps, () => ctx.store) };
+  };
 
   const oversized = async (req: Request): Promise<boolean> => {
     if (Number(req.headers.get("content-length")) > MAX_REQUEST_BODY_BYTES) return true;
@@ -245,7 +253,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
         })
         : createControllerServer(() => ctx, auth.identity.checkout!, _o.env,
           { opener: systemOpener(_o.env, process.platform), hasDisplay: hasDisplay(_o.env, process.platform) },
-          undefined, undefined, resolveCaller);
+          undefined, controllerLease(ctx), resolveCaller);
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true, keepAliveMs: 0,
         onsessioninitialized: id => {
           // Admission can overlap; enforce the cap when each ID is registered too.

@@ -58,6 +58,7 @@ import { PROFILE_MIN_SAMPLES } from "../lease/profile.ts";
 import type { ExplicitKind, HistoryReader } from "../lease/size.ts";
 import { profileKey } from "../lease/command-key.ts";
 import { recentSamples } from "../lease/db.ts";
+import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-deps.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
@@ -405,20 +406,12 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
       const liveCtx = ctx;
-      const dbPath = leaseDbPath(io.env, homedir);
-      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
-      const sizeReader: HistoryReader = identity => {
+      const { dbPath, leaseDeps } = productionLeaseDeps(io.env, () => liveCtx?.now() ?? Date.now());
+      const sizeReader = controllerSizeReader(dbPath, leaseDeps, () => {
         if (configError) throw configError;
         if (!liveCtx) throw new Error("MCP configuration is unavailable");
-        return identity.kind === "explicit"
-          ? (() => {
-            const samples = recentSamples(dbPath, leaseDeps, identity.checkout, profileKey(identity.command));
-            return samples.length >= PROFILE_MIN_SAMPLES
-              ? samples.map(sample => ({ id: sample.id, wallMs: sample.wallMs, cpuRatio: sample.cpuRatio, peakRssBytes: sample.peakRssBytes }))
-              : (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command));
-          })()
-          : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
-      };
+        return liveCtx.store;
+      });
       const sessionId = claudeSessionIdFor(claudeConfigDir(io.env), process.ppid, io.env);
       const lease = { dbPath, leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
