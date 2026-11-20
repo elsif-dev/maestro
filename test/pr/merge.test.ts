@@ -250,3 +250,11 @@ test("#309: closingRefs reads every GitHub closing keyword, any case, once per i
   assert.deepEqual(closingRefs(body), ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9"]);
   assert.deepEqual(closingRefs("See #4. Closes nothing. Prefixes #5. o/r#6 closes"), []);
 });
+
+test("#309: a PR with no description (null body) falls back to the saved issue", async t => {
+  const f = blockedFixture(t, "");
+  f.fake.set({ pulls: [{ ...f.fake.state().pulls![0]!, body: null }] });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.ok, true, JSON.stringify(result.gates));
+  assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});
