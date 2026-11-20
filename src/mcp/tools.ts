@@ -47,7 +47,7 @@ import { adoptExplicit, type Holder, type LeaseDeps } from "../lease/db.ts";
 import { controllerOwnerKey, type CallerIdentityResolver } from "../lease/controller-owner.ts";
 import type { HistoryReader } from "../lease/size.ts";
 
-export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number; sessionId?: string };
+export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid?: number; sessionId?: string };
 
 const leaseDescriptions = {
   lease_acquire: "Acquire capacity before running this heavy command yourself. Returns `granted` or `queued`; queued requests do not block this call. If queued, do not run the command; poll with `lease_poll` or cancel if you no longer need it. Run the command once only after grant, then call `lease_release` as soon as it ends. If the response was lost, repeat acquire with the same command to recover the same active id. Never hold one lease while waiting for another.",
@@ -122,6 +122,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     const resolveOwner = () => {
       if (!resolveCaller) {
         if (!stdioOwner) {
+          if (parentPid === undefined) throw new Error("controller holder identity unavailable");
           const start = lease.leaseDeps.procStart(parentPid);
           const bootId = lease.leaseDeps.bootId();
           if (start === null || bootId === null) throw new Error("controller holder identity unavailable");
@@ -137,8 +138,9 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       if (!caller?.sessionId && !currentHolder) throw new Error("controller holder identity unavailable");
       const identity = caller?.sessionId ? { sessionId: caller.sessionId } : { holder: currentHolder! };
       const key = controllerOwnerKey(lease.dbPath, identity, currentCheckout);
-      // Adoption is idempotent, so refresh holder ownership on each resolver-backed call.
-      if ("holder" in identity && identity.holder && existsSync(lease.dbPath)) adoptExplicit(lease.dbPath, lease.leaseDeps, key, currentCheckout, identity.holder);
+      // Adoption is idempotent, so refresh holder ownership on each resolver-backed call; a resumed
+      // session's new Claude process takes over its leases before they are reclaimed (#225, #307).
+      if (currentHolder && existsSync(lease.dbPath)) adoptExplicit(lease.dbPath, lease.leaseDeps, key, currentCheckout, currentHolder);
       return { ownerKey: key, checkout: currentCheckout, runId: null, attemptN: null, ...(currentHolder ? { holder: currentHolder } : {}) };
     };
     // Take over the session's leases at startup, before another process reclaims them from an exited holder.

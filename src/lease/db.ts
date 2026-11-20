@@ -663,8 +663,16 @@ export function adoptExplicit(dbPath: string, deps: LeaseDeps, ownerKey: string,
   return run(dbPath, deps, (db) => {
     const rekeyed = db.prepare("UPDATE OR IGNORE lease SET owner_key=? WHERE kind='explicit' AND run_id IS NULL AND checkout=? AND owner_key<>? AND holder_pid=? AND holder_start=? AND boot_id=?")
       .run(ownerKey, checkout, ownerKey, holder.pid, holder.start, holder.bootId).changes;
-    const moved = db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
-      .run(holder.pid, holder.start, holder.bootId, ownerKey, holder.pid, holder.start, holder.bootId).changes;
-    return { adopted: Number(rekeyed) + Number(moved) };
+    // Take over only leases whose holder has exited; never move one off another live process (#307).
+    const boot = deps.bootId();
+    const others = db.prepare("SELECT id, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
+      .all(ownerKey, holder.pid, holder.start, holder.bootId) as Array<{ id: number; holder_pid: number; holder_start: string; boot_id: string }>;
+    const move = db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE id=?");
+    let moved = 0;
+    for (const row of others) {
+      const live = row.boot_id === boot && deps.procStart(Number(row.holder_pid)) === String(row.holder_start);
+      if (!live) moved += Number(move.run(holder.pid, holder.start, holder.bootId, row.id).changes);
+    }
+    return { adopted: Number(rekeyed) + moved };
   });
 }
