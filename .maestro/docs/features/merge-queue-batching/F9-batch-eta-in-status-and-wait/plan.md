@@ -1,6 +1,6 @@
 # Batch ETA in status and wait build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F9 Batch ETA in status and wait (#248)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b8577
 **Architecture:** .maestro/docs/features/merge-queue-batching/F9-batch-eta-in-status-and-wait/architecture.md@af31409
