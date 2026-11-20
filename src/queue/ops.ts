@@ -56,7 +56,7 @@ export async function queueEnqueue(
   return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export type StatusEntry = QueueEntry & { batch_id?: string; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
+export type StatusEntry = QueueEntry & { batch_id?: string; position?: number; eta_s?: number; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
 export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
   driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" };
   incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
