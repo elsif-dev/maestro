@@ -671,6 +671,35 @@ test("S18 a same-minor reopen round-trips samples and checkpoint rows", async ()
   assert.equal(third.checkpoint.checkpoint_cpu_ms, 700, "a repeat checkpoint is an UPDATE to latest values");
 });
 
+// #306: lease INTEGER STRICT columns reject REAL values. The darwin sampler's cpu time (ps
+// seconds x 1000) and an even-count median can be fractional, so writes round them.
+test("#306 fractional durations, cpu and rss round into INTEGER lease columns", async () => {
+  const { dbPath, deps } = setup();
+  openLease(dbPath, deps);
+  const granted = admit(dbPath, deps, request("frac", 101, { estDurationMs: 1_000.5, rssBytes: 4_096.4 }), undefined);
+  if (granted.ok !== "granted") assert.fail("fractional request must be granted");
+  const explicit = admitExplicit(dbPath, deps, {
+    ownerKey: "wrap:frac", checkout: "/checkout/frac-x", command: "npm test", commands: [{ kind: "explicit", command: "npm test" }],
+    width: 1, rssBytes: 0, priority: 0, estDurationMs: 2_000.5, holder: { pid: 102, start: "start-102", bootId: "boot-a" },
+    proof: "proof-frac-x", waitUntil: null,
+  }, undefined, "immediate");
+  assert.equal(explicit.ok, "granted");
+  const db = await import("../../src/lease/db.ts");
+  db.writeCheckpoint(dbPath, deps, granted.id, { checkpointAt: 9_500, wallMs: 1_000.5, cpuMs: 70.00000000000001, peakCores: 2.5, peakRssBytes: 4_096.5 });
+  db.insertSample(dbPath, deps, {
+    leaseId: granted.id, checkout: "/checkout/frac", profileKey: "npm test", command: "npm test",
+    startedAt: 8_500, endedAt: 9_500, wallMs: 1_000.5, cpuMs: 70.00000000000001, peakCores: 2.5, avgCores: 0.07,
+    peakRssBytes: 4_096.5, complete: true, terminal: "exec",
+  });
+  const raw = rawDb(dbPath);
+  try {
+    const lease = raw.prepare("SELECT est_duration_ms, rss_bytes, checkpoint_wall_ms, checkpoint_cpu_ms, checkpoint_rss_bytes FROM lease WHERE id = ?").get(granted.id) as Record<string, unknown>;
+    assert.deepEqual({ ...lease }, { est_duration_ms: 1_001, rss_bytes: 4_097, checkpoint_wall_ms: 1_001, checkpoint_cpu_ms: 70, checkpoint_rss_bytes: 4_097 });
+    const sample = raw.prepare("SELECT wall_ms, cpu_ms, peak_rss_bytes FROM lease_sample").get() as Record<string, unknown>;
+    assert.deepEqual({ ...sample }, { wall_ms: 1_001, cpu_ms: 70, peak_rss_bytes: 4_097 });
+  } finally { raw.close(); }
+});
+
 // T296 S2: reclaiming a dying holder that has a checkpoint writes exactly one terminal sample,
 // built from that row's own command/checkpoint columns; no checkpoint means no sample at all.
 test("S2 reclaim of a checkpointed holder writes one reclaimed sample; no checkpoint writes none", async () => {
