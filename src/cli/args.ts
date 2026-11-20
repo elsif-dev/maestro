@@ -7,7 +7,7 @@ export const USAGE = `usage: maestro <command> [options]
   ports [<service>...] [--branch B] [--env]
   serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]] | --foreground [<root>]
   open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
-  feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
+  feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-ask DOC [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
 
   dispatch <role> [--tier T] (--brief FILE | --brief-text TEXT | --brief -) [--label L] [--tag k=v]...
            [--timeout MIN] [--cwd DIR] [--mux none|cmux|herdr] [--worktree|--no-worktree] [--setup] [--test] [--task T] [--detach]
@@ -61,7 +61,7 @@ export const USAGE = `usage: maestro <command> [options]
   ux follow <slug>
   config check
   configure check [--json] [--hook]
-  mcp [--worker]`;
+  mcp [--worker] [--restart]`;
 
 type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 
@@ -108,7 +108,7 @@ const SPECS: Record<string, Spec> = {
   ux: { summary: { type: "string" }, reply: { type: "string" }, json: { type: "boolean" } },
   config: {},
   configure: { json: { type: "boolean" }, hook: { type: "boolean" } },
-  mcp: { worker: { type: "boolean" } },
+  mcp: { worker: { type: "boolean" }, restart: { type: "boolean" } },
   inbox: { run: { type: "string" }, all: { type: "boolean" } },
   answer: { text: { type: "string" }, file: { type: "string" } },
   send: { kind: { type: "string" }, text: { type: "string" }, file: { type: "string" } },
@@ -151,6 +151,7 @@ const SPECS: Record<string, Spec> = {
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
+  "_mcp-daemon": {},
   _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },
   "_pr-poll": {

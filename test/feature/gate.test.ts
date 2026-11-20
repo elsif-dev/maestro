@@ -255,6 +255,27 @@ test("F12 S10 gate_start is revision-bound before dispatch and repeated submissi
   } finally { p.store.close(); }
 });
 
+test("F5 S1 gate-ask and critic submission share the durable gate_start identity across restart", async () => {
+  const p = gateRepo();
+  try {
+    await step(p);
+    const before = events(p).find((event) => event.type === "gate_start");
+    assert.ok(before, "critic path must append gate_start");
+    const hash = before.data.revision_hash;
+    assert.equal(before.unique_key, `gate-start-${hash}`);
+    assert.deepEqual(before.data, { revision_hash: hash });
+    const firstAt = before.at;
+    p.reopen();
+    const { recordGateStart } = await import("../../src/feature/gate.ts");
+    assert.equal(typeof recordGateStart, "function", "gate.ts must export recordGateStart for gate-ask parity");
+    const result = recordGateStart({ root: p.root, env: p.env, ref: p.ref, path: p.path, now: () => firstAt + 99 });
+    assert.equal(result.recorded, false);
+    const after = events(p).filter((event) => event.type === "gate_start");
+    assert.equal(after.length, 1);
+    assert.equal(after[0]?.at, firstAt);
+  } finally { p.store.close(); }
+});
+
 test("F12 S10 opt-in change leaves an already Approved stage and its approval commit untouched", async () => {
   const p = preOptInRepo();
   try {

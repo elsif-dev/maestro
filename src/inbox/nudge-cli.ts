@@ -13,6 +13,7 @@ export type NudgeIo = {
   cwd: string;
   now?: () => number;
   openStore?: (path: string) => Store;
+  paths?: { main: string; toplevel: string };
 };
 
 function parseArgs(args: string[]): {
@@ -103,7 +104,7 @@ export async function runInboxPending(args: string[], io: NudgeIo): Promise<0> {
     }
 
     // 4. Find main checkout - outside git means silent
-    const paths = gitPaths(cwd);
+    const paths = io.paths ?? gitPaths(cwd);
     if (!paths) return 0;
 
     // 5. Check if .maestro/maestro.db exists - never create a DB

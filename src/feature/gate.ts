@@ -12,6 +12,8 @@ import { GateError } from "./gate-error.ts";
 import { GATE_BLOCKING_REASONS, parseGateVerdict, type GateFinding } from "./gate-verdict.ts";
 import { classifyPreOptIn, type PreOptInClassification } from "./opt-in.ts";
 import { observeAutoApproveLoad } from "../config/load.ts";
+import { findMainCheckout } from "../config/checkout.ts";
+import { openStore } from "../store/sqlite.ts";
 
 type Dispatch = (options: { role: string; brief: string; tags: Record<string, string>; cwd: string; worktree: false; detach: true }) => Promise<{ run_id: string }>;
 type Input = { root: string; path: string; ref: FeatureRef; authorRunId?: string; config: Config; store: Store;
@@ -41,6 +43,28 @@ function append(o: Pick<Input, "ref" | "store" | "now">, stage: string, path: st
   if (stored.type !== type || JSON.stringify(stored.data) !== JSON.stringify(data))
     throw new GateError("store_busy", `Gate event ${key} for ${path} was already reserved with different evidence; retry.`, { path });
   return stored;
+}
+
+/** Exact-path check shared by the critic gate and the `gate-ask` surface. */
+export function isFeatureStageDoc(ref: FeatureRef, path: string, type: string): boolean {
+  const expected = ref.folder && join(ref.folder, `${type}.md`);
+  return !!expected && !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep) && path === normalize(expected);
+}
+
+/** Record `gate_start` for the current hash, using the same event identity as the critic path. */
+export function recordGateStart(o: { root: string; env: Record<string, string>; ref: FeatureRef; path: string; now: () => number; store?: Store; hash?: string }) {
+  const path = normalize(o.path);
+  const type = docType(path);
+  const stage: "hld" | "qa-plan" | "plan" | null = type === "architecture" ? "hld" : type === "qa-plan" || type === "plan" ? type : null;
+  if (!stage) throw new GateError("unlisted_stage", `${o.path} is not a listed gate stage.`, { path: o.path });
+  const owned = !o.store;
+  const store = o.store ?? openStore(join(findMainCheckout(o.root), ".maestro", "maestro.db"));
+  try {
+    const hash = o.hash ?? revisionHash(readFileSync(join(o.root, path), "utf8"), path);
+    const at = o.now();
+    const stored = append({ ref: o.ref, store, now: () => at }, stage, path, "gate_start", `gate-start-${hash}`, { revision_hash: hash });
+    return { feature_key: o.ref.key, stage, path, revision_hash: hash, recorded: stored.at === at };
+  } finally { if (owned) store.close(); }
 }
 function repairAudit(file: string, events: GateEvent[]): void {
   if (!events.length) return;
@@ -120,8 +144,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
   const gateStage = stage === "architecture" ? "hld" : stage === "qa-plan" || stage === "plan" ? stage : null;
   if (!gateStage || !o.config.workflow.auto_approve.includes(gateStage))
     throw new GateError("unlisted_stage", `${o.path} is not a listed gate stage.`, { path: o.path });
-  const expected = o.ref.folder && join(o.ref.folder, `${stage}.md`);
-  if (isAbsolute(path) || path.startsWith(".." + sep) || path === ".." || !expected || path !== normalize(expected))
+  if (!stage || !isFeatureStageDoc(o.ref, path, stage))
     throw new GateError("gate_evidence", `${o.path} is outside this feature's ${gateStage} document.`, { path: o.path });
   const findings = checkPath(o.root, path, Object.keys(o.config.roles));
   if (findings.length) throw new FeatureError("findings", `${findings.length} findings; run maestro feature check ${path}`);
@@ -266,7 +289,7 @@ export async function stepFeatureGate(o: Input): Promise<GateResult> {
     if (!author || author.checkout !== o.root) throw new GateError("missing_author_run", `${path} needs a concluded author run in this checkout.`, { path });
     if (author.status !== "done") throw new GateError("missing_author_run", `${path}: author run has not concluded in this checkout.`, { path });
     if (!events.some(e => e.type === "gate_start" && eventData(e).revision_hash === hash)) {
-      append(o, gateStage, path, "gate_start", `gate-start-${hash}`, { revision_hash: hash });
+      recordGateStart({ root: o.root, env: o.env, ref: o.ref, path, store: o.store, now: o.now, hash });
       refresh();
     }
     const attemptKey = randomUUID();

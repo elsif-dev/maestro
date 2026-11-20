@@ -1309,14 +1309,25 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
       return Number(result.changes) > 0;
     },
     insertToken(t) {
-      db.prepare("INSERT INTO tokens (hash, run_id, scopes, issued_at, revoked_at) VALUES (?, ?, ?, ?, ?)")
-        .run(t.hash, t.run_id, JSON.stringify(t.scopes), t.issued_at, t.revoked_at ?? null);
+      db.prepare("INSERT INTO tokens (hash, run_id, scopes, issued_at, revoked_at, checkout, kind, scope, session_id, holder) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(t.hash, t.run_id, JSON.stringify(t.scopes), t.issued_at, t.revoked_at ?? null, t.checkout ?? null,
+          t.kind ?? "worker", t.scope ?? null, t.session_id ?? null, t.holder === undefined ? null : JSON.stringify(t.holder));
     },
     findToken(hash) {
-      const row = db.prepare("SELECT hash, run_id, scopes, issued_at, revoked_at FROM tokens WHERE hash = ?").get(hash) as
-        { hash: string; run_id: string; scopes: string; issued_at: number; revoked_at: number | null } | undefined;
+      const row = db.prepare("SELECT hash, run_id, scopes, issued_at, revoked_at, checkout, kind, scope, session_id, holder FROM tokens WHERE hash = ?").get(hash) as
+        { hash: string; run_id: string; scopes: string; issued_at: number; revoked_at: number | null; checkout: string | null; kind: string | null; scope: string | null; session_id: string | null; holder: string | null } | undefined;
       return row ? { hash: row.hash, run_id: row.run_id, scopes: JSON.parse(row.scopes) as string[], issued_at: row.issued_at,
-        ...(row.revoked_at === null ? {} : { revoked_at: row.revoked_at }) } : undefined;
+        ...(row.revoked_at === null ? {} : { revoked_at: row.revoked_at }),
+        ...(row.checkout === null ? {} : { checkout: row.checkout }), ...(row.kind === null ? {} : { kind: row.kind }),
+        ...(row.scope === null ? {} : { scope: row.scope }), ...(row.session_id === null ? {} : { session_id: row.session_id }),
+        ...(row.holder === null ? {} : { holder: JSON.parse(row.holder) as TokenRow["holder"] }) } : undefined;
+    },
+    updateTokenIdentity(hash, patch) {
+      const cols: string[] = [];
+      const values: (string | null)[] = [];
+      if (patch.session_id !== undefined) { cols.push("session_id = ?"); values.push(patch.session_id); }
+      if (patch.holder !== undefined) { cols.push("holder = ?"); values.push(JSON.stringify(patch.holder)); }
+      if (cols.length) db.prepare(`UPDATE tokens SET ${cols.join(", ")} WHERE hash = ?`).run(...values, hash);
     },
     revokeTokens(runId, at) { db.prepare("UPDATE tokens SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL").run(at, runId); },
     dataVersion() { return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version; },

@@ -63,6 +63,25 @@ test("gate MCP tools preserve typed refusals", async () => {
   } finally { await c.close(); p.store.close(); }
 });
 
+test("F5 S13 feature_gate_ask records a gate start and refuses paths outside the gate docs", async () => {
+  const p = gateRepo(false);
+  const c = new Client(p);
+  try {
+    await c.init();
+    for (const path of [".maestro/docs/features/demo/F2-gate/architecture.md", ".maestro/docs/features/demo/F2-gate/qa-plan.md", gatePath]) {
+      const first = await c.call("feature_gate_ask", { path });
+      assert.ok(first.result, "MCP server must register feature_gate_ask");
+      assert.equal(first.result.isError, undefined);
+      assert.equal(first.result.structuredContent.recorded, true);
+      const again = await c.call("feature_gate_ask", { path });
+      assert.equal(again.result.structuredContent.recorded, false);
+    }
+    const invalid = await c.call("feature_gate_ask", { path: "README.md" });
+    assert.equal(invalid.result.isError, true);
+    assert.equal(invalid.result.structuredContent.error.code, "gate_evidence");
+  } finally { await c.close(); p.store.close(); }
+});
+
 test("F12 S4 MCP preserves the structured pre-opt-in ask fields without launching a reviewer", async () => {
   const p = gateRepo(false);
   execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
