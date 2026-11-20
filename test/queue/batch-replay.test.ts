@@ -17,6 +17,8 @@ type Schedule = "serial" | "overlap";
 async function replay(width: 1 | 4, schedule: Schedule) {
   const f = createFakeDrain();
   let now = 0;
+  let setupMs = 0;
+  let ciMs = 0;
   const repo = width === 4 ? tempDir("f5-replay-repo-") : undefined;
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
   const gitEnv = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
@@ -58,6 +60,8 @@ async function replay(width: 1 | 4, schedule: Schedule) {
         const qaRun = f.dispatch({ role: "qa", brief: `replay ${start}`, cwd: members.at(-1)!.worktree, setup: true, test: true });
         const qaReport = f.wait({ ids: [qaRun.run_id] }).reports[0]?.qa;
         assert.equal(qaReport?.class, "green");
+        setupMs += qaReport?.setup_duration_ms ?? 0;
+        ciMs += durations.check;
         now += (qaReport?.setup_duration_ms ?? 0) + (qaReport?.duration_ms ?? 0) + durations.check;
         const claimed = claimNext(f.store, now, [members[0]!.worktree]);
         assert.equal(claimed?.id, members[0]!.id);
@@ -88,8 +92,11 @@ async function replay(width: 1 | 4, schedule: Schedule) {
       const qaRun = f.dispatch({ role: "qa", brief: `replay ${start}`, cwd: built.path, setup: true, test: true });
       const qaReport = f.wait({ ids: [qaRun.run_id] }).reports[0]?.qa;
       assert.equal(qaReport?.class, "green");
+      const checkMs = schedule === "overlap" ? durations.check : durations.check * members.length;
+      setupMs += qaReport?.setup_duration_ms ?? 0;
+      ciMs += checkMs;
       now += (qaReport?.setup_duration_ms ?? 0) + (qaReport?.duration_ms ?? 0);
-      now += schedule === "overlap" ? durations.check : durations.check * members.length;
+      now += checkMs;
       assert.equal(f.store.mergeQueue.batches.attachQaRun(batch.id, trees, qaRun.run_id, now), true);
       for (const [i, entry] of members.entries()) {
         assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, now), true);
@@ -106,15 +113,14 @@ async function replay(width: 1 | 4, schedule: Schedule) {
       now += durations.merge * members.length;
     }
     assert.deepEqual(entries.map(e => f.store.mergeQueue.get(e.id)?.state), Array(8).fill("merged"));
-    return { elapsedMs: now, qaDispatches: f.calls.filter(call => call.role === "qa").length, mergesPerHour: 8 * 3_600_000 / now };
+    return { elapsedMs: now, qaDispatches: f.calls.filter(call => call.role === "qa").length, mergesPerHour: 8 * 3_600_000 / now, setupMs, ciMs };
   } finally { f.close(); }
 }
 
 test("S11: paired eight-entry replay proves width-four overlap throughput and QA count on a simulated clock", async () => {
-  type ReplayArm = Awaited<ReturnType<typeof replay>> & { setupMs: number; ciMs: number };
-  const solo = await replay(1, "serial") as ReplayArm;
-  const batchSerial = await replay(4, "serial") as ReplayArm;
-  const batchOverlap = await replay(4, "overlap") as ReplayArm;
+  const solo = await replay(1, "serial");
+  const batchSerial = await replay(4, "serial");
+  const batchOverlap = await replay(4, "overlap");
   assert.equal(solo.qaDispatches, 8);
   assert.equal(solo.setupMs, 480_000);
   assert.equal(solo.ciMs, 800_000);
