@@ -402,6 +402,8 @@ export interface Store {
       /** Inserts one memo row. Returns false when the unique key is already stored. */
       insertQa(row: BatchQaInsert): boolean;
       qaFor(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase): BatchQa[];
+      /** True when any classify memo exists for this member list, on any base. */
+      hasClassifyRow(batchId: number, memberKey: string): boolean;
       /** Moves one `dispatched` row to `classified`. A second call returns false and writes nothing. */
       classifyQa(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, outcome: BatchQaOutcome, at: number): boolean;
       /** Moves one `dispatched` row to `vanished` with class `inconclusive` and reason `timeout`. */

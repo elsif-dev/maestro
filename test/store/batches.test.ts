@@ -428,3 +428,59 @@ test("F6: original base and aborted_at survive restack and reopen", t => {
   assert.throws(() => buildStack(f.store, blocked.id, f, { run_id: "run", generation: 1 }, root, { now: () => 74 }), /unavailable/);
   assert.equal(batches.readOpen({ id: blocked.id })?.original_base_tree, undefined);
 });
+
+test("F6: hasClassifyRow is true for a classify memo on any base", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 701, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 702, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base-1", entry_ids: [a.id, b.id], at: 3 });
+  const batches = f.store.mergeQueue.batches;
+  const memberKey = `${a.id},${b.id}`;
+  const otherKey = String(a.id);
+  assert.equal(typeof batches.hasClassifyRow, "function", "F6 hasClassifyRow is not implemented");
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey), false);
+  assert.equal(batches.insertQa({
+    batchId: batch.id, memberKey, baseTree: "base-1", phase: "confirm", attempt: 1, at: 4,
+  }), true);
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey), false, "a confirm row is not a classify memo");
+  assert.equal(batches.insertQa({
+    batchId: batch.id, memberKey, baseTree: "other-base", phase: "classify", attempt: 1, at: 5, qaRunId: "memo-other",
+  }), true);
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey), true, "a classify row on a base other than the batch base still counts");
+  assert.equal(batches.hasClassifyRow(batch.id, otherKey), false);
+  const reopened = f.reopen().mergeQueue.batches;
+  assert.equal(reopened.hasClassifyRow(batch.id, memberKey), true);
+});
+
+test("F6: closeTerminal clears a bisect cursor and keeps an uncertain_merge cursor", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const batches = f.store.mergeQueue.batches;
+  const cursorOf = (id: number) => {
+    const db = new DatabaseSync(f.dbPath);
+    try {
+      return db.prepare("SELECT state, resolve_cursor FROM merge_queue_batches WHERE id = ?").get(id) as { state: string; resolve_cursor: string | null };
+    } finally { db.close(); }
+  };
+  const a = f.store.mergeQueue.insert({ pr: 711, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 712, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const bisect = batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const bisectCursor = `bisect:${a.id},${b.id}@base`;
+  assert.equal(batches.setResolveCursor(bisect.id, bisectCursor, 4), true);
+  assert.equal(f.store.mergeQueue.cas(a.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-a", updated_at: 5 }), true);
+  assert.equal(f.store.mergeQueue.cas(b.id, { state: "integrating" }, { state: "failed", reason: "done", updated_at: 5 }), true);
+  assert.equal(batches.closeTerminal(bisect.id, 6), true);
+  const cleared = cursorOf(bisect.id);
+  assert.equal(cleared.state, "closed");
+  assert.equal(cleared.resolve_cursor, null);
+
+  const c = f.store.mergeQueue.insert({ pr: 713, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 7, state: "integrating", updated_at: 7 });
+  const d = f.store.mergeQueue.insert({ pr: 714, branch: "d", worktree: "/d", report_to: "o", enqueued_at: 8, state: "integrating", updated_at: 8 });
+  const uncertain = batches.open({ base_tree: "base", entry_ids: [c.id, d.id], at: 9 });
+  assert.equal(batches.setResolveCursor(uncertain.id, "uncertain_merge:already", 10), true);
+  assert.equal(f.store.mergeQueue.cas(c.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-c", updated_at: 11 }), true);
+  assert.equal(f.store.mergeQueue.cas(d.id, { state: "integrating" }, { state: "failed", reason: "done", updated_at: 11 }), true);
+  assert.equal(batches.closeTerminal(uncertain.id, 12), true);
+  const kept = cursorOf(uncertain.id);
+  assert.equal(kept.state, "closed");
+  assert.equal(kept.resolve_cursor, "uncertain_merge:already");
+});

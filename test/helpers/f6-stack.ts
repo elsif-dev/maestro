@@ -47,11 +47,28 @@ export function createF6StackBoundary(
     return override ?? f6DerivedTree(resetBase!, ids);
   }
 
+  // Starts prepared at the batch base, the same point `buildStack` leaves for `resolve`.
+  // `resetStack` accepts only that base. `reprepareStack` moves it when main is already there.
+  let preparedBase: string | undefined = initialMain;
+
   const stack = {
     mainTree: () => currentMain,
-    prepareStack() { /* no-op fake */ },
+    prepareStack(batchId: number, _path: string, _baseTree: string) {
+      if (preparedBase !== undefined) throw new Error(`stack for batch ${batchId} already exists`);
+    },
     ownerDirty: () => ({ dirty: false, paths: [] }),
-    resetStack(_batchId: number, _path: string, baseTree: string) {
+    reprepareStack(batchId: number, _path: string, baseTree: string) {
+      if (preparedBase === undefined) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
+      if (baseTree === preparedBase) return;
+      if (currentMain !== baseTree) throw new Error("main tree changed before stacking");
+      preparedBase = baseTree;
+    },
+    preparedBaseCommit(batchId: number) {
+      if (preparedBase === undefined) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
+      return preparedBase;
+    },
+    resetStack(batchId: number, _path: string, baseTree: string) {
+      if (baseTree !== preparedBase) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
       stackCalls.push({ op: "reset" });
       resetBase = baseTree;
       appliedIds = [];
@@ -75,22 +92,34 @@ export function createF6StackBoundary(
   }
 
   /**
-   * A git/GitHub-free head recorder+validator: `pushAndRecord` records exactly what it is
-   * given, `validateHead` checks the recorded head against the entry's current `expected_tree`
-   * (the durable column, same contract F5's existing fixtures already validate against), and
-   * `headOf` reads the same map. Architecture: mergeStack pushes a missing or changed head
-   * before merging, so this fake must actually record instead of throwing "unused".
+   * A git/GitHub-free head recorder. `mergeStack` passes the derived prefix as `expectedTree`
+   * and validates that, not the stored full-batch `expected_tree` column. A missing head or a
+   * head whose tree is not that prefix is drift.
    */
   function createHeadManifest() {
     return {
-      async pushAndRecord(batch: { members: readonly { entry_id: number; expected_tree?: string }[] }, member: { id: number }, survivorIndex: number) {
-        const tree = batch.members.find(m => m.entry_id === member.id)?.expected_tree ?? derivedOrOverridden([...mergedIds, member.id]);
+      async pushAndRecord(
+        batch: { members: readonly { entry_id: number; expected_tree?: string }[] },
+        member: { id: number },
+        survivorIndex: number,
+        _path?: string,
+        _baseCommit?: string,
+        _env?: Record<string, string>,
+        expectedTree?: string,
+      ) {
+        const tree = expectedTree?.trim()
+          || batch.members.find(m => m.entry_id === member.id)?.expected_tree
+          || derivedOrOverridden([...mergedIds, member.id]);
         heads.set(member.id, { sha: `head-${member.id}-${survivorIndex}`, tree });
       },
-      validateHead(batch: { members: readonly { entry_id: number; expected_tree?: string }[] }, member: { id: number }) {
-        const tree = batch.members.find(m => m.entry_id === member.id)?.expected_tree;
+      validateHead(
+        batch: { members: readonly { entry_id: number; expected_tree?: string }[] },
+        member: { id: number },
+        expectedTree?: string,
+      ) {
+        const tree = expectedTree?.trim() || batch.members.find(m => m.entry_id === member.id)?.expected_tree;
         const head = heads.get(member.id);
-        if (tree !== undefined && (!head || head.tree !== tree)) throw new Error("head drift");
+        if (!tree || !head || head.tree !== tree) throw new Error("head drift");
       },
       headOf: (entryId: number) => heads.get(entryId),
     };

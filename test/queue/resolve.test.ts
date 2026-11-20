@@ -37,9 +37,16 @@ function fixture(t: { after(fn: () => void): void }, count: number, base = "base
   t.after(() => f.close());
   const entries = Array.from({ length: count }, (_, i) => f.store.mergeQueue.insert({
     pr: 481 + i, branch: `branch-${i}`, worktree: `/owner/${i}`, report_to: "controller",
-    enqueued_at: i + 1, state: "testing", updated_at: 1,
+    enqueued_at: i + 1, state: "integrating", updated_at: 1,
   }));
   const batch = f.store.mergeQueue.batches.open({ base_tree: base, entry_ids: entries.map(e => e.id), at: 2 });
+  // `mergeStack` refuses a batch with no stack path, no review run, or a member that is not
+  // `integrating`/`merging`. Production reaches resolve only after `buildStack` and review.
+  const stackPath = `/checkout/.maestro/worktrees/merge-queue-stack-${batch.id}`;
+  assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: base, updated_at: 2 }), true);
+  for (const entry of entries) {
+    assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, 2), true);
+  }
   const qaMap = createF6QaMap(() => f.store);
   const approval = new Set(entries.map(e => e.id));
   // The derived-tree stack boundary keeps the stack's derived prefix trees, the memo's tested
@@ -51,7 +58,7 @@ function fixture(t: { after(fn: () => void): void }, count: number, base = "base
   // one that throws on every push.
   const stack = createF6StackBoundary(base, mergeOverrides);
   const deps: MergeBoundary & BatchMergeDeps = {
-    store: f.store, clock: { now: () => 1000 }, approvalOf: e => approval.has(e.id),
+    get store() { return f.store; }, clock: { now: () => 1000 }, approvalOf: e => approval.has(e.id),
     stack: stack.stack, checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
     headManifest: stack.headManifest,
     restackSurvivors(batchId, newBaseTree) {
@@ -116,11 +123,10 @@ function makePorts(x: Fixture, overrides: Record<string, unknown> = {}) {
     originalBaseTreeOf: (batchId: number) => (x.f.store.mergeQueue.batches.readOpen({ id: batchId }) as unknown as { original_base_tree?: string } | undefined)?.original_base_tree,
     bounce: (entryId: number, reason: string, at: number) => transition(x.f.store, at, x.f.store.mergeQueue.get(entryId)!.pr, "bounced", { reason }),
     fail: (entryId: number, reason: string, at: number) => transition(x.f.store, at, x.f.store.mergeQueue.get(entryId)!.pr, "failed", { reason }),
+    store: x.f.store,
   };
   return { ...base, ...overrides };
 }
-
-const INFRA_TOKEN = "infra: two inconclusive qa attempts";
 
 test("F6 AC1: consumed F4 real_red does not dispatch before the halves", async t => {
   const resolve = await loadResolve();
@@ -156,6 +162,12 @@ test("F6 AC2: confirming green merges the four and not the halves", async t => {
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.deepEqual(x.entries.map(e => x.f.store.mergeQueue.get(e.id)?.state), ["merged", "merged", "merged", "merged"]);
   assert.equal(x.stack.merges.length, 4);
+  const db = new DatabaseSync(x.f.dbPath);
+  try {
+    const row = db.prepare("SELECT state, resolve_cursor FROM merge_queue_batches WHERE id = ?").get(x.batch.id) as { state: string; resolve_cursor: string | null };
+    assert.equal(row.state, "closed");
+    assert.equal(row.resolve_cursor, null, "a done batch clears its bisect cursor");
+  } finally { db.close(); }
 });
 
 test("F6 AC3: confirming real_red fails all four and bounces none", async t => {
@@ -182,6 +194,8 @@ test("F6 AC4: every non-empty stack real_red bounces each leaf", async t => {
   function scriptEveryPrefixRed(ids: readonly number[]) {
     if (!ids.length) return;
     x.qaMap.script({ entryIds: ids, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+    // ceil(1/2) is 1, so a leaf must stop here or the same prefix is scripted forever.
+    if (ids.length === 1) return;
     const half = Math.ceil(ids.length / 2);
     scriptEveryPrefixRed(ids.slice(0, half));
     scriptEveryPrefixRed(ids.slice(half));
@@ -208,7 +222,7 @@ test("F6 AC5: double inconclusive fails the earlier half and merges the later ha
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.equal(x.f.store.mergeQueue.get(a!)?.state, "failed");
   assert.equal(x.f.store.mergeQueue.get(b!)?.state, "failed");
-  assert.equal(x.f.store.mergeQueue.get(a!)?.reason, INFRA_TOKEN);
+  assert.equal(x.f.store.mergeQueue.get(a!)?.reason, "timeout");
   assert.equal(x.f.store.mergeQueue.get(c!)?.state, "merged");
   assert.equal(x.f.store.mergeQueue.get(d!)?.state, "merged");
 });
@@ -218,15 +232,40 @@ test("F6 AC6: earlier-half mismatch stops and does not merge the later half", as
   const x = fixture(t, 4);
   const entryIds = x.entries.map(e => e.id);
   const [a, b, c, d] = entryIds;
+  // Both halves are green, so step 5 reads B's class before it merges anything, then confirms
+  // the original stack. The confirming green merge is what hits the injected mismatch; B is
+  // not merged or resolved on its own.
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
   x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "confirm" }, [{ class: "green" }]);
   const aPr = x.f.store.mergeQueue.get(a!)!.pr;
   x.mergeOverrides.set(aPr, { merge_sha: "known-sha", treeOverride: "wrong-tree" });
-  const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
+  const events: string[] = [];
+  const ports = makePorts(x);
+  const dispatchQa = ports.dispatchQa;
+  ports.dispatchQa = (req: F6DispatchQaReq) => {
+    events.push(`qa:${req.phase}:${req.entryIds.join(",")}`);
+    return dispatchQa(req);
+  };
+  const mergeStack = ports.mergeStack;
+  ports.mergeStack = async (batch: unknown, ids: readonly number[], base: string, testedTree: string) => {
+    events.push(`merge:${ids.join(",")}`);
+    return mergeStack(batch, ids, base, testedTree);
+  };
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, ports);
   assert.deepEqual(result, { kind: "stop", reason: "confirmed_mismatch" });
-  assert.equal(x.qaDispatchLog.length, 1, "the later half must not be qa'd once the earlier half mismatched");
-  assert.equal(x.f.store.mergeQueue.get(c!)?.state, "testing");
-  assert.equal(x.f.store.mergeQueue.get(d!)?.state, "testing");
+  const laterQa = `qa:classify:${c},${d}`;
+  const fullMerge = `merge:${entryIds.join(",")}`;
+  assert.ok(events.indexOf(laterQa) >= 0, "the later half is classified before any merge");
+  assert.ok(events.indexOf(laterQa) < events.indexOf(fullMerge), "B's class is read before A's merge");
+  assert.deepEqual(events.filter(event => event.startsWith("merge:")), [fullMerge], "no mergeStack call for B, and no resolve(B)");
+  const mismatch = "batch stopped after tree mismatch; expected_tree=undefined; actual_tree=wrong-tree";
+  for (const id of [b!, c!, d!]) {
+    assert.equal(x.f.store.mergeQueue.get(id)?.state, "failed");
+    assert.equal(x.f.store.mergeQueue.get(id)?.reason, mismatch);
+  }
+  assert.equal(x.f.store.mergeQueue.get(a!)?.state, "merged");
 });
 
 function seedRunQaResult(x: Fixture, runId: string, qa: { class: "real_red"; tests_run: number; failures: number; failure_names: string[] }, at: number): void {
@@ -275,7 +314,7 @@ test("F6 AC8: qa map and fakes only, and a 4-member red may span the deadline", 
   const entryIds = x.entries.map(e => e.id);
   const [a, b] = entryIds;
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
-  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "live" }]);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ live: true }]);
   const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x, { deadlineAt: 0 }));
   assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
   assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor !== undefined, true, "the cursor must remain for the next run");
@@ -288,14 +327,18 @@ test("F6 step 1: missing class dispatches once and a shorter list does not copy 
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.equal(x.qaDispatchLog.length, 1);
-  const shorter = fixture(t, 1);
-  assert.equal(shorter.f.store.mergeQueue.batches.setExpectedTrees(shorter.batch.id, [{ entry_id: shorter.entries[0]!.id, expected_tree: "t" }], 3), true);
-  assert.equal(shorter.f.store.mergeQueue.batches.attachQaRun(shorter.batch.id, [{ entry_id: shorter.entries[0]!.id, expected_tree: "t" }], "qa-f4", 3), true);
-  assert.equal(shorter.f.store.mergeQueue.batches.recordQa(shorter.batch.id, { qa_class: "green", tested_tree: "t", qa_run_id: "qa-f4", updated_at: 4 }), true);
-  const shorterIds = [shorter.entries[0]!.id];
-  shorter.qaMap.script({ entryIds: shorterIds, base: shorter.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
-  await resolve(shorter.batch, shorterIds, shorter.batch.base_tree, makePorts(shorter));
+  const shorter = fixture(t, 2);
+  const storedIds = shorter.entries.map(e => e.id);
+  const trees = storedIds.map((id, i) => ({ entry_id: id, expected_tree: `t-${i}` }));
+  assert.equal(shorter.f.store.mergeQueue.batches.setExpectedTrees(shorter.batch.id, trees, 3), true);
+  assert.equal(shorter.f.store.mergeQueue.batches.attachQaRun(shorter.batch.id, trees, "qa-f4", 3), true);
+  assert.equal(shorter.f.store.mergeQueue.batches.recordQa(shorter.batch.id, { qa_class: "green", tested_tree: trees.at(-1)!.expected_tree, qa_run_id: "qa-f4", updated_at: 4 }), true);
+  const half = [storedIds[0]!];
+  shorter.qaMap.script({ entryIds: half, base: shorter.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  await resolve(shorter.batch, half, shorter.batch.base_tree, makePorts(shorter));
   assert.equal(shorter.qaDispatchLog.length, 1, "a shorter list must dispatch its own qa, not reuse the batch class");
+  assert.deepEqual(shorter.qaDispatchLog[0]?.entryIds, half);
+  assert.equal(shorter.qaDispatchLog[0]?.phase, "classify");
 });
 
 test("F6 step 2: one retry, then the second result becomes R or fails the stack", async t => {
@@ -313,7 +356,7 @@ test("F6 step 2: one retry, then the second result becomes R or fails the stack"
   assert.deepEqual(result, { kind: "done" });
   for (const e of second.entries) {
     assert.equal(second.f.store.mergeQueue.get(e.id)?.state, "failed");
-    assert.equal(second.f.store.mergeQueue.get(e.id)?.reason, INFRA_TOKEN);
+    assert.equal(second.f.store.mergeQueue.get(e.id)?.reason, "timeout");
   }
 });
 
@@ -355,9 +398,9 @@ test("F6 step 4: a leaf on the original base bounces and stays on resolve", asyn
 
 type F6QaMemoApi = {
   insertQa(row: {
-    batch_id: number; member_key: string; base_tree: string; phase: "classify" | "confirm"; attempt: 1 | 2;
-    state: "classified"; class: "real_red"; tested_tree: string; qa_run_id: string;
-    failure_count: number; failure_names: string; created_at: number; updated_at: number;
+    batchId: number; memberKey: string; baseTree: string; phase: "classify" | "confirm"; attempt: 1 | 2;
+    class: "real_red"; testedTree: string; qaRunId: string;
+    failureCount: number; failureNames: string[]; at: number;
   }): boolean;
   advanceBase(id: number, fromBase: string, toBase: string, at: number): boolean;
 };
@@ -367,7 +410,7 @@ test("F6 step 4: later-base leaf re-qas on the original base, then bounces, comb
   for (const outcome of ["bounce", "combination", "infra"] as const) {
     const x = fixture(t, 2);
     const [earlier, later] = x.entries;
-    assert.equal(x.f.store.mergeQueue.cas(earlier!.id, { state: "testing" }, { state: "merged", merge_sha: "landed-earlier", updated_at: 3 }), true);
+    assert.equal(x.f.store.mergeQueue.cas(earlier!.id, { state: "integrating" }, { state: "merged", merge_sha: "landed-earlier", updated_at: 3 }), true);
     const originalBase = x.batch.base_tree;
     const laterBase = "later-base-tree";
     const entryIds = [later!.id];
@@ -380,9 +423,9 @@ test("F6 step 4: later-base leaf re-qas on the original base, then bounces, comb
     assert.equal(typeof api.insertQa, "function", "F6 insertQa is not implemented");
     assert.equal(typeof api.advanceBase, "function", "F6 advanceBase is not implemented");
     assert.equal(api.insertQa({
-      batch_id: x.batch.id, member_key: String(later!.id), base_tree: laterBase, phase: "classify", attempt: 1,
-      state: "classified", class: "real_red", tested_tree: f6DerivedTree(laterBase, [later!.id]), qa_run_id: "qa-later-leaf",
-      failure_count: 1, failure_names: JSON.stringify(["unit"]), created_at: 5, updated_at: 5,
+      batchId: x.batch.id, memberKey: String(later!.id), baseTree: laterBase, phase: "classify", attempt: 1,
+      class: "real_red", testedTree: f6DerivedTree(laterBase, [later!.id]), qaRunId: "qa-later-leaf",
+      failureCount: 1, failureNames: ["unit"], at: 5,
     }), true);
     assert.equal(api.advanceBase(x.batch.id, originalBase, laterBase, 6), true);
     if (outcome === "bounce") x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
@@ -397,7 +440,7 @@ test("F6 step 4: later-base leaf re-qas on the original base, then bounces, comb
     }
     if (outcome === "infra") {
       assert.equal(x.f.store.mergeQueue.get(later!.id)?.state, "failed", outcome);
-      assert.equal(x.f.store.mergeQueue.get(later!.id)?.reason, INFRA_TOKEN, outcome);
+      assert.equal(x.f.store.mergeQueue.get(later!.id)?.reason, "timeout", outcome);
     }
     assert.equal(x.f.store.mergeQueue.get(earlier!.id)?.state, "merged", "an already-merged sibling stays merged");
   }
@@ -427,6 +470,8 @@ test("F6 step 5: B's class is reused only when the base is unchanged", async t =
   const [a, b, c, d] = entryIds;
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
   x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: [a!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: [b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
   x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.equal(x.f.store.mergeQueue.get(a!)?.state, "bounced");
@@ -447,19 +492,34 @@ test("F6 step 5: a second confirming inconclusive fails the stack", async t => {
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   for (const e of x.entries) {
     assert.equal(x.f.store.mergeQueue.get(e.id)?.state, "failed");
-    assert.equal(x.f.store.mergeQueue.get(e.id)?.reason, INFRA_TOKEN);
+    assert.equal(x.f.store.mergeQueue.get(e.id)?.reason, "timeout");
   }
 });
 
 test("F6 stop rule: stop and handoff start no sibling and add no marks", async t => {
   const resolve = await loadResolve();
-  for (const bounced of [true, false]) {
+  // A clean integrating stack still needs its own qa. Zero dispatch applies only when this
+  // call stops or hands off, or when every member is already terminal.
+  for (const kind of ["bounced", "aborted", "terminal"] as const) {
     const x = fixture(t, 2);
     const entryIds = x.entries.map(e => e.id);
-    if (bounced) assert.equal(x.f.store.mergeQueue.cas(x.entries[0]!.id, { state: "testing" }, { state: "bounced", reason: "own gate refusal", updated_at: 3 }), true);
+    if (kind === "bounced") {
+      assert.equal(x.f.store.mergeQueue.cas(x.entries[0]!.id, { state: "integrating" }, { state: "bounced", reason: "own gate refusal", updated_at: 3 }), true);
+    } else if (kind === "aborted") {
+      assert.equal(x.f.store.mergeQueue.batches.abortOpen(5), 1);
+    } else {
+      assert.equal(x.f.store.mergeQueue.cas(x.entries[0]!.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-a", updated_at: 3 }), true);
+      assert.equal(x.f.store.mergeQueue.cas(x.entries[1]!.id, { state: "integrating" }, { state: "failed", reason: "already", updated_at: 3 }), true);
+    }
+    const siblingBefore = x.f.store.mergeQueue.get(x.entries[1]!.id);
     const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
-    if (bounced) assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
-    assert.equal(x.qaDispatchLog.length, 0);
+    if (kind === "bounced") assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+    if (kind === "aborted") assert.deepEqual(result, { kind: "stop", reason: "aborted" });
+    if (kind === "terminal") assert.deepEqual(result, { kind: "done" });
+    assert.equal(x.qaDispatchLog.length, 0, kind);
+    const sibling = x.f.store.mergeQueue.get(x.entries[1]!.id);
+    assert.equal(sibling?.state, siblingBefore?.state, kind);
+    assert.equal(sibling?.reason, siblingBefore?.reason, kind);
   }
 });
 
@@ -467,14 +527,41 @@ test("F6: one retry per memo key across continuations and store reopen", async t
   const resolve = await loadResolve();
   const x = fixture(t, 2);
   const entryIds = x.entries.map(e => e.id);
-  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "inconclusive", reason: "timeout" }]);
-  await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
-  assert.equal(x.qaDispatchLog.length, 1);
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [
+    { class: "inconclusive", reason: "timeout" },
+    { live: true },
+  ]);
+  const first = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x, { deadlineAt: 0 }));
+  assert.deepEqual(first, { kind: "handoff", reason: "precondition" });
+  assert.notDeepEqual(first, { kind: "stop", reason: "aborted" });
+  assert.equal(x.qaDispatchLog.length, 2);
+  const key = entryIds.join(",");
+  const live = x.f.store.mergeQueue.batches.qaFor(x.batch.id, key, x.batch.base_tree, "classify").find(row => row.attempt === 2);
+  assert.equal(live?.state, "dispatched");
+  const qaRunId = live?.qaRunId;
+  assert.ok(qaRunId);
   const reopenedStore = x.f.reopen();
+  const db = new DatabaseSync(x.f.dbPath);
+  try { db.prepare("UPDATE runs SET status = 'done', concluded_at = ? WHERE id = ?").run(2000, qaRunId); }
+  finally { db.close(); }
+  reopenedStore.recordRunQaResult(qaRunId, { class: "inconclusive", reason: "timeout" }, 2000);
   const reopenedBatch = reopenedStore.mergeQueue.batches.readOpen({ id: x.batch.id })!;
-  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "inconclusive", reason: "timeout" }]);
-  await resolve(reopenedBatch, entryIds, x.batch.base_tree, makePorts(x));
+  const ports = makePorts(x);
+  const waited: string[] = [];
+  const wait = ports.wait;
+  ports.wait = (runId: string) => {
+    waited.push(runId);
+    return wait(runId);
+  };
+  const second = await resolve(reopenedBatch, entryIds, x.batch.base_tree, ports);
+  assert.deepEqual(second, { kind: "done" });
+  assert.deepEqual(waited, [qaRunId]);
+  for (const e of x.entries) {
+    assert.equal(x.f.store.mergeQueue.get(e.id)?.state, "failed");
+    assert.equal(x.f.store.mergeQueue.get(e.id)?.reason, "timeout");
+  }
   assert.equal(x.qaDispatchLog.length, 2, "no attempt 3 may be inserted after reopen");
+  assert.equal(x.f.store.mergeQueue.batches.qaFor(x.batch.id, key, x.batch.base_tree, "classify").length, 2);
 });
 
 test("F6: a vanished qa is one timeout attempt", async t => {
@@ -547,7 +634,7 @@ test("F6: classify dispatches no reviewer, and a bounced member ends the split",
   const resolve = await loadResolve();
   const x = fixture(t, 2);
   const entryIds = x.entries.map(e => e.id);
-  assert.equal(x.f.store.mergeQueue.cas(x.entries[1]!.id, { state: "testing" }, { state: "bounced", reason: "own gate refusal", updated_at: 3 }), true);
+  assert.equal(x.f.store.mergeQueue.cas(x.entries[1]!.id, { state: "integrating" }, { state: "bounced", reason: "own gate refusal", updated_at: 3 }), true);
   const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
   // `dispatchQa` is the only dispatch member on this port contract (decision A) — resolve has no
@@ -562,23 +649,43 @@ test("F6: restart after B is memoized does not act on B when A stopped", async t
   const entryIds = x.entries.map(e => e.id);
   const [a, b, c, d] = entryIds;
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
-  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
   const aPr = x.f.store.mergeQueue.get(a!)!.pr;
   x.mergeOverrides.set(aPr, { merge_sha: "known-sha", treeOverride: "wrong-tree" });
-  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
-  const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
+  const mergedIds: number[][] = [];
+  const ports = makePorts(x);
+  const mergeStack = ports.mergeStack;
+  ports.mergeStack = async (batch: unknown, ids: readonly number[], base: string, testedTree: string) => {
+    mergedIds.push([...ids]);
+    return mergeStack(batch, ids, base, testedTree);
+  };
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, ports);
   assert.deepEqual(result, { kind: "stop", reason: "confirmed_mismatch" });
-  assert.equal(x.qaDispatchLog.length, 2, "B must not be qa'd once A's merge stopped");
-  assert.equal(x.f.store.mergeQueue.get(c!)?.state, "testing");
-  assert.equal(x.f.store.mergeQueue.get(d!)?.state, "testing");
+  assert.equal(x.qaDispatchLog.length, 3, "both halves are classified before A's half is merged");
+  assert.deepEqual(mergedIds, [[a!, b!]], "A is merged as a half; B is not");
+  assert.equal(x.f.store.mergeQueue.get(a!)?.state, "merged");
+  assert.equal(x.f.store.mergeQueue.get(c!)?.state, "failed");
+  assert.equal(x.f.store.mergeQueue.get(d!)?.state, "failed");
+  const bMemo = x.f.store.mergeQueue.batches.qaFor(x.batch.id, `${c},${d}`, x.batch.base_tree, "classify");
+  assert.equal(bMemo[0]?.class, "real_red");
+  const again = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
+  assert.equal(x.qaDispatchLog.length, 3, "restart dispatches nothing new");
+  assert.deepEqual(mergedIds, [[a!, b!]]);
+  assert.equal(x.stack.merges.length, 1);
+  assert.notEqual(x.f.store.mergeQueue.get(c!)?.state, "merged");
+  assert.notEqual(x.f.store.mergeQueue.get(d!)?.state, "merged");
+  assert.equal(x.f.store.mergeQueue.batches.qaFor(x.batch.id, `${c},${d}`, x.batch.base_tree, "classify")[0]?.class, "real_red");
+  assert.deepEqual(again, { kind: "done" });
 });
 
 test("F6: classify reads qa_result only after the run concludes", async t => {
   const resolve = await loadResolve();
-  const x = fixture(t, 2);
+  const x = fixture(t, 1);
   const entryIds = x.entries.map(e => e.id);
   x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 2, failure_names: ["unit-linux", "lint"] }]);
   await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
+  assert.equal(x.qaDispatchLog.length, 1, "the leaf's own classify is what supplies the names");
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "real_red: 2 failures: unit-linux, lint");
 });

@@ -1065,8 +1065,12 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               const entry = store.mergeQueue.get(m.entry_id);
               if (!entry || !BATCH_MEMBER_TERMINAL.includes(entry.state)) return false;
             }
+            // Clear an F6 bisect cursor on the same row that closes. Leave every other cursor,
+            // including `uncertain_merge:`, untouched.
             return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
-              duration_ms = ? - claimed_at, updated_at = ? WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+              duration_ms = ? - claimed_at, updated_at = ?,
+              resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
+              WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
           });
         },
         recordIncident(input) {
@@ -1203,6 +1207,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           return (db.prepare(`SELECT * FROM merge_queue_batch_qa
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
             ORDER BY attempt`).all(batchId, memberKey, baseTree, phase) as Row[]).map(batchQaFromRow);
+        },
+        hasClassifyRow(batchId, memberKey) {
+          return db.prepare(`SELECT 1 FROM merge_queue_batch_qa
+            WHERE batch_id = ? AND member_key = ? AND phase = 'classify' LIMIT 1`).get(batchId, memberKey) !== undefined;
         },
         classifyQa(batchId, memberKey, baseTree, phase, attempt, outcome: BatchQaOutcome, at) {
           if (!QA_PHASES.has(phase) || !isQaAttempt(attempt)) return false;
