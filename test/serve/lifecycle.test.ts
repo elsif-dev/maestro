@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -11,6 +12,7 @@ import { matchesPsServe, proxyRecordPath, recordPath, serve, serveProxy, stopSer
 import { createDocsServer } from '../../src/serve/server.ts';
 import { readBuildStamp } from '../../src/build-stamp.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
+import { tempDir } from '../helpers/tmp.ts';
 
 function fixture(branch: string, config = CONFIG) {
   const project = makeProject(config);
@@ -395,6 +397,37 @@ test('ps identity matching requires the command, kind, and exact root with space
 test('foreground serve process identity has no port argument', () => {
   const root = '/tmp/project with spaces';
   assert.equal(matchesPsServe(`/usr/local/bin/node /checkout/src/cli/main.ts serve --foreground ${root}`, root), true);
+});
+
+test('S30 daemon matcher stops its recorded process before a replacement binds and records', async (t) => {
+  const lifecycle = await import('../../src/serve/lifecycle.ts') as any;
+  assert.equal(typeof lifecycle.ownsProcess, 'function');
+  assert.equal(typeof lifecycle.stopStale, 'function');
+  const stateDir = tempDir('maestro-daemon-state-');
+  const foreign = createServer();
+  await new Promise<void>(resolve => foreign.listen(0, '127.0.0.1', resolve));
+  const address = foreign.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = address.port;
+  await new Promise<void>(resolve => foreign.close(() => resolve()));
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '_mcp-daemon', stateDir, String(port)], { stdio: 'ignore' });
+  t.after(() => { if (child.pid) { try { process.kill(child.pid, 'SIGKILL'); } catch { /* exited */ } } });
+  await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+  assert.ok(child.pid);
+  const record = { pid: child.pid, root: stateDir, port, started_at: Date.now() };
+  const matcher = (line: string) => line.includes(`_mcp-daemon ${stateDir} ${port}`);
+  assert.equal(lifecycle.ownsProcess(record, matcher), true);
+  await lifecycle.stopStale(record, Date.now() + 2_000, matcher);
+  assert.equal(lifecycle.ownsProcess(record, matcher), false);
+  const replacement = createServer();
+  await new Promise<void>(resolve => replacement.listen(port, '127.0.0.1', resolve));
+  t.after(() => replacement.close());
+  const newRecord = { ...record, pid: process.pid };
+  writeFileSync(join(stateDir, 'mcp-daemon.json'), JSON.stringify(newRecord));
+  assert.equal(JSON.parse(readFileSync(join(stateDir, 'mcp-daemon.json'), 'utf8')).pid, process.pid);
+  assert.equal(matchesPsServe(`/usr/bin/node /checkout/src/cli/main.ts _serve /checkout ${port}`, '/checkout'), true);
+  assert.equal(matchesPsServe(`/usr/bin/node /checkout/src/cli/main.ts _proxy /checkout ${port}`, '/checkout'), true);
+  assert.equal(matchesPsServe(`/usr/bin/node /checkout/src/cli/main.ts _mcp-daemon ${stateDir} ${port}`, stateDir), false);
 });
 
 test('replacing a stalled serve leaves no orphan', async (t) => {

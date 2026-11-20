@@ -14,7 +14,7 @@ Run `maestro feature check <folder>/plan.md`. It needs `## Global constraints`, 
 
 After Check passes, call `maestro feature gate <folder>/plan.md --author-run <plan-writer run id>`. On the thrown `GateError` with code `unlisted_stage`, dispatch `reviewer` here tagged `reviews: <plan-writer run id>`, wait, review its report alongside the architect's, then ask:
 
-Call `open_page` with `ref: <ref>, kind: 'plan'` (or `maestro open --ref <ref> --kind plan` if MCP is unavailable) and print the returned URL in the message, then ask.
+Call `open_page` with `ref: <ref>, kind: 'plan'` (or `maestro open --ref <ref> --kind plan` if MCP is unavailable), print the returned URL in the message, then call `maestro feature gate-ask <folder>/plan.md` (or `feature_gate_ask`) once immediately before the ask.
 
 AskUserQuestion: “Any changes before the reviewed plan is approved?” Options: “Proceed with plan (Recommended)”; “Request changes”. This is a feedback check, not a required user approval gate.
 

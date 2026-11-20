@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { loadConfig } from "../../src/config/load.ts";
 import { gatePath, gateRepo } from "../helpers/gate.ts";
 
 async function classifier() {
@@ -319,4 +320,35 @@ test("F12 S7 classification errors are typed and fail closed", async () => {
   await assert.rejects(Promise.resolve(classify({ root: "/missing/repository", mainCheckout: "/missing/repository", featureKey: "f", stage: "plan",
     path: gatePath, currentStages: ["plan"], roles: [], events: { forGate() { throw new Error("store read failed"); } }, env: {} })),
   (error: { code?: string }) => error.code === "pre_opt_in_classification");
+});
+
+test("F5 S4 pre-opt-in wait uses the persisted ready instant and labels its source", async () => {
+  const p = gateRepo(false);
+  try {
+    dateBaseCommit(p, "2029-01-01T00:00:00Z");
+    enableOptIn(p, "2030-01-01T00:00:00Z");
+    const now = () => Date.parse("2031-01-01T00:00:00Z");
+    const { stepFeatureGate } = await import("../../src/feature/gate.ts");
+    const opened = await stepFeatureGate({ root: p.root, path: p.path, ref: p.ref, config: loadConfig(p.root, p.env),
+      store: p.store, dispatch: p.dispatch, now, env: p.env });
+    assert.equal(opened.action, "pre_opt_in_ask");
+    const { featureGateVerdict, featureApprove } = await import("../../src/feature/surface.ts");
+    const verdict = await featureGateVerdict({ store: p.store, env: p.env, now }, p.root, p.path, "approve", "Ready before opt-in.");
+    assert.equal(verdict.ready_at, "2029-01-01T00:00:00.000Z");
+    assert.equal(verdict.source, "pre-opt-in ask");
+    p.env.GIT_COMMITTER_DATE = "2032-01-01T00:00:00Z";
+    p.env.GIT_AUTHOR_DATE = p.env.GIT_COMMITTER_DATE;
+    const result = await featureApprove(p.root, p.env, p.path, ["dev"]);
+    const events = p.store.gateEvents.forGate("demo/F2-gate", "plan", gatePath);
+    assert.equal(events.some((event) => event.type === "gate_start" && event.data.revision_hash === opened.revision_hash), false);
+    const wait = events.find((event) => event.type === "gate_wait");
+    assert.ok(result.commit);
+    assert.equal(wait?.data.cohort, "human-path");
+    assert.equal(wait?.data.revision_hash, opened.revision_hash);
+    assert.equal(wait?.data.ready_at, verdict.ready_at);
+    assert.equal(wait?.data.ready_source, "ready_commit");
+    assert.equal(wait?.data.approval_commit, result.commit);
+    assert.equal(wait?.data.approval_at, "2032-01-01T00:00:00.000Z");
+    assert.equal(wait?.data.wait_ms, Date.parse("2032-01-01T00:00:00Z") - Date.parse(String(verdict.ready_at)));
+  } finally { p.store.close(); }
 });

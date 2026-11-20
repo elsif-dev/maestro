@@ -119,7 +119,7 @@ export type Message = {
 };
 export type DeliveryState = "sent" | "delivered" | "answered" | "expired";
 export type Delivery = { message_id: string; recipient: string; state: DeliveryState; delivered_at?: number; answered_by?: string; reminded_at?: number };
-export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number };
+export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_at: number; revoked_at?: number; checkout?: string; kind?: string; scope?: string; session_id?: string; holder?: { pid: number; start: string; bootId: string } };
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
@@ -384,6 +384,7 @@ export interface Store {
   casDelivery(messageId: string, recipient: string, fromStates: DeliveryState[], set: Partial<Delivery>): boolean;
   insertToken(t: TokenRow): void;
   findToken(hash: string): TokenRow | undefined;
+  updateTokenIdentity(hash: string, patch: Pick<TokenRow, "session_id" | "holder">): void;
   revokeTokens(runId: string, at: number): void;
   dataVersion(): number;
   /** Migration ids recorded in schema_migrations that this build doesn't know about, likely applied by another branch's build against the shared database. */
