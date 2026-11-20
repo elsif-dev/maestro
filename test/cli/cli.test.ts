@@ -1644,3 +1644,20 @@ test("F6 audit S6 CLI no-record status keeps runs, machine, and throughput with 
     assert.deepEqual((active.json as { run_id?: string }[]).map((row) => row.run_id), [...RUN_ORDER]);
   } finally { world.close(); }
 });
+
+test("#309: issue relink repoints the worktree's saved issue", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [7, 8].map(number => ({ id: 1000 + number, number, title: `issue ${number}`, body: "", state: "open" as const, labels: [], type: null, html_url: `https://github.com/o/r/issues/${number}` })),
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const run = (args: string[]) => maestro(p, ["issue", ...args], { env });
+  assert.equal((await run(["relink", "8"])).code, 2, "no saved worktree is a usage error");
+  p.store.muxState.set("worktree", p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#7" }));
+  const relinked = await run(["relink", "--worktree", p.root, "8"]);
+  assert.equal(relinked.code, 0, relinked.stderr);
+  assert.deepEqual(relinked.json, { path: p.root, issue: "#8", previous: "#7" });
+  assert.equal(JSON.parse(p.store.muxState.get("worktree", p.root)!).issue, "#8");
+  assert.equal((await run(["relink"])).code, 2);
+});

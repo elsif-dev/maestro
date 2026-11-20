@@ -211,3 +211,36 @@ test("missing recorded PR is a usage error", async t => {
   f.p.store.muxState.delete("pr", f.p.root);
   await assert.rejects(prMerge(f.ctx, { cwd: f.p.root, bin: f.fake.bin }), e => e instanceof UsageError && e.message === "no PR for this worktree; run pr_create first");
 });
+
+function blockedFixture(t: { after(fn: () => void): void }, body: string) {
+  const f = fixture(t);
+  const issue = (number: number, extra: object = {}) => ({ id: 1000 + number, number, title: `issue ${number}`, body: "", state: "open" as const, labels: [], type: null, html_url: `https://github.com/o/r/issues/${number}`, ...extra });
+  f.fake.set({ pulls: [{ ...f.fake.state().pulls![0]!, body }], issues: [issue(10, { blockedBy: [11] }), issue(11), issue(12)] });
+  f.p.store.muxState.set("worktree", f.p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#10" }));
+  return f;
+}
+
+test("#309: blocking-issues checks the issue the PR closes, not the worktree's saved issue", async t => {
+  const f = blockedFixture(t, "Split task.\n\nCloses #12");
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.deepEqual(result.gates.find(g => g.name === "blocking-issues"), { name: "blocking-issues", ok: true, detail: "no open blockers" });
+});
+
+test("#309: any GitHub closing keyword names the issue to check", async t => {
+  const f = blockedFixture(t, "fixes #10");
+  f.p.store.muxState.set("worktree", f.p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#12" }));
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});
+
+test("#309: every issue the PR closes is checked", async t => {
+  const f = blockedFixture(t, "Closes #12\nResolves #10");
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});
+
+test("#309: the saved worktree issue is the fallback when the PR closes nothing", async t => {
+  const f = blockedFixture(t, "No closing line here, see #12.");
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});

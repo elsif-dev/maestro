@@ -10,7 +10,7 @@ import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { assignPorts } from "../../src/ports/assign.ts";
 import { recordPath, serve, stopServe, type ServeRecord } from "../../src/serve/lifecycle.ts";
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
-import { createWorktree, namedWorktreePath, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
+import { createWorktree, namedWorktreePath, relinkWorktree, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -891,4 +891,26 @@ test("startWork reopen refuses a worktree path holding another branch", async ()
   const path = namedWorktreePath(p.root, "feat/other");
   git(p.root, "worktree", "add", "-b", "feat/elsewhere", path);
   await assert.rejects(startWork(p.ctx(), { branch: "feat/other", prompt: "x", reopen: true }), /is used by refs\/heads\/feat\/elsewhere/);
+});
+
+test("#309: relink repoints a worktree's saved issue through the tracker and keeps the rest", async () => {
+  const { p, fake } = issueProject();
+  fake.set({ issues: [...fake.state().issues, { id: 1043, number: 43, title: "Split task", body: "", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/43" }] });
+  const created = await startWork(p.ctx(), { issue: "#42" });
+  const before = JSON.parse(p.store.muxState.get("worktree", created.path)!);
+  const out = await relinkWorktree(p.ctx(), { cwd: join(created.path), issue: "https://github.com/o/r/issues/43" });
+  assert.deepEqual(out, { path: created.path, issue: "#43", previous: "#42" });
+  assert.deepEqual(JSON.parse(p.store.muxState.get("worktree", created.path)!), { ...before, issue: "#43" });
+});
+
+test("#309: relink refuses a path that is not a Maestro worktree", async () => {
+  const { p } = issueProject();
+  await assert.rejects(relinkWorktree(p.ctx(), { cwd: p.root, issue: "#42" }), e => e instanceof UsageError && /no Maestro worktree/.test(e.message));
+});
+
+test("#309: relink refuses an issue the tracker cannot find and leaves the saved issue", async () => {
+  const { p } = issueProject();
+  const created = await startWork(p.ctx(), { issue: "#42" });
+  await assert.rejects(relinkWorktree(p.ctx(), { cwd: created.path, issue: "#99" }));
+  assert.equal(JSON.parse(p.store.muxState.get("worktree", created.path)!).issue, "#42");
 });

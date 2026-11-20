@@ -117,7 +117,7 @@ const SPECS: Record<string, Spec> = {
     severity: { type: "string" }, priority: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
     parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
-    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" }, worktree: { type: "string" },
   },
   pr: {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
