@@ -9,6 +9,7 @@ import { resolveToken } from "../inbox/tokens.ts";
 import { controllerCheckout } from "../inbox/controller.ts";
 import type { CallerIdentityResolver } from "../lease/controller-owner.ts";
 import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-deps.ts";
+import type { HostProbe } from "../routing/probe.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { createServer as createControllerServer, type ControllerLeaseDeps } from "./tools.ts";
 import { createWorkerServer, DEFAULT_ASK_WAIT_MS } from "./worker.ts";
@@ -69,6 +70,8 @@ export type DaemonOptions = {
   askWaitMs?: number;
   peerUid?: (remotePort: number, localPort: number, remoteAddress: string, localAddress: string) => number | undefined;
   ownUid?: number;
+  /** Test seam for lease admission; production reads the real host load. */
+  hostProbe?: HostProbe;
 };
 export type Daemon = {
   handle(req: Request, peer?: PeerConnection): Promise<Response>;
@@ -94,7 +97,7 @@ export function createDaemon(_o: DaemonOptions): Daemon {
 
   // Controllers own leases per call through resolveCaller, so no parentPid or sessionId is bound here (#307).
   const controllerLease = (ctx: Ctx): ControllerLeaseDeps => {
-    const { dbPath, leaseDeps } = productionLeaseDeps(_o.env, ctx.now);
+    const { dbPath, leaseDeps } = productionLeaseDeps(_o.env, ctx.now, _o.hostProbe);
     return { dbPath, leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s,
       sizeReader: controllerSizeReader(dbPath, leaseDeps, () => ctx.store) };
   };
@@ -360,7 +363,11 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       }
       return handleHookRequest(req, { payload: payload as Record<string, unknown>, cwd,
         ctx: project.ctx, env, now: _o.clock?.now ?? Date.now, paths,
-        ...(auth?.identity.kind === "worker" ? { runId: auth.identity.runId } : {}) });
+        ...(auth?.identity.kind === "worker" ? { runId: auth.identity.runId } : {}),
+        // The hook runs in the daemon, so its own ancestors are never the Claude process holding the
+        // controller's lease; match grants against the caller's recorded holder instead (#307).
+        ...(auth?.identity.kind === "controller" && auth.identity.holder
+          ? { ancestors: [{ pid: auth.identity.holder.pid, start: auth.identity.holder.start }] } : {}) });
     }
     return new Response("Not found", { status: 404 });
   };
