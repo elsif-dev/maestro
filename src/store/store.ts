@@ -173,7 +173,8 @@ export type BatchQaOutcome = {
   failureNames?: string[];
   inconclusiveReason?: string;
 };
-export type RunQaResult = { runId: string; qa: ClassifiedQa; recordedAt: number };
+/** One `run_qa_results` row. `qa_result` is the canonical JSON string. */
+export type RunQaResult = { run_id: string; qa_result: string; recorded_at: number };
 
 /** Canonical `run_qa_results.qa_result` JSON. Key order is part of the conflict check. */
 export function canonicalQaResult(qa: ClassifiedQa): string {

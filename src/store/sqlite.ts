@@ -5,7 +5,6 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { canonicalQaResult, PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { ClassifiedQa, InconclusiveReason } from "../queue/boundaries.ts";
 import type { Attempt, BatchQa, BatchQaInsert, BatchQaOutcome, BatchQaPhase, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, RunQaResult, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { isFeatureAudit } from "../feature/gate-audit-events.ts";
 import type { FeatureAudit } from "../feature/gate-audit-events.ts";
@@ -78,7 +77,6 @@ const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 const BATCH_MEMBER_TERMINAL = ["merged", "failed"];
 const QA_PHASES = new Set<BatchQaPhase>(["classify", "confirm"]);
-const INCONCLUSIVE_REASONS = new Set<InconclusiveReason>(["missing_totals", "invalid_totals", "name_count", "dispatch", "lease", "sandbox", "timeout"]);
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -450,29 +448,6 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     return /UNIQUE constraint failed/.test((error as { message?: string }).message ?? "");
   }
 
-  function parseClassifiedQa(json: string): ClassifiedQa {
-    const value: unknown = JSON.parse(json);
-    if (typeof value !== "object" || value === null) throw new Error("merge queue: stored qa_result is not a classified qa");
-    const row = value as Record<string, unknown>;
-    if (row.class === "inconclusive") {
-      if (typeof row.reason !== "string" || !INCONCLUSIVE_REASONS.has(row.reason as InconclusiveReason)) {
-        throw new Error("merge queue: stored qa_result is not a classified qa");
-      }
-      return { class: "inconclusive", reason: row.reason as InconclusiveReason };
-    }
-    if ((row.class !== "green" && row.class !== "real_red")
-      || typeof row.tests_run !== "number" || typeof row.failures !== "number"
-      || !Array.isArray(row.failure_names) || !row.failure_names.every(name => typeof name === "string")) {
-      throw new Error("merge queue: stored qa_result is not a classified qa");
-    }
-    const names = row.failure_names as string[];
-    if (row.class === "green") {
-      if (row.failures !== 0) throw new Error("merge queue: stored qa_result is not a classified qa");
-      return { class: "green", tests_run: row.tests_run, failures: 0, failure_names: names };
-    }
-    return { class: "real_red", tests_run: row.tests_run, failures: row.failures, failure_names: names };
-  }
-
   function failureNamesJson(names: readonly string[] | undefined): string | null {
     if (names === undefined) return null;
     if (!names.every(name => typeof name === "string")) throw new Error("merge queue: failure_names must be strings");
@@ -500,8 +475,8 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     return qa;
   }
 
-  function runQaFromStored(runId: string, qaResult: string, recordedAt: number): RunQaResult {
-    return { runId, qa: parseClassifiedQa(qaResult), recordedAt: Number(recordedAt) };
+  function runQaRow(row: { run_id: string; qa_result: string; recorded_at: number | bigint }): RunQaResult {
+    return { run_id: row.run_id, qa_result: row.qa_result, recorded_at: Number(row.recorded_at) };
   }
 
   const store: Store = {
@@ -715,15 +690,15 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     recordRunQaResult(runId, qa, at) {
       return tx(() => {
         const canonical = canonicalQaResult(qa);
-        const existing = db.prepare("SELECT qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { qa_result: string; recorded_at: number } | undefined;
-        if (existing) return runQaFromStored(runId, existing.qa_result, existing.recorded_at);
+        const existing = db.prepare("SELECT run_id, qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { run_id: string; qa_result: string; recorded_at: number | bigint } | undefined;
+        if (existing) return runQaRow(existing);
         db.prepare("INSERT INTO run_qa_results (run_id, qa_result, recorded_at) VALUES (?, ?, ?)").run(runId, canonical, at);
-        return runQaFromStored(runId, canonical, at);
+        return { run_id: runId, qa_result: canonical, recorded_at: at };
       });
     },
     readRunQaResult(runId) {
-      const row = db.prepare("SELECT qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { qa_result: string; recorded_at: number } | undefined;
-      return row ? runQaFromStored(runId, row.qa_result, row.recorded_at) : undefined;
+      const row = db.prepare("SELECT run_id, qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { run_id: string; qa_result: string; recorded_at: number | bigint } | undefined;
+      return row ? runQaRow(row) : undefined;
     },
     listRuns(f) {
       const conds: string[] = [];
