@@ -111,12 +111,19 @@ async function replay(width: 1 | 4, schedule: Schedule) {
 }
 
 test("S11: paired eight-entry replay proves width-four overlap throughput and QA count on a simulated clock", async () => {
-  const solo = await replay(1, "serial");
-  const batchSerial = await replay(4, "serial");
-  const batchOverlap = await replay(4, "overlap");
+  type ReplayArm = Awaited<ReturnType<typeof replay>> & { setupMs: number; ciMs: number };
+  const solo = await replay(1, "serial") as ReplayArm;
+  const batchSerial = await replay(4, "serial") as ReplayArm;
+  const batchOverlap = await replay(4, "overlap") as ReplayArm;
   assert.equal(solo.qaDispatches, 8);
+  assert.equal(solo.setupMs, 480_000);
+  assert.equal(solo.ciMs, 800_000);
   assert.equal(batchSerial.qaDispatches, 2);
-  assert.ok(batchOverlap.qaDispatches <= 2);
+  assert.equal(batchSerial.setupMs, 120_000);
+  assert.equal(batchSerial.ciMs, 800_000);
+  assert.equal(batchOverlap.qaDispatches, 2);
+  assert.equal(batchOverlap.setupMs, 120_000);
+  assert.equal(batchOverlap.ciMs, 200_000);
   assert.equal(solo.elapsedMs, 8 * (durations.setup + durations.qa + durations.check + durations.merge));
   assert.equal(batchSerial.elapsedMs, 2 * (durations.setup + durations.qa + 4 * durations.check + 4 * durations.merge));
   assert.equal(batchOverlap.elapsedMs, 2 * (durations.setup + durations.qa + durations.check + 4 * durations.merge));
