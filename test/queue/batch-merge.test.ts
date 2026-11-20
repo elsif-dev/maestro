@@ -224,6 +224,92 @@ test("S5: a stop prevents a test-local caller from starting a sibling subset", a
   assert.equal(startedSecond, false);
 });
 
+async function loadMergeStack(): Promise<(batch: Fixture["batch"], entryIds: number[], base: string, testedTree: string, deps: Fixture["deps"]) => Promise<BatchMergeResult>> {
+  const mod = await import("../../src/queue/batch-merge.ts") as Record<string, unknown>;
+  if (typeof mod.mergeStack !== "function") throw new Error("F6 mergeStack is not implemented");
+  return mod.mergeStack as never;
+}
+
+test("F6 S11: mergeStack merges S from the tested tree via resetStack and apply, without setExpectedTrees", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2); scriptSuccess(x);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  const setExpectedTrees = x.f.store.mergeQueue.batches.setExpectedTrees.bind(x.f.store.mergeQueue.batches);
+  let setExpectedTreesCalls = 0;
+  x.f.store.mergeQueue.batches.setExpectedTrees = ((...args: Parameters<typeof setExpectedTrees>) => { setExpectedTreesCalls++; return setExpectedTrees(...args); }) as typeof setExpectedTrees;
+  const result = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, x.deps);
+  assert.deepEqual(result, { kind: "closed" });
+  assert.ok(x.f.stackCalls.some(c => c.op === "reset"));
+  assert.ok(x.f.stackCalls.some(c => c.op === "apply"));
+  assert.equal(setExpectedTreesCalls, 0);
+  assert.deepEqual(x.f.merges.map(m => m.pr), x.entries.map(e => e.pr));
+});
+
+test("F6 S12: mergeStack returns the three F5 stop reasons with no sibling or further merge", async t => {
+  const mergeStack = await loadMergeStack();
+  for (const reason of ["confirmed_mismatch", "pending_comparison", "uncertain_merge"] as const) {
+    const x = fixture(t, 1);
+    if (reason === "confirmed_mismatch") {
+      x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: "wrong-tree" });
+    } else if (reason === "pending_comparison") {
+      x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: x.trees[0]!.expected_tree });
+      x.f.scriptMainTree({ phase: "post", afterMerges: 1, error: new Error("fetch failed") });
+    } else {
+      x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [] }, tree: x.trees[0]!.expected_tree });
+    }
+    const entryIds = x.entries.map(e => e.id);
+    const result = await mergeStack(x.batch, entryIds, x.batch.base_tree, x.trees.at(-1)!.expected_tree, x.deps);
+    assert.deepEqual(result, { kind: "stop", reason }, reason);
+  }
+});
+
+test("F6 S12: mergeStack hands off to precondition on a stale base, tested tree, or unrecordable head", async t => {
+  const mergeStack = await loadMergeStack();
+  const staleBase = fixture(t, 1);
+  assert.deepEqual(
+    await mergeStack(staleBase.batch, staleBase.entries.map(e => e.id), "not-the-batch-base", staleBase.trees.at(-1)!.expected_tree, staleBase.deps),
+    { kind: "handoff", reason: "precondition" }, "base mismatch",
+  );
+
+  const staleTested = fixture(t, 1);
+  assert.deepEqual(
+    await mergeStack(staleTested.batch, staleTested.entries.map(e => e.id), staleTested.batch.base_tree, "not-the-derived-tree", staleTested.deps),
+    { kind: "handoff", reason: "precondition" }, "tested tree mismatch",
+  );
+
+  const badHead = fixture(t, 1);
+  badHead.f.scriptHeadPush(badHead.entries[0]!.id, "wrong-head", "other-tree", 1);
+  assert.deepEqual(
+    await mergeStack(badHead.batch, badHead.entries.map(e => e.id), badHead.batch.base_tree, badHead.trees.at(-1)!.expected_tree, badHead.deps),
+    { kind: "handoff", reason: "precondition" }, "unrecordable head",
+  );
+});
+
+test("F6 S16: mergeStack crash replay advances the base and does not call prMerge again", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 1);
+  assert.equal(x.f.store.mergeQueue.cas(x.entries[0]!.id, { state: "integrating" }, { state: "merged", merge_sha: "already-landed", updated_at: 6 }), true);
+  x.f.setMain(x.trees[0]!.expected_tree);
+  const entryIds = x.entries.map(e => e.id);
+  const result = await mergeStack(x.batch, entryIds, x.batch.base_tree, x.trees.at(-1)!.expected_tree, x.deps);
+  assert.deepEqual(result, { kind: "closed" });
+  assert.deepEqual(x.f.merges, [], "a crash-replayed merge must not call prMerge again");
+  const batches = x.f.store.mergeQueue.batches as typeof x.f.store.mergeQueue.batches & { advanceBase?(id: number, from: string, to: string, at: number): boolean };
+  assert.equal(typeof batches.advanceBase, "function", "F6 advanceBase is not implemented");
+});
+
+test("F6 S32: mergeStack confirmed_mismatch does not call advanceBase", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "known-sha" }, tree: "wrong-tree" });
+  const entryIds = x.entries.map(e => e.id);
+  const before = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!.base_tree;
+  const result = await mergeStack(x.batch, entryIds, x.batch.base_tree, x.trees.at(-1)!.expected_tree, x.deps);
+  assert.deepEqual(result, { kind: "stop", reason: "confirmed_mismatch" });
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!.base_tree, before, "a confirmed_mismatch stop must not advance base_tree");
+});
+
 test("S7: consumed red and inconclusive QA classes hand off without merging or redispatch", async t => {
   for (const qa_class of ["real_red", "inconclusive"] as const) {
     const x = fixture(t, 1, qa_class);

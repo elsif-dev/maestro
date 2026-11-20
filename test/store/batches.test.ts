@@ -229,3 +229,40 @@ test("F5 S7/S10: cursor and historical batch lookup survive close and reopen", t
   assert.equal(closed.forEntry(a.id), batch.id);
   assert.equal(closed.forEntry(b.id), batch.id);
 });
+
+test("F6: original base and aborted_at survive restack and reopen", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 601, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 602, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base-1", entry_ids: [a.id, b.id], at: 3 });
+  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
+    recordOriginalBaseIfAbsent(id: number, tree: string, at: number): boolean;
+    abortOpen(at: number): number;
+    clearHeads(id: number, entryIds: number[], at: number): boolean;
+    advanceBase(id: number, fromBase: string, toBase: string, at: number): boolean;
+    insertQa(row: unknown): boolean;
+    qaFor(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm"): unknown;
+    classifyQa(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm", attempt: number, outcome: unknown, at: number): boolean;
+    vanishQa(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm", attempt: number, at: number): boolean;
+  };
+
+  // `open` is required to write original_base_tree from the claim base (Task 2).
+  assert.equal((api.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string })?.original_base_tree, "base-1", "F6 open() does not write original_base_tree yet");
+
+  assert.equal(typeof api.recordOriginalBaseIfAbsent, "function", "F6 recordOriginalBaseIfAbsent is not implemented");
+  assert.equal(typeof api.abortOpen, "function", "F6 abortOpen is not implemented");
+  assert.equal(typeof api.clearHeads, "function", "F6 clearHeads is not implemented");
+  assert.equal(typeof api.advanceBase, "function", "F6 advanceBase is not implemented");
+  assert.equal(typeof api.insertQa, "function", "F6 insertQa is not implemented");
+  assert.equal(typeof api.qaFor, "function", "F6 qaFor is not implemented");
+  assert.equal(typeof api.classifyQa, "function", "F6 classifyQa is not implemented");
+  assert.equal(typeof api.vanishQa, "function", "F6 vanishQa is not implemented");
+
+  // setExpectedTrees and replaceBaseAndExpectedTrees must leave the new columns unchanged across restack and reopen.
+  const trees = [{ entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" }];
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal((f.store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string; aborted_at?: number })?.original_base_tree, "base-1");
+
+  const reopened = f.reopen().mergeQueue.batches as typeof api;
+  assert.equal((reopened.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string })?.original_base_tree, "base-1");
+});

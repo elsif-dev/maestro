@@ -6,7 +6,7 @@ import { ON_DECK, QUEUED, reconcile } from "../../src/queue/labels.ts";
 import { QueueError, resetActive } from "../../src/queue/queue.ts";
 import { prClient } from "../../src/pr/github-pr.ts";
 import { resolveRepo } from "../../src/pr/repo.ts";
-import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate } from "../../src/queue/ops.ts";
+import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
@@ -337,7 +337,36 @@ test("F5 pending wait projects batch activity from durable restack and QA state"
   assert.equal(restackResult.batch_activity, "restacked on external main tree; new QA required");
   const bisectResult = await queueWait(f, 502);
   assert.equal(bisectResult.batch_id, `batch-${second.id}`);
-  assert.equal(bisectResult.batch_activity, "real_red; handed to F6 bisect; no merge attempted");
+  // F6: Task 7 deletes the "handed to F6 bisect" fallback; a real_red batch with no
+  // bisect: cursor yet carries no batch_activity at all (S27).
+  assert.equal(bisectResult.batch_activity, undefined);
+});
+
+test("F6: pending wait carries the bisect activity and the handoff sentence is gone", async t => {
+  const f = fixture(t);
+  const base = "8a3f9c20d14b672e9f0c31a86bd47210c5e83f61";
+  const a = f.p.store.mergeQueue.insert({ pr: 481, branch: "a", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.p.store.mergeQueue.insert({ pr: 482, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: base, entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${a.id},${b.id}@${base}`, 4), true);
+  const result = await queueWait(f, 481);
+  assert.equal(result.batch_activity, `bisect PRs #481 #482 on ${base}`);
+  assert.doesNotMatch(result.batch_activity ?? "", /handed to F6 bisect/);
+});
+
+test("F6: queueStop sets aborted_at and leaves the cursor", async t => {
+  const f = fixture(t);
+  const a = f.p.store.mergeQueue.insert({ pr: 511, branch: "a", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.p.store.mergeQueue.insert({ pr: 512, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.setResolveCursor(batch.id, "bisect:9101,9102@base", 4), true);
+  seedRunningLock(f);
+  await queueStop(f.ctx, { processAlive: async () => "unknown" as const });
+  const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id }) as (ReturnType<typeof f.p.store.mergeQueue.batches.readOpen> & { aborted_at?: number });
+  assert.equal(reopened?.aborted_at !== undefined, true, "F6 abortOpen is not wired into queueStop yet");
+  assert.equal(reopened?.resolve_cursor, "bisect:9101,9102@base", "queueStop must not clear the resolve cursor");
+  assert.equal(f.p.store.mergeQueue.get(a.id)?.state, "testing", "queueStop must not touch member states");
+  assert.equal(f.p.store.mergeQueue.get(b.id)?.state, "testing");
 });
 
 test("S7: wait returns a dequeued entry immediately", async t => {

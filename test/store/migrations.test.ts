@@ -40,6 +40,65 @@ test("F5 pushed SHA is included in the incident migration", () => {
   } finally { db.close(); }
 });
 
+test("F6: bisect migration is append-only and leaves leases.db unchanged", () => {
+  const ids = migrations.map(m => m.id);
+  const priorIdx = ids.lastIndexOf("2026-11-18-tokens-checkout-kind-scope-session");
+  assert.notEqual(priorIdx, -1, "2026-11-18-tokens-checkout-kind-scope-session must still exist unchanged");
+  assert.equal(ids[priorIdx + 1], "2026-11-19-merge-queue-bisect", "F6 migration is not appended immediately after it yet");
+  assert.equal(ids.filter(id => id === "2026-11-19-merge-queue-bisect").length, 1);
+  assert.deepEqual(ids.slice(0, priorIdx + 1), migrations.slice(0, priorIdx + 1).map(m => m.id), "no earlier id was reordered");
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    migrate(db);
+    assert.equal(hasColumn(db, "merge_queue_batches", "original_base_tree"), true);
+    assert.equal(hasColumn(db, "merge_queue_batches", "aborted_at"), true);
+    assert.equal(hasTable(db, "merge_queue_batch_qa"), true);
+    const cols = (db.prepare("PRAGMA table_info(merge_queue_batch_qa)").all() as { name: string }[]).map(c => c.name);
+    for (const required of ["batch_id", "member_key", "base_tree", "phase", "attempt", "state", "class"]) {
+      assert.ok(cols.includes(required), `merge_queue_batch_qa is missing column ${required}`);
+    }
+    const indexes = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(r => r.name);
+    assert.ok(indexes.includes("merge_queue_batch_qa_lookup"), "merge_queue_batch_qa_lookup index is missing");
+  } finally { db.close(); }
+
+  const leasePath = join(tempDir("f6-lease-schema-"), "leases.db");
+  openLease(leasePath, {
+    env: {}, homedir: () => "/tmp", now: () => 1, procStart: () => null, bootId: () => null,
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 8 },
+  });
+  const leaseDb = new DatabaseSync(leasePath, { readOnly: true });
+  try {
+    assert.equal((leaseDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1);
+    const tables = leaseDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta", "lease_sample"]);
+  } finally { leaseDb.close(); }
+});
+
+test("F6: run_qa_results is appended in the bisect migration", () => {
+  assert.equal(migrations.filter(m => m.id === "2026-11-19-merge-queue-bisect").length <= 1, true, "a second migration id is forbidden");
+  const db = new DatabaseSync(":memory:");
+  try {
+    migrate(db);
+    assert.equal(hasTable(db, "run_qa_results"), true);
+    const cols = (db.prepare("PRAGMA table_info(run_qa_results)").all() as { name: string; notnull: number; pk: number }[]);
+    const byName = new Map(cols.map(c => [c.name, c]));
+    assert.equal(byName.get("run_id")?.pk, 1, "run_id must be the primary key");
+    assert.equal(byName.get("qa_result")?.notnull, 1, "qa_result must be NOT NULL");
+    assert.equal(byName.get("recorded_at")?.notnull, 1, "recorded_at must be NOT NULL");
+    assert.equal(hasColumn(db, "runs", "qa_result"), false, "qa_result must not land on runs");
+  } finally { db.close(); }
+
+  const storePath = join(tempDir("f6-run-qa-results-"), "maestro.db");
+  const store = openStore(storePath);
+  try {
+    const api = store as unknown as { recordRunQaResult?: unknown; readRunQaResult?: unknown };
+    assert.equal(typeof api.recordRunQaResult, "function", "Store.recordRunQaResult is not implemented");
+    assert.equal(typeof api.readRunQaResult, "function", "Store.readRunQaResult is not implemented");
+  } finally { store.close(); }
+});
+
 function tmpDb(): string {
   return join(tempDir("maestro-migrations-"), "maestro.db");
 }

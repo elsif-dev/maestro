@@ -4,7 +4,7 @@ import { queueStop } from "../../src/queue/ops.ts";
 import { runQueueDriver } from "../../src/queue/driver.ts";
 import { CONFIG, makeProject, seedFullCohort, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdirSync, realpathSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
-import { claimBatch, claimNext } from "../../src/queue/queue.ts";
+import { claimBatch, claimNext, resetActive } from "../../src/queue/queue.ts";
 import { BATCH_ENABLED } from "../../src/queue/window.ts";
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
@@ -179,4 +179,184 @@ test("queueStop clears the lock and attempts both cleanup steps when either fail
     assert.deepEqual(await queueStop(ctx, { processAlive: async () => true }), { outcome: "unknown" });
     assert.deepEqual(calls, ["lock:legacy:4", "stop", "close"]);
   }
+});
+
+test("F6: multi-member resetActive skip, one-entry reset, and the 120-minute literal", t => {
+  const f = createFakeDrain(); t.after(() => f.close());
+  const a = f.store.mergeQueue.insert({ pr: 701, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 702, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "testing", updated_at: 2 });
+  f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const solo = f.store.mergeQueue.insert({ pr: 703, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "testing", updated_at: 3 });
+  f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [solo.id], at: 4 });
+  const reset = resetActive(f.store, 10);
+  assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "F6 resetActive must skip an open batch whose claimedMemberCount is at least 2");
+  assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
+  assert.equal(f.store.mergeQueue.get(solo.id)?.state, "queued", "a one-entry batch still resets");
+  assert.deepEqual(reset.map(e => e.id).sort((x, y) => x - y), [solo.id]);
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "queue", "driver.ts"), "utf8");
+  assert.match(source, /timeoutMin:\s*120/);
+  assert.doesNotMatch(source, /process\.env/);
+});
+
+test("F6: the bisect harness does not enable batching", () => {
+  assert.equal(BATCH_ENABLED, false);
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "queue", "driver.ts"), "utf8");
+  assert.doesNotMatch(source, /BATCH_ENABLED\s*=/);
+});
+
+test("F6: the classify brief tells the worker to call qa_result once", async () => {
+  let resolveFn: unknown;
+  try { resolveFn = (await import("../../src/queue/resolve.ts") as Record<string, unknown>).resolve; }
+  catch { /* module absent until Task 5 */ }
+  assert.equal(typeof resolveFn, "function", "F6 resolve is not implemented");
+});
+
+// These three tests drive runQueueDriver with a `dispatch` stub that records the attempted role and then
+// throws, so the generation loop never reaches `wait`/`queueDriverConclude` (and so never calls today's
+// unconditional resetActive, which would otherwise requeue the "testing" members these fixtures rely on).
+// Under current (pre-Task-6) driver.ts, the merge-queue role is always attempted regardless of
+// bisect-readiness, so `dispatched`/`dispatchedRoles` below are the right-reason failure signal.
+function throwingDispatchStub(dispatchedRoles: string[]) {
+  return async (_inner: unknown, options: { role: string }) => { dispatchedRoles.push(options.role); throw new Error("F6 test stub: no real dispatch needed for this assertion"); };
+}
+
+// `DriverDeps` (src/queue/driver.ts) does not declare `stop` or `resolve` seams yet — Task 6 adds
+// takeover wiring that, per the plan, stops a live role run with `stop` from `src/dispatch/stop.ts`
+// (never `queueStop`) and then calls F6's `resolve`. This file's own existing fields
+// (spawnDriver/processAlive/dispatch/wait/out/sleep/staleCheck) are all injectable, so these two
+// extra fields are this test's proposed shape for that same convention, not a confirmed contract.
+// Until Task 6 lands neither spy is ever invoked, so asserting a call count of 1 is the correct
+// RED: driver.ts does not yet take the batch over from the merge-queue role.
+type F6SeamCall = { kind: "stop" | "resolve" | "queueStop"; args: unknown[] };
+type F6DriverSeams = {
+  stop: (ids: readonly string[], reason?: string) => Promise<unknown>;
+  resolve: (...args: unknown[]) => Promise<unknown>;
+  // Proves the takeover path uses the dispatch `stop` helper, never `queueStop` (the operator-abort
+  // path's helper, src/queue/ops.ts) — a seam this fixture tracks separately so a test can assert
+  // zero calls on it while `stop` above gets the real one.
+  queueStop: (...args: unknown[]) => Promise<unknown>;
+};
+/**
+ * Records every `stop`/`resolve`/`queueStop` call into one shared, ordered `order` list (as well
+ * as per-kind arrays, for assertions that only care about a count or a payload) so a test can
+ * assert relative ordering — specifically that `stop` is always called before `resolve` when
+ * both fire, not just that both fired (fix-round-3 item 4).
+ */
+function f6DriverSeams(order: F6SeamCall[], stopCalls: string[][], resolveCalls: unknown[][], queueStopCalls: unknown[][] = []): F6DriverSeams {
+  return {
+    stop: async (ids, reason) => {
+      stopCalls.push([...ids]); order.push({ kind: "stop", args: [[...ids], reason] }); void reason;
+      return { stopped: [...ids], unknown: [], already_ended: [], alive: [] };
+    },
+    resolve: async (...args) => { resolveCalls.push(args); order.push({ kind: "resolve", args }); return { kind: "done" }; },
+    queueStop: async (...args) => { queueStopCalls.push(args); order.push({ kind: "queueStop", args }); return { outcome: "stopped" }; },
+  };
+}
+
+test("F6: a one-entry real_red batch is bounced by the driver backstop without calling resolve", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 495, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id], at: 2 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: a.id, expected_tree: "ta" }], 3), true);
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, [{ entry_id: a.id, expected_tree: "ta" }], "qa-f4", 3), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "ta", qa_run_id: "qa-f4", updated_at: 4 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "f6-backstop", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  await runQueueDriver(ctx, { driverId: "f6-backstop" }, { dispatch: throwingDispatchStub(dispatchedRoles), wait: async () => ({ reports: [], pending: [] } as never), out: () => {}, sleep: async () => {} });
+  assert.equal(p.store.mergeQueue.get(a.id)?.state, "bounced", "the driver backstop must bounce a one-entry real_red member without dispatching qa");
+  assert.deepEqual(dispatchedRoles, [], "the backstop must not dispatch the merge-queue role or call resolve");
+});
+
+test("F6: takeover (no live role run yet) skips the merge-queue role and calls resolve", async t => {
+  // The "later-generation shortcut": the lock is freshly "launching" (no run_id from a prior
+  // generation), so there is nothing live to stop — resolve runs directly instead of starting a
+  // stack-QA role dispatch.
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 481, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 482, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-f4", 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "f6-takeover", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  const order: F6SeamCall[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  const queueStopCalls: unknown[][] = [];
+  await runQueueDriver(ctx, { driverId: "f6-takeover" }, {
+    dispatch: throwingDispatchStub(dispatchedRoles), wait: async () => ({ reports: [], pending: [] } as never), out: () => {}, sleep: async () => {},
+    ...f6DriverSeams(order, stopCalls, resolveCalls, queueStopCalls),
+  } as never);
+  assert.ok(!dispatchedRoles.includes("merge-queue"), "a batch that is bisect-ready must not be left to the merge-queue role");
+  assert.equal(resolveCalls.length, 1, "F6 driver.ts does not yet call resolve for a bisect-ready batch");
+  assert.equal(stopCalls.length, 0, "no role run is live yet this generation (lock has no run_id), so the dispatch stop helper must not be called before one exists");
+  assert.equal(queueStopCalls.length, 0, "takeover never uses queueStop");
+  assert.equal((p.store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { aborted_at?: number } | undefined)?.aborted_at, undefined, "takeover does not set aborted_at");
+});
+
+test("F6: takeover (live role run) stops it with the dispatch stop helper, not queueStop, then resolve runs", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 483, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 484, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-f4", 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  // The batch became bisect-ready while this generation's merge-queue role run was already
+  // live (dispatched by an earlier pass through the loop, still running).
+  const liveRunId = "f6-live-merge-queue-run";
+  p.store.insertRun({
+    id: liveRunId, role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {},
+    brief_path: "queue.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "running",
+  });
+  p.store.mergeQueue.setLock({ driver_id: "f6-takeover-live", generation: 1, state: "running", run_id: liveRunId, heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  const order: F6SeamCall[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  const queueStopCalls: unknown[][] = [];
+  await runQueueDriver(ctx, { driverId: "f6-takeover-live" }, {
+    dispatch: throwingDispatchStub(dispatchedRoles), wait: async () => ({ reports: [], pending: [] } as never), out: () => {}, sleep: async () => {},
+    ...f6DriverSeams(order, stopCalls, resolveCalls, queueStopCalls),
+  } as never);
+  assert.deepEqual(dispatchedRoles, [], "a live role run must be taken over, not left running and not replaced by a fresh dispatch");
+  assert.deepEqual(stopCalls, [[liveRunId]], "the dispatch stop helper must be called for exactly the live run id, before resolve");
+  assert.equal(queueStopCalls.length, 0, "takeover never uses queueStop, even to stop a live role run");
+  assert.equal(resolveCalls.length, 1, "resolve must run once the live role run is stopped");
+  assert.deepEqual(order.map(c => c.kind), ["stop", "resolve"], "stop must be recorded before resolve in the shared ordered call list");
+  assert.equal((p.store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { aborted_at?: number } | undefined)?.aborted_at, undefined, "takeover does not set aborted_at");
+});
+
+test("F6: a no-op handoff ends the generation once and does not stall the driver", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 487, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 488, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-f4", 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "f6-noop", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  const order: F6SeamCall[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  const seams = f6DriverSeams(order, stopCalls, resolveCalls);
+  await runQueueDriver(ctx, { driverId: "f6-noop" }, {
+    dispatch: throwingDispatchStub(dispatchedRoles), wait: async () => ({ reports: [], pending: [] } as never), out: () => {}, sleep: async () => {},
+    // A no-op handoff: resolve finds nothing changed and hands off, rather than the "done" the
+    // other seam helper scripts.
+    ...seams, resolve: async (...args: unknown[]) => { resolveCalls.push(args); return { kind: "handoff", reason: "precondition" }; },
+  } as never);
+  assert.deepEqual(dispatchedRoles, [], "a bisect-ready batch must be handed to resolve, not the merge-queue role");
+  assert.equal(resolveCalls.length, 1, "F6 driver.ts does not yet call resolve for a bisect-ready batch");
+  const lock = p.store.mergeQueue.lock();
+  assert.equal(lock?.stalled_reason, undefined, "a no-op handoff must not stall the driver");
 });

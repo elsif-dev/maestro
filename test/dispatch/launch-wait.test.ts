@@ -187,6 +187,20 @@ test("a merge-queue child gets no signoff scope even from a granting role, and i
   assert.doesNotMatch(a.argv.join("\n"), /does not narrow your task/);
 });
 
+test("F6: the queue-child qa suffix includes qa_result", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const queueRun = { id: "qa-result-queue-run", role: "explorer", requested_tier: "free-cloud", label: "", tags: { test: "true", [QUEUE_CHILD_TAG]: "queue-run" }, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const queueAttempt = buildAttempt(ctx, queueRun, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.match(queueAttempt.argv.join("\n"), /Call qa_result exactly once with the totals and the failing test names\./);
+
+  const nonQueueRun = { ...queueRun, id: "qa-result-non-queue-run", tags: { test: "true" } };
+  const nonQueueAttempt = buildAttempt(ctx, nonQueueRun, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.doesNotMatch(nonQueueAttempt.argv.join("\n"), /Call qa_result exactly once/);
+});
+
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
   const p = makeProject();
   const ctx = p.ctx();
