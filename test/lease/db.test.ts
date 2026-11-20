@@ -679,7 +679,7 @@ test("#306 fractional durations, cpu and rss round into INTEGER lease columns", 
   const granted = admit(dbPath, deps, request("frac", 101, { estDurationMs: 1_000.5, rssBytes: 4_096.4 }), undefined);
   if (granted.ok !== "granted") assert.fail("fractional request must be granted");
   const explicit = admitExplicit(dbPath, deps, {
-    ownerKey: "wrap:frac", checkout: "/checkout/frac-x", command: "npm test", commands: [{ kind: "explicit", command: "npm test" }],
+    ownerKey: "wrap:frac", runId: null, attemptN: null, checkout: "/checkout/frac-x", command: "npm test", commands: [{ kind: "explicit", command: "npm test" }],
     width: 1, rssBytes: 0, priority: 0, estDurationMs: 2_000.5, holder: { pid: 102, start: "start-102", bootId: "boot-a" },
     proof: "proof-frac-x", waitUntil: null,
   }, undefined, "immediate");
