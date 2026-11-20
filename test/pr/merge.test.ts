@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
-import { prMerge } from "../../src/pr/merge.ts";
+import { closingRefs, prMerge } from "../../src/pr/merge.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject } from "../helpers/project.ts";
@@ -243,4 +243,10 @@ test("#309: the saved worktree issue is the fallback when the PR closes nothing"
   const f = blockedFixture(t, "No closing line here, see #12.");
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
   assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});
+
+test("#309: closingRefs reads every GitHub closing keyword, any case, once per issue", () => {
+  const body = ["close #1", "Closes #2", "closed #3", "FIX #4", "fixes #5", "Fixed: #6", "resolve #7", "Resolves #8", "resolved #9", "Closes #2"].join("\n");
+  assert.deepEqual(closingRefs(body), ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9"]);
+  assert.deepEqual(closingRefs("See #4. Closes nothing. Prefixes #5. o/r#6 closes"), []);
 });

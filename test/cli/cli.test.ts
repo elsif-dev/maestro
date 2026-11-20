@@ -405,6 +405,10 @@ test("USAGE lists pr rerun", () => {
   assert.match(USAGE, /pr merge \[--dry-run\] \[--json\]/);
 });
 
+test("#309: USAGE lists issue relink", () => {
+  assert.match(USAGE, /issue relink \[--worktree PATH\] REF/);
+});
+
 test("_agent-event emits the native event and a subagent notice; ten concurrent hooks all finish", async () => {
   const p = makeProject();
   const fake = fakeCmux(join(p.root, "cmuxbin"));

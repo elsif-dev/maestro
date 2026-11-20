@@ -27,6 +27,7 @@ export const USAGE = `usage: maestro <command> [options]
   issue relations REF
   issue link REF (--parent R | --blocked-by R | --blocks R)
   issue unlink REF (--parent R | --blocked-by R | --blocks R)
+  issue relink [--worktree PATH] REF
   issue comment REF (--body FILE|- | --body-text T)
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
