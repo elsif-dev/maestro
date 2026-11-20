@@ -6,6 +6,7 @@ import { tempDir } from "../helpers/tmp.ts";
 import { join } from "node:path";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import { claimBatch } from "../../src/queue/queue.ts";
+import { buildStack } from "../../src/queue/stack.ts";
 
 test("S10: child ids attach only to an unchanged open attempt and one live member", t => {
   const f = createFakeDrain(); t.after(() => f.close());
@@ -235,34 +236,195 @@ test("F6: original base and aborted_at survive restack and reopen", t => {
   const a = f.store.mergeQueue.insert({ pr: 601, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const b = f.store.mergeQueue.insert({ pr: 602, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
   const batch = f.store.mergeQueue.batches.open({ base_tree: "base-1", entry_ids: [a.id, b.id], at: 3 });
-  const api = f.store.mergeQueue.batches as typeof f.store.mergeQueue.batches & {
-    recordOriginalBaseIfAbsent(id: number, tree: string, at: number): boolean;
-    abortOpen(at: number): number;
-    clearHeads(id: number, entryIds: number[], at: number): boolean;
-    advanceBase(id: number, fromBase: string, toBase: string, at: number): boolean;
-    insertQa(row: unknown): boolean;
-    qaFor(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm"): unknown;
-    classifyQa(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm", attempt: number, outcome: unknown, at: number): boolean;
-    vanishQa(batchId: number, memberKey: string, baseTree: string, phase: "classify" | "confirm", attempt: number, at: number): boolean;
-  };
+  let batches = f.store.mergeQueue.batches;
+  const memberKey = `${a.id},${b.id}`;
 
   // `open` is required to write original_base_tree from the claim base (Task 2).
-  assert.equal((api.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string })?.original_base_tree, "base-1", "F6 open() does not write original_base_tree yet");
+  assert.equal(batches.readOpen({ id: batch.id })?.original_base_tree, "base-1", "F6 open() does not write original_base_tree yet");
 
-  assert.equal(typeof api.recordOriginalBaseIfAbsent, "function", "F6 recordOriginalBaseIfAbsent is not implemented");
-  assert.equal(typeof api.abortOpen, "function", "F6 abortOpen is not implemented");
-  assert.equal(typeof api.clearHeads, "function", "F6 clearHeads is not implemented");
-  assert.equal(typeof api.advanceBase, "function", "F6 advanceBase is not implemented");
-  assert.equal(typeof api.insertQa, "function", "F6 insertQa is not implemented");
-  assert.equal(typeof api.qaFor, "function", "F6 qaFor is not implemented");
-  assert.equal(typeof api.classifyQa, "function", "F6 classifyQa is not implemented");
-  assert.equal(typeof api.vanishQa, "function", "F6 vanishQa is not implemented");
+  assert.equal(typeof batches.recordOriginalBaseIfAbsent, "function", "F6 recordOriginalBaseIfAbsent is not implemented");
+  assert.equal(typeof batches.abortOpen, "function", "F6 abortOpen is not implemented");
+  assert.equal(typeof batches.clearHeads, "function", "F6 clearHeads is not implemented");
+  assert.equal(typeof batches.advanceBase, "function", "F6 advanceBase is not implemented");
+  assert.equal(typeof batches.insertQa, "function", "F6 insertQa is not implemented");
+  assert.equal(typeof batches.qaFor, "function", "F6 qaFor is not implemented");
+  assert.equal(typeof batches.classifyQa, "function", "F6 classifyQa is not implemented");
+  assert.equal(typeof batches.vanishQa, "function", "F6 vanishQa is not implemented");
+
+  const picture = () => {
+    const open = batches.readOpen({ id: batch.id });
+    assert.ok(open);
+    return {
+      base_tree: open.base_tree,
+      updated_at: open.updated_at,
+      qa_class: open.qa_class ?? null,
+      tested_tree: open.tested_tree ?? null,
+      qa_run_id: open.qa_run_id ?? null,
+      inconclusive_retries: open.inconclusive_retries,
+      resolve_cursor: open.resolve_cursor ?? null,
+      original_base_tree: open.original_base_tree ?? null,
+      aborted_at: open.aborted_at ?? null,
+      members: open.members.map(member => ({
+        entry_id: member.entry_id,
+        expected_tree: member.expected_tree ?? null,
+        head_sha: member.head_sha ?? null,
+        pushed_sha: member.pushed_sha ?? null,
+        source_sha: member.source_sha ?? null,
+      })),
+      memos: batches.qaFor(batch.id, memberKey, "base-1", "classify"),
+    };
+  };
 
   // setExpectedTrees and replaceBaseAndExpectedTrees must leave the new columns unchanged across restack and reopen.
+  assert.equal(batches.abortOpen(4), 1);
   const trees = [{ entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" }];
-  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
-  assert.equal((f.store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string; aborted_at?: number })?.original_base_tree, "base-1");
+  assert.equal(batches.setExpectedTrees(batch.id, trees, 5), true);
+  assert.equal(batches.readOpen({ id: batch.id })?.original_base_tree, "base-1");
+  assert.equal(batches.readOpen({ id: batch.id })?.aborted_at, 4);
 
-  const reopened = f.reopen().mergeQueue.batches as typeof api;
-  assert.equal((reopened.readOpen({ id: batch.id }) as unknown as { original_base_tree?: string })?.original_base_tree, "base-1");
+  batches = f.reopen().mergeQueue.batches;
+  assert.equal(batches.readOpen({ id: batch.id })?.original_base_tree, "base-1");
+  assert.equal(batches.readOpen({ id: batch.id })?.aborted_at, 4);
+
+  assert.equal(batches.recordQa(batch.id, { qa_class: "inconclusive", tested_tree: "tree-b", qa_run_id: "qa-1", updated_at: 10 }), true);
+  assert.equal(batches.recordQa(batch.id, {
+    qa_class: "inconclusive", tested_tree: "tree-tip", qa_run_id: "qa-2", updated_at: 11,
+    inconclusive_retries: 1, previousQaRunId: "qa-1",
+  }), true);
+  assert.equal(batches.setResolveCursor(batch.id, "bisect:cursor", 12), true);
+  assert.equal(batches.recordHead(batch.id, a.id, "head-a", 13), true);
+  assert.equal(batches.recordHead(batch.id, b.id, "head-b", 14), true);
+  assert.equal(batches.recordSourceSha(batch.id, a.id, "source-a", 15), true);
+  assert.equal(batches.recordSourceSha(batch.id, b.id, "source-b", 16), true);
+  assert.equal(batches.insertQa({ batchId: batch.id, memberKey, baseTree: "base-1", phase: "classify", attempt: 1, at: 17, qaRunId: "memo-1" }), true);
+
+  const beforeAdvance = picture();
+  assert.equal(batches.advanceBase(batch.id, "nope", "base-2", 18), false);
+  assert.equal(batches.advanceBase(batch.id, "base-1", "", 18), false);
+  assert.equal(batches.advanceBase(batch.id, "base-1", "  ", 18), false);
+  assert.deepEqual(picture(), beforeAdvance);
+
+  assert.equal(batches.advanceBase(batch.id, "base-1", "base-2", 19), true);
+  const advanced = picture();
+  assert.equal(advanced.base_tree, "base-2");
+  assert.equal(advanced.updated_at, 19);
+  const { base_tree: _advancedBase, updated_at: _advancedAt, ...advancedRest } = advanced;
+  const { base_tree: _previousBase, updated_at: _previousAt, ...previousRest } = beforeAdvance;
+  assert.deepEqual(advancedRest, previousRest);
+
+  assert.equal(batches.clearHeads(batch.id, [a.id], 20), true);
+  assert.equal(batches.headOf(batch.id, a.id), undefined);
+  assert.equal(batches.pushedShaOf(batch.id, a.id), undefined);
+  assert.equal(batches.sourceShaOf(batch.id, a.id), "source-a");
+  assert.equal(batches.headOf(batch.id, b.id), "head-b");
+  assert.equal(batches.pushedShaOf(batch.id, b.id), "head-b");
+  assert.equal(batches.sourceShaOf(batch.id, b.id), "source-b");
+  assert.equal(batches.readOpen({ id: batch.id })?.members.find(member => member.entry_id === a.id)?.expected_tree, "tree-a");
+  assert.equal(batches.readOpen({ id: batch.id })?.members.find(member => member.entry_id === b.id)?.expected_tree, "tree-b");
+
+  const afterClear = picture();
+  for (const entryIds of [[], [a.id, a.id], [999_999]]) {
+    assert.equal(batches.clearHeads(batch.id, entryIds, 21), false);
+    assert.deepEqual(picture(), afterClear);
+  }
+
+  assert.equal(batches.classifyQa(batch.id, memberKey, "base-1", "classify", 1, {
+    class: "real_red", testedTree: "tree-tip", failureCount: 2, failureNames: ["a.test", "b.test"],
+  }, 22), true);
+  const classified = batches.qaFor(batch.id, memberKey, "base-1", "classify")[0];
+  assert.equal(classified?.state, "classified");
+  assert.equal(classified?.class, "real_red");
+  assert.deepEqual(classified?.failureNames, ["a.test", "b.test"]);
+  assert.equal(batches.classifyQa(batch.id, memberKey, "base-1", "classify", 1, {
+    class: "green", testedTree: "tree-tip", failureCount: 0, failureNames: [],
+  }, 23), false);
+  assert.deepEqual(batches.qaFor(batch.id, memberKey, "base-1", "classify")[0], classified);
+  assert.equal(batches.vanishQa(batch.id, memberKey, "base-1", "classify", 1, 24), false);
+  assert.equal(batches.insertQa({ batchId: batch.id, memberKey, baseTree: "base-1", phase: "classify", attempt: 1, at: 25 }), false);
+  assert.equal(batches.insertQa({ batchId: batch.id, memberKey, baseTree: "base-1", phase: "classify", attempt: 2, at: 26, qaRunId: "memo-2" }), true);
+  assert.equal(batches.vanishQa(batch.id, memberKey, "base-1", "classify", 2, 27), true);
+  const memoRows = batches.qaFor(batch.id, memberKey, "base-1", "classify");
+  assert.equal(memoRows.length, 2);
+  assert.equal(memoRows[1]?.state, "vanished");
+  assert.equal(memoRows[1]?.class, "inconclusive");
+  assert.equal(memoRows[1]?.inconclusiveReason, "timeout");
+  assert.equal(batches.vanishQa(batch.id, memberKey, "base-1", "classify", 2, 28), false);
+  assert.deepEqual(batches.qaFor(batch.id, memberKey, "base-1", "classify")[1], memoRows[1]);
+  const insertAttempt = batches.insertQa as (row: { batchId: number; memberKey: string; baseTree: string; phase: "classify"; attempt: number; at: number }) => boolean;
+  assert.equal(insertAttempt({ batchId: batch.id, memberKey, baseTree: "base-1", phase: "classify", attempt: 3, at: 29 }), false);
+  assert.equal(batches.qaFor(batch.id, memberKey, "base-1", "classify").length, 2);
+
+  batches = f.reopen().mergeQueue.batches;
+  const reopenedMemos = batches.qaFor(batch.id, memberKey, "base-1", "classify");
+  assert.deepEqual(reopenedMemos, memoRows);
+  assert.equal(reopenedMemos[1]?.state, "vanished");
+  assert.equal(reopenedMemos[1]?.class, "inconclusive");
+  assert.equal(reopenedMemos[1]?.inconclusiveReason, "timeout");
+  assert.equal(batches.readOpen({ id: batch.id })?.original_base_tree, "base-1");
+  assert.equal(batches.readOpen({ id: batch.id })?.aborted_at, 4);
+
+  assert.equal(batches.removeMember(batch.id, b.id, 30), true);
+  const removedHeads = {
+    head: batches.headOf(batch.id, b.id),
+    pushed: batches.pushedShaOf(batch.id, b.id),
+    source: batches.sourceShaOf(batch.id, b.id),
+  };
+  const afterRemove = picture();
+  assert.equal(batches.clearHeads(batch.id, [b.id], 31), false);
+  assert.deepEqual(picture(), afterRemove);
+  assert.deepEqual({
+    head: batches.headOf(batch.id, b.id),
+    pushed: batches.pushedShaOf(batch.id, b.id),
+    source: batches.sourceShaOf(batch.id, b.id),
+  }, removedHeads);
+
+  assert.equal(batches.replaceBaseAndExpectedTrees(batch.id, "base-2", "base-3", [{ entry_id: a.id, expected_tree: "tree-a2" }], 32), true);
+  const restacked = batches.readOpen({ id: batch.id });
+  assert.equal(restacked?.base_tree, "base-3");
+  assert.equal(restacked?.original_base_tree, "base-1");
+  assert.equal(restacked?.aborted_at, 4);
+  assert.equal(restacked?.members.find(member => member.entry_id === a.id)?.expected_tree, "tree-a2");
+  assert.equal(batches.qaFor(batch.id, memberKey, "base-1", "classify").length, 2);
+
+  batches = f.reopen().mergeQueue.batches;
+  assert.equal(batches.readOpen({ id: batch.id })?.original_base_tree, "base-1");
+  assert.equal(batches.readOpen({ id: batch.id })?.aborted_at, 4);
+  assert.equal(batches.qaFor(batch.id, memberKey, "base-1", "classify")[1]?.inconclusiveReason, "timeout");
+
+  const lone = f.store.mergeQueue.insert({ pr: 609, branch: "z", worktree: "/z", report_to: "o", enqueued_at: 90, state: "integrating", updated_at: 90 });
+  const closedBatch = batches.open({ base_tree: "closed-base", entry_ids: [lone.id], at: 91 });
+  assert.equal(batches.removeMember(closedBatch.id, lone.id, 92), true);
+  assert.equal(batches.closeEmpty(closedBatch.id, 93), true);
+  const closedDb = new DatabaseSync(f.dbPath);
+  const closedRow = () => closedDb.prepare("SELECT base_tree, updated_at, original_base_tree, aborted_at FROM merge_queue_batches WHERE id = ?").get(closedBatch.id);
+  const closedBefore = { ...closedRow() };
+  assert.equal(batches.advanceBase(closedBatch.id, "closed-base", "later", 94), false);
+  assert.deepEqual({ ...closedRow() }, closedBefore);
+  closedDb.close();
+
+  const root = tempDir("f6-original-base-");
+  f.store.mergeQueue.setLock({ heartbeat_at: 60, generation: 1, state: "running", run_id: "run", run_allowlist: [] });
+  const clearOriginal = (id: number) => {
+    const db = new DatabaseSync(f.dbPath);
+    try { db.prepare("UPDATE merge_queue_batches SET original_base_tree = NULL WHERE id = ?").run(id); }
+    finally { db.close(); }
+  };
+  const c = f.store.mergeQueue.insert({ pr: 603, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 60, state: "integrating", updated_at: 60 });
+  const d = f.store.mergeQueue.insert({ pr: 604, branch: "d", worktree: "/d", report_to: "o", enqueued_at: 61, state: "integrating", updated_at: 61 });
+  const fill = batches.open({ base_tree: "base-fill", entry_ids: [c.id, d.id], at: 62 });
+  clearOriginal(fill.id);
+  assert.equal(batches.readOpen({ id: fill.id })?.original_base_tree, undefined);
+  f.setMain("base-fill");
+  const filled = buildStack(f.store, fill.id, f, { run_id: "run", generation: 1 }, root, { now: () => 63 });
+  assert.equal(filled.batch.original_base_tree, "base-fill");
+  assert.equal(batches.readOpen({ id: fill.id })?.original_base_tree, "base-fill");
+
+  const merged = f.store.mergeQueue.insert({ pr: 605, branch: "e", worktree: "/e", report_to: "o", enqueued_at: 70, state: "merged", merge_sha: "sha-e", updated_at: 70 });
+  const live = f.store.mergeQueue.insert({ pr: 606, branch: "f", worktree: "/f", report_to: "o", enqueued_at: 71, state: "integrating", updated_at: 71 });
+  const blocked = batches.open({ base_tree: "base-merged", entry_ids: [merged.id, live.id], at: 72 });
+  clearOriginal(blocked.id);
+  assert.equal(batches.recordOriginalBaseIfAbsent(blocked.id, "base-merged", 73), false);
+  f.setMain("base-merged");
+  assert.throws(() => buildStack(f.store, blocked.id, f, { run_id: "run", generation: 1 }, root, { now: () => 74 }), /unavailable/);
+  assert.equal(batches.readOpen({ id: blocked.id })?.original_base_tree, undefined);
 });

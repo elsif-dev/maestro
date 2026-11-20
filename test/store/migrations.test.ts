@@ -834,6 +834,7 @@ test("merge-queue-batching F10 an empty store holds a full batch: id, FIFO membe
       id: batchId, state: "closed", base_tree: "tree-base", stack_worktree: "/wt/stack", qa_class: "real_red",
       tested_tree: "tree-3", qa_run_id: "run-qa", inconclusive_retries: 1,
       resolve_cursor: '{"subset":[12,13],"base":"tree-1"}', claimed_at: 1000, closed_at: 2080, duration_ms: 1080, updated_at: 2080,
+      original_base_tree: null, aborted_at: null,
     });
     const closed = db.prepare("SELECT id, duration_ms FROM merge_queue_batches WHERE closed_at IS NOT NULL ORDER BY closed_at DESC").all().map((r) => ({ ...r }));
     assert.deepEqual(closed, [{ id: batchId, duration_ms: 1080 }]);
