@@ -25,7 +25,7 @@
 
 ## Waves
 
-Wave 1 is Task 1 alone. It writes the failing S1–S19 tests in the files the QA plan names. Wave 2 is Tasks 2, 3, 4, 5, and 6 together: the store read, the pure ETA module, the status-text hint plus the two optional `StatusEntry` fields, the replay counters, and the sign-off seed. They depend only on Task 1, and their file lists are disjoint. Wave 3 is Task 7 alone. It wires the shared read helper into `queueStatus` and `queueWait` and needs the store method and `eta.ts` from wave 2. Wave 4 is Task 8 alone. It checks the CLI and MCP pass-through after render and the helper exist, then runs the full suite. No two tasks in the same wave touch the same file.
+Wave 1 is Task 1 alone. It writes the failing S1–S19 tests in the files the QA plan names. Wave 2 is Tasks 2, 3, 4, 5, and 6 together: the store read, the pure ETA module, the status-text hint plus the two optional `StatusEntry` fields, the replay counters, and the sign-off seed. They depend only on Task 1, and their file lists are disjoint. Wave 3 is Task 7 alone. It wires the shared read helper into `queueStatus` and `queueWait` and needs the store method and `eta.ts` from wave 2, plus Task 4's optional `StatusEntry` fields in the same `src/queue/ops.ts`. Wave 4 is Task 8 alone. It checks the CLI and MCP pass-through after render and the helper exist, then runs the full suite. No two tasks in the same wave touch the same file.
 
 ### Task 1. Write failing tests for all F9 automated scenarios
 
@@ -195,7 +195,7 @@ Do not add an automated test for the script. The QA plan does not name one. Smok
 **Role:** dev
 **Tier:** pool
 **Wave:** 3
-**Depends on:** Task 1, Task 2, Task 3
+**Depends on:** Task 1, Task 2, Task 3, Task 4
 **Files:** src/queue/ops.ts
 **Covers:** S2, S3, S4, S5, S6, S7, S8, S9, S11, S12, S13, S15, S16, S17, S19
 
