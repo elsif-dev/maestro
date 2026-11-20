@@ -14,7 +14,7 @@ export const TERMINAL: readonly QueueState[] = ["merged", "failed", "dequeued"];
 
 const LEGAL_TRANSITIONS: Record<QueueState, readonly QueueState[]> = {
   queued: [],
-  integrating: ["testing", "reviewing", "bounced", "failed"],
+  integrating: ["testing", "reviewing", "merging", "bounced", "failed"],
   testing: ["reviewing", "bounced", "failed"],
   reviewing: ["merging", "bounced", "failed"],
   merging: ["merged", "bounced", "failed"],

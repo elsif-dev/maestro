@@ -59,7 +59,19 @@ export type Ctx = {
   spawnWaiter?: (options: { argv: string[]; cwd: string; env: Record<string, string>; detached: true; stderr: number }) => Promise<{ pid: number }>;
   budgetRefresh?: BudgetRefresher;
   hostProbe?: Pick<HostProbe, "load1" | "cores">;
+  mcpDaemon?: () => Promise<{ url: string }>;
 };
+
+/** Resolve a Claude worker's daemon URL for this attempt; other runtimes stay on stdio. */
+export async function mcpUrlForAttempt(ctx: Ctx, runtime: string): Promise<string | undefined> {
+  if (runtime !== "claude" || !ctx.mcpDaemon) return undefined;
+  return (await ctx.mcpDaemon()).url;
+}
+
+export function mcpDaemonFailure(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  return `MCP daemon startup failed: ${reason}. Set MAESTRO_MCP_DAEMON=off to use stdio MCP.`;
+}
 
 export function budgetRefresherFor(ctx: Ctx): BudgetRefresher {
   if (ctx.budgetRefresh) return ctx.budgetRefresh;
@@ -292,6 +304,7 @@ export function buildAttempt(
   briefFile?: string,
   /** Queue role only: this run's realpath-validated owner worktrees, frozen for the drain. */
   queueWorktrees?: string[],
+  mcpUrl?: string,
 ): Attempt {
   const dir = runsDir(ctx.cfg);
   mkdirSync(dir, { recursive: true });
@@ -304,7 +317,7 @@ export function buildAttempt(
   // Merge-queue children (qa, reviewer) only report results; they never record sign-off verdicts (#159).
   // A plain --test run keeps its role's scopes: the test output is context, not a narrower task (#176).
   const queueChild = run.tags[QUEUE_CHILD_TAG] !== undefined;
-  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && !queueChild ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])]);
+  const token = mintToken(ctx.store, run.id, ctx.now(), [...(run.task_tree ? [`tasks:${run.task_tree}`] : []), ...(role.grants.issues ? ["issues"] : []), ...(role.grants.signoff && !queueChild ? ["signoff"] : []), ...(isQueueRole ? ["queue"] : [])], { checkout: run.checkout, kind: "worker" });
   const task = run.task_tree ? ctx.store.tasks.list(run.task_tree).find(item => item.assignee === run.id) : undefined;
   const agentEvent = [...ctx.self, "_agent-event", `${run.id}/${n}`];
   const binFile = binFileFor(ctx.self);
@@ -336,7 +349,7 @@ export function buildAttempt(
     grants: role.grants,
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
-    inbox: { node: ctx.self[0]!, main: ctx.self[1]! },
+    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(place.tier.runtime === "claude" && mcpUrl ? { url: mcpUrl } : {}) },
     agentEvent,
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),
@@ -601,6 +614,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     probe: ctx.probe,
     budgets: { snapshots, overrides: store.budget.overrides() },
   });
+  const mcpUrl = await mcpUrlForAttempt(ctx, place.tier.runtime);
   budgetRefresherFor(ctx).kick([...subscriptions(cfg.billing)], ctx.now());
 
   const now = ctx.now();
@@ -650,7 +664,7 @@ export async function dispatch(ctx: Ctx, o: DispatchOpts): Promise<({ run_id: st
     if (bound) run.task_tree = bound.tree_id;
     const brief = bound ? `${frame({ id: bound.task.id, kind: "task", from: bound.task.created_by,
       body: `${bound.task.title}\n\n${bound.task.body ?? ""}` })}\n\n${o.brief}` : o.brief;
-    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees);
+    const a = buildAttempt(ctx, run, 1, place, role, brief, place.fellBack && place.reason ? place.reason : undefined, undefined, o.mux, undefined, queueWorktrees, mcpUrl);
     writeFileSync(run.brief_path, brief);
     const commands = commandsFor(ctx, run, a);
     if (commands.length > 0) {

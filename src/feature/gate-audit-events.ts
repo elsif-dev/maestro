@@ -1,5 +1,7 @@
 import type { GateEvent } from "../store/store.ts";
 
+export const PRE_OPT_IN_SOURCE = "pre-opt-in ask";
+
 export type AuditFinding = { text: string; blocking: boolean; reason?: string };
 export type RoundVerdict = "approved" | "blocked" | "failed";
 export type GateVerdict = RoundVerdict | "escalated" | "changes-requested";
@@ -30,9 +32,111 @@ export type AuditGate = {
   human_verdict?: HumanVerdict;
   human_reason?: string;
   human_path?: true;
+  source?: string;
+  path_reason?: string;
+  revision_hash?: string;
+  ready_at?: string;
+  opted_in_at?: string;
 };
 
-export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
+/** The fields carried by a pre-opt-in human verdict, kept distinct from `source` fallbacks. */
+export type PreOptInVerdict = {
+  source: string;
+  path_reason: string;
+  reason: string;
+  revision_hash: string;
+  ready_at: string;
+  opted_in_at: string;
+};
+
+/** The latest recorded wait for one plan gate, projected from its gate_wait event. */
+export type AuditWait = {
+  stage: "hld" | "qa-plan" | "plan";
+  path: string;
+  revision_hash: string;
+  cohort: "critic-approved" | "escalated" | "human-path";
+  ready_at: string;
+  ready_source: "gate_start" | "ready_commit";
+  approval_commit: string;
+  approval_at: string;
+  wait_ms: number;
+};
+
+export type FeatureAudit = { feature_key: string; gates: AuditGate[]; waits?: AuditWait[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAuditFinding(value: unknown): value is AuditFinding {
+  if (!isRecord(value)) return false;
+  if (typeof value.text !== "string" || typeof value.blocking !== "boolean") return false;
+  if (value.reason !== undefined && typeof value.reason !== "string") return false;
+  return true;
+}
+
+function isAuditRound(value: unknown): value is AuditRound {
+  if (!isRecord(value)) return false;
+  if (typeof value.round_number !== "number") return false;
+  if (!Array.isArray(value.findings) || !value.findings.every(isAuditFinding)) return false;
+  if (value.verdict !== "approved" && value.verdict !== "blocked" && value.verdict !== "failed") return false;
+  if (value.strongest_objection !== undefined && typeof value.strongest_objection !== "string") return false;
+  if (value.same_runtime !== undefined && typeof value.same_runtime !== "boolean") return false;
+  if (value.failure_reason !== undefined && typeof value.failure_reason !== "string") return false;
+  return true;
+}
+
+function isAuditEscalation(value: unknown): value is AuditEscalation {
+  if (!isRecord(value)) return false;
+  if (typeof value.author_position !== "string" || typeof value.critic_position !== "string") return false;
+  if (typeof value.strongest_objection !== "string") return false;
+  if (!Array.isArray(value.open_blocking_findings) || !value.open_blocking_findings.every((v) => typeof v === "string")) return false;
+  return true;
+}
+
+function isAuditGate(value: unknown): value is AuditGate {
+  if (!isRecord(value)) return false;
+  if (value.stage !== "hld" && value.stage !== "qa-plan" && value.stage !== "plan") return false;
+  if (typeof value.path !== "string") return false;
+  if (!Array.isArray(value.rounds) || !value.rounds.every(isAuditRound)) return false;
+  const verdict = value.verdict;
+  if (verdict !== "approved" && verdict !== "blocked" && verdict !== "failed" && verdict !== "escalated" && verdict !== "changes-requested") return false;
+  if (value.escalation !== undefined && !isAuditEscalation(value.escalation)) return false;
+  if (value.human_verdict !== undefined && value.human_verdict !== "approved" && value.human_verdict !== "changes-requested") return false;
+  if (value.human_reason !== undefined && typeof value.human_reason !== "string") return false;
+  if (value.human_path !== undefined && value.human_path !== true) return false;
+  return true;
+}
+
+/** The fields a gate_wait event stores in its data; stage and path come from the gate identity. */
+export type GateWaitData = Pick<AuditWait, "revision_hash" | "cohort" | "ready_at" | "ready_source" | "approval_commit" | "approval_at" | "wait_ms">;
+
+/** Validates the payload a gate_wait writer actually stores. */
+export function isAuditWait(value: unknown): value is GateWaitData {
+  if (!isRecord(value)) return false;
+  if (typeof value.revision_hash !== "string") return false;
+  if (value.cohort !== "critic-approved" && value.cohort !== "escalated" && value.cohort !== "human-path") return false;
+  if (typeof value.ready_at !== "string") return false;
+  if (value.ready_source !== "gate_start" && value.ready_source !== "ready_commit") return false;
+  if (typeof value.approval_commit !== "string" || typeof value.approval_at !== "string") return false;
+  return typeof value.wait_ms === "number";
+}
+
+function isAuditWaitSnapshot(value: unknown): value is AuditWait {
+  if (!isRecord(value)) return false;
+  const data: unknown = value;
+  if (!isAuditWait(data)) return false;
+  if (value.stage !== "hld" && value.stage !== "qa-plan" && value.stage !== "plan") return false;
+  return typeof value.path === "string";
+}
+
+/** Validates a stored audit snapshot's shape before it is trusted as a FeatureAudit. */
+export function isFeatureAudit(value: unknown): value is FeatureAudit {
+  if (!isRecord(value)) return false;
+  if (typeof value.feature_key !== "string") return false;
+  if (!Array.isArray(value.gates) || !value.gates.every(isAuditGate)) return false;
+  return value.waits === undefined || (Array.isArray(value.waits) && value.waits.every(isAuditWaitSnapshot));
+}
 
 export type AuditEntry =
   | { kind: "round"; event: GateEvent; data: Record<string, unknown>; round: AuditRound }
@@ -49,6 +153,7 @@ export type NormalizedGateEvents = {
   escalation?: AuditEscalation;
   humanVerdict?: HumanVerdict;
   humanReason?: string;
+  preOptInVerdict?: PreOptInVerdict;
   humanPath: boolean;
   verdict: GateVerdict;
   reportable: boolean;
@@ -149,6 +254,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
   let escalation: AuditEscalation | undefined;
   let humanVerdict: HumanVerdict | undefined;
   let humanReason: string | undefined;
+  let preOptInVerdict: PreOptInVerdict | undefined;
   let humanPath = false;
   let humanVerdictEvents = 0;
   for (const entry of entries) {
@@ -158,6 +264,16 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
       humanVerdictEvents++;
       if (entry.humanVerdict) humanVerdict = entry.humanVerdict;
       if (entry.data.reason !== undefined) humanReason = text(entry.data.reason);
+      if (entry.data.source === PRE_OPT_IN_SOURCE) {
+        preOptInVerdict = {
+          source: text(entry.data.source),
+          path_reason: text(entry.data.path_reason),
+          reason: text(entry.data.reason),
+          revision_hash: text(entry.data.revision_hash),
+          ready_at: text(entry.data.ready_at),
+          opted_in_at: text(entry.data.opted_in_at),
+        };
+      }
     } else if (entry.kind === "human_path") humanPath = true;
   }
 
@@ -170,6 +286,7 @@ export function normalizeGateEvents(events: GateEvent[]): NormalizedGateEvents {
     ...(escalation ? { escalation } : {}),
     ...(humanVerdict ? { humanVerdict } : {}),
     ...(humanReason !== undefined ? { humanReason } : {}),
+    ...(preOptInVerdict ? { preOptInVerdict } : {}),
     humanPath,
     verdict,
     reportable: rounds.length > 0 || humanVerdictEvents > 0,

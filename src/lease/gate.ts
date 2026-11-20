@@ -64,6 +64,13 @@ function concludeAdmissionFailure(ctx: LeaseCtx, run: Run, attempt: Attempt, rea
   return concludeHostFailure(ctx, ctx.store.getRun(run.id) ?? run);
 }
 
+function estimatedDuration(ctx: LeaseCtx, checkout: string, commands: ReturnType<typeof sizePrefix>["commands"]): number | undefined {
+  const durations = commands
+    .map(command => ctx.store.commandSamples.medianWall(checkout, command.kind, command.command))
+    .filter((duration): duration is number => duration !== undefined);
+  return durations.length > 0 ? Math.max(...durations) : undefined;
+}
+
 async function spawnWaiter(ctx: LeaseCtx, run: Run): Promise<{ pid: number }> {
   const fd = openSync(`${runsDir(ctx.cfg)}/${run.id}.lease-wait.log`, "a", 0o600);
   try {
@@ -120,7 +127,7 @@ export async function ensureWaiter(ctxArg: Ctx, runId: string): Promise<void> {
   let admission: ReturnType<typeof admit>;
   try {
     admission = admit(db, d, { runId, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: Math.max(1, Math.ceil(size.cpuRatio)),
-      rssBytes: size.rssBytes, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
+      rssBytes: size.rssBytes, estDurationMs: estimatedDuration(ctx, run.checkout, size.commands), priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof: newProof(), waitUntil: run.lease_wait_until ?? null }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (((errorCode(error) ?? 0) & 0xff) === 19) return; // UNIQUE means another recovery admitted the prefix.
     throw error;
@@ -170,7 +177,7 @@ export async function leaseThenHost(ctxArg: Ctx, run: Run, attempt: Attempt, pre
   let admission: ReturnType<typeof admit>;
   try {
     admission = admit(db, d, { runId: run.id, attemptN: attempt.n, checkout: run.checkout, commands: size.commands, width: Math.max(1, Math.ceil(size.cpuRatio)),
-      rssBytes: size.rssBytes, priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
+      rssBytes: size.rssBytes, estDurationMs: estimatedDuration(ctx, run.checkout, size.commands), priority: run.lease_priority === 1 ? 1 : 0, holder: { pid: process.pid, start: meStart, bootId: bid }, proof,
       waitUntil: ctx.cfg.lease_max_wait_s === undefined ? null : now + ctx.cfg.lease_max_wait_s * 1000 }, ctx.cfg.leaseCapacity);
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("remained busy")) throw error;

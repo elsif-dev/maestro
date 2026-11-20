@@ -32,6 +32,20 @@ test("feature gate renders the shared approved envelope as labels and JSON", asy
     revision_hash: hash, round_count: 1, action: "approved", same_runtime: true, strongest_objection: "Delivery risk" });
 });
 
+test("F5 S13 feature gate-ask accepts gate documents and reports idempotent JSON", async () => {
+  const p = gateRepo(false);
+  for (const [path, stage] of [[".maestro/docs/features/demo/F2-gate/architecture.md", "hld"],
+    [".maestro/docs/features/demo/F2-gate/qa-plan.md", "qa-plan"], [gatePath, "plan"]] as const) {
+    const first = await cli(p, "gate-ask", path, "--json");
+    assert.equal(first.code, 0, first.stderr);
+    assert.deepEqual(JSON.parse(first.stdout), { feature_key: gateKey, stage, path,
+      revision_hash: revisionHash(readFileSync(join(p.root, path), "utf8"), path), recorded: true });
+    const again = await cli(p, "gate-ask", path, "--json");
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(JSON.parse(again.stdout).recorded, false);
+  }
+});
+
 test("feature gate errors retain code and fields in plain text and JSON", async () => {
   const p = gateRepo(false);
   const plain = await cli(p, "gate", gatePath, "--author-run", p.authorId);

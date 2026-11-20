@@ -12,9 +12,13 @@ Run `maestro feature check <folder>/qa-plan.md` and review scenario coverage aga
 
 ## Gate
 
-Call `open_page` with `ref: <ref>, kind: 'qa-plan'` (or `maestro open --ref <ref> --kind qa-plan` if MCP is unavailable) and print the returned URL in the message, then ask.
+Call `maestro feature gate <folder>/qa-plan.md --author-run <qa run id>` (or `feature_gate`). On the thrown `GateError` with code `unlisted_stage`, fall through to this unchanged block:
+
+Call `open_page` with `ref: <ref>, kind: 'qa-plan'` (or `maestro open --ref <ref> --kind qa-plan` if MCP is unavailable), print the returned URL in the message, then call `maestro feature gate-ask <folder>/qa-plan.md` (or `feature_gate_ask`) once immediately before the ask.
 
 AskUserQuestion: “Approve this QA plan and its scenario coverage?” Options: “Approve QA plan (Recommended)”; “Request changes”.
+
+Otherwise, follow `critic-gate.md`'s action table for `<folder>/qa-plan.md`.
 
 ## On changes
 

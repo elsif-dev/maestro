@@ -1,0 +1,27 @@
+# Session summary
+
+Started: 2026-11-16T15:00:00.000Z
+
+## Throughput
+
+Throughput unavailable: no samples
+
+## Costs
+
+- sonnet / claude: 5 runs, $0.000000
+
+## Worktrees
+
+- /repo/wt/F7 (feat/agent-gates-mockup-ux-f7): blocked
+
+## Plan-gate audits
+
+### agent-gates-mockup-ux/F7-audit-in-session-wrapup
+
+#### plan — escalated
+- Round 1: blocked; same runtime: no.
+  - Blocking finding (missing requirement): Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.
+- Escalation: author position: Capture when summary is written; critic position: Capture must finish before cleanup starts.
+  - Open blocking finding: Retry behavior is unspecified.
+  - Strongest objection: The plan cannot prove capture precedes removal.

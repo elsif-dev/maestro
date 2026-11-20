@@ -13,7 +13,7 @@ import { judge } from "./checks.ts";
 import { prClient } from "./github-pr.ts";
 
 export type GateName = "pr-open" | "mergeable" | "checks" | "review-threads" | "blocking-issues" | "docs-approved" | "qa" | "reviewer" | "signoff" | "merge";
-export type Gate = { name: GateName; ok: boolean; detail: string };
+export type Gate = { name: GateName; ok: boolean; detail: string; error?: { op: "read" | "merge"; detail: string } };
 export type Kind = "user-facing" | "backend" | "mixed";
 export type GateDeps = {
   client: Pick<ReturnType<typeof prClient>, "get" | "checks" | "reviewThreads">;
@@ -47,7 +47,7 @@ export function classify(d: Pick<GateDeps, "feature" | "cfg" | "changedPaths">):
 
 function matchesAny(paths: string[], globs: string[]): boolean { return paths.some(path => matches(path, globs)); }
 
-function reviewerVerdict(result: unknown): boolean {
+export function reviewerVerdict(result: unknown): boolean {
   if (typeof result !== "string") return false;
   let verdict: string | null = null;
   for (const line of result.split(/\r?\n/)) {
@@ -88,7 +88,7 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
     if (userFacing) kind = "user-facing";
   }
   const gates: Gate[] = [];
-  const add = async (name: GateName, body: () => Pick<Gate, "ok" | "detail"> | Promise<Pick<Gate, "ok" | "detail">>) => {
+  const add = async (name: GateName, body: () => Pick<Gate, "ok" | "detail" | "error"> | Promise<Pick<Gate, "ok" | "detail" | "error">>) => {
     try { gates.push({ name, ...await body() }); }
     catch (error) { gates.push({ name, ...fail(firstLine(error)) }); }
   };
@@ -101,7 +101,7 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
   try { tree = execFileSync("git", ["-C", o.worktree, "rev-parse", `${head}^{tree}`], { encoding: "utf8", env: d.env, stdio: ["ignore", "pipe", "pipe"] }).trim(); }
   catch (error) { treeError = error; }
   await add("pr-open", () => {
-    if (pullError) throw pullError;
+    if (pullError) return { ...fail(firstLine(pullError)), error: { op: "read" as const, detail: firstLine(pullError) } };
     if (!pull) return fail("PR not found");
     if (pull.state !== "open") return fail("PR is closed");
     if (pull.draft) return fail("PR is a draft");

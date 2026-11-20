@@ -27,7 +27,13 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
   const result = (): MergeResult => ({ mergeable: gates.every(g => g.ok), merged: false, kind, pr: state.number, url: state.url, head, gates });
   try {
     const client = prClient({ repo: resolveRepo(ctx.cfg, worktree, ctx.env), env: ctx.env, bin: o.bin });
-    const pull = await client.get(state.number);
+    let pull: Awaited<ReturnType<typeof client.get>>;
+    try { pull = await client.get(state.number); }
+    catch (error) {
+      const detail = firstLine(error);
+      gates.push({ name: "pr-open", ok: false, detail, error: { op: "read", detail } });
+      return result();
+    }
     const info = featureRoot(worktree, ctx.env);
     let feature: GateDeps["feature"] = null;
     let featureError: unknown;
@@ -51,8 +57,8 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
     const evaluated = await evaluateGates(deps, { worktree, pr: state.number, localHead: headOf(worktree, ctx.env) });
     ({ kind, head, gates } = evaluated);
     if (featureError !== undefined || diffError !== undefined) gates = gates.map(g => {
-      if (g.name === "docs-approved" && featureError !== undefined) return { name: g.name, ok: false, detail: firstLine(featureError) };
-      if (g.name === "pr-open" && diffError !== undefined) return { name: g.name, ok: false, detail: `cannot diff ${state.base}...HEAD: ${firstLine(diffError)}` };
+      if (g.name === "docs-approved" && featureError !== undefined) return { ...g, ok: false, detail: firstLine(featureError) };
+      if (g.name === "pr-open" && diffError !== undefined) return { ...g, ok: false, detail: `cannot diff ${state.base}...HEAD: ${firstLine(diffError)}` };
       return g;
     });
     if (gates.some(g => !g.ok) || o.dryRun) return result();
@@ -62,10 +68,17 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
         gates = gates.map(g => g.name === "pr-open" ? { name: "pr-open", ok: false, detail: "head moved" } : g);
         return result();
       }
+    } catch (error) {
+      const detail = firstLine(error);
+      gates.push({ name: "merge", ok: false, detail, error: { op: "read", detail } });
+      return result();
+    }
+    try {
       const merged = await client.merge(state.number, { sha: head, method: "merge" });
       return { ...result(), merged: true, merge_sha: merged.sha };
     } catch (error) {
-      gates.push({ name: "merge", ok: false, detail: firstLine(error) });
+      const detail = firstLine(error);
+      gates.push({ name: "merge", ok: false, detail, error: { op: "merge", detail } });
       return result();
     }
   } catch (error) {

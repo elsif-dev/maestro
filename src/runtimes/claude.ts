@@ -119,15 +119,17 @@ export const claude: RuntimeAdapter = {
           ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "stop", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)
           : []),
       ];
+      // Claude expands inline headers, but strips TOKEN names from headersHelper env.
+      // See https://code.claude.com/docs/en/mcp.md, "Which variables a helper can read".
+      const maestro = spec.inbox.url
+        ? { type: "http", url: spec.inbox.url, headers: { Authorization: "Bearer ${MAESTRO_RUN_TOKEN}", "X-Maestro-Checkout": spec.checkout } }
+        : { command: spec.inbox.node, args: [spec.inbox.main, "mcp", "--worker"], env: { MAESTRO_RUN_TOKEN: "${MAESTRO_RUN_TOKEN}" } };
+      // S24 dogfood fallback: a 0600 per-run config file if inline header expansion fails.
       argv.push(
         "--mcp-config",
         JSON.stringify({
           mcpServers: {
-            maestro: {
-              command: spec.inbox.node,
-              args: [spec.inbox.main, "mcp", "--worker"],
-              env: { MAESTRO_RUN_TOKEN: "${MAESTRO_RUN_TOKEN}" },
-            },
+            maestro,
           },
         }),
         "--strict-mcp-config",

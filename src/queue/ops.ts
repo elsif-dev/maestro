@@ -4,7 +4,7 @@ import { stop } from "../dispatch/stop.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
-import type { QueueEntry, QueueLock, QueueState } from "../store/store.ts";
+import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "../store/store.ts";
 import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
@@ -56,10 +56,54 @@ export async function queueEnqueue(
   return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise<{ entries: QueueEntry[]; queue: QueueEntry[]; lock: QueueLock | null; driver: Awaited<ReturnType<typeof queueDriverHealth>> }> {
-  const entries = ctx.store.mergeQueue.list({ all: true });
+export type StatusEntry = QueueEntry & { batch_id?: string; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
+export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
+  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" };
+  incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
+    state: "pending_comparison" | "confirmed_mismatch"; drain: "stopped"; next_step: string } | null };
+
+function batchActivity(batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
+  if (batch.resolve_cursor) return batch.resolve_cursor;
+  if (entry.state !== "testing" && entry.state !== "integrating") return undefined;
+  if (batch.qa_class === "real_red" || batch.qa_class === "inconclusive") return `${batch.qa_class}; handed to F6 bisect; no merge attempted`;
+  if (!batch.qa_class && entry.reason?.includes("restack")) return entry.reason;
+  if (batch.stack_worktree && !batch.qa_class) return "stack ready; new QA required";
+  return undefined;
+}
+
+function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQueueBatch>): { id?: number; fields: { batch_id?: string; batch_activity?: string } } {
+  const batchId = store.mergeQueue.batches.forEntry(entry.id);
+  if (batchId === undefined) return { fields: {} };
+  const batch = open ? open.get(batchId) : store.mergeQueue.batches.readOpen({ id: batchId });
+  const activity = batch && batchActivity(batch, entry);
+  return { id: batchId, fields: { batch_id: `batch-${batchId}`, ...(activity ? { batch_activity: activity } : {}) } };
+}
+
+export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise<QueueStatus> {
+  const batches = ctx.store.mergeQueue.batches;
+  const open = new Map(batches.listOpen().map(batch => [batch.id, batch]));
+  const all = ctx.store.mergeQueue.list({ all: true });
+  const byId = new Map(all.map(entry => [entry.id, entry]));
+  const entries: StatusEntry[] = all.map(entry => {
+    const details = batchDetails(ctx.store, entry, open);
+    if (details.id === undefined) return entry;
+    const row: StatusEntry = { ...entry, ...details.fields };
+    const batch = open.get(details.id);
+    if (!batch) return row;
+    const member = batch.members.find(item => item.entry_id === entry.id);
+    if (entry.state === "merging" && member) {
+      row.batch_progress = { member_index: member.position + 1, total: Math.max(...batch.members.map(item => item.position)) + 1,
+        merged: batch.members.filter(item => byId.get(item.entry_id)?.state === "merged").length };
+    }
+    return row;
+  });
   const lock = ctx.store.mergeQueue.lock();
-  return { entries, queue: entries, lock: lock ?? null, driver: await queueDriverHealth(ctx, deps) };
+  const incidentRow = batches.latestUnresolvedIncident();
+  const incident = incidentRow ? { batch_id: `batch-${incidentRow.batchId}`, landed_pr: incidentRow.landedPr,
+    merge_sha: incidentRow.mergeSha, expected_tree: incidentRow.expectedTree, actual_tree: incidentRow.actualTree,
+    state: incidentRow.state, drain: incidentRow.drain, next_step: incidentRow.nextStep } : null;
+  return { entries, queue: entries, lock: lock ?? null,
+    driver: incident ? { state: "stopped", reason: "tree mismatch" } : await queueDriverHealth(ctx, deps), incident };
 }
 
 export async function queueDequeue(
@@ -159,7 +203,7 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string }
   | { entry_id: number; pr: number; state: "failed"; reason: string }
   | { entry_id: number; pr: number; state: "dequeued" }
-  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
+  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id?: string; batch_activity?: string; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
 > {
   const selected = ctx.store.mergeQueue.latest(o.pr);
   if (!selected) throw new UsageError(`no merge queue entry for pr ${o.pr}`);
@@ -185,7 +229,8 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
     // A launch still being confirmed is transient, so keep waiting, but explain it if the deadline arrives first.
     if (driver || ctx.now() >= deadline) {
       const reported = driver ?? uncertain;
-      return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr), ...(reported ? { driver: reported } : {}) };
+      return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr),
+        ...batchDetails(ctx.store, entry).fields, ...(reported ? { driver: reported } : {}) };
     }
     await sleep(100);
   }

@@ -10,7 +10,8 @@ import { hashRenderables, type RenderableHashes } from "../ux/renderables.ts";
 import { classifyUxPath, recordUxApproval, startUx, type UxGateEvents } from "./ux-gate.ts";
 import { GateError } from "./gate-error.ts";
 import { revisionHash, renderGateAudit } from "./gate-doc.ts";
-import type { GateEvent, GateEventsReader } from "../store/store.ts";
+import { recordGateWait } from "./gate-wait.ts";
+import type { GateEvent, GateEvents, GateEventsReader } from "../store/store.ts";
 
 export type Approval = { root: string; path: string; type: DocType; key: string; commit: string; ref: FeatureRef; env: Record<string, string> };
 export type Mirror = (a: Approval) => Promise<void>;
@@ -19,7 +20,7 @@ type ApprovalResult = { commit: string; type: DocType; key: string; mirror: "don
   | { error: 'store_unavailable'; stage: 'ux' }
   | { error: 'ux_mockups_unavailable'; stage: 'ux'; reason: string };
 type ApproveInput = { root: string; path: string; ref: FeatureRef; roles: string[]; env: Record<string, string>; mirror?: Mirror; events?: UxGateEvents; now?: () => number;
-  autoApprove?: string[]; gateEvents?: GateEventsReader; preOptInClassification?: (events: GateEvent[]) => boolean };
+  autoApprove?: string[]; gateEvents?: GateEvents; gateWaitEvents?: GateEvents; preOptInClassification?: (events: GateEvent[]) => boolean };
 
 /** Returns undefined for store failures and a structured result for unsafe mockups. */
 function classifyForApproval(o: ApproveInput, events: UxGateEvents): 'rendered' | 'prose' | 'new' | undefined | { error: 'ux_mockups_unavailable'; stage: 'ux'; reason: string } {
@@ -55,10 +56,14 @@ function requireGateEvidence(o: { root: string; path: string; ref: FeatureRef; t
   const verdicts = events.filter(event => event.type === "human_verdict");
   const latestHuman = verdicts.at(-1);
   const changedRequest = latestHuman && (data(latestHuman).verdict === "changes-requested" || data(latestHuman).verdict === "changes_requested");
-  const pathEntered = events.some(event => event.type === "escalation" || event.type === "human_path") ||
+  const criticPath = events.some(event => event.type === "escalation" ||
+    event.type === "human_path" && data(event).source !== "pre-opt-in ask");
+  const pathEntered = criticPath || events.some(event => event.type === "human_path") ||
     (o.preOptInClassification?.(events) ?? false);
+  const classifiedPreOptIn = o.preOptInClassification?.(events) ?? false;
   const humanApproval = latestHuman && data(latestHuman).verdict === "approve" && data(latestHuman).revision_hash === hash &&
-    (pathEntered || data(latestHuman).source === "pre-opt-in ask");
+    (criticPath ? pathEntered : classifiedPreOptIn ? data(latestHuman).source === "pre-opt-in ask" &&
+      data(latestHuman).path_reason === "pre-opt-in ask" : pathEntered);
   const critic = events.findLast(event => {
     if (event.type !== "round" || data(event).outcome !== "approve") return false;
     const round = data(event);
@@ -162,7 +167,16 @@ async function finishApproval(o: ApproveInput, type: DocType, commit: string, ux
   return { ...result, ux_approval: { digest: ux.digest, files: ux.files.length } };
 }
 
-async function mirrorResult(o: { root: string; path: string; ref: FeatureRef; env: Record<string, string>; mirror?: Mirror }, type: DocType, commit: string): Promise<ApprovalResult> {
+async function mirrorResult(o: { root: string; path: string; ref: FeatureRef; env: Record<string, string>; mirror?: Mirror;
+  gateEvents?: GateEvents; gateWaitEvents?: GateEvents; now?: () => number }, type: DocType, commit: string): Promise<ApprovalResult> {
+  const stage = gateStage(type);
+  const waitEvents = o.gateEvents ?? o.gateWaitEvents;
+  if (stage && waitEvents) {
+    try {
+      const hash = revisionHash(readFileSync(`${o.root}/${o.path}`, "utf8"), o.path);
+      recordGateWait({ root: o.root, env: o.env, ref: o.ref, stage, path: o.path, events: waitEvents, hash, commit, now: o.now });
+    } catch { /* wait recording never changes an already-completed approval */ }
+  }
   if (!o.mirror) return { commit, type, key: o.ref.key, mirror: "skipped" };
   try {
     await o.mirror({ root: o.root, path: o.path, type, key: o.ref.key, commit, ref: o.ref, env: o.env });

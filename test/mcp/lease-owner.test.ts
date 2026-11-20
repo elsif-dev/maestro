@@ -65,6 +65,40 @@ function row(dbPath: string, id: number): Record<string, unknown> | undefined {
   finally { db.close(); }
 }
 
+test("shared controller server resolves caller identity for each lease call", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  let calls = 0;
+  const server = createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1"), () => {
+    calls++;
+    return { cwd: p.root, checkout: p.root, sessionId: `session-${calls}` };
+  });
+  const client = link(server);
+  await client.start();
+  await client.call("lease_poll", { lease_id: 1 });
+  await client.call("lease_poll", { lease_id: 1 });
+  assert.equal(calls, 2);
+  await client.close();
+});
+
+test("session identity resolver does not adopt the daemon pid as the lease holder", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 501, "session-1")));
+  await before.start();
+  const id = (await before.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  await before.close();
+  assert.equal(row(fx.dbPath, id)?.holder_pid, 501);
+
+  const shared = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 502, "session-1"), () => ({
+    cwd: p.root, checkout: p.root, sessionId: "session-1",
+  })));
+  await shared.start();
+  await shared.call("lease_poll", { lease_id: id });
+  assert.equal(row(fx.dbPath, id)?.holder_pid, 501, "session-only identity must not stamp the daemon pid onto the lease");
+  await shared.close();
+});
+
 test("#225 after an MCP reconnect the same session can poll and release a lease acquired before it", async () => {
   const fx = fixture();
   const p = makeProject();

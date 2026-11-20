@@ -1,5 +1,14 @@
+import { PROFILE_MIN_SAMPLES } from "./profile.ts";
+
 export const DEFAULT_LEASE_CPU_RATIO = 1.0;
 export const DEFAULT_LEASE_RSS_BYTES = 1_073_741_824;
+export const KIND_DEFAULTS = {
+  suite: { width: 2, rssBytes: 2 * 1024 ** 3 },
+  compile: { width: 2, rssBytes: 1.5 * 1024 ** 3 },
+  file: { width: 1, rssBytes: 512 * 1024 ** 2 },
+  install: { width: 1, rssBytes: 512 * 1024 ** 2 },
+} as const;
+export type ExplicitKind = keyof typeof KIND_DEFAULTS;
 
 export type Command = { kind: "setup" | "prepare" | "test"; command: string };
 export type HistorySample = { id: number; wallMs: number; cpuRatio: number; peakRssBytes: number };
@@ -9,6 +18,11 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
+}
+
+function p90(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * 0.9) - 1]!;
 }
 
 export function normalizeCommand(command: string): string {
@@ -27,14 +41,23 @@ function sizeRecent(recent: HistorySample[]): { width: number; rssBytes: number 
   };
 }
 
-export function sizeExplicit(command: string, checkout: string, read: HistoryReader): {
+export function sizeExplicit(command: string, checkout: string, read: HistoryReader, kind?: ExplicitKind): {
   width: number;
   rssBytes: number;
+  estDurationMs?: number;
   commands: [{ kind: "explicit"; command: string }];
 } {
   const normalized = normalizeCommand(command);
   if (normalized.length === 0) throw new Error("empty command");
-  return { ...sizeRecent(recentHistory(read({ checkout, kind: "explicit", command: normalized }))), commands: [{ kind: "explicit", command: normalized }] };
+  const recent = recentHistory(read({ checkout, kind: "explicit", command: normalized }));
+  const sized = recent.length >= PROFILE_MIN_SAMPLES
+    ? {
+        ...sizeRecent(recent),
+        width: Math.max(1, Math.ceil(p90(recent.map(row => row.cpuRatio)))),
+        estDurationMs: Math.round(median(recent.map(row => row.wallMs))),
+      }
+    : kind ? KIND_DEFAULTS[kind] : { width: Math.max(1, Math.ceil(DEFAULT_LEASE_CPU_RATIO)), rssBytes: DEFAULT_LEASE_RSS_BYTES };
+  return { ...sized, commands: [{ kind: "explicit", command: normalized }] };
 }
 
 export function sizePrefix(commands: Command[], checkout: string, read: HistoryReader): {

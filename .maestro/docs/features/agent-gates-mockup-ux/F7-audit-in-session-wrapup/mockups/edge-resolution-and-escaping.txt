@@ -1,0 +1,25 @@
+# Session summary
+
+Started: 2026-11-16T15:00:00.000Z
+
+## Throughput
+
+Throughput unavailable: no samples
+
+## Costs
+
+- sonnet / claude: 1 runs, $0.000000
+
+## Worktrees
+
+- /repo/wt/unresolved (feat/268-unknown): merged
+- /repo/wt/known (feat/agent-gates-mockup-ux-f4): merged
+
+## Plan-gate audits
+
+### agent-gates-mockup-ux/F4-feature-stage-status
+
+#### plan — blocked
+- Round 1: blocked; same runtime: no.
+  - Blocking finding (security): Literal input: \#heading \*bold\* \_emphasis\_ \[label\] \(target\) \`code\` \<tag\> \| pipe.
+  - Strongest objection: User text stays literal: \*do not render as emphasis\*.

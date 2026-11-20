@@ -2,9 +2,10 @@ import type { Config } from "../config/schema.ts";
 import { normalizeCommand } from "./size.ts";
 
 export type ConfiguredCommand = { kind: "setup" | "prepare" | "test"; command: string };
+export type MatchedCommand = ConfiguredCommand & { raw: string };
 export type HeavyCommandMatch =
   | { matched: false; wrapped: boolean }
-  | { matched: true; commands: ConfiguredCommand[]; background: boolean };
+  | { matched: true; commands: MatchedCommand[]; background: boolean };
 
 export function configuredCommands(config: Config): ConfiguredCommand[] {
   const commands: ConfiguredCommand[] = [{ kind: "test", command: normalizeCommand(config.workflow.test_command) }];
@@ -63,11 +64,23 @@ function wordsFor(command: string): string[] {
   return normalizeCommand(command).split(" ").filter(Boolean);
 }
 
+const TEST_FILE_SUFFIX = /\.(exs|ts|tsx|js|jsx|py|rb|go)$|_test\.|test_|\.test\./;
+
+function isFileLike(word: string): boolean {
+  return !word.startsWith("-") && (word.includes("/") || TEST_FILE_SUFFIX.test(word));
+}
+
+function isWrapped(words: string[], index: number): boolean {
+  if (words[index] !== "lease" || words[index + 1] !== "exec") return false;
+  let cursor = index + 2;
+  if (words[cursor] === "--attach") cursor += 2;
+  if (words[cursor] === "--tool-use-id") cursor += 2;
+  return words[cursor] === "--";
+}
+
 export function matchHeavyCommand(raw: string, configured: ConfiguredCommand[]): HeavyCommandMatch {
   const segments = tokenize(raw);
-  const wrapped = segments.some(segment => segment.words.some((word, index) =>
-    word === "lease" && segment.words[index + 1] === "exec" && segment.words[index + 2] === "--",
-  ));
+  const wrapped = segments.some(segment => segment.words.some((_, index) => isWrapped(segment.words, index)));
   if (wrapped) return { matched: false, wrapped: true };
 
   const lists: Array<{ segments: Segment[]; background: boolean }> = [];
@@ -80,7 +93,7 @@ export function matchHeavyCommand(raw: string, configured: ConfiguredCommand[]):
     }
   }
 
-  const matches: ConfiguredCommand[] = [];
+  const matches: MatchedCommand[] = [];
   let background = false;
   const seen = new Set<string>();
   for (const list of lists) {
@@ -89,11 +102,16 @@ export function matchHeavyCommand(raw: string, configured: ConfiguredCommand[]):
       while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
       const found = configured.find(command => {
         const expected = wordsFor(command.command);
-        return words.length === expected.length && words.every((word, index) => word === expected[index]);
+        if (words.length === expected.length) return words.every((word, index) => word === expected[index]);
+        if (words.length === expected.length + 1 && expected.every((word, index) => word === words[index])) {
+          return isFileLike(words[words.length - 1]!);
+        }
+        return false;
       });
       if (found) {
-        const identity = `${found.kind}\0${normalizeCommand(found.command)}`;
-        if (!seen.has(identity)) { matches.push(found); seen.add(identity); }
+        const raw = words.join(" ");
+        const identity = `${found.kind}\0${raw}`;
+        if (!seen.has(identity)) { matches.push({ ...found, raw }); seen.add(identity); }
         if (list.background) background = true;
       }
     }

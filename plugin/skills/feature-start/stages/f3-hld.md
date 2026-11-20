@@ -12,9 +12,13 @@ Run `maestro feature check <folder>/architecture.md` and show the result to the 
 
 ## Gate
 
-Call `open_page` with `ref: <ref>, kind: 'architecture'` (or `maestro open --ref <ref> --kind architecture` if MCP is unavailable) and print the returned URL in the message, then ask.
+Call `maestro feature gate <folder>/architecture.md --author-run <architect run id>` (or `feature_gate`). On the thrown `GateError` with code `unlisted_stage`, fall through to this unchanged block:
+
+Call `open_page` with `ref: <ref>, kind: 'architecture'` (or `maestro open --ref <ref> --kind architecture` if MCP is unavailable), print the returned URL in the message, then call `maestro feature gate-ask <folder>/architecture.md` (or `feature_gate_ask`) once immediately before the ask.
 
 AskUserQuestion: “Approve this architecture?” Options: “Approve architecture (Recommended)”; “Request changes”.
+
+Otherwise, follow `critic-gate.md`'s action table for `<folder>/architecture.md`.
 
 ## On changes
 

@@ -5,6 +5,17 @@ import { dirname, join } from "node:path";
 /** What a controller's explicit-lease ownership is bound to: its Claude session, or failing that its Claude process. */
 export type ControllerIdentity = { sessionId: string } | { holder: { pid: number; start: string; bootId: string } };
 
+/** Per-call identity supplied by a shared MCP host for the authenticated caller. */
+export type CallerIdentity = {
+  cwd: string;
+  checkout: string;
+  sessionId?: string;
+  holder?: { pid: number; start: string; bootId: string };
+};
+
+/** Resolve cwd and checkout on each tool invocation; sessionId and holder are optional identity details. */
+export type CallerIdentityResolver = () => CallerIdentity;
+
 /** Reads, or creates once with mode 0600, the per-user secret that keys controller owner HMACs. */
 function ownerSecret(dbPath: string): string {
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });

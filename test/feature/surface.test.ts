@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -21,6 +21,7 @@ import { initRepo } from "../helpers/git.ts";
 import { upProbe } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { gateKey, gatePath, gateRepo } from "../helpers/gate.ts";
+import { openStore } from "../../src/store/sqlite.ts";
 
 type P = ReturnType<typeof gateRepo>;
 
@@ -54,6 +55,115 @@ test("S2 S15 featureGate persists one detached reviewer dispatch in the feature 
   if (second.action === "wait") assert.equal(second.critic_run_id, run.id);
   assert.deepEqual(hosts, [run.id]);
   assert.equal(p.store.listRuns({}).filter(candidate => candidate.role === "reviewer").length, 1);
+});
+
+test("F5 S13 gate-ask CLI and MCP share an idempotent result and reject a foreign document", async () => {
+  const paths = [[".maestro/docs/features/demo/F2-gate/architecture.md", "hld"],
+    [".maestro/docs/features/demo/F2-gate/qa-plan.md", "qa-plan"], [gatePath, "plan"]] as const;
+  for (const [path, stage] of paths) {
+    const pCli = gateRepo(false);
+    const pMcp = gateRepo(false);
+    const sCli = await surfaces(pCli);
+    const sMcp = await surfaces(pMcp);
+    try {
+      const cli = await sCli.cli("gate-ask", path, "--json");
+      const mcp = await sMcp.mcp("feature_gate_ask", { path });
+      assert.equal(cli.code, 0, cli.stderr);
+      assert.deepEqual(Object.keys(mcp.structuredContent).sort(), ["feature_key", "stage", "path", "revision_hash", "recorded"].sort());
+      const { recorded: cliRecorded, ...cliFields } = JSON.parse(cli.stdout);
+      const { recorded: mcpRecorded, ...mcpFields } = mcp.structuredContent;
+      assert.equal(cliRecorded, true);
+      assert.equal(mcpRecorded, true);
+      assert.deepEqual(cliFields, mcpFields);
+      // A repeat through the other surface on the same fixture is a no-op that keeps the first start.
+      const before = pCli.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_start");
+      assert.ok(before);
+      const repeated = await sCli.mcp("feature_gate_ask", { path });
+      assert.equal(repeated.structuredContent.recorded, false);
+      const after = pCli.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_start");
+      assert.equal(after?.at, before.at);
+    } finally {
+      await sCli.close();
+      await sMcp.close();
+      pCli.store.close();
+      pMcp.store.close();
+    }
+  }
+  const p = gateRepo(false);
+  const s = await surfaces(p);
+  try {
+    const invalid = await s.mcp("feature_gate_ask", { path: "README.md" });
+    assert.equal(invalid.isError, true);
+    assert.equal(invalid.structuredContent.error.code, "gate_evidence");
+  } finally { await s.close(); p.store.close(); }
+});
+
+test("F5 S11-S12 unlisted direct approval records human-path when the optional store opens, and survives open failure", async () => {
+  const p = gateRepo(false);
+  try {
+    const ask = await import("../../src/feature/surface.ts");
+    assert.equal(typeof ask.featureGateAsk, "function", "surface must export featureGateAsk");
+    const docs = [[".maestro/docs/features/demo/F2-gate/architecture.md", "hld"],
+      [".maestro/docs/features/demo/F2-gate/qa-plan.md", "qa-plan"], [gatePath, "plan"]] as const;
+    for (const [path, stage] of docs) {
+      const started = await ask.featureGateAsk({ store: p.store, env: p.env }, p.root, path);
+      assert.equal(started.recorded, true);
+      const fixedNow = Date.parse("2031-04-05T06:08:09Z");
+      const result = await (await import("../../src/feature/surface.ts")).featureApprove(p.root, p.env, path, ["dev"], undefined, () => fixedNow);
+      assert.ok(result.commit);
+      const wait = p.store.gateEvents.forGate(gateKey, stage, path).find((event) => event.type === "gate_wait");
+      assert.equal(wait?.at, fixedNow, "gate_wait.at must use featureApprove's injected clock");
+    }
+    const { featureAudit } = await import("../../src/feature/audit.ts");
+    const audit = featureAudit(p.store, p.ref);
+    assert.deepEqual(audit?.gates, []);
+    assert.deepEqual(audit?.waits?.map((wait) => wait.stage), docs.map(([, stage]) => stage));
+    assert.equal(p.store.gateEvents.forGate(gateKey, "plan", gatePath).some((event) => event.type === "human_verdict"), false);
+    for (const wait of audit?.waits ?? []) {
+      const start = p.store.gateEvents.forGate(gateKey, wait.stage, wait.path).find((event) => event.type === "gate_start")!;
+      const approvalSeconds = Number(execFileSync("git", ["-C", p.root, "show", "-s", "--format=%ct", wait.approval_commit], { encoding: "utf8" }).trim());
+      assert.equal(wait.cohort, "human-path");
+      assert.equal(wait.ready_at, new Date(start.at).toISOString());
+      assert.equal(wait.ready_source, "gate_start");
+      assert.equal(wait.approval_at, new Date(approvalSeconds * 1000).toISOString());
+      assert.equal(wait.wait_ms, approvalSeconds * 1000 - start.at);
+    }
+    assert.deepEqual(audit, { feature_key: gateKey, gates: [], waits: audit?.waits });
+  } finally { p.store.close(); }
+});
+
+test("F5 S12 unlisted approval succeeds when optional event-store open fails", async () => {
+  const p = gateRepo(false);
+  const database = join(p.root, ".maestro", "maestro.db");
+  const backup = join(p.root, ".maestro", "maestro.db.backup");
+  let closed = false;
+  let reopened: ReturnType<typeof openStore> | undefined;
+  try {
+    const surface = await import("../../src/feature/surface.ts");
+    assert.equal(typeof surface.featureGateAsk, "function", "surface must export featureGateAsk");
+    await surface.featureGateAsk({ store: p.store, env: p.env }, p.root, gatePath);
+    p.store.close();
+    closed = true;
+    renameSync(database, backup);
+    mkdirSync(database);
+    const result = await surface.featureApprove(p.root, p.env, gatePath, ["dev"]);
+    assert.ok(result.commit);
+    assert.equal(result.type, "plan");
+    assert.equal(result.key, gateKey);
+    assert.equal("error" in result, false);
+    assert.equal("stage" in result, false);
+    rmSync(database, { recursive: true, force: true });
+    renameSync(backup, database);
+    reopened = openStore(database);
+    const { featureAudit } = await import("../../src/feature/audit.ts");
+    assert.equal(featureAudit(reopened, p.ref)?.waits, undefined);
+    const retry = await surface.featureApprove(p.root, p.env, gatePath, ["dev"]);
+    assert.deepEqual(retry, result);
+    assert.equal(featureAudit(reopened, p.ref)?.waits?.[0]?.cohort, "human-path");
+  } finally {
+    if (!closed) p.store.close();
+    reopened?.close();
+  }
 });
 
 async function surfaces(p: P) {

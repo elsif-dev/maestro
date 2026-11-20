@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -60,5 +60,50 @@ test("gate MCP tools preserve typed refusals", async () => {
     assert.equal(verdict.result.isError, true);
     assert.equal(verdict.result.structuredContent.error.code, "verdict_not_eligible");
     assert.equal(verdict.result.structuredContent.error.path, gatePath);
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("F5 S13 feature_gate_ask records a gate start and refuses paths outside the gate docs", async () => {
+  const p = gateRepo(false);
+  const c = new Client(p);
+  try {
+    await c.init();
+    for (const path of [".maestro/docs/features/demo/F2-gate/architecture.md", ".maestro/docs/features/demo/F2-gate/qa-plan.md", gatePath]) {
+      const first = await c.call("feature_gate_ask", { path });
+      assert.ok(first.result, "MCP server must register feature_gate_ask");
+      assert.equal(first.result.isError, undefined);
+      assert.equal(first.result.structuredContent.recorded, true);
+      const again = await c.call("feature_gate_ask", { path });
+      assert.equal(again.result.structuredContent.recorded, false);
+    }
+    const invalid = await c.call("feature_gate_ask", { path: "README.md" });
+    assert.equal(invalid.result.isError, true);
+    assert.equal(invalid.result.structuredContent.error.code, "gate_evidence");
+  } finally { await c.close(); p.store.close(); }
+});
+
+test("F12 S4 MCP preserves the structured pre-opt-in ask fields without launching a reviewer", async () => {
+  const p = gateRepo(false);
+  execFileSync("git", ["-C", p.root, "commit", "--amend", "--no-edit", "-q"], {
+    env: { ...p.env, GIT_AUTHOR_DATE: "2029-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2029-01-01T00:00:00Z" },
+  });
+  const config = join(p.root, ".maestro/config.yml");
+  writeFileSync(config, readFileSync(config, "utf8").replace("auto_approve: []", "auto_approve: [plan]"));
+  execFileSync("git", ["-C", p.root, "add", ".maestro/config.yml"]);
+  execFileSync("git", ["-C", p.root, "commit", "-qm", "enable plan gate"], {
+    env: { ...p.env, GIT_AUTHOR_DATE: "2030-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2030-01-01T00:00:00Z" },
+  });
+  const c = new Client(p);
+  try {
+    await c.init();
+    const response = await c.call("feature_gate", { path: gatePath });
+    const result = response.result.structuredContent;
+    assert.equal(result.action, "pre_opt_in_ask");
+    assert.equal(result.entry_reason, "pre-opt-in ask");
+    assert.equal(result.opted_in_at, "2030-01-01T00:00:00.000Z");
+    assert.equal(new Date(result.ready_at).toISOString(), result.ready_at);
+    assert.ok(result.revision_hash);
+    assert.equal("critic_run_id" in result, false);
+    assert.equal(p.calls.length, 0);
   } finally { await c.close(); p.store.close(); }
 });

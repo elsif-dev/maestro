@@ -627,6 +627,55 @@ test("S18/S21: last model unavailable climbs to the next usable rung, skipping u
   assert.equal(r.fell_back_reason, "model_unavailable");
 });
 
+test("a daemon startup failure on rerun concludes that run and wait reports the other run", async () => {
+  const p = makeProject();
+  const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
+  const ctx = p.ctx({ probe, mcpDaemon: async () => { throw new Error("pid 123 exited before becoming healthy"); } });
+  const good = runIdOf(await dispatch(ctx, { role: "explorer", brief: "good", cwd: p.root, detach: true }));
+  await until(() => p.store.getAttempt(good, 1)?.exit_code !== undefined);
+  p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
+  const bad = runIdOf(await dispatch(ctx, { role: "explorer", brief: "bad", cwd: p.root, detach: true }));
+  const result = await wait(ctx, [bad, good]);
+  assert.deepEqual(result.pending, []);
+  const [failure, success] = result.reports as Report[];
+  assert.equal(failure?.status, "error");
+  assert.match(failure?.result ?? "", /pid 123 exited before becoming healthy/);
+  assert.match(failure?.result ?? "", /MAESTRO_MCP_DAEMON=off/);
+  assert.equal(success?.status, "done");
+});
+
+test("a daemon failure during rerun does not overwrite a newer attempt or concluded run", async () => {
+  for (const race of ["newer", "concluded"] as const) {
+    const p = makeProject();
+    const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
+    p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
+    let id = "";
+    let failures = 0;
+    const ctx = p.ctx({ probe, mcpDaemon: async () => {
+      failures++;
+      if (race === "newer") {
+        const run = p.store.getRun(id)!;
+        const tier = ctx.cfg.tiers.find(t => t.runtime === "opencode")!;
+        p.store.insertAttempt(buildAttempt(ctx, run, 3, { tier, model: "opencode/nemotron-free" },
+          ctx.cfg.roles.explorer!, "b", "model_unavailable"));
+      } else {
+        p.store.casRun(id, {}, { concluded_at: ctx.now() });
+      }
+      throw new Error("daemon race");
+    } });
+    id = runIdOf(await dispatch(ctx, { role: "explorer", brief: "b", cwd: p.root, detach: true }));
+    await until(() => p.store.getAttempt(id, 1)?.exit_code !== undefined);
+    await wait(ctx, [id], 0);
+    await until(() => p.store.getAttempt(id, 2)?.exit_code !== undefined);
+    await wait(ctx, [id], 0);
+    assert.equal(failures, 1);
+    assert.equal(p.store.getAttempt(id, 1)?.stop_reason, undefined);
+    assert.equal(p.store.getAttempt(id, 2)?.stop_reason, undefined);
+    if (race === "newer") assert.equal(p.store.getAttempt(id, 3)?.stop_reason, undefined);
+    else assert.ok(p.store.getRun(id)?.concluded_at !== undefined);
+  }
+});
+
 test("merge-queue retry keeps the dispatch-time owner-worktree allowlist", async () => {
   const p = makeProject();
   const ownerDir = queueOwner(p.root);
@@ -1288,7 +1337,7 @@ test("Task 6: dispatch mints a token into attempt.env and injects the worker MCP
   assert.match(token, /^[0-9a-f]{64}$/);
   assert.ok(!a.argv.some((x) => x.includes(token)), "the literal token never appears in argv");
   // The token is valid before the run concludes.
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.status, "done");
   assert.equal(r.inbox, "ok");
@@ -1364,7 +1413,7 @@ test("Task 6: resume mints a fresh token", async () => {
   const secondToken = p.store.getAttempt(id, 1)!.env.MAESTRO_RUN_TOKEN;
   assert.notEqual(secondToken, firstToken);
   // Valid before this (second) run concludes, even though the first run's token is already revoked.
-  assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, secondToken!), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.inbox, "ok");
 });
@@ -1418,7 +1467,7 @@ test("Fix round 2 Important: normal conclusion is atomic — a crash after the c
   await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
   // The whole transaction rolled back: nothing committed, even though the CAS ran first.
   assert.equal(p.store.getRun(id)!.concluded_at, undefined);
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], checkout: p.root, kind: "worker" });
   assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
   // The next (uncrashed) wait redoes the whole conclusion, including its cleanup.
   const r = (await wait(ctx, [id])).reports[0] as Report;
@@ -1444,7 +1493,7 @@ test("Fix round 2 Important: the stored-report-without-conclusion recovery path 
   const crashing = { ...p.store, casDelivery: () => { throw new Error("simulated crash"); } };
   await assert.rejects(wait({ ...ctx, store: crashing }, [id]), /simulated crash/);
   assert.equal(p.store.getRun(id)!.concluded_at, undefined);
-  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"] });
+  assert.deepEqual(resolveToken(p.store, token), { runId: id, scopes: ["ask", "inbox", "send:controller"], kind: "worker" });
   assert.equal(openQuestions(p.store, [id], Date.now()).length, 1);
   const r = (await wait(ctx, [id])).reports[0] as Report;
   assert.equal(r.run_id, id);

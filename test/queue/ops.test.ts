@@ -300,7 +300,7 @@ test("driver recovery leaves a stale active entry untouched when its reset loses
   assert.equal(f.p.store.mergeQueue.open(1)?.state, "integrating");
 });
 
-type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
+type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; batch_id?: string; batch_activity?: string; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
 function queueWait(f: ReturnType<typeof fixture>, pr: number, seconds = 0): Promise<WaitResult> {
   const wait = (queueOps as unknown as { queueWait: (ctx: typeof f.ctx, o: { pr: number; for?: number }) => Promise<WaitResult> }).queueWait;
   return wait(f.ctx, { pr, for: seconds });
@@ -323,6 +323,21 @@ test("S5: wait binds the latest entry id, including a bounced entry reopened in 
 test("S6: wait for a PR with no queue entry returns UsageError", async t => {
   const f = fixture(t);
   await assert.rejects(queueWait(f, 999), UsageError);
+});
+
+test("F5 pending wait projects batch activity from durable restack and QA state", async t => {
+  const f = fixture(t);
+  const restacking = f.p.store.mergeQueue.insert({ pr: 501, branch: "r", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", reason: "restacked on external main tree; new QA required", updated_at: 1 });
+  const bisecting = f.p.store.mergeQueue.insert({ pr: 502, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const first = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [restacking.id], at: 3 });
+  const second = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [bisecting.id], at: 4 });
+  f.p.store.mergeQueue.batches.recordQa(second.id, { qa_class: "real_red", updated_at: 5 });
+  const restackResult = await queueWait(f, 501);
+  assert.equal(restackResult.batch_id, `batch-${first.id}`);
+  assert.equal(restackResult.batch_activity, "restacked on external main tree; new QA required");
+  const bisectResult = await queueWait(f, 502);
+  assert.equal(bisectResult.batch_id, `batch-${second.id}`);
+  assert.equal(bisectResult.batch_activity, "real_red; handed to F6 bisect; no merge attempted");
 });
 
 test("S7: wait returns a dequeued entry immediately", async t => {

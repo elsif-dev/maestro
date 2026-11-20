@@ -23,7 +23,7 @@ function fixture(t: { after(fn: () => void): void }) {
   return { p, ctx, fake, head };
 }
 
-function wrappedGh(root: string, bin: string, mode: "move" | "reject"): string {
+function wrappedGh(root: string, bin: string, mode: "move" | "reject" | "first-read" | "late-read" | "gate-read"): string {
   const wrapper = join(root, `gh-${mode}`);
   writeFileSync(wrapper, `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -43,6 +43,15 @@ if (${JSON.stringify(mode)} === 'move' && args.some(a => a.endsWith('/pulls/1'))
 if (${JSON.stringify(mode)} === 'reject' && args.some(a => a.endsWith('/merge'))) {
   process.stderr.write('gh: Pull Request is not mergeable (HTTP 405)\\nmore detail\\n');
   process.exit(1);
+}
+if (['first-read', 'late-read', 'gate-read'].includes(${JSON.stringify(mode)}) && args.some(a => a.endsWith('/pulls/1')) && !args.includes('--method')) {
+  const countFile = ${JSON.stringify(join(root, "get-count"))};
+  const count = Number(fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8') : 0) + 1;
+  fs.writeFileSync(countFile, String(count));
+  if ((${JSON.stringify(mode)} === 'first-read' && count === 1) || (${JSON.stringify(mode)} === 'gate-read' && count === 2) || (${JSON.stringify(mode)} === 'late-read' && count === 3)) {
+    process.stderr.write('gh: pull read unavailable\\nmore detail\\n');
+    process.exit(1);
+  }
 }
 const result = cp.spawnSync(${JSON.stringify(bin)}, args, { input: fs.readFileSync(0), encoding: 'utf8' });
 process.stdout.write(result.stdout || '');
@@ -110,6 +119,14 @@ test("git diff errors fail pr-open after all gates run", async t => {
   assert.equal(f.fake.calls().filter(c => c.argv.includes("PUT")).length, 0);
 });
 
+test("F5: diff failure preserves the evaluateGates pull-read error tag", async t => {
+  const f = fixture(t);
+  writePr(f.p.store, f.p.root, { number: 1, url: "https://github.com/o/r/pull/1", branch: "main", base: "missing-base", rounds: 0, reruns: {} });
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "gate-read") });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.find(g => g.name === "pr-open")?.error?.op, "read");
+});
+
 test("a head moved after evaluation fails pr-open without merging", async t => {
   const f = fixture(t);
   const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "move") });
@@ -125,6 +142,68 @@ test("a rejected merge returns a failing merge gate with GitHub's first line", a
   assert.equal(result.gates.at(-1)?.name, "merge");
   assert.match(result.gates.at(-1)!.detail, /HTTP 405/);
   assert.doesNotMatch(result.gates.at(-1)!.detail, /more detail/);
+});
+
+test("F5: first pull read error tags the sole pr-open gate and returns early", async t => {
+  const f = fixture(t);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "first-read") });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.length, 1);
+  assert.deepEqual(result.gates[0], { name: "pr-open", ok: false, detail: "gh: pull read unavailable", error: { op: "read", detail: "gh: pull read unavailable" } });
+});
+
+test("F5: pre-merge pull reread tags the existing merge gate as a read error", async t => {
+  const f = fixture(t);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "late-read") });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.at(-1)?.name, "merge");
+  assert.deepEqual((result.gates.at(-1) as typeof result.gates[number] & { error?: unknown }).error, { op: "read", detail: "gh: pull read unavailable" });
+});
+
+test("F5: thrown merge operation tags the existing merge gate as uncertain", async t => {
+  const f = fixture(t);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "reject") });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.at(-1)?.name, "merge");
+  assert.equal((result.gates.at(-1) as typeof result.gates[number] & { error?: { op: string } }).error?.op, "merge");
+});
+
+test("F5: ordinary head drift remains an untagged pr-open refusal", async t => {
+  const f = fixture(t);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: wrappedGh(f.p.root, f.fake.bin, "move") });
+  assert.deepEqual(result.gates.find(g => g.name === "pr-open"), { name: "pr-open", ok: false, detail: "head moved" });
+});
+
+test("F5: unrelated feature-root failure still uses the untagged outer pr-open catch", async t => {
+  const f = fixture(t);
+  const binDir = join(f.p.root, "git-wrapper"); mkdirSync(binDir);
+  const counter = join(binDir, "count");
+  const systemGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(binDir, "git"), `#!/bin/sh
+case "$*" in
+  *"rev-parse --show-toplevel"*)
+    n=0; test -f '${counter}' && n=$(cat '${counter}'); n=$((n + 1)); echo "$n" > '${counter}'
+    if test "$n" -eq 2; then echo feature-root-unavailable >&2; exit 1; fi
+    ;;
+esac
+exec '${systemGit}' "$@"
+`, { mode: 0o755 });
+  f.ctx.env.PATH = `${binDir}:${f.ctx.env.PATH}`;
+  const result = await prMerge(f.ctx, { cwd: f.p.root, bin: f.fake.bin });
+  assert.equal(result.merged, false);
+  assert.equal(result.gates.length, 1);
+  assert.equal(result.gates[0]?.name, "pr-open");
+  assert.equal(result.gates[0]?.ok, false);
+  assert.match(result.gates[0]?.detail ?? "", /rev-parse --show-toplevel/);
+  assert.equal("error" in result.gates[0]!, false);
+});
+
+test("F5: ordinary solo merge result retains its JSON keys and gate sequence", async t => {
+  const f = fixture(t);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), ["mergeable", "merged", "kind", "pr", "url", "head", "gates"]);
+  assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
+  assert.equal(result.gates.some(g => "error" in g), false);
 });
 
 test("missing recorded PR is a usage error", async t => {
