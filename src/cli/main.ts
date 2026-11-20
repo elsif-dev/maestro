@@ -62,7 +62,7 @@ import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-d
 import { resolveToken } from "../inbox/tokens.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
-import { startWork } from "../worktree/manage.ts";
+import { relinkWorktree, startWork } from "../worktree/manage.ts";
 import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
@@ -793,12 +793,12 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "issue": {
         const [sub, ...args] = pos;
-        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, comment: 1, search: 1, update: 1 } as const;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, relink: 1, comment: 1, search: 1, update: 1 } as const;
         if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
-          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|comment|search|update ...");
+          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|relink|comment|search|update ...");
         }
         const allowed: Record<keyof typeof arity, readonly string[]> = {
-          detect: [], setup: [], get: [], relations: [],
+          detect: [], setup: [], get: [], relations: [], relink: ["worktree"],
           link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
           comment: ["body", "body-text"],
           create: ["kind", "title", "body", "body-text", "severity", "priority", "label", "parent", "blocked-by"],
@@ -807,6 +807,11 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
+        }
+        if (sub === "relink") {
+          ctx = buildCtx(cwd, io.env);
+          json(io, await relinkWorktree(ctx, { cwd: typeof v.worktree === "string" ? resolve(cwd, v.worktree) : cwd, issue: args[0]! }));
+          return OK;
         }
         if (sub === "link" || sub === "unlink") {
           const blockedBy = v["blocked-by"] as string[] | undefined;

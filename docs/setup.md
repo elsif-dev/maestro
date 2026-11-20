@@ -53,13 +53,16 @@ maestro issue get REF
 maestro issue relations REF
 maestro issue link REF (--parent R | --blocked-by R | --blocks R)
 maestro issue unlink REF (--parent R | --blocked-by R | --blocks R)
+maestro issue relink [--worktree PATH] REF
 maestro issue comment REF (--body FILE|- | --body-text T)
 maestro issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
 maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                      [--severity N|none] [--priority N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
 ```
 
-All ten print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_comment`, `issue_search`, `issue_update`.
+All eleven print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_relink`, `issue_comment`, `issue_search`, `issue_update`.
+
+`issue relink` changes which issue a worktree is linked to (default: the current worktree). `pr_create` writes that issue into the PR's `Closes` line. Use it after you split part of a feature into its own task. It only changes the link: the `status:in-progress` label and assignee stay on the old issue, so move them with `issue update` if you need to. `pr_merge`'s blocking-issues gate checks the issues the PR body closes with any GitHub closing keyword (`close`, `fix` or `resolve` and their forms, followed by `#N`, in any case), and falls back to the linked issue only when the body closes none.
 
 ### Reporting Maestro bugs
 

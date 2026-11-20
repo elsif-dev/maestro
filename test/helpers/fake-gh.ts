@@ -8,7 +8,7 @@ export type FakeGhIssue = {
   assignees?: string[]; comments?: string[];
 };
 export type FakeGhPull = {
-  number: number; head: string; base: string; title: string; body: string;
+  number: number; head: string; base: string; title: string; body: string | null;
   state: "open" | "closed"; merged: boolean; sha: string; review_decision?: string | null; mergeSha?: string | null;
   draft?: boolean; mergeable?: boolean | null; mergeable_state?: string;
   labels?: string[];
