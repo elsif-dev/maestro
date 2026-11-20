@@ -18,10 +18,20 @@ import type { Ctx } from "../../src/dispatch/launch.ts";
 import type { SessionDeps } from "../../src/session/deps.ts";
 import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
 import { featureAudit } from "../../src/feature/audit.ts";
+import { renderPlanGateAudits } from "../../src/session/audit-summary.ts";
 import { currentRef } from "../../src/feature/ref.ts";
 import type { Store } from "../../src/store/store.ts";
 import { auditWorld, ESCALATION, gateEvent, HUMAN_APPROVED_REASON, seedBeta, seedComplete, type AuditFeature, type AuditWorld } from "../helpers/audit-fixture.ts";
 import { fakeGh, type FakeGhIssue } from "../helpers/fake-gh.ts";
+
+test("F7 wait-only feature audit leaves wrapup audit text unchanged", () => {
+  const audit: FeatureAudit = { feature_key: "demo/F5", gates: [], waits: [{
+    stage: "plan", path: "features/demo/F5/plan.md", revision_hash: "hash", cohort: "human-path",
+    ready_at: "2031-01-01T00:00:00.000Z", ready_source: "gate_start", approval_commit: "commit",
+    approval_at: "2031-01-01T01:00:00.000Z", wait_ms: 3600000,
+  }] };
+  assert.deepEqual(renderPlanGateAudits([audit]), []);
+});
 
 type FixtureOptions = {
   names?: string[];

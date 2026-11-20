@@ -1,6 +1,6 @@
 import type { Store } from "../store/store.ts";
-import type { AuditGate, FeatureAudit } from "./gate-audit-events.ts";
-import { assertAuditRoundOutcomes, normalizeGateEvents } from "./gate-audit-events.ts";
+import type { AuditGate, AuditWait, FeatureAudit } from "./gate-audit-events.ts";
+import { assertAuditRoundOutcomes, isAuditWait, normalizeGateEvents } from "./gate-audit-events.ts";
 import type { FeatureRef } from "./ref.ts";
 
 const GATE_DOCS: ReadonlyArray<{ stage: AuditGate["stage"]; file: string }> = [
@@ -39,5 +39,30 @@ export function featureAudit(store: Store, ref: FeatureRef): FeatureAudit | unde
     });
   }
 
-  return gates.length ? { feature_key: ref.key, gates } : undefined;
+  const waits: AuditWait[] = [];
+  for (const { stage, file } of GATE_DOCS) {
+    const path = `${ref.folder}/${file}`;
+    const events = store.gateEvents.forGate(ref.key, stage, path);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (event.version !== 1 || event.type !== "gate_wait") continue;
+      const data = event.data;
+      if (!isAuditWait(data)) continue;
+      waits.push({
+        stage,
+        path,
+        revision_hash: data.revision_hash,
+        cohort: data.cohort,
+        ready_at: data.ready_at,
+        ready_source: data.ready_source,
+        approval_commit: data.approval_commit,
+        approval_at: data.approval_at,
+        wait_ms: data.wait_ms,
+      });
+      break;
+    }
+  }
+
+  if (!gates.length && !waits.length) return undefined;
+  return { feature_key: ref.key, gates, ...(waits.length ? { waits } : {}) };
 }

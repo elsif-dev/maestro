@@ -1,0 +1,13 @@
+Controller pane
+Review the rendered UX: https://localhost:4317/ux/checkout-review/
+
+AskUserQuestion
+Approve this design?
+  Yes, approve
+  More changes first
+
+Reviewer: Yes, approve
+Controller: ux_settle({ slug: "checkout-review" })
+Controller: ux_check({ slug: "checkout-review" })
+Result: settled: settled; no findings
+Continue to /prd

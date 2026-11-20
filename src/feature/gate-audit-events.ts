@@ -49,7 +49,20 @@ export type PreOptInVerdict = {
   opted_in_at: string;
 };
 
-export type FeatureAudit = { feature_key: string; gates: AuditGate[] };
+/** The latest recorded wait for one plan gate, projected from its gate_wait event. */
+export type AuditWait = {
+  stage: "hld" | "qa-plan" | "plan";
+  path: string;
+  revision_hash: string;
+  cohort: "critic-approved" | "escalated" | "human-path";
+  ready_at: string;
+  ready_source: "gate_start" | "ready_commit";
+  approval_commit: string;
+  approval_at: string;
+  wait_ms: number;
+};
+
+export type FeatureAudit = { feature_key: string; gates: AuditGate[]; waits?: AuditWait[] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -95,11 +108,34 @@ function isAuditGate(value: unknown): value is AuditGate {
   return true;
 }
 
+/** The fields a gate_wait event stores in its data; stage and path come from the gate identity. */
+export type GateWaitData = Pick<AuditWait, "revision_hash" | "cohort" | "ready_at" | "ready_source" | "approval_commit" | "approval_at" | "wait_ms">;
+
+/** Validates the payload a gate_wait writer actually stores. */
+export function isAuditWait(value: unknown): value is GateWaitData {
+  if (!isRecord(value)) return false;
+  if (typeof value.revision_hash !== "string") return false;
+  if (value.cohort !== "critic-approved" && value.cohort !== "escalated" && value.cohort !== "human-path") return false;
+  if (typeof value.ready_at !== "string") return false;
+  if (value.ready_source !== "gate_start" && value.ready_source !== "ready_commit") return false;
+  if (typeof value.approval_commit !== "string" || typeof value.approval_at !== "string") return false;
+  return typeof value.wait_ms === "number";
+}
+
+function isAuditWaitSnapshot(value: unknown): value is AuditWait {
+  if (!isRecord(value)) return false;
+  const data: unknown = value;
+  if (!isAuditWait(data)) return false;
+  if (value.stage !== "hld" && value.stage !== "qa-plan" && value.stage !== "plan") return false;
+  return typeof value.path === "string";
+}
+
 /** Validates a stored audit snapshot's shape before it is trusted as a FeatureAudit. */
 export function isFeatureAudit(value: unknown): value is FeatureAudit {
   if (!isRecord(value)) return false;
   if (typeof value.feature_key !== "string") return false;
-  return Array.isArray(value.gates) && value.gates.every(isAuditGate);
+  if (!Array.isArray(value.gates) || !value.gates.every(isAuditGate)) return false;
+  return value.waits === undefined || (Array.isArray(value.waits) && value.waits.every(isAuditWaitSnapshot));
 }
 
 export type AuditEntry =

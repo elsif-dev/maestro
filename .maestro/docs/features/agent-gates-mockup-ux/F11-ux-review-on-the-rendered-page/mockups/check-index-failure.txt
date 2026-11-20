@@ -1,0 +1,6 @@
+$ maestro ux check checkout-review
+ux.md:14: mockups/missing.css: unsupported mockup extension
+settled: draft
+exit code: 1
+
+F10 validation context: the named path is reported; settle is refused.

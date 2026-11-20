@@ -73,9 +73,10 @@ function renderFeature(audit: FeatureAudit): string[] {
 
 /** Lines for `## Plan-gate audits`, or none when there is nothing to report. */
 export function renderPlanGateAudits(audits: readonly FeatureAudit[]): string[] {
-  if (audits.length === 0) return [];
+  const reportable = audits.filter((audit) => audit.gates.length > 0);
+  if (reportable.length === 0) return [];
   const lines = ["## Plan-gate audits", ""];
-  audits.forEach((audit, index) => {
+  reportable.forEach((audit, index) => {
     if (index > 0) lines.push("");
     lines.push(...renderFeature(audit));
   });

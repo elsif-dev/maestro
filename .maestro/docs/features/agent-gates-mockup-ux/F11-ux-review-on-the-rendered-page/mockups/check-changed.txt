@@ -1,0 +1,6 @@
+$ maestro ux check checkout-review
+settled.json:1: review changed: added mockups/errors/new.txt
+settled.json:1: review changed: changed mockups/output.ansi
+settled.json:1: review changed: removed mockups/old.html
+settled: changed
+exit code: 1

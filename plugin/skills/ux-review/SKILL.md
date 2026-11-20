@@ -17,7 +17,9 @@ Validate the slug (kebab-case, at most five words). Run `git show-ref --verify r
 
 Browse rendered docs at `<serve url>/docs/` after `maestro serve`; append `?raw` for the Markdown source.
 
-For mockups, call `ux_init`, start `maestro serve`, then run `maestro serve --proxy http://127.0.0.1:<MAESTRO_PORT>/ --slug <slug>`. Give the user only `http://127.0.0.1:<MAESTRO_PROXY_PORT>/ux/<slug>/`. Read both ports from `.env.worktree`; never hard-code them. The proxy forwards mockup pages and live reload through `/events`. The controller never edits mockups or `ux.md` itself; every change goes through `ux-designer`, dispatched with `tier` omitted. Ask every user question through AskUserQuestion, one at a time, recommended option first.
+For mockups, call `ux_init`, start `maestro serve`, then run `maestro serve --proxy http://127.0.0.1:<MAESTRO_PORT>/ --slug <slug>`. Use the proxy URL for annotation rounds and the URL returned by `open_page` for the approval gate. Read both ports from `.env.worktree`; never hard-code them. The proxy forwards mockup pages and live reload through `/events`. The controller never edits `ux.md` or `mockups/` itself; every change goes through `ux-designer`, dispatched with `tier` omitted. Ask every user question through AskUserQuestion, one at a time, recommended option first.
+
+Brief `ux-designer` to supply HTML mockups for UI screens, `.txt` or `.ansi` frames showing commands, success output, and error states for CLI/MCP, and both kinds on the same rendered page for a hybrid review. Keep `ux.md` as the index into those files.
 
 Use the `ux_init`, `ux_snapshot`, `ux_revert`, `ux_versions`, `ux_check`, and `ux_settle` MCP tools for these steps; fall back to the `maestro ux …` CLI only when MCP is unavailable.
 
@@ -25,8 +27,8 @@ Use the `ux_init`, `ux_snapshot`, `ux_revert`, `ux_versions`, `ux_check`, and `u
 |---|---|---|
 | U1 | Extrapolate | Dispatch `explorer` to map routes, screens, components, style sources, tokens, and copy in scope. Dispatch `ux-designer` in `mode: extrapolate` with that report, naming the `.maestro/docs/ux/<slug>/` folder. Offer the optional screenshots below before it runs. Call `ux_snapshot` with `summary: "current app"` for v0. |
 | U2 | Iterate | Each round: collect annotations, resume the same `ux-designer` run in `mode: revise` with them, call `ux_snapshot` with the worker's one-liner as `summary`, then address each annotation. |
-| U3 | Settle | Resume `ux-designer` in `mode: finalize`. Call `ux_check`; it must pass before the gate. |
-| U4 | Hand-off | Continue in this same session with `/prd <slug>` (P1 onward). |
+| U3 | Settle | Resume `ux-designer` in `mode: finalize`. Call `ux_check` to validate the review before the gate, then follow the U3 gate below. |
+| U4 | Hand-off | Continue in this same session with `/prd <slug>` (P1 onward) only after `ux_check` returns `settled: settled` with empty findings. |
 
 ## Optional screenshots
 
@@ -49,8 +51,10 @@ For a compare request, call `open_page` with `url: http://127.0.0.1:<MAESTRO_PRO
 
 ### U3 gate
 
-Call `open_page` with `ref: <slug>, kind: 'ux'` (or `maestro open --ref <slug> --kind ux` if MCP is unavailable) and print the returned URL in the message.
-AskUserQuestion: "Approve this design?" Options: "Approve and hand off to /prd (Recommended)"; "More changes first". Never call `ux_settle` without this explicit approval; on yes it sets `**Status:** Approved` and commits `ux: approve <slug>`.
+Call `open_page` with `ref: <slug>, kind: 'ux'` (or `maestro open --ref <slug> --kind ux` if MCP is unavailable) and print its returned serve-origin `/ux/<slug>/` URL in the pane.
+AskUserQuestion in the pane: "Approve this design?" Options: "Approve and hand off to /prd (Recommended)"; "More changes first". On "More changes first", return to U2 through `ux-designer`, then recheck and show the rendered page for approval again. Never call `ux_settle` without an explicit yes. On yes, call `ux_settle`; it sets `**Status:** Approved` and commits `ux: approve <slug>`. Immediately call `ux_check`. Continue to U4 only if it returns `settled: settled` with empty findings.
+
+If `ux_check` reports `changed` now or later, return to U2 through `ux-designer`, recheck the revision, re-review the rendered page, ask for approval again, and re-settle. An `unhashed` legacy approval also needs a new rendered-page review and explicit approval before settlement. For `invalid`, have `ux-designer` repair the review first, then check and request approval on the rendered page. Do not hand off while findings remain.
 
 ## Round mechanics
 
@@ -62,7 +66,7 @@ To revert, call `ux_revert` with the target version — it snapshots the current
 
 ## PRD hand-off
 
-After settle, continue with `/prd <slug>` in the same session; its P1 stage picks up the Approved design from `.maestro/docs/ux/<slug>/ux.md`. The PRD's P6 stage owns the PR, merge and worktree cleanup for this session; nothing here does that work itself.
+After `ux_check` confirms `settled: settled` with empty findings, continue with `/prd <slug>` in the same session; its P1 stage picks up the Approved design from `.maestro/docs/ux/<slug>/ux.md`. The PRD's P6 stage owns the PR, merge and worktree cleanup for this session; nothing here does that work itself.
 
 ## Live review
 

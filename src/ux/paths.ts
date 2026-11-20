@@ -41,6 +41,7 @@ export function assertSafeUxDir(root: string, slug: string): void {
 export type UxPaths = {
   dir: string;
   ux: string;
+  settled: string;
   mockups: string;
   versions: string;
   reference: string;
@@ -52,6 +53,7 @@ export function uxPaths(root: string, slug: string): UxPaths {
   return {
     dir,
     ux: join(dir, "ux.md"),
+    settled: join(dir, "settled.json"),
     mockups: join(dir, "mockups"),
     versions: join(dir, "versions"),
     reference: join(dir, "reference"),

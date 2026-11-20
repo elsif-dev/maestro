@@ -1,0 +1,4 @@
+$ maestro ux check checkout-review
+No findings.
+settled: draft
+exit code: 0

@@ -1,0 +1,5 @@
+$ maestro ux settle checkout-review
+Refused: ux check found 1 finding.
+ux.md:14: mockups/missing.html: referenced mockup does not exist
+No approval commit created.
+exit code: 1
