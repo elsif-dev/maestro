@@ -408,7 +408,7 @@ test("F9 S11: dead driver text keeps the resume sentence and the ETA suffix", as
   const { p, entry } = depth1(t);
   const status = await maestro(p, ["queue", "status"]);
   assert.equal(status.code, 0, status.stderr);
-  assert.match(status.stdout, new RegExp(`^${DEAD_DRIVER}\\n#2 queued\\s+batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
+  assert.match(status.stdout, new RegExp(`^${DEAD_DRIVER.replace(/[()]/g, "\\$&")}\\n#2 queued\\s+batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
 });
 
 test("F9 S12: claimed batch and projected entries match status text and JSON", async t => {
