@@ -84,6 +84,21 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
       git(repo, "worktree", "add", "--detach", expected, baseCommit);
       prepared.set(batchId, { path: expected, baseTree, baseCommit });
     },
+    reprepareStack(batchId, path, baseTree) {
+      const saved = stack(batchId, path);
+      if (saved.baseTree === baseTree) return;
+      const baseCommit = git(repo, "rev-parse", "--verify", `${options.mainRef}^{commit}`);
+      const capturedTree = git(repo, "rev-parse", "--verify", `${baseCommit}^{tree}`);
+      if (!baseTree || capturedTree !== baseTree) throw new Error("main tree changed before stacking");
+      git(path, "reset", "--hard", baseCommit);
+      if (requiredTree(path) !== baseTree) throw new Error("stack reset to unexpected tree");
+      prepared.set(batchId, { path: saved.path, baseTree, baseCommit });
+    },
+    preparedBaseCommit(batchId) {
+      const saved = prepared.get(batchId);
+      if (!saved) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
+      return saved.baseCommit;
+    },
     ownerDirty(entry) {
       const raw = git(entry.worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all");
       const fields = raw.split("\0");
