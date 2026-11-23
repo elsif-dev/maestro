@@ -1,0 +1,150 @@
+maestro queue status
+
+driver: running
+#482 merging                     batch_id=batch-17  (1 of 2)  position=1  eta_s=20 (~20s)
+#483 queued                      batch_id=batch-17  position=2  eta_s=20 (~20s)
+#490 queued                      batch_id=projected-31  position=3  eta_s=40 (~40s)
+#491 queued                      batch_id=projected-32  position=4  eta_s=60 (~1m)
+
+maestro queue status --json
+{
+  "entries": [
+    {
+      "id": 12,
+      "pr": 482,
+      "branch": "feat-482",
+      "worktree": "/work/pr-482",
+      "report_to": "controller",
+      "enqueued_at": 1763040001000,
+      "state": "merging",
+      "updated_at": 1763040110000,
+      "batch_id": "batch-17",
+      "batch_progress": {
+        "member_index": 1,
+        "total": 2,
+        "merged": 0
+      },
+      "position": 1,
+      "eta_s": 20
+    },
+    {
+      "id": 13,
+      "pr": 483,
+      "branch": "feat-483",
+      "worktree": "/work/pr-483",
+      "report_to": "controller",
+      "enqueued_at": 1763040002000,
+      "state": "queued",
+      "updated_at": 1763040102000,
+      "batch_id": "batch-17",
+      "position": 2,
+      "eta_s": 20
+    },
+    {
+      "id": 31,
+      "pr": 490,
+      "branch": "feat-490",
+      "worktree": "/work/pr-490",
+      "report_to": "controller",
+      "enqueued_at": 1763040003000,
+      "state": "queued",
+      "updated_at": 1763040003000,
+      "batch_id": "projected-31",
+      "position": 3,
+      "eta_s": 40
+    },
+    {
+      "id": 32,
+      "pr": 491,
+      "branch": "feat-491",
+      "worktree": "/work/pr-491",
+      "report_to": "controller",
+      "enqueued_at": 1763040004000,
+      "state": "queued",
+      "updated_at": 1763040004000,
+      "batch_id": "projected-32",
+      "position": 4,
+      "eta_s": 60
+    }
+  ],
+  "queue": [
+    {
+      "id": 12,
+      "pr": 482,
+      "branch": "feat-482",
+      "worktree": "/work/pr-482",
+      "report_to": "controller",
+      "enqueued_at": 1763040001000,
+      "state": "merging",
+      "updated_at": 1763040110000,
+      "batch_id": "batch-17",
+      "batch_progress": {
+        "member_index": 1,
+        "total": 2,
+        "merged": 0
+      },
+      "position": 1,
+      "eta_s": 20
+    },
+    {
+      "id": 13,
+      "pr": 483,
+      "branch": "feat-483",
+      "worktree": "/work/pr-483",
+      "report_to": "controller",
+      "enqueued_at": 1763040002000,
+      "state": "queued",
+      "updated_at": 1763040102000,
+      "batch_id": "batch-17",
+      "position": 2,
+      "eta_s": 20
+    },
+    {
+      "id": 31,
+      "pr": 490,
+      "branch": "feat-490",
+      "worktree": "/work/pr-490",
+      "report_to": "controller",
+      "enqueued_at": 1763040003000,
+      "state": "queued",
+      "updated_at": 1763040003000,
+      "batch_id": "projected-31",
+      "position": 3,
+      "eta_s": 40
+    },
+    {
+      "id": 32,
+      "pr": 491,
+      "branch": "feat-491",
+      "worktree": "/work/pr-491",
+      "report_to": "controller",
+      "enqueued_at": 1763040004000,
+      "state": "queued",
+      "updated_at": 1763040004000,
+      "batch_id": "projected-32",
+      "position": 4,
+      "eta_s": 60
+    }
+  ],
+  "lock": {
+    "heartbeat_at": 1763040120000,
+    "generation": 4,
+    "state": "running",
+    "driver_id": "driver",
+    "driver_pid": 42110,
+    "driver_start": "start-42110",
+    "run_id": "queue-session",
+    "run_allowlist": [
+      "/work/pr-482",
+      "/work/pr-483",
+      "/work/pr-490",
+      "/work/pr-491"
+    ]
+  },
+  "driver": {
+    "state": "running",
+    "heartbeat_age_ms": 400,
+    "driver_pid": 42110
+  },
+  "incident": null
+}

@@ -8,6 +8,7 @@ import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "
 import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
 import { driverProcessAlive, ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
 
@@ -56,7 +57,7 @@ export async function queueEnqueue(
   return { entry, entry_id: entry.id, position, created, queue, ...queue, warnings };
 }
 
-export type StatusEntry = QueueEntry & { batch_id?: string; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
+export type StatusEntry = QueueEntry & { batch_id?: string; position?: number; eta_s?: number; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
 export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
   driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" };
   incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
@@ -79,26 +80,82 @@ function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQ
   return { id: batchId, fields: { batch_id: `batch-${batchId}`, ...(activity ? { batch_activity: activity } : {}) } };
 }
 
-export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise<QueueStatus> {
+function isLiveQueueState(state: QueueState): boolean {
+  return state === "queued" || state === "integrating" || state === "testing" || state === "reviewing" || state === "merging";
+}
+
+type BatchEta = {
+  entries: QueueEntry[];
+  open: Map<number, MergeQueueBatch>;
+  batchOf(entry: QueueEntry): { batch_id: string; eta_s: number };
+};
+
+// One read for queueStatus and the pending arm of queueWait. It does not call ctx.now().
+function readBatchEta(ctx: Ctx): BatchEta {
   const batches = ctx.store.mergeQueue.batches;
   const open = new Map(batches.listOpen().map(batch => [batch.id, batch]));
-  const all = ctx.store.mergeQueue.list({ all: true });
-  const byId = new Map(all.map(entry => [entry.id, entry]));
-  const entries: StatusEntry[] = all.map(entry => {
-    const details = batchDetails(ctx.store, entry, open);
-    if (details.id === undefined) return entry;
-    const row: StatusEntry = { ...entry, ...details.fields };
-    const batch = open.get(details.id);
-    if (!batch) return row;
-    const member = batch.members.find(item => item.entry_id === entry.id);
-    if (entry.state === "merging" && member) {
-      row.batch_progress = { member_index: member.position + 1, total: Math.max(...batch.members.map(item => item.position)) + 1,
-        merged: batch.members.filter(item => byId.get(item.entry_id)?.state === "merged").length };
+  const entries = ctx.store.mergeQueue.list({ all: true });
+  const keyByEntryId = new Map<number, string>();
+  const etaByKey = new Map<string, number>();
+  if (entries.length > 0) {
+    const openIds = new Set(open.keys());
+    const live: LiveEntry[] = [];
+    for (const entry of entries) {
+      if (!isLiveQueueState(entry.state)) continue;
+      const membership = batches.forEntry(entry.id);
+      live.push(membership !== undefined && openIds.has(membership)
+        ? { id: entry.id, claimedBatchId: claimedBatchId(membership) }
+        : { id: entry.id });
     }
+    const durations = batches.recentDurations(RETAINED_DURATION_CAP);
+    const assigned = assignBatches(live, ctx.cfg.merge_queue.batch_size);
+    for (const key of assigned.order) {
+      etaByKey.set(key, etaSeconds(durations, ctx.cfg.merge_queue.eta_fallback_s, assigned.order.indexOf(key) + 1));
+    }
+    for (const [id, key] of assigned.keyByEntryId) keyByEntryId.set(id, key);
+  }
+  return {
+    entries,
+    open,
+    batchOf(entry) {
+      // A bounced row is not live. forEntry still names a closed batch; a miss stays projected-<entry id>.
+      if (entry.state === "bounced") {
+        const membership = batches.forEntry(entry.id);
+        const batchId = membership === undefined ? projectedBatchId(entry.id) : claimedBatchId(membership);
+        return { batch_id: batchId, eta_s: etaByKey.get(batchId) ?? 0 };
+      }
+      const key = keyByEntryId.get(entry.id);
+      if (key === undefined) return { batch_id: projectedBatchId(entry.id), eta_s: 0 };
+      return { batch_id: key, eta_s: etaByKey.get(key) ?? 0 };
+    },
+  };
+}
+
+export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise<QueueStatus> {
+  const read = readBatchEta(ctx);
+  const byId = new Map(read.entries.map(entry => [entry.id, entry]));
+  const entries: StatusEntry[] = read.entries.map(entry => {
+    const details = batchDetails(ctx.store, entry, read.open);
+    const terminal = entry.state === "merged" || entry.state === "failed" || entry.state === "dequeued";
+    if (details.id === undefined && terminal) return entry;
+    const row: StatusEntry = { ...entry, ...details.fields };
+    const batch = details.id === undefined ? undefined : read.open.get(details.id);
+    if (batch) {
+      const member = batch.members.find(item => item.entry_id === entry.id);
+      if (entry.state === "merging" && member) {
+        row.batch_progress = { member_index: member.position + 1, total: Math.max(...batch.members.map(item => item.position)) + 1,
+          merged: batch.members.filter(item => byId.get(item.entry_id)?.state === "merged").length };
+      }
+    }
+    if (terminal) return row;
+    const eta = read.batchOf(entry);
+    row.position = position(ctx.store, entry.pr);
+    row.batch_id = eta.batch_id;
+    row.eta_s = eta.eta_s;
     return row;
   });
   const lock = ctx.store.mergeQueue.lock();
-  const incidentRow = batches.latestUnresolvedIncident();
+  const incidentRow = ctx.store.mergeQueue.batches.latestUnresolvedIncident();
   const incident = incidentRow ? { batch_id: `batch-${incidentRow.batchId}`, landed_pr: incidentRow.landedPr,
     merge_sha: incidentRow.mergeSha, expected_tree: incidentRow.expectedTree, actual_tree: incidentRow.actualTree,
     state: incidentRow.state, drain: incidentRow.drain, next_step: incidentRow.nextStep } : null;
@@ -203,7 +260,7 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   | { entry_id: number; pr: number; state: "bounced"; reason: string; next_step: string }
   | { entry_id: number; pr: number; state: "failed"; reason: string }
   | { entry_id: number; pr: number; state: "dequeued" }
-  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id?: string; batch_activity?: string; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
+  | { entry_id: number; pr: number; pending: true; state: QueueState; position: number; batch_id: string; eta_s: number; batch_activity?: string; driver?: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } }
 > {
   const selected = ctx.store.mergeQueue.latest(o.pr);
   if (!selected) throw new UsageError(`no merge queue entry for pr ${o.pr}`);
@@ -229,8 +286,9 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
     // A launch still being confirmed is transient, so keep waiting, but explain it if the deadline arrives first.
     if (driver || ctx.now() >= deadline) {
       const reported = driver ?? uncertain;
+      const eta = readBatchEta(ctx).batchOf(entry);
       return { entry_id: entry.id, pr: entry.pr, pending: true, state: entry.state, position: position(ctx.store, entry.pr),
-        ...batchDetails(ctx.store, entry).fields, ...(reported ? { driver: reported } : {}) };
+        ...batchDetails(ctx.store, entry).fields, batch_id: eta.batch_id, eta_s: eta.eta_s, ...(reported ? { driver: reported } : {}) };
     }
     await sleep(100);
   }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
 import { ON_DECK, QUEUED, reconcile } from "../../src/queue/labels.ts";
@@ -11,7 +12,8 @@ import * as queueOps from "../../src/queue/ops.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
-import { CONFIG, commitInit, fakeClock, makeProject } from "../helpers/project.ts";
+import type { QueueEntry, QueueState, Store } from "../../src/store/store.ts";
+import { CONFIG, commitInit, fakeClock, makeProject, type Project } from "../helpers/project.ts";
 
 /* Expected new ops contracts:
  * queueWait(ctx, {pr, for?}) resolves one entry id at invocation and returns a
@@ -300,7 +302,7 @@ test("driver recovery leaves a stale active entry untouched when its reset loses
   assert.equal(f.p.store.mergeQueue.open(1)?.state, "integrating");
 });
 
-type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; batch_id?: string; batch_activity?: string; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
+type WaitResult = { entry_id: number; pr: number; state?: string; pending?: true; position?: number; batch_id?: string; eta_s?: number; batch_activity?: string; merge_sha?: string; reason?: string; next_step?: string; driver?: { status: string; reason?: string; next_step?: string; command?: string; diagnostic?: string } };
 function queueWait(f: ReturnType<typeof fixture>, pr: number, seconds = 0): Promise<WaitResult> {
   const wait = (queueOps as unknown as { queueWait: (ctx: typeof f.ctx, o: { pr: number; for?: number }) => Promise<WaitResult> }).queueWait;
   return wait(f.ctx, { pr, for: seconds });
@@ -312,7 +314,7 @@ test("S5: wait binds the latest entry id, including a bounced entry reopened in 
   const newest = f.p.store.mergeQueue.insert({ pr: 5, branch: "new", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
   const waiting = await queueWait(f, 5);
   assert.notEqual(newest.id, old.id);
-  assert.deepEqual({ ...waiting, driver: undefined }, { entry_id: newest.id, pr: 5, pending: true, state: "queued", position: 1, driver: undefined });
+  assert.deepEqual({ ...waiting, driver: undefined }, { entry_id: newest.id, pr: 5, pending: true, state: "queued", position: 1, batch_id: `projected-${newest.id}`, eta_s: 1080, driver: undefined });
   assert.equal(waiting.driver?.status, "manual");
 
   const bounced = f.p.store.mergeQueue.insert({ pr: 6, branch: "b6", worktree: f.p.root, report_to: "owner", enqueued_at: 3, state: "bounced", reason: "conflict", updated_at: 3 });
@@ -352,7 +354,7 @@ test("S8: re-enqueue after terminal and dequeued entries waits on the new pendin
     f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: terminal, updated_at: 1 });
     const current = f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
     const result = await queueWait(f, pr);
-    assert.deepEqual({ ...result, driver: undefined }, { entry_id: current.id, pr, pending: true, state: "queued", position: 1, driver: undefined });
+    assert.deepEqual({ ...result, driver: undefined }, { entry_id: current.id, pr, pending: true, state: "queued", position: 1, batch_id: `projected-${current.id}`, eta_s: 1080, driver: undefined });
     assert.equal(result.driver?.status, "manual");
   }
 });
@@ -363,7 +365,7 @@ test("S20: wait binds once and observes the same entry through pending then term
   const entry = f.p.store.mergeQueue.insert({ pr: 20, branch: "b20", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
   const pending = queueWait(f, 20, 1);
   f.clock.advance(1_000);
-  assert.deepEqual(await pending, { entry_id: entry.id, pr: 20, pending: true, state: "queued", position: 1 });
+  assert.deepEqual(await pending, { entry_id: entry.id, pr: 20, pending: true, state: "queued", position: 1, batch_id: `projected-${entry.id}`, eta_s: 1080 });
   const waiting = queueWait(f, 20, 1);
   f.clock.advance(250);
   f.p.store.mergeQueue.cas(entry.id, { state: "queued" }, { state: "bounced", reason: "needs changes" });
@@ -717,4 +719,285 @@ test("F4 batch QA update accepts its attached run and final expected tree", asyn
   assert.equal(updated?.qa_run_id, "qa-1");
   assert.equal(updated?.tested_tree, "tip");
   assert.deepEqual(members.map(m => f.p.store.mergeQueue.get(m.id)?.state), ["testing", "testing"]);
+});
+
+type EtaRow = { pr: number; id: number; state: string; position?: number; batch_id?: string; eta_s?: number; batch_activity?: string; merge_sha?: string; reason?: string };
+
+function project(t: { after(fn: () => void): void }, config = CONFIG) {
+  const p = makeProject(config);
+  t.after(() => p.store.close());
+  const clock = fakeClock(1_700_000_000_000);
+  const ctx = p.ctx({ now: clock.now });
+  return { p, clock, ctx };
+}
+
+function insertEntry(store: Store, pr: number, state: QueueState, at: number, extra: Partial<Omit<QueueEntry, "id" | "pr" | "state" | "enqueued_at" | "updated_at">> = {}) {
+  return store.mergeQueue.insert({
+    pr, branch: `b${pr}`, worktree: `/w/${pr}`, report_to: "owner", enqueued_at: at, state, updated_at: at, ...extra,
+  });
+}
+
+function runningLock(p: Project, at: number): void {
+  p.store.mergeQueue.setLock({ heartbeat_at: at, generation: 4, state: "running", driver_id: "driver", run_id: "queue-session" });
+}
+
+function waitOn(ctx: ReturnType<Project["ctx"]>, pr: number, seconds = 0): Promise<WaitResult> {
+  const wait = (queueOps as unknown as { queueWait: (c: typeof ctx, o: { pr: number; for?: number }) => Promise<WaitResult> }).queueWait;
+  return wait(ctx, { pr, for: seconds });
+}
+
+function etaRow(entries: readonly EtaRow[], pr: number): EtaRow {
+  const row = entries.find(entry => entry.pr === pr);
+  assert.ok(row, `status row for pr ${pr}`);
+  return row;
+}
+
+async function mustReject(promise: Promise<unknown>, pattern: RegExp, label: string): Promise<void> {
+  try {
+    const value = await promise;
+    assert.fail(`${label} resolved ${JSON.stringify(value)} instead of rejecting with ${pattern}`);
+  } catch (error) {
+    if (error instanceof assert.AssertionError) throw error;
+    assert.match(error instanceof Error ? error.message : String(error), pattern, label);
+  }
+}
+
+function classedDuration(store: Store, pr: number, claimedAt: number, durationMs: number): number {
+  const entry = insertEntry(store, pr, "merged", claimedAt, { merge_sha: `sha-${pr}` });
+  const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [entry.id], at: claimedAt });
+  assert.equal(store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", qa_run_id: `qa-${pr}`, updated_at: claimedAt + 1 }), true, `recordQa pr ${pr}`);
+  assert.equal(store.mergeQueue.batches.closeTerminal(batch.id, claimedAt + durationMs), true, `closeTerminal pr ${pr}`);
+  return batch.id;
+}
+
+test("F9 S2: classed durations 10000 and 30000 report 20 and a null-class close does not change it", async t => {
+  const { p, ctx } = project(t);
+  const ten = classedDuration(p.store, 9001, 1_000_000, 10_000);
+  const thirty = classedDuration(p.store, 9002, 2_000_000, 30_000);
+  const live = insertEntry(p.store, 50, "queued", 3_000_000);
+  const db = new DatabaseSync(join(p.root, ".maestro", "maestro.db"), { readOnly: true });
+  const durations = db.prepare("SELECT id, duration_ms, qa_class FROM merge_queue_batches WHERE id IN (?, ?) ORDER BY closed_at").all(ten, thirty) as { id: number; duration_ms: number; qa_class: string }[];
+  assert.deepEqual(durations.map(row => [row.id, Number(row.duration_ms), row.qa_class]), [[ten, 10_000, "green"], [thirty, 30_000, "green"]]);
+  db.close();
+  const before = etaRow((await queueStatus(ctx)).entries as EtaRow[], 50);
+  assert.equal(before.id, live.id);
+  assert.equal(before.eta_s, 20);
+  const emptyEntry = insertEntry(p.store, 9003, "merged", 4_000_000, { merge_sha: "sha-9003" });
+  const empty = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [emptyEntry.id], at: 4_000_000 });
+  assert.equal(p.store.mergeQueue.batches.removeMember(empty.id, emptyEntry.id, 4_000_001), true);
+  assert.equal(p.store.mergeQueue.batches.closeEmpty(empty.id, 4_000_002), true);
+  const closed = new DatabaseSync(join(p.root, ".maestro", "maestro.db"), { readOnly: true });
+  const nullClass = closed.prepare("SELECT state, qa_class, duration_ms FROM merge_queue_batches WHERE id = ?").get(empty.id) as { state: string; qa_class: string | null; duration_ms: number };
+  closed.close();
+  assert.equal(nullClass.state, "closed");
+  assert.equal(nullClass.qa_class, null);
+  assert.equal(Number(nullClass.duration_ms), 2);
+  const after = etaRow((await queueStatus(ctx)).entries as EtaRow[], 50);
+  assert.equal(after.eta_s, 20);
+  assert.equal(p.store.mergeQueue.list({}).some(entry => entry.pr === 9003), false);
+});
+
+test("F9 S3: fakeClock.advance leaves status and wait eta_s unchanged", async t => {
+  const { p, clock, ctx } = project(t);
+  runningLock(p, clock.now());
+  const live = insertEntry(p.store, 2, "queued", clock.now());
+  const firstStatus = etaRow((await queueStatus(ctx)).entries as EtaRow[], 2);
+  clock.advance(120_000);
+  const secondStatus = etaRow((await queueStatus(ctx)).entries as EtaRow[], 2);
+  assert.equal(firstStatus.eta_s, 1080);
+  assert.equal(secondStatus.eta_s, 1080);
+  assert.equal(firstStatus.batch_id, `projected-${live.id}`);
+  assert.equal(secondStatus.batch_id, firstStatus.batch_id);
+  const firstWait = await waitOn(ctx, 2, 0);
+  clock.advance(120_000);
+  const secondWait = await waitOn(ctx, 2, 0);
+  assert.equal(firstWait.eta_s, 1080);
+  assert.equal(secondWait.eta_s, 1080);
+  assert.equal(secondWait.driver, undefined);
+});
+
+test("F9 S4: omitted merge_queue yields 1080 and eta_fallback_s 10 yields 10", async t => {
+  const omitted = project(t);
+  assert.equal(omitted.ctx.cfg.merge_queue.eta_fallback_s, 1080);
+  assert.equal(omitted.ctx.cfg.merge_queue.batch_size, 4);
+  insertEntry(omitted.p.store, 2, "queued", 1);
+  assert.equal(etaRow((await queueStatus(omitted.ctx)).entries as EtaRow[], 2).eta_s, 1080);
+
+  const loaded = project(t, CONFIG + "merge_queue: {eta_fallback_s: 10}\n");
+  assert.equal(loaded.ctx.cfg.merge_queue.eta_fallback_s, 10);
+  assert.equal(loaded.ctx.cfg.merge_queue.batch_size, 4);
+  insertEntry(loaded.p.store, 2, "queued", 1);
+  assert.equal(etaRow((await queueStatus(loaded.ctx)).entries as EtaRow[], 2).eta_s, 10);
+});
+
+test("F9 S5: non-terminal fields, terminal rows omit position and eta_s, empty store is idle", async t => {
+  const { p, ctx } = project(t);
+  const empty = await queueStatus(ctx);
+  assert.equal(empty.entries, empty.queue);
+  assert.deepEqual(empty, { entries: [], queue: [], lock: null, driver: { state: "idle" }, incident: null });
+
+  const merged = insertEntry(p.store, 1, "merged", 1, { merge_sha: "sha-1" });
+  const mergedBatch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [merged.id], at: 1 });
+  insertEntry(p.store, 2, "failed", 2, { reason: "checks" });
+  insertEntry(p.store, 3, "dequeued", 3);
+  const integrating = insertEntry(p.store, 4, "integrating", 4);
+  const testing = insertEntry(p.store, 5, "testing", 5);
+  const reviewing = insertEntry(p.store, 6, "reviewing", 6);
+  const merging = insertEntry(p.store, 7, "merging", 7);
+  const queued = insertEntry(p.store, 8, "queued", 8);
+  const shared = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [merging.id, queued.id], at: 9 });
+  const status = await queueStatus(ctx);
+  assert.equal(status.entries, status.queue);
+  const rows = status.entries as EtaRow[];
+  const mergedRow = etaRow(rows, 1);
+  assert.equal(mergedRow.batch_id, `batch-${mergedBatch.id}`);
+  assert.equal("position" in mergedRow, false);
+  assert.equal("eta_s" in mergedRow, false);
+  for (const pr of [2, 3]) {
+    const terminal = etaRow(rows, pr);
+    assert.equal("position" in terminal, false, `pr ${pr}`);
+    assert.equal("eta_s" in terminal, false, `pr ${pr}`);
+  }
+  const expected = [
+    [4, integrating.id, `projected-${integrating.id}`, 1, 1080],
+    [5, testing.id, `projected-${testing.id}`, 2, 2160],
+    [6, reviewing.id, `projected-${reviewing.id}`, 3, 3240],
+    [7, merging.id, `batch-${shared.id}`, 4, 4320],
+    [8, queued.id, `batch-${shared.id}`, 5, 4320],
+  ] as const;
+  for (const [pr, id, batchId, position, eta] of expected) {
+    const row = etaRow(rows, pr);
+    assert.equal(row.id, id);
+    assert.equal(row.position, position, `pr ${pr}`);
+    assert.equal(row.batch_id, batchId, `pr ${pr}`);
+    assert.equal(row.eta_s, eta, `pr ${pr}`);
+    assert.equal(Number.isInteger(row.eta_s), true, `pr ${pr}`);
+  }
+  assert.equal(etaRow(rows, 7).eta_s, etaRow(rows, 8).eta_s);
+  assert.notEqual(etaRow(rows, 7).position, etaRow(rows, 8).position);
+});
+
+test("F9 S6: three projected ids and a shared claimed id with a larger count behind it", async t => {
+  const { p, ctx } = project(t);
+  const first = insertEntry(p.store, 11, "queued", 1);
+  const second = insertEntry(p.store, 12, "queued", 2);
+  const third = insertEntry(p.store, 13, "queued", 3);
+  const projected = (await queueStatus(ctx)).entries as EtaRow[];
+  assert.deepEqual(projected.map(row => [row.pr, row.batch_id, row.position, row.eta_s]), [
+    [11, `projected-${first.id}`, 1, 1080],
+    [12, `projected-${second.id}`, 2, 2160],
+    [13, `projected-${third.id}`, 3, 3240],
+  ]);
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [first.id, second.id], at: 4 });
+  const claimed = (await queueStatus(ctx)).entries as EtaRow[];
+  assert.equal(etaRow(claimed, 11).batch_id, `batch-${batch.id}`);
+  assert.equal(etaRow(claimed, 12).batch_id, `batch-${batch.id}`);
+  assert.equal(etaRow(claimed, 11).eta_s, 1080);
+  assert.equal(etaRow(claimed, 12).eta_s, 1080);
+  assert.equal(etaRow(claimed, 13).batch_id, `projected-${third.id}`);
+  assert.equal(etaRow(claimed, 13).eta_s, 2160);
+  assert.notEqual(`projected-${batch.id}`, `batch-${batch.id}`);
+  const again = (await queueStatus(ctx)).entries as EtaRow[];
+  assert.equal(etaRow(again, 11).batch_id, `batch-${batch.id}`);
+  assert.equal(etaRow(again, 12).batch_id, `batch-${batch.id}`);
+  assert.equal(etaRow(again, 13).eta_s, 2160);
+});
+
+test("F9 S7: pending wait matches status integers and the S5 pending deepEqual gains batch_id and eta_s", async t => {
+  const { p, clock, ctx } = project(t);
+  runningLock(p, clock.now());
+  const live = insertEntry(p.store, 20, "queued", clock.now());
+  const status = etaRow((await queueStatus(ctx)).entries as EtaRow[], 20);
+  assert.equal(status.position, 1);
+  assert.equal(status.batch_id, `projected-${live.id}`);
+  assert.equal(status.eta_s, 1080);
+  const immediate = await waitOn(ctx, 20, 0);
+  assert.equal(JSON.stringify(immediate).includes("(~"), false);
+  assert.equal(immediate.driver, undefined);
+  assert.equal(immediate.batch_activity, undefined);
+  assert.deepEqual(immediate, {
+    entry_id: live.id, pr: 20, pending: true, state: "queued", position: 1,
+    batch_id: `projected-${live.id}`, eta_s: 1080,
+  });
+  const waiting = waitOn(ctx, 20, 1);
+  clock.advance(1_000);
+  const atDeadline = await waiting;
+  assert.equal(JSON.stringify(atDeadline).includes("(~"), false);
+  assert.deepEqual(atDeadline, immediate);
+  assert.equal(p.store.mergeQueue.get(live.id)?.state, "queued");
+});
+
+test("F9 S8: merged, bounced, failed, and dequeued deepEqual stay exact and a missing PR throws", async t => {
+  const { p, ctx } = project(t);
+  const merged = insertEntry(p.store, 29, "merged", 1, { merge_sha: "merge-sha-29" });
+  const failed = insertEntry(p.store, 31, "failed", 2, { reason: "checks" });
+  const dequeued = insertEntry(p.store, 32, "dequeued", 3);
+  const live = insertEntry(p.store, 40, "queued", 4);
+  const bounced = insertEntry(p.store, 30, "bounced", 5, { reason: "conflict" });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [live.id, bounced.id], at: 6 });
+  assert.deepEqual(await waitOn(ctx, 29), { entry_id: merged.id, pr: 29, state: "merged", merge_sha: "merge-sha-29" });
+  assert.deepEqual(await waitOn(ctx, 30), { entry_id: bounced.id, pr: 30, state: "bounced", reason: "conflict", next_step: "fix, then merge_queue_enqueue again" });
+  assert.deepEqual(await waitOn(ctx, 31), { entry_id: failed.id, pr: 31, state: "failed", reason: "checks" });
+  assert.deepEqual(await waitOn(ctx, 32), { entry_id: dequeued.id, pr: 32, state: "dequeued" });
+  await assert.rejects(waitOn(ctx, 404), (error: unknown) => error instanceof UsageError && error.message === "no merge queue entry for pr 404");
+  const status = etaRow((await queueStatus(ctx)).entries as EtaRow[], 30);
+  const waited = await waitOn(ctx, 30);
+  assert.equal(status.position, -1);
+  assert.equal(status.batch_id, `batch-${batch.id}`);
+  assert.equal(status.eta_s, 1080);
+  assert.equal(etaRow((await queueStatus(ctx)).entries as EtaRow[], 40).eta_s, 1080);
+  assert.equal("position" in waited, false);
+  assert.equal("eta_s" in waited, false);
+  assert.equal("pending" in waited, false);
+  assert.notDeepEqual(waited, status);
+});
+
+test("F9 S9: depth-1 status and wait insert no run and open no batch", async t => {
+  const { p, ctx } = project(t);
+  const live = insertEntry(p.store, 2, "queued", 1);
+  const runsBefore = p.store.listRuns({});
+  const openBefore = p.store.mergeQueue.batches.listOpen();
+  let opened = 0;
+  let casCalls = 0;
+  const batches = p.store.mergeQueue.batches;
+  const origOpen = batches.open.bind(batches);
+  batches.open = input => { opened += 1; return origOpen(input); };
+  const origCas = p.store.mergeQueue.cas.bind(p.store.mergeQueue);
+  p.store.mergeQueue.cas = (id, where, set) => { casCalls += 1; return origCas(id, where, set); };
+  const status = await queueStatus(ctx);
+  const waited = await waitOn(ctx, 2, 0);
+  const row = etaRow(status.entries as EtaRow[], 2);
+  assert.equal(row.position, 1);
+  assert.equal(row.batch_id, `projected-${live.id}`);
+  assert.equal(row.eta_s, 1080);
+  assert.equal(waited.position, 1);
+  assert.equal(waited.batch_id, `projected-${live.id}`);
+  assert.equal(waited.eta_s, 1080);
+  assert.deepEqual(p.store.listRuns({}), runsBefore);
+  assert.deepEqual(p.store.mergeQueue.batches.listOpen(), openBefore);
+  assert.equal(opened, 0);
+  assert.equal(casCalls, 0);
+  assert.equal(p.store.mergeQueue.get(live.id)?.state, "queued");
+  assert.equal(p.store.mergeQueue.get(live.id)?.merge_sha, undefined);
+});
+
+test("F9 S11: a store read error is not replaced with a cached ETA", async t => {
+  const listed = project(t);
+  runningLock(listed.p, listed.clock.now());
+  insertEntry(listed.p.store, 2, "queued", 1);
+  const cached = await queueStatus(listed.ctx);
+  listed.p.store.mergeQueue.list = () => { throw new Error("list failed"); };
+  await mustReject(queueStatus(listed.ctx), /list failed/, "queueStatus list");
+  await mustReject(waitOn(listed.ctx, 2, 0), /list failed/, "queueWait list");
+  assert.notEqual((cached.entries[0] as EtaRow | undefined)?.eta_s, 0);
+
+  const durations = project(t);
+  runningLock(durations.p, durations.clock.now());
+  insertEntry(durations.p.store, 3, "queued", 1);
+  const prior = await queueStatus(durations.ctx);
+  const batches = durations.p.store.mergeQueue.batches as typeof durations.p.store.mergeQueue.batches & { recentDurations(cap: number): number[] };
+  batches.recentDurations = () => { throw new Error("durations failed"); };
+  await mustReject(queueStatus(durations.ctx), /durations failed/, "queueStatus recentDurations");
+  await mustReject(waitOn(durations.ctx, 3, 0), /durations failed/, "queueWait recentDurations");
+  assert.notEqual((prior.entries[0] as EtaRow | undefined)?.eta_s, 0);
 });

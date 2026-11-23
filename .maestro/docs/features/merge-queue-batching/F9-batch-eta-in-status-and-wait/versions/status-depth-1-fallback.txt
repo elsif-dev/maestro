@@ -1,0 +1,56 @@
+maestro queue status
+
+driver: running
+#2 queued                        batch_id=projected-8  position=1  eta_s=1080 (~18m)
+
+maestro queue status --json
+{
+  "entries": [
+    {
+      "id": 8,
+      "pr": 2,
+      "branch": "feat-2",
+      "worktree": "/work/pr-2",
+      "report_to": "controller",
+      "enqueued_at": 1763040005000,
+      "state": "queued",
+      "updated_at": 1763040005000,
+      "batch_id": "projected-8",
+      "position": 1,
+      "eta_s": 1080
+    }
+  ],
+  "queue": [
+    {
+      "id": 8,
+      "pr": 2,
+      "branch": "feat-2",
+      "worktree": "/work/pr-2",
+      "report_to": "controller",
+      "enqueued_at": 1763040005000,
+      "state": "queued",
+      "updated_at": 1763040005000,
+      "batch_id": "projected-8",
+      "position": 1,
+      "eta_s": 1080
+    }
+  ],
+  "lock": {
+    "heartbeat_at": 1763040120000,
+    "generation": 4,
+    "state": "running",
+    "driver_id": "driver",
+    "driver_pid": 42110,
+    "driver_start": "start-42110",
+    "run_id": "queue-session",
+    "run_allowlist": [
+      "/work/pr-2"
+    ]
+  },
+  "driver": {
+    "state": "running",
+    "heartbeat_age_ms": 400,
+    "driver_pid": 42110
+  },
+  "incident": null
+}
