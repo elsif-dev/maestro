@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createQueueEventRenderer, renderQueueTranscript } from "../../src/queue/render.ts";
+import { createQueueEventRenderer, renderQueueStatus, renderQueueTranscript } from "../../src/queue/render.ts";
 
 const fixture = (name: string): string => readFileSync(new URL(`../fixtures/queue/${name}`, import.meta.url), "utf8");
 
@@ -103,6 +103,38 @@ test("terminal state reason is capped and reviewer approval keeps its full verdi
     JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "wait", content: "approved" }] } }),
   ].join("\n") + "\n";
   assert.match(renderQueueTranscript(events), /dispatched reviewer run_reviewer_1 → approved/);
+});
+
+test("F9 S5: formatEtaHint pins, a non-terminal line ending position=1  eta_s=20 (~20s) after (1 of 2), and empty status is driver: idle", async () => {
+  const render = await import("../../src/queue/render.ts");
+  const formatEtaHint = (render as { formatEtaHint?: (etaS: number) => string }).formatEtaHint;
+  assert.equal(typeof formatEtaHint, "function", "missing F9 export formatEtaHint");
+  for (const [seconds, hint] of [
+    [0, "(~0s)"],
+    [20, "(~20s)"],
+    [40, "(~40s)"],
+    [60, "(~1m)"],
+    [90, "(~1m 30s)"],
+    [1080, "(~18m)"],
+    [3600, "(~1h)"],
+    [3660, "(~1h 1m)"],
+    [3601, "(~1h 1s)"],
+    [3661, "(~1h 1m 1s)"],
+    [90000, "(~25h)"],
+  ] as const) assert.equal(formatEtaHint!(seconds), hint);
+
+  const entry = {
+    id: 12, pr: 482, branch: "feat-482", worktree: "/work/pr-482", report_to: "controller",
+    enqueued_at: 1, state: "merging" as const, updated_at: 2,
+    batch_id: "batch-17", batch_progress: { member_index: 1, total: 2, merged: 0 }, position: 1, eta_s: 20,
+  };
+  const status = { entries: [entry], queue: [entry], lock: null, driver: { state: "running" as const }, incident: null };
+  const text = renderQueueStatus(status);
+  assert.match(text, /\(1 of 2\)  position=1  eta_s=20 \(~20s\)\n$/);
+  const json = JSON.stringify(status);
+  assert.match(json, /"eta_s":20/);
+  assert.equal(json.includes("(~"), false);
+  assert.equal(renderQueueStatus({ entries: [], queue: [], lock: null, driver: { state: "idle" }, incident: null }), "driver: idle\n");
 });
 
 test("pr_watch shows one checks verdict without reviewer details", () => {
