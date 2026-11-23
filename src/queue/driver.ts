@@ -586,6 +586,7 @@ async function takeOverBisect(
     ownerDirty: entry => prepare().stack.ownerDirty(entry),
     apply: (...args) => prepare().stack.apply(...args),
     resetStack: (...args) => prepare().stack.resetStack(...args),
+    checkoutTree: (...args) => prepare().stack.checkoutTree(...args),
     reprepareStack: (...args) => prepare().stack.reprepareStack?.(...args),
     preparedBaseCommit: id => prepare().stack.preparedBaseCommit!(id),
     removeStack: (...args) => prepare().stack.removeStack(...args),

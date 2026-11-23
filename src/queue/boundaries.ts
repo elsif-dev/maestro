@@ -63,6 +63,7 @@ export interface StackBoundary<Entry = { id: number; branch: string; worktree: s
   resetStack(batchId: number, path: string, baseTree: string): void;
   reprepareStack?(batchId: number, path: string, baseTree: string): void;
   preparedBaseCommit?(batchId: number): string;
+  checkoutTree(batchId: number, path: string, tree: string): void;
   removeStack(batchId: number, path: string): void;
 }
 
