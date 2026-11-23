@@ -128,8 +128,9 @@ function finish(ports: ResolvePorts, batchId: number): ResolveResult {
   return { kind: "done" };
 }
 
-function fullList(batch: MergeQueueBatch, ids: readonly number[]): boolean {
-  return ids.length === batch.members.length && ids.every((id, index) => id === batch.members[index]?.entry_id);
+function fullList(ports: ResolvePorts, batch: MergeQueueBatch, ids: readonly number[]): boolean {
+  const unfinished = batch.members.filter(member => !isTerminal(stateOf(ports, member.entry_id)));
+  return ids.length === unfinished.length && ids.every((id, index) => id === unfinished[index]?.entry_id);
 }
 
 function inconclusiveReasonOf(ports: ResolvePorts, batch: MergeQueueBatch): string {
@@ -144,10 +145,10 @@ function inconclusiveReasonOf(ports: ResolvePorts, batch: MergeQueueBatch): stri
   return "timeout";
 }
 
-/** First classify of the full unremoved list copies F4 once, and only when no classify row exists for that list on any base. A shorter S never reads the batch class. */
+/** Copy a fresh F4 run once for the full list; historical runs on older bases do not consume it. */
 function copyF4(ports: ResolvePorts, batch: MergeQueueBatch, ids: readonly number[], base: string, key: string): void {
-  if (!fullList(batch, ids) || !batch.qa_class || base !== batch.base_tree) return;
-  if (ports.store.mergeQueue.batches.hasClassifyRow(batch.id, key)) return;
+  if (!fullList(ports, batch, ids) || !batch.qa_class || base !== batch.base_tree) return;
+  if (ports.store.mergeQueue.batches.hasClassifyRow(batch.id, key, batch.qa_run_id)) return;
   const evidence = batch.qa_class === "real_red" ? ports.f4Evidence(batch.qa_run_id) : undefined;
   const attempt: 1 | 2 = batch.qa_class === "inconclusive" && batch.inconclusive_retries >= 1 ? 2 : 1;
   ports.store.mergeQueue.batches.insertQa({
@@ -316,13 +317,14 @@ async function classify(
   ids: readonly number[],
   base: string,
   phase: BatchQaPhase,
+  consumeF4 = false,
 ): Promise<StepResult> {
   const fresh = openBatch(ports, batch.id) ?? batch;
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
   recordBisectCursor(ports, fresh.id, ids, base);
   const key = memberKey(ids);
-  if (phase === "classify") copyF4(ports, fresh, ids, base, key);
+  if (phase === "classify" && consumeF4) copyF4(ports, fresh, ids, base, key);
   const existing = rowsFor(ports, fresh.id, key, base, phase);
   const attempts: Array<1 | 2> = existing.some(row => row.attempt === 2) && !existing.some(row => row.attempt === 1) ? [2] : [1, 2];
   let sawInconclusive = false;
@@ -359,6 +361,7 @@ async function mergeGreen(
   if (!testedTree?.trim()) return { kind: "handoff", reason: "precondition" };
   const batch = openBatch(ports, batchId);
   if (!batch) return { kind: "done" };
+  if (ids.every(id => stateOf(ports, id) === "merged")) return { kind: "done" };
   const result = await ports.mergeStack(batch, ids, base, testedTree);
   if (result.kind === "stop" || result.kind === "handoff") return result;
   return finish(ports, batchId);
@@ -468,7 +471,7 @@ async function applyKnown(
     failIds(ports, ids, outcome.reason);
     return finish(ports, batch.id);
   }
-  if (outcome.value.class === "real_red") return resolve(batch, ids, base, ports);
+  if (outcome.value.class === "real_red") return resolveStep(batch, ids, base, ports, false);
   return applyClass(ports, batch, ids, base, outcome.value);
 }
 
@@ -497,15 +500,16 @@ async function split(ports: ResolvePorts, batchId: number, ids: readonly number[
   if (!fresh) return { kind: "done" };
   recordBisectCursor(ports, batchId, later, fresh.base_tree);
   // B's memo is valid only while the durable base is still the base that memo was classified on.
-  if (fresh.base_tree !== base) return resolve(fresh, later, fresh.base_tree, ports);
+  if (fresh.base_tree !== base) return resolveStep(fresh, later, fresh.base_tree, ports, false);
   return applyKnown(ports, fresh, later, base, classB);
 }
 
-export async function resolve(
+async function resolveStep(
   batch: MergeQueueBatch,
   entryIds: readonly number[],
   base: string,
   ports: ResolvePorts,
+  consumeF4: boolean,
 ): Promise<ResolveResult> {
   const ids = [...entryIds];
   const open = openBatch(ports, batch.id);
@@ -515,7 +519,7 @@ export async function resolve(
   if (blocked) return blocked;
   recordBisectCursor(ports, open.id, ids, base);
   if (ids.length > 0 && ids.every(id => isTerminal(stateOf(ports, id)))) return finish(ports, open.id);
-  const classified = await classify(ports, open, ids, base, "classify");
+  const classified = await classify(ports, open, ids, base, "classify", consumeF4);
   if (classified.kind === "second-inconclusive") {
     if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
     failIds(ports, ids, classified.reason);
@@ -523,4 +527,8 @@ export async function resolve(
   }
   if (classified.kind !== "class") return classified;
   return applyClass(ports, open, ids, base, classified.value);
+}
+
+export function resolve(batch: MergeQueueBatch, entryIds: readonly number[], base: string, ports: ResolvePorts): Promise<ResolveResult> {
+  return resolveStep(batch, entryIds, base, ports, true);
 }

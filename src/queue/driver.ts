@@ -477,7 +477,19 @@ function batchMainRef(ctx: Ctx, paths: readonly string[], batch: MergeQueueBatch
  *            run from takeover until it concludes.
  * `exit`     a real abort: leave the driver, which the abort check at the top of that loop owns.
  */
-type TakeOverDecision = { kind: "proceed" | "continue" | "restart" | "prepare" | "exit" };
+type TakeOverDecision = { kind: "proceed" | "continue" | "restart" | "prepare" | "exit" | "precondition" };
+
+function hasLiveBisectQa(ctx: Ctx, batchId: number): boolean {
+  const cursor = ctx.store.mergeQueue.batches.readOpen({ id: batchId })?.resolve_cursor;
+  if (!cursor?.startsWith("bisect:")) return false;
+  const body = cursor.slice("bisect:".length);
+  const at = body.lastIndexOf("@");
+  if (at < 0) return false;
+  const key = body.slice(0, at);
+  const base = body.slice(at + 1);
+  return (["classify", "confirm"] as const).some(phase =>
+    ctx.store.mergeQueue.batches.qaFor(batchId, key, base, phase).some(row => row.state === "dispatched" && Boolean(row.qaRunId)));
+}
 
 async function takeOverBisect(
   ctx: Ctx,
@@ -647,12 +659,24 @@ async function takeOverBisect(
     if (!fresh || !bisectReady(ctx, fresh)) return { kind: "proceed" };
     if (oneEntryBackstop(ctx, fresh)) return { kind: "continue" };
     if (mergingMember(ctx, fresh)) return { kind: "proceed" };
-    const ids = survivorIds(fresh);
-    if (!ids.length) return { kind: "continue" };
+    const unremovedIds = survivorIds(fresh);
+    const unfinishedIds = unremovedIds.filter(id => !settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? ""));
+    if (!unfinishedIds.length) return { kind: "continue" };
     const before = progress();
     let result: ResolveResult;
     try {
-      result = await deps.resolve(fresh, ids, fresh.base_tree, ports);
+      const original = fresh.original_base_tree;
+      const originalClass = original
+        ? ctx.store.mergeQueue.batches.qaFor(fresh.id, unremovedIds.join(","), original, "classify")[0]
+        : undefined;
+      // Restack retains old memos but clears the cursor and F4 result. Only an active partial
+      // bisect whose original F4 run is still current may replay that earlier split.
+      const replayOriginal = Boolean(original && fresh.resolve_cursor?.startsWith("bisect:")
+        && unremovedIds.some(id => ctx.store.mergeQueue.get(id)?.state === "merged")
+        && fresh.qa_run_id && originalClass?.qaRunId === fresh.qa_run_id);
+      const replayBase = replayOriginal && original ? original : fresh.base_tree;
+      const ids = replayOriginal ? unremovedIds : unfinishedIds;
+      result = await deps.resolve(fresh, ids, replayBase, ports);
     } catch (error) {
       if (!(error instanceof StackNotReadyError)) throw error;
       // Priming failed (missing/unprepared stack worktree). Nothing was dispatched and no memo
@@ -665,8 +689,9 @@ async function takeOverBisect(
     if (result.kind === "stop") return { kind: "exit" };
     if (result.kind === "done") return { kind: "continue" };
     // A handoff that changed durable state (for example a restack cleared the class) leaves the
-    // rest to the role run. A no-op handoff is a live qa row: keep polling it in this process.
+    // rest to the role run. Only a dispatched qa memo can make a no-op handoff worth polling.
     if (progress() !== before) return { kind: "proceed" };
+    if (!hasLiveBisectQa(ctx, batch.id)) return { kind: "precondition" };
     await deps.sleep(BISECT_POLL_MS);
   }
 }
@@ -697,6 +722,7 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
   let continuationNotice: { pr: number } | undefined;
   let recoveryNotice = o.recovery;
   let failures = 0;
+  let preconditionGenerations = 0;
   const emittedStates = new Map<number, string>();
   const observedIds = new Set<number>();
   const emitEntries = (entries: ReturnType<typeof ctx.store.mergeQueue.list>) => {
@@ -730,6 +756,15 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       const decision = await takeOverBisect(ctx, deps, readyBatch, lock, generation, paths, writeLine, o.driverId);
       if (decision.kind === "exit") return;
       if (decision.kind === "restart") continue driverLoop;
+      if (decision.kind === "precondition") {
+        if (++preconditionGenerations >= 2) {
+          stallDriver(ctx, o.driverId, generation, "bisect precondition persisted across generations");
+          return;
+        }
+        continueGeneration(ctx, o.driverId, generation);
+        continue driverLoop;
+      }
+      preconditionGenerations = 0;
       if (decision.kind === "prepare") prepareNextDispatch = true;
       // A settled backstop/bisect keeps this process alive and drains whatever is queued next.
       if (decision.kind === "continue") {
@@ -842,6 +877,16 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
         const decision = await takeOverBisect(ctx, deps, readyNow, currentLock, generation, paths, writeLine, o.driverId);
         if (decision.kind === "exit") return;
         if (decision.kind === "restart") { generationRestarted = true; break; }
+        if (decision.kind === "precondition") {
+          if (++preconditionGenerations >= 2) {
+            stallDriver(ctx, o.driverId, generation, "bisect precondition persisted across generations");
+            return;
+          }
+          continueGeneration(ctx, o.driverId, generation);
+          generationRestarted = true;
+          break;
+        }
+        preconditionGenerations = 0;
         if (decision.kind === "prepare") { prepareNextDispatch = true; break; }
         if (decision.kind === "continue") {
           concludeIdleGeneration(ctx, o.driverId, generation);

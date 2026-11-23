@@ -227,6 +227,41 @@ test("F6 AC5: double inconclusive fails the earlier half and merges the later ha
   assert.equal(x.f.store.mergeQueue.get(d!)?.state, "merged");
 });
 
+test("F6 continuation replays a merged green half and resumes B on the advanced base", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 4);
+  const ids = x.entries.map(entry => entry.id);
+  const a = ids.slice(0, 2);
+  const b = ids.slice(2);
+  const original = x.batch.base_tree;
+  x.qaMap.script({ entryIds: ids, base: original, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: a, base: original, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: b, base: original, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  let now = 1000;
+  const ports = makePorts(x, { clock: { now: () => now }, deadlineAt: 1001 });
+  const mergeStack = ports.mergeStack;
+  ports.mergeStack = async (...args: Parameters<typeof mergeStack>) => {
+    const result = await mergeStack(...args);
+    if (args[1].join(",") === a.join(",")) now = 1002;
+    return result;
+  };
+  assert.deepEqual(await resolve(x.batch, ids, original, ports), { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(a.map(id => x.f.store.mergeQueue.get(id)?.state), ["merged", "merged"]);
+  assert.equal(x.qaDispatchLog.length, 3);
+  const advanced = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!.base_tree;
+  assert.notEqual(advanced, original);
+  x.qaMap.script({ entryIds: b, base: advanced, phase: "classify" }, [{ class: "green" }]);
+  x.f.reopen();
+  now = 1000;
+  const resumedPorts = makePorts(x, { clock: { now: () => now } });
+  assert.deepEqual(await resolve(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!, ids, original, resumedPorts), { kind: "done" });
+  assert.deepEqual(ids.map(id => x.f.store.mergeQueue.get(id)?.state), ["merged", "merged", "merged", "merged"]);
+  assert.equal(x.qaDispatchLog.length, 4, "only B is qa'd again on the advanced base");
+  assert.deepEqual(x.qaDispatchLog[3]?.entryIds, b);
+  assert.equal(x.qaDispatchLog[3]?.base, advanced);
+  assert.equal(x.stack.merges.length, 4, "A is never merged twice");
+});
+
 test("F6 AC6: earlier-half mismatch stops and does not merge the later half", async t => {
   const resolve = await loadResolve();
   const x = fixture(t, 4);

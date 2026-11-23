@@ -1210,9 +1210,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
             ORDER BY attempt`).all(batchId, memberKey, baseTree, phase) as Row[]).map(batchQaFromRow);
         },
-        hasClassifyRow(batchId, memberKey) {
+        hasClassifyRow(batchId, memberKey, qaRunId) {
           return db.prepare(`SELECT 1 FROM merge_queue_batch_qa
-            WHERE batch_id = ? AND member_key = ? AND phase = 'classify' LIMIT 1`).get(batchId, memberKey) !== undefined;
+            WHERE batch_id = ? AND member_key = ? AND phase = 'classify' AND qa_run_id IS ? LIMIT 1`)
+            .get(batchId, memberKey, qaRunId ?? null) !== undefined;
         },
         classifyQa(batchId, memberKey, baseTree, phase, attempt, outcome: BatchQaOutcome, at) {
           if (!QA_PHASES.has(phase) || !isQaAttempt(attempt)) return false;

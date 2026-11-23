@@ -15,6 +15,11 @@ import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import { claimBatch, claimNext, resetActive, transition } from "../../src/queue/queue.ts";
 import { BATCH_ENABLED } from "../../src/queue/window.ts";
+import { openStore } from "../../src/store/sqlite.ts";
+import { resolve as resolveBatch } from "../../src/queue/resolve.ts";
+import { mergeStack as mergeStackBoundary } from "../../src/queue/batch-merge.ts";
+import { createF6QaMap } from "../helpers/f6-qa-map.ts";
+import { createF6StackBoundary, f6DerivedTree } from "../helpers/f6-stack.ts";
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
   const f = createFakeDrain(); t.after(() => f.close());
@@ -491,6 +496,9 @@ test("F6 review round 2: a live bisect qa settles in this process with no second
   assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
   assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-f4", 4), true);
   assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: String(a.id), baseTree: "base",
+    phase: "classify", attempt: 1, at: 5, qaRunId: "qa-live" }), true);
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${a.id}@base`, 5), true);
   p.store.mergeQueue.setLock({ driver_id: "f6-live-qa", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const dispatchedRoles: string[] = [];
   const resolveCalls: unknown[][] = [];
@@ -535,6 +543,9 @@ test("F6 review round 3: a spent bisect budget continues in-process without disp
   const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
   assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
   assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: String(a.id), baseTree: "base",
+    phase: "classify", attempt: 1, at: 5, qaRunId: "qa-live" }), true);
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${a.id}@base`, 5), true);
   let now = Date.now();
   const ctx = p.ctx({ now: () => now });
   p.store.mergeQueue.setLock({ driver_id: "f6-budget", generation: 1, state: "launching", heartbeat_at: now } as never);
@@ -705,6 +716,224 @@ test("F6 review round 3: a current-base subset memo makes the batch bisect-ready
   } as never);
   assert.equal(resolveCalls.length, 1, "a current-base half memo is enough to take over with resolve");
   assert.deepEqual(dispatchedRoles, [], "the merge-queue role must not restart stack qa for a half that is already memoized");
+});
+
+test("F6 continuation replays the original split after the earlier half merged", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const entries = Array.from({ length: 4 }, (_, i) => p.store.mergeQueue.insert({
+    pr: 750 + i, branch: `part-${i}`, worktree: p.root, report_to: "owner",
+    enqueued_at: i + 1, state: "testing", updated_at: 1,
+  }));
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "original", entry_ids: entries.map(e => e.id), at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, entries.map((e, i) => ({ entry_id: e.id, expected_tree: `tree-${i}` })), 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "red-tree", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: entries.map(e => e.id).join(","),
+    baseTree: "original", phase: "classify", attempt: 1, at: 5, qaRunId: "qa-f4", class: "real_red",
+    failureCount: 1, failureNames: ["unit"] }), true);
+  for (const entry of entries.slice(0, 2)) {
+    assert.equal(p.store.mergeQueue.cas(entry.id, { state: "testing" }, { state: "merged", merge_sha: `merge-${entry.id}`, updated_at: 6 }), true);
+  }
+  assert.equal(p.store.mergeQueue.batches.advanceBase(batch.id, "original", "after-a", 6), true);
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${entries.slice(2).map(e => e.id).join(",")}@after-a`, 6), true);
+  const reopened = openStore(join(p.root, ".maestro", "maestro.db"));
+  t.after(() => reopened.close());
+  const resumedCtx = { ...ctx, store: reopened };
+  reopened.mergeQueue.setLock({ driver_id: "f6-replay", generation: 2, state: "launching", heartbeat_at: ctx.now() } as never);
+  const resolveCalls: unknown[][] = [];
+  await runQueueDriver(resumedCtx, { driverId: "f6-replay" }, {
+    dispatch: throwingDispatchStub([]), wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => {},
+    ...f6DriverSeams([], [], resolveCalls, [], () => {
+      for (const entry of entries.slice(2)) transition(reopened, 9, entry.pr, "failed", { reason: "settled" });
+      reopened.mergeQueue.batches.closeTerminal(batch.id, 9);
+    }),
+  } as never);
+  assert.equal(resolveCalls.length, 1);
+  assert.deepEqual(resolveCalls[0]?.[1], entries.map(e => e.id), "replay retains the merged earlier half in the original split");
+  assert.equal(resolveCalls[0]?.[2], "original", "replay begins on the original base");
+});
+
+test("F6 restack uses fresh F4 class on the new base despite historical original-base memo", async t => {
+  for (const qaClass of ["green", "real_red"] as const) {
+    const p = makeProject(); t.after(() => p.store.close());
+    const ctx = p.ctx();
+    const entries = Array.from({ length: 4 }, (_, i) => p.store.mergeQueue.insert({
+      pr: 770 + i, branch: `part-${i}`, worktree: p.root, report_to: "owner",
+      enqueued_at: i + 1, state: "testing", updated_at: 1,
+    }));
+    const ids = entries.map(entry => entry.id);
+    const batch = p.store.mergeQueue.batches.open({ base_tree: "original", entry_ids: ids, at: 3 });
+    assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, entries.map((entry, i) => ({ entry_id: entry.id, expected_tree: `old-${i}` })), 4), true);
+    assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "old-red", qa_run_id: "qa-old", updated_at: 5 }), true);
+    assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: ids.join(","), baseTree: "original",
+      phase: "classify", attempt: 1, at: 5, qaRunId: "qa-old", class: "real_red", failureCount: 1, failureNames: ["unit"] }), true);
+    for (const entry of entries.slice(0, 2)) {
+      assert.equal(p.store.mergeQueue.cas(entry.id, { state: "testing" }, { state: "merged", merge_sha: `merge-${entry.id}`, updated_at: 6 }), true);
+    }
+    assert.equal(p.store.mergeQueue.batches.advanceBase(batch.id, "original", "after-a", 6), true);
+    assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${ids.slice(2).join(",")}@after-a`, 6), true);
+    assert.equal(p.store.mergeQueue.batches.replaceBaseAndExpectedTrees(batch.id, "after-a", "external", ids.slice(2).map((id, i) => ({ entry_id: id, expected_tree: `fresh-${i}` })), 7), true);
+    assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor, undefined);
+    assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: qaClass, tested_tree: "fresh-1", qa_run_id: "qa-fresh", updated_at: 8 }), true);
+    if (qaClass === "real_red") {
+      assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${ids.slice(2).join(",")}@external`, 9), true);
+    }
+    p.store.mergeQueue.setLock({ driver_id: `f6-restacked-${qaClass}`, generation: 2, state: "launching", heartbeat_at: ctx.now() } as never);
+    const resolveCalls: unknown[][] = [];
+    await runQueueDriver(ctx, { driverId: `f6-restacked-${qaClass}` }, {
+      dispatch: throwingDispatchStub([]), wait: async () => ({ reports: [], pending: [] } as never),
+      out: () => {}, sleep: async () => {},
+      ...f6DriverSeams([], [], resolveCalls, [], () => settleF6Batch(p, batch.id, ids)),
+    } as never);
+    assert.equal(resolveCalls.length, 1);
+    assert.equal(resolveCalls[0]?.[2], "external", "the fresh F4 result belongs to the restacked base");
+    assert.equal((resolveCalls[0]?.[0] as { qa_class?: string }).qa_class, qaClass);
+  }
+});
+
+test("F6 driver and resolve copy fresh F4 qa after restack without full-stack redispatch", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const entries = Array.from({ length: 4 }, (_, i) => p.store.mergeQueue.insert({
+    pr: 780 + i, branch: `part-${i}`, worktree: p.root, report_to: "owner",
+    enqueued_at: i + 1, state: "testing", updated_at: 1,
+  }));
+  const ids = entries.map(entry => entry.id);
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "original", entry_ids: ids, at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: "/fake-stack", base_tree: "original", updated_at: 4 }), true);
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, entries.map((entry, i) => ({ entry_id: entry.id, expected_tree: `old-${i}` })), 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "old-red", qa_run_id: "qa-old", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: ids.join(","), baseTree: "original",
+    phase: "classify", attempt: 1, at: 5, qaRunId: "qa-old", class: "real_red", failureCount: 1, failureNames: ["unit"] }), true);
+  for (const entry of entries.slice(0, 2)) {
+    assert.equal(p.store.mergeQueue.cas(entry.id, { state: "testing" }, { state: "merged", merge_sha: `merge-${entry.id}`, updated_at: 6 }), true);
+  }
+  assert.equal(p.store.mergeQueue.batches.advanceBase(batch.id, "original", "after-a", 6), true);
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${ids.slice(2).join(",")}@after-a`, 6), true);
+  assert.equal(p.store.mergeQueue.batches.replaceBaseAndExpectedTrees(batch.id, "after-a", "external", ids.slice(2).map((id, i) => ({ entry_id: id, expected_tree: `fresh-${i}` })), 7), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "fresh-tree", qa_run_id: "qa-fresh", updated_at: 8 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "f6-fresh-f4", generation: 2, state: "launching", heartbeat_at: ctx.now() } as never);
+  const qaDispatches: number[][] = [];
+  const merges: Array<{ ids: number[]; base: string; tree: string }> = [];
+  await runQueueDriver(ctx, { driverId: "f6-fresh-f4" }, {
+    dispatch: throwingDispatchStub([]), wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => {},
+    resolve: (current, members, base, ports) => resolveBatch(current, members, base, {
+      ...ports,
+      stack: { reprepareStack: () => {}, resetStack: () => {}, apply: () => ({ class: "clean", tree: "derived" }) } as never,
+      dispatchQa: async req => { qaDispatches.push([...req.entryIds]); throw new Error("fresh F4 must not dispatch full-stack qa"); },
+      mergeStack: async (_batch, membersToMerge, mergeBase, testedTree) => {
+        merges.push({ ids: [...membersToMerge], base: mergeBase, tree: testedTree });
+        for (const entry of entries.slice(2)) {
+          assert.equal(p.store.mergeQueue.cas(entry.id, { state: "testing" }, { state: "merged", merge_sha: `merge-${entry.id}`, updated_at: 9 }), true);
+        }
+        return { kind: "merged" };
+      },
+    }),
+  } as never);
+  assert.deepEqual(qaDispatches, []);
+  assert.deepEqual(merges, [{ ids: ids.slice(2), base: "external", tree: "fresh-tree" }]);
+  assert.deepEqual(p.store.mergeQueue.batches.qaFor(batch.id, ids.slice(2).join(","), "external", "classify")
+    .map(row => [row.class, row.qaRunId]), [["green", "qa-fresh"]]);
+});
+
+async function runRestackedF6WithRealBoundaries(t: { after(fn: () => void): void }, freshClass: "green" | "real_red") {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const entries = Array.from({ length: 4 }, (_, i) => p.store.mergeQueue.insert({
+    pr: 790 + i, branch: `part-${i}`, worktree: p.root, report_to: "owner",
+    enqueued_at: i + 1, state: "integrating", updated_at: 1,
+  }));
+  const ids = entries.map(entry => entry.id);
+  const unfinished = ids.slice(2);
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "original", entry_ids: ids, at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: "/fake-stack", base_tree: "original", updated_at: 4 }), true);
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, ids.map((id, i) => ({ entry_id: id, expected_tree: f6DerivedTree("original", ids.slice(0, i + 1)) })), 4), true);
+  for (const id of ids) assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, id, `review-${id}`, 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: f6DerivedTree("original", ids), qa_run_id: "qa-old", updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: ids.join(","), baseTree: "original",
+    phase: "classify", attempt: 1, at: 5, qaRunId: "qa-old", class: "real_red", failureCount: 1, failureNames: ["unit"] }), true);
+  for (const entry of entries.slice(0, 2)) {
+    assert.equal(p.store.mergeQueue.cas(entry.id, { state: "integrating" }, { state: "merged", merge_sha: `sha-${entry.pr}`, updated_at: 6 }), true);
+  }
+  assert.equal(p.store.mergeQueue.batches.advanceBase(batch.id, "original", "after-a", 6), true);
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${unfinished.join(",")}@after-a`, 6), true);
+  assert.equal(p.store.mergeQueue.batches.replaceBaseAndExpectedTrees(batch.id, "after-a", "external",
+    unfinished.map((id, i) => ({ entry_id: id, expected_tree: f6DerivedTree("external", unfinished.slice(0, i + 1)) })), 7), true);
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.qa_class, undefined);
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor, undefined);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: freshClass,
+    tested_tree: f6DerivedTree("external", unfinished), qa_run_id: "qa-fresh", updated_at: 8 }), true);
+  const stack = createF6StackBoundary("external");
+  stack.advanceMain("original");
+  stack.advanceMain("external");
+  const qaMap = createF6QaMap(() => p.store);
+  if (freshClass === "real_red") {
+    for (const id of unfinished) {
+      qaMap.script({ entryIds: [id], base: "external", phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: [`unit-${id}`] }]);
+      qaMap.script({ entryIds: [id], base: "original", phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: [`unit-${id}`] }]);
+    }
+  }
+  const qaDispatches: Array<{ ids: number[]; base: string }> = [];
+  const mergeDeps = { store: p.store, clock: { now: ctx.now }, approvalOf: () => true,
+    stack: stack.stack, checkoutRoot: p.root, lockIdentity: { run_id: "f6-restacked", generation: 2 },
+    headManifest: stack.headManifest, mainTree: stack.mainTree, prMerge: stack.prMerge };
+  p.store.mergeQueue.setLock({ driver_id: "f6-real-restacked", generation: 2, state: "launching", heartbeat_at: ctx.now() } as never);
+  await runQueueDriver(ctx, { driverId: "f6-real-restacked" }, {
+    dispatch: throwingDispatchStub([]), wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => {},
+    resolve: (current, members, base, ports) => resolveBatch(current, members, base, {
+      ...ports, stack: stack.stack, headManifest: stack.headManifest,
+      mergeStack: (currentBatch, subset, mergeBase, tree) => mergeStackBoundary(currentBatch, subset, mergeBase, tree, mergeDeps as never),
+      dispatchQa: req => {
+        qaDispatches.push({ ids: [...req.entryIds], base: req.base });
+        return qaMap.dispatch({ entryIds: req.entryIds, base: req.base, phase: req.phase }, ctx.now());
+      },
+      wait: runId => p.store.getRun(runId)?.status === "done" ? "concluded" : "live",
+    }),
+  } as never);
+  return { p, batch, entries, ids, unfinished, stack, qaDispatches };
+}
+
+test("F6 restacked green merges only unfinished members with real mergeStack", async t => {
+  const x = await runRestackedF6WithRealBoundaries(t, "green");
+  assert.deepEqual(x.qaDispatches, [], "fresh F4 green is copied without a new full-stack qa");
+  assert.deepEqual(x.stack.merges.map(merge => merge.pr), x.entries.slice(2).map(entry => entry.pr));
+  assert.deepEqual(x.ids.map(id => x.p.store.mergeQueue.get(id)?.state), ["merged", "merged", "merged", "merged"]);
+  assert.deepEqual(x.p.store.mergeQueue.batches.qaFor(x.batch.id, x.unfinished.join(","), "external", "classify")
+    .map(row => [row.class, row.qaRunId, row.testedTree]), [["green", "qa-fresh", f6DerivedTree("external", x.unfinished)]]);
+});
+
+test("F6 restacked red isolates only unfinished members with the qa map", async t => {
+  const x = await runRestackedF6WithRealBoundaries(t, "real_red");
+  assert.deepEqual(x.qaDispatches, [
+    ...x.unfinished.map(id => ({ ids: [id], base: "external" })),
+    ...x.unfinished.map(id => ({ ids: [id], base: "original" })),
+  ]);
+  assert.deepEqual(x.ids.map(id => x.p.store.mergeQueue.get(id)?.state), ["merged", "merged", "bounced", "bounced"]);
+  assert.deepEqual(x.stack.merges, [], "the fresh red stack never merges or reclassifies A");
+  assert.deepEqual(x.p.store.mergeQueue.batches.qaFor(x.batch.id, x.unfinished.join(","), "external", "classify")
+    .map(row => [row.class, row.qaRunId]), [["real_red", "qa-fresh"]]);
+});
+
+test("F6 precondition without a dispatched QA ends the generation without polling", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const entries = [0, 1].map(i => p.store.mergeQueue.insert({ pr: 760 + i, branch: `p-${i}`, worktree: p.root,
+    report_to: "owner", enqueued_at: i + 1, state: "testing", updated_at: 1 }));
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: entries.map(e => e.id), at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, entries.map(e => ({ entry_id: e.id, expected_tree: "tree" })), 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tree", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "f6-precondition", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  let calls = 0;
+  await runQueueDriver(ctx, { driverId: "f6-precondition" }, {
+    dispatch: throwingDispatchStub([]), wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => { throw new Error("permanent precondition must not be polled"); },
+    resolve: async () => { calls++; return { kind: "handoff", reason: "precondition" }; },
+  } as never);
+  assert.ok(calls <= 2, "the repeated precondition ends in a durable stall");
+  assertF6DurableStall(p, /bisect precondition/, 3);
 });
 
 // Round 4: a true stall with a live bisect survivor must be durable and resumable. The old

@@ -432,7 +432,7 @@ test("F6: original base and aborted_at survive restack and reopen", t => {
   assert.equal(batches.readOpen({ id: blocked.id })?.original_base_tree, undefined);
 });
 
-test("F6: hasClassifyRow is true for a classify memo on any base", t => {
+test("F6: hasClassifyRow matches the F4 run across bases, not a historical run", t => {
   const f = createFakeDrain(); t.after(() => f.close());
   const a = f.store.mergeQueue.insert({ pr: 701, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const b = f.store.mergeQueue.insert({ pr: 702, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
@@ -441,18 +441,20 @@ test("F6: hasClassifyRow is true for a classify memo on any base", t => {
   const memberKey = `${a.id},${b.id}`;
   const otherKey = String(a.id);
   assert.equal(typeof batches.hasClassifyRow, "function", "F6 hasClassifyRow is not implemented");
-  assert.equal(batches.hasClassifyRow(batch.id, memberKey), false);
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey, "fresh-f4"), false);
   assert.equal(batches.insertQa({
     batchId: batch.id, memberKey, baseTree: "base-1", phase: "confirm", attempt: 1, at: 4,
   }), true);
-  assert.equal(batches.hasClassifyRow(batch.id, memberKey), false, "a confirm row is not a classify memo");
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey, "fresh-f4"), false, "a confirm row is not a classify memo");
   assert.equal(batches.insertQa({
     batchId: batch.id, memberKey, baseTree: "other-base", phase: "classify", attempt: 1, at: 5, qaRunId: "memo-other",
   }), true);
-  assert.equal(batches.hasClassifyRow(batch.id, memberKey), true, "a classify row on a base other than the batch base still counts");
-  assert.equal(batches.hasClassifyRow(batch.id, otherKey), false);
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey, "memo-other"), true, "the same F4 run counts across bases");
+  assert.equal(batches.hasClassifyRow(batch.id, memberKey, "fresh-f4"), false, "a historical run does not consume fresh F4 qa");
+  assert.equal(batches.hasClassifyRow(batch.id, otherKey, "memo-other"), false);
   const reopened = f.reopen().mergeQueue.batches;
-  assert.equal(reopened.hasClassifyRow(batch.id, memberKey), true);
+  assert.equal(reopened.hasClassifyRow(batch.id, memberKey, "memo-other"), true);
+  assert.equal(reopened.hasClassifyRow(batch.id, memberKey, "fresh-f4"), false);
 });
 
 test("F6: closeTerminal clears a bisect cursor and keeps an uncertain_merge cursor", t => {
