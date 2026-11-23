@@ -130,9 +130,17 @@ export function buildStack(
   checkoutRoot: string,
   clock: Clock,
 ): StackResult {
-  const batch = store.mergeQueue.batches.readOpen({ id: batchId });
+  let batch = store.mergeQueue.batches.readOpen({ id: batchId });
   if (!batch) throw new Error(`merge queue: batch ${batchId} is not open`);
   if (boundary.mainTree() !== batch.base_tree) throw new Error("merge queue: main tree changed since batch claim");
+  // A batch opened before this column existed still has a null original base. Record the claim
+  // base only while no member has merged, so a later prefix is not stored as the original.
+  if (batch.original_base_tree === undefined && !batch.members.some(member => store.mergeQueue.get(member.entry_id)?.state === "merged")) {
+    if (store.mergeQueue.batches.recordOriginalBaseIfAbsent(batchId, batch.base_tree, clock.now())) {
+      const filled = store.mergeQueue.batches.readOpen({ id: batchId });
+      if (filled) batch = filled;
+    }
+  }
 
   const canonical = canonicalPath(batchId, checkoutRoot);
   const path = batch.stack_worktree ?? canonical;

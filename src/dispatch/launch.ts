@@ -62,9 +62,12 @@ export type Ctx = {
   mcpDaemon?: () => Promise<{ url: string }>;
 };
 
-/** Resolve a Claude worker's daemon URL for this attempt; other runtimes stay on stdio. */
+/** Runtimes whose worker MCP config takes an HTTP server with a bearer header (verified per CLI, #299). */
+const DAEMON_MCP_RUNTIMES = new Set(["claude", "codex", "grok", "opencode"]);
+
+/** Resolve the shared daemon URL for this attempt's worker MCP; without a daemon, workers use stdio. */
 export async function mcpUrlForAttempt(ctx: Ctx, runtime: string): Promise<string | undefined> {
-  if (runtime !== "claude" || !ctx.mcpDaemon) return undefined;
+  if (!DAEMON_MCP_RUNTIMES.has(runtime) || !ctx.mcpDaemon) return undefined;
   return (await ctx.mcpDaemon()).url;
 }
 
@@ -337,7 +340,7 @@ export function buildAttempt(
   if (testCommand) {
     brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused !== undefined ? "for an earlier attempt of this run, on the same tree and HEAD you start on" : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Use it for the test results your task needs (it can be long: read the end first and search for failures) instead of running the test command again for them.`;
     brief += queueChild
-      ? " This run only reports test results: report pass/fail totals, the exit code and every failure's details, edit nothing, and do not record sign-off verdicts (no `feature_signoff`, no `maestro feature signoff`) or start servers."
+      ? " This run only reports test results: report pass/fail totals, the exit code and every failure's details, edit nothing, and do not record sign-off verdicts (no `feature_signoff`, no `maestro feature signoff`) or start servers. Call qa_result exactly once with the totals and the failing test names."
       : " This output is context and does not narrow your task: still do everything the brief above asks.";
   }
   const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;
@@ -349,7 +352,7 @@ export function buildAttempt(
     grants: role.grants,
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
-    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(place.tier.runtime === "claude" && mcpUrl ? { url: mcpUrl } : {}) },
+    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(mcpUrl ? { url: mcpUrl } : {}) },
     agentEvent,
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),

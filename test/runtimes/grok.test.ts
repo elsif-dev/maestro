@@ -205,3 +205,11 @@ test("F10 S12 Grok settings do not register the Claude-only lease hook", () => {
   assert.ok(!argv().join(" ").includes("_lease-hook"));
   assert.ok(grok().weakerConfinement("docs", ["docs"])?.includes("PreToolUse"));
 });
+
+test("#299: a daemon URL makes mcpServers an HTTP entry with the run token env var, with no stdio server", () => {
+  const front = agent({ inbox: { node: "/bin/node", main: "/w/main.js", url: "http://127.0.0.1:47990/mcp" } }).front;
+  assert.deepEqual(front.mcpServers, [{ name: "maestro", url: "http://127.0.0.1:47990/mcp",
+    bearer_token_env_var: "MAESTRO_RUN_TOKEN", headers: { "X-Maestro-Checkout": "/w/repo" } }]);
+  assert.ok(!JSON.stringify(front).includes("--worker"));
+  assert.ok(argv({ inbox: { node: "/bin/node", main: "/w/main.js", url: "http://127.0.0.1:47990/mcp" } }).includes("MCPTool(maestro__ask)"));
+});
