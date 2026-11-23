@@ -12,7 +12,7 @@ import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-d
 import type { HostProbe } from "../routing/probe.ts";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { createServer as createControllerServer, type ControllerLeaseDeps } from "./tools.ts";
-import { createWorkerServer, DEFAULT_ASK_WAIT_MS } from "./worker.ts";
+import { createWorkerServer, DEFAULT_ASK_WAIT_MS, type WorkerLeaseDeps } from "./worker.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { handleHookRequest } from "./hook-routes.ts";
 
@@ -96,7 +96,8 @@ export function createDaemon(_o: DaemonOptions): Daemon {
   let drainPromise: Promise<void> | undefined;
 
   // Controllers own leases per call through resolveCaller, so no parentPid or sessionId is bound here (#307).
-  const controllerLease = (ctx: Ctx): ControllerLeaseDeps => {
+  // Workers resolve their owner per call from the run token and its latest attempt (#314).
+  const projectLease = (ctx: Ctx): ControllerLeaseDeps & WorkerLeaseDeps => {
     const { dbPath, leaseDeps } = productionLeaseDeps(_o.env, ctx.now, _o.hostProbe);
     return { dbPath, leaseDeps, cap: ctx.cfg.leaseCapacity, maxWaitS: ctx.cfg.lease_max_wait_s,
       sizeReader: controllerSizeReader(dbPath, leaseDeps, () => ctx.store) };
@@ -252,11 +253,11 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       const mcpServer = auth.identity.kind === "worker"
         ? createWorkerServer({
           store: ctx.store, token: auth.token, now: ctx.now, runsDir: runsDir(ctx.cfg),
-          askWaitMs: _o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg: ctx.cfg, env: ctx.env, ctx, resolveCaller,
+          askWaitMs: _o.askWaitMs ?? DEFAULT_ASK_WAIT_MS, cfg: ctx.cfg, env: ctx.env, ctx, resolveCaller, lease: projectLease(ctx),
         })
         : createControllerServer(() => ctx, auth.identity.checkout!, _o.env,
           { opener: systemOpener(_o.env, process.platform), hasDisplay: hasDisplay(_o.env, process.platform) },
-          undefined, controllerLease(ctx), resolveCaller);
+          undefined, projectLease(ctx), resolveCaller);
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true, keepAliveMs: 0,
         onsessioninitialized: id => {
           // Admission can overlap; enforce the cap when each ID is registered too.
