@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { fakeCmux } from "./fake-cmux.ts";
+import { fakeCmux, LIVE_WORKER_ARGV } from "./fake-cmux.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 function setup(opts: { retainDeadTabs?: boolean; agentEventDelayMs?: number } = {}) {
@@ -92,7 +92,7 @@ test("screens, splits and run tabs expose layout and terminal lifecycle", async 
     const ws = json(x.call("workspace", "create", "--name", "maestro", "--correlation-key", KEY)).value.workspace_id;
     const screen = json(x.call("workspace", ws, "screen", "create", "--name", "workers", "--correlation-key", KEY)).value;
     const split = json(x.call("pane", screen.pane_id, "split", "--right", "--cwd", x.dir)).value;
-    const worker = json(x.call("pane", split.pane_id, "run", "--cwd", x.dir, "--name", "worker", "--", process.execPath, "-e", "setTimeout(()=>{},10000)")).value;
+    const worker = json(x.call("pane", split.pane_id, "run", "--cwd", x.dir, "--name", "worker", "--", ...LIVE_WORKER_ARGV)).value;
     assert.notEqual(worker.tab_id, split.tab_id);
     assert.equal(x.call("terminal", split.terminal_id, "close").status, 0);
     const list = json(x.call("workspace", ws, "screen", "list"));
