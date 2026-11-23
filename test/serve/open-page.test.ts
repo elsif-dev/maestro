@@ -11,10 +11,43 @@ import { netProbe } from '../../src/ports/probe.ts';
 import { proxyRecordPath, serve, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
 import { assignPorts } from '../../src/ports/assign.ts';
 import { openPage } from '../../src/serve/open.ts';
+import { createServeHost, type ServeHostContext } from '../../src/serve/host.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { fakeGh } from '../helpers/fake-gh.ts';
 import { tempDir } from '../helpers/tmp.ts';
 import { initRepo } from '../helpers/git.ts';
+
+test('S5 open_page reuses the existing UX tab for a route the shared host would serve', async (t) => {
+  const f = fixture();
+  const review = join(f.cwd, '.maestro', 'docs', 'ux', 'review-only');
+  mkdirSync(join(review, 'mockups'), { recursive: true });
+  writeFileSync(join(review, 'ux.md'), '# Review only\n\n- mockups/home.html\n');
+  writeFileSync(join(review, 'mockups', 'home.html'), '<html><body>host UX route</body></html>');
+  const portProbe = createServer();
+  await new Promise<void>((resolve, reject) => { portProbe.once('error', reject); portProbe.listen(0, '127.0.0.1', resolve); });
+  const docsPort = (portProbe.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => portProbe.close(() => resolve()));
+  const host = await createServeHost({
+    stateDir: tempDir('maestro-serve-host-open-page-'), port: 0,
+    spawn: async () => ({ pid: 51 }), kill: async () => undefined, isAlive: () => true,
+    ownsProcess: () => true, fetchHealth: async () => ({ pid: 51 }),
+    clock: { now: () => 1, sleep: async () => undefined },
+  });
+  t.after(async () => { await host.close(); f.project.store.close(); });
+  const started = await host.register({ root: f.cwd, main: f.project.root, branch: 'feat/open-page-test', docsPort });
+  const ctx: typeof f.deps.ctx & ServeHostContext = { ...f.deps.ctx, serveHost: host, self: ['/maestro-test-no-serve-child'] };
+  const deps = { ...f.deps, ctx };
+  const tab = await watchNavigate(started.url, '/events', true);
+  try {
+    const result = await openPage(deps, { ref: 'review-only', kind: 'ux' });
+    assert.deepEqual(result, { url: `${started.url}/ux/review-only/`, opened: true, via: 'tab' });
+    assert.equal((await tab.event).url, result.url);
+    assert.deepEqual(f.opened, []);
+    const page = await fetch(result.url);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /home\.html/);
+  } finally { await tab.close(); }
+});
 
 test('the F11 sign-off seed is repeatable, byte-correct, and confined to its throwaway worktree', () => {
   const root = tempDir('maestro-f11-seed-');

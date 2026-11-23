@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { createServeHost, type ServeHostOptions, type ServeHostRegistration } from '../../src/serve/host.ts';
+import { ensureServeHost, registerServeHost } from '../../src/serve/host-lifecycle.ts';
+import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
+import { createUpstream, listen, close } from '../helpers/upstream.ts';
+import { tempDir } from '../helpers/tmp.ts';
+
+/** A real free loopback TCP port, picked the same way `src/serve/lifecycle.ts`'s own `freePort` does. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('expected a TCP port');
+  const port = address.port;
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function watchProxyEvents(base: string) {
+  const response = await fetch(`${base}/__maestro/events`);
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const events: Array<{ id: string; url: string }> = [];
+  const reading = (async () => {
+    let buffer = '';
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      buffer += new TextDecoder().decode(chunk.value);
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end < 0) break;
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const match = /event: navigate\ndata: (\{[^\n]+\})/.exec(frame);
+        if (!match) continue;
+        const event = JSON.parse(match[1]!) as { id: string; url: string };
+        events.push(event);
+        const ack = await fetch(`${base}/__maestro/navigated`, {
+          method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id }),
+        });
+        assert.equal(ack.status, 204);
+      }
+    }
+  })();
+  return { events, close: async () => { await reader.cancel(); await reading; } };
+}
+
+async function waitForEvent(events: Array<{ id: string; url: string }>, id: string): Promise<void> {
+  const deadline = Date.now() + 3000;
+  while (!events.some((event) => event.id === id) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(events.some((event) => event.id === id), `missing navigate event ${id}`);
+}
+
+/** A real temp git project with its own `.maestro/docs` content, so a docs/UX fetch proves it rendered this project's own files, not a neighbor's. */
+function realProject(marker: string, docsPath = 'docs') {
+  const p = makeProject(`${CONFIG}\ndocs_paths: ["${docsPath}/**"]\n`);
+  commitInit(p.root);
+  mkdirSync(join(p.root, '.maestro', 'docs'), { recursive: true });
+  writeFileSync(join(p.root, '.maestro', 'docs', 'welcome.md'), `# Welcome\n\n${marker}\n`);
+  mkdirSync(join(p.root, docsPath), { recursive: true });
+  writeFileSync(join(p.root, docsPath, 'guide.md'), `# ${marker} guide\n`);
+  const review = join(p.root, '.maestro', 'docs', 'ux', 'demo-flow');
+  mkdirSync(join(review, 'mockups'), { recursive: true });
+  writeFileSync(join(review, 'ux.md'), `# ${marker} UX\n\n- mockups/checkout.html\n`);
+  writeFileSync(join(review, 'mockups', 'checkout.html'), `<html><body>${marker} UX page</body></html>`);
+  return p;
+}
+
+function baseOptions(stateDir: string, port: number): ServeHostOptions {
+  return {
+    stateDir, port,
+    spawn: async () => ({ pid: 42 }), kill: async () => undefined, isAlive: () => true,
+    ownsProcess: () => true, fetchHealth: async () => ({ pid: 42, build: '2026-01-a' }),
+    clock: { now: () => 1, sleep: async () => undefined },
+  };
+}
+
+async function registration(root: string, o?: { proxyTarget?: string; slug?: string }): Promise<ServeHostRegistration> {
+  const docsPort = await freePort();
+  const main = dirname(root);
+  const base = { root, main, branch: 'feat/test', docsPort };
+  if (!o) return base;
+  return { ...base, proxy: { proxyPort: await freePort(), target: o.proxyTarget!, slug: o.slug ?? 'demo' } };
+}
+
+test('S1 one machine host serves worktrees from several projects without per-worktree children', async () => {
+  const stateDir = tempDir('maestro-serve-host-s1-');
+  const port = await freePort();
+  let current: { pid: number; build?: string } | undefined;
+  const spawned: Array<{ entry: string; args: string[] }> = [];
+  const killed: number[] = [];
+  const entries = new Map<string, ServeHostRegistration>();
+  const client = {
+    register: async (item: ServeHostRegistration) => { const started = !entries.has(item.root); entries.set(item.root, item); return { url: `http://127.0.0.1:${item.docsPort}`, port: item.docsPort, pid: current!.pid, started }; },
+    unregister: async (root: string) => { const stopped = entries.delete(root); return { stopped, proxyStopped: false }; },
+    registrations: async () => [...entries.values()],
+  };
+  const controls = {
+    stateDir, port, entry: '/new/src/cli/main.ts', build: '2026-02-b', client,
+    spawn: async (entry: string, args: string[]) => { spawned.push({ entry, args }); current = { pid: 100 + spawned.length, build: '2026-02-b' }; return { pid: current.pid }; },
+    kill: async (pid: number) => { killed.push(pid); current = undefined; },
+    isAlive: (pid: number) => current?.pid === pid,
+    ownsProcess: (pid: number) => current?.pid === pid,
+    fetchHealth: async () => { if (!current) throw new Error('host absent'); return current; },
+    clock: { now: () => Date.now(), sleep: async () => undefined },
+  };
+  const roots = [tempDir('maestro-proj-a-'), tempDir('maestro-proj-b-'), tempDir('maestro-proj-c-'), tempDir('maestro-proj-d-')];
+  const regs = await Promise.all(roots.map((root) => registration(root)));
+  const results = await Promise.all(regs.map((item) => registerServeHost({ ...controls, registration: item })));
+  assert.equal(spawned.length, 1);
+  assert.deepEqual(killed, []);
+  assert.equal(spawned[0]!.entry, controls.entry);
+  assert.equal(new Set(results.map((result) => result.pid)).size, 1);
+  assert.deepEqual(results.map((result) => result.port).sort(), regs.map((item) => item.docsPort).sort());
+  assert.deepEqual((await client.registrations()).map((r) => r.root).sort(), [...roots].sort());
+});
+
+test('S2 assigned docs and proxy ports retain their listener URLs', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s2-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  const root = tempDir('maestro-proj-');
+  const reg = await registration(root, { proxyTarget: 'http://127.0.0.1:5173' });
+  const result = await host.register(reg);
+  assert.deepEqual([result.url, result.port, result.target], [`http://127.0.0.1:${reg.docsPort}`, reg.docsPort, 'http://127.0.0.1:5173']);
+});
+
+test('S3 docs and UX requests use each registration root and its project configuration', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s3-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  const one = realProject('marker-project-one', 'first-docs');
+  const two = realProject('marker-project-two', 'second-docs');
+  t.after(() => { one.store.close(); two.store.close(); });
+  const regOne = await registration(one.root);
+  const regTwo = await registration(two.root);
+  await host.register(regOne);
+  await host.register(regTwo);
+  const identityOne = await fetch(`http://127.0.0.1:${regOne.docsPort}/__maestro`);
+  const identityTwo = await fetch(`http://127.0.0.1:${regTwo.docsPort}/__maestro`);
+  assert.equal((await identityOne.json()).root, one.root);
+  assert.equal((await identityTwo.json()).root, two.root);
+  const docOne = await fetch(`http://127.0.0.1:${regOne.docsPort}/docs/welcome.md?raw`);
+  const docTwo = await fetch(`http://127.0.0.1:${regTwo.docsPort}/docs/welcome.md?raw`);
+  assert.match(await docOne.text(), /marker-project-one/);
+  assert.match(await docTwo.text(), /marker-project-two/);
+  const ownIndex = await (await fetch(`http://127.0.0.1:${regOne.docsPort}/docs/`)).text();
+  const otherIndex = await (await fetch(`http://127.0.0.1:${regTwo.docsPort}/docs/`)).text();
+  assert.match(ownIndex, /first-docs\/guide\.md/);
+  assert.doesNotMatch(ownIndex, /second-docs\/guide\.md/);
+  assert.match(otherIndex, /second-docs\/guide\.md/);
+  assert.doesNotMatch(otherIndex, /first-docs\/guide\.md/);
+  const uxOne = await (await fetch(`http://127.0.0.1:${regOne.docsPort}/ux/demo-flow/checkout.html`)).text();
+  const uxTwo = await (await fetch(`http://127.0.0.1:${regTwo.docsPort}/ux/demo-flow/checkout.html`)).text();
+  assert.match(uxOne, /marker-project-one UX page/);
+  assert.match(uxTwo, /marker-project-two UX page/);
+});
+
+test('S4 proxy navigation, acknowledgement, overlay injection, and CSP nonces stay worktree scoped', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s4-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  const upstreamOne = createUpstream((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': "script-src 'self'" }); res.end('<html><body>one</body></html>'); });
+  const upstreamTwo = createUpstream((_req, res) => { res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': "script-src 'self'" }); res.end('<html><body>two</body></html>'); });
+  const upstreamOnePort = await listen(upstreamOne);
+  const upstreamTwoPort = await listen(upstreamTwo);
+  t.after(async () => { await close(upstreamOne); await close(upstreamTwo); });
+  const one = realProject('marker-one');
+  const two = realProject('marker-two');
+  t.after(() => { one.store.close(); two.store.close(); });
+  const regOne = await registration(one.root, { proxyTarget: `http://127.0.0.1:${upstreamOnePort}`, slug: 'one' });
+  const regTwo = await registration(two.root, { proxyTarget: `http://127.0.0.1:${upstreamTwoPort}`, slug: 'two' });
+  await host.register(regOne);
+  await host.register(regTwo);
+  const first = await fetch(`http://127.0.0.1:${regOne.proxy!.proxyPort}/`);
+  const second = await fetch(`http://127.0.0.1:${regTwo.proxy!.proxyPort}/`);
+  const firstCsp = first.headers.get('content-security-policy') ?? '';
+  const secondCsp = second.headers.get('content-security-policy') ?? '';
+  const firstNonce = /nonce-([\w-]+)/.exec(firstCsp)?.[1];
+  const secondNonce = /nonce-([\w-]+)/.exec(secondCsp)?.[1];
+  assert.ok(firstNonce && secondNonce, 'both responses carry a CSP nonce');
+  assert.notEqual(firstNonce, secondNonce);
+  const firstBody = await first.text();
+  const secondBody = await second.text();
+  assert.match(firstBody, new RegExp(`nonce="${firstNonce}"`));
+  assert.match(secondBody, new RegExp(`nonce="${secondNonce}"`));
+  assert.match(firstBody, /\/__maestro\/overlay\.js[^>]*data-maestro-slug="one"/);
+  assert.match(secondBody, /\/__maestro\/overlay\.js[^>]*data-maestro-slug="two"/);
+  const baseOne = `http://127.0.0.1:${regOne.proxy!.proxyPort}`;
+  const baseTwo = `http://127.0.0.1:${regTwo.proxy!.proxyPort}`;
+  const eventsOne = await watchProxyEvents(baseOne);
+  let eventsTwo: Awaited<ReturnType<typeof watchProxyEvents>> | undefined;
+  try {
+    eventsTwo = await watchProxyEvents(baseTwo);
+    const navigate = (base: string, id: string) => fetch(`${base}/__maestro/navigate`, {
+      method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, url: `${base}/checkout` }),
+    });
+    const firstNavigation = navigate(baseOne, 'navigate_one');
+    await waitForEvent(eventsOne.events, 'navigate_one');
+    assert.equal((await firstNavigation).status, 200);
+    assert.deepEqual(eventsTwo.events, []);
+    const secondNavigation = navigate(baseTwo, 'navigate_two');
+    await waitForEvent(eventsTwo.events, 'navigate_two');
+    assert.equal((await secondNavigation).status, 200);
+    assert.deepEqual(eventsOne.events.map((event) => event.id), ['navigate_one']);
+  } finally { await eventsOne.close(); await eventsTwo?.close(); }
+  const healthOne = await fetch(`http://127.0.0.1:${regOne.proxy!.proxyPort}/__maestro/health`);
+  const healthTwo = await fetch(`http://127.0.0.1:${regTwo.proxy!.proxyPort}/__maestro/health`);
+  assert.equal((await healthOne.json()).root, one.root);
+  assert.equal((await healthTwo.json()).root, two.root);
+});
+
+test('S7 unregister closes only the selected worktree listeners and rejects a hostile control request', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s7-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  const rootA = tempDir('maestro-proj-a-');
+  const rootB = tempDir('maestro-proj-b-');
+  const regA = await registration(rootA, { proxyTarget: 'http://127.0.0.1:5173' });
+  const regB = await registration(rootB);
+  await host.register(regA);
+  await host.register(regB);
+  assert.deepEqual(await host.unregister(rootA), { stopped: true, proxyStopped: true });
+  assert.deepEqual((await host.registrations()).map((r) => r.root), [rootB]);
+  assert.equal((await fetch(`http://127.0.0.1:${regB.docsPort}/__maestro`)).status, 200);
+  const hostile = await host.control(new Request('http://127.0.0.1/__maestro/registrations', {
+    method: 'PUT', headers: { origin: 'https://attacker.invalid', host: 'attacker.invalid' },
+    body: JSON.stringify(await registration(tempDir('maestro-attacker-'))),
+  }));
+  assert.equal(hostile.status, 403);
+});
+
+test('S9 newer builds replace and replay once while older and unstamped callers reuse the host', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s9-');
+  const port = await freePort();
+  let current: { pid: number; build?: string } | undefined;
+  let callerBuild: string | undefined;
+  const spawns: Array<{ entry: string; args: string[]; build?: string; pid: number }> = [];
+  const kills: number[] = [];
+  const options = {
+    stateDir, port,
+    spawn: async (entry: string, args: string[]) => {
+      const pid = 200 + spawns.length;
+      current = { pid, build: callerBuild };
+      spawns.push({ entry, args, build: callerBuild, pid });
+      return { pid };
+    },
+    kill: async (pid: number) => { kills.push(pid); current = undefined; },
+    isAlive: (pid: number) => current?.pid === pid,
+    ownsProcess: (pid: number) => current?.pid === pid,
+    fetchHealth: async () => { if (!current) throw new Error('host absent'); return current; },
+    clock: { now: () => Date.now(), sleep: async () => undefined },
+  };
+  const ensure = async (entry: string, build?: string, restart = false) => {
+    callerBuild = build;
+    return ensureServeHost({ ...options, entry, build, restart });
+  };
+  const first = await ensure('/old/src/cli/main.ts', '2026-01-a');
+  assert.deepEqual(first, { pid: 200, port, build: '2026-01-a' });
+  const upgraded = await ensure('/new/dist/cli/main.js', '2026-02-b');
+  assert.equal(upgraded.pid, 201);
+  assert.deepEqual(spawns.map(({ entry }) => entry), ['/old/src/cli/main.ts', '/new/dist/cli/main.js']);
+  assert.deepEqual(kills, [200]);
+  for (const [entry, build] of [
+    ['/older/src/cli/main.ts', '2026-01-a'],
+    ['/unstamped/src/cli/main.ts', undefined],
+    ['/new/dist/cli/main.js', '2026-02-b'],
+    ['/older/src/cli/main.ts', '2026-01-a'],
+    ['/unstamped/src/cli/main.ts', undefined],
+  ] as const) assert.equal((await ensure(entry, build)).pid, upgraded.pid);
+  assert.equal(spawns.length, 2);
+  assert.deepEqual(kills, [200]);
+  const restarted = await ensure('/older/src/cli/main.ts', '2026-01-a', true);
+  assert.equal(restarted.pid, 202);
+  assert.equal(spawns[2]!.entry, '/older/src/cli/main.ts');
+  assert.deepEqual(kills, [200, 201]);
+  // A stamped caller upgrades a healthy host whose build stamp is absent.
+  const unstamped = await ensure('/unstamped/src/cli/main.ts', undefined, true);
+  assert.equal(unstamped.pid, 203);
+  const stamped = await ensure('/stamped/src/cli/main.ts', '2026-03-c');
+  assert.equal(stamped.pid, 204);
+  assert.equal(spawns[4]!.entry, '/stamped/src/cli/main.ts');
+  const project = realProject('replayed-route');
+  t.after(() => project.store.close());
+  const route = { root: project.root, main: project.root, branch: 'main', docsPort: await freePort() };
+  const firstHost = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => firstHost.close());
+  await firstHost.register(route);
+  await firstHost.close();
+  await ensure('/newest/src/cli/main.ts', '2026-04-d');
+  const replayedHost = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => replayedHost.close());
+  assert.deepEqual((await replayedHost.registrations()).map((item) => item.root), [route.root]);
+  assert.equal((await fetch(`http://127.0.0.1:${route.docsPort}/__maestro`)).status, 200);
+  await replayedHost.close();
+  const beforeIncompatible = { spawns: spawns.length, kills: kills.length };
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 99, registrations: [] }));
+  await assert.rejects(
+    ensure('/older/src/cli/main.ts', '2026-01-a', true),
+    /incompatible|newer version/i,
+  );
+  assert.equal(spawns.length, beforeIncompatible.spawns);
+  assert.equal(kills.length, beforeIncompatible.kills);
+  assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')), { version: 99, registrations: [] });
+});
+
+test('S10 render failures and an upstream hang remain isolated to one registration', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s10-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  // Replaces `.maestro/docs` with a plain file instead of a directory, so this
+  // registration's docs index can't help throwing (ENOTDIR) when it reads it.
+  const broken = realProject('marker-broken');
+  rmSync(join(broken.root, '.maestro', 'docs'), { recursive: true, force: true });
+  writeFileSync(join(broken.root, '.maestro', 'docs'), 'not a directory');
+  const healthy = realProject('marker-healthy');
+  t.after(() => { broken.store.close(); healthy.store.close(); });
+  const hangingUpstream = createUpstream(() => { /* never responds */ });
+  const hangingPort = await listen(hangingUpstream);
+  t.after(async () => { hangingUpstream.closeAllConnections(); await close(hangingUpstream); });
+  const regBroken = await registration(broken.root, { proxyTarget: `http://127.0.0.1:${hangingPort}`, slug: 'hang' });
+  const regHealthy = await registration(healthy.root);
+  await host.register(regBroken);
+  await host.register(regHealthy);
+  const brokenDocs = await fetch(`http://127.0.0.1:${regBroken.docsPort}/docs/`);
+  assert.ok(brokenDocs.status >= 400, `expected a render failure status, got ${brokenDocs.status}`);
+  const hung = await fetch(`http://127.0.0.1:${regBroken.proxy!.proxyPort}/`, { signal: AbortSignal.timeout(4000) });
+  assert.equal(hung.status, 504);
+  assert.equal((await fetch(`http://127.0.0.1:${regHealthy.docsPort}/__maestro`)).status, 200);
+});
+
+test('S11 an occupied assigned port rejects only that registration', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s11-');
+  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  t.after(() => host.close());
+  const occupiedPort = await freePort();
+  const occupier = createServer();
+  await new Promise<void>((resolve, reject) => { occupier.once('error', reject); occupier.listen(occupiedPort, '127.0.0.1', resolve); });
+  t.after(() => new Promise<void>((resolve) => occupier.close(() => resolve())));
+  const healthyRoot = tempDir('maestro-proj-healthy-');
+  const healthy = { root: healthyRoot, main: dirname(healthyRoot), branch: 'feat/test', docsPort: await freePort() };
+  await host.register(healthy);
+  const conflictRoot = tempDir('maestro-proj-conflict-');
+  await assert.rejects(
+    host.register({ root: conflictRoot, main: dirname(conflictRoot), branch: 'feat/test', docsPort: occupiedPort }),
+    /EADDRINUSE|port/i,
+  );
+  assert.deepEqual((await host.registrations()).map((r) => r.root), [healthyRoot]);
+});
+
+test('S12 concurrent register, restart, and remove preserve current registry entries', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s12-');
+  const port = await freePort();
+  const host = await createServeHost(baseOptions(stateDir, port));
+  t.after(() => host.close());
+  const rootA = tempDir('maestro-proj-a-');
+  const rootB = tempDir('maestro-proj-b-');
+  const [regA, regB] = await Promise.all([registration(rootA), registration(rootB)]);
+  await Promise.all([
+    host.register(regA),
+    host.register(regB),
+  ]);
+  await Promise.all([
+    ensureServeHost({ ...baseOptions(stateDir, port), entry: '/new/src/cli/main.ts', build: '2026-03-c', restart: true }),
+    host.unregister(rootA),
+  ]);
+  assert.deepEqual((await host.registrations()).map((r) => r.root), [rootB]);
+  const registryPath = join(stateDir, 'serve-host-registry.json');
+  const persisted = JSON.parse(readFileSync(registryPath, 'utf8')) as { version: number; registrations: ServeHostRegistration[] };
+  assert.equal(persisted.version, 1);
+  assert.deepEqual(persisted.registrations.map((r) => r.root), [rootB]);
+  await host.close();
+  const replayed = await createServeHost(baseOptions(stateDir, port));
+  t.after(() => replayed.close());
+  assert.deepEqual((await replayed.registrations()).map((r) => r.root), [rootB]);
+  assert.equal((await fetch(`http://127.0.0.1:${regB.docsPort}/__maestro`)).status, 200);
+});
+
+test('S12 lost register response is safely retried and the project store closes after its final proxy unregister', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-s12b-');
+  const opened: string[] = [];
+  const closed: string[] = [];
+  const host = await createServeHost({
+    ...baseOptions(stateDir, await freePort()),
+    openProjectStore: async (main) => { opened.push(main); return { main }; },
+    closeProjectStore: async (main) => { closed.push(main); },
+  });
+  t.after(() => host.close());
+  const root = tempDir('maestro-proj-');
+  const item = await registration(root, { proxyTarget: 'http://127.0.0.1:5173' });
+  const first = await host.register(item);
+  const retry = await host.register(item);
+  assert.equal(retry.started, false);
+  assert.equal(first.port, retry.port);
+  await host.unregister(item.root);
+  assert.deepEqual(closed, [item.main]);
+});

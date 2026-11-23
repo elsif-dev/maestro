@@ -12,14 +12,47 @@ import { recordPath, serve, stopServe, type ServeRecord } from "../../src/serve/
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
 import { createWorktree, namedWorktreePath, relinkWorktree, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
+import { registerServeHost } from "../../src/serve/host-lifecycle.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject, until } from "../helpers/project.ts";
 import { initRepo } from "../helpers/git.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const processAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const linkedConfig = CONFIG.replace("multiplexer: none\n", "multiplexer: none\nworktree_links: [node_modules]\n");
+
+test("S6 create and start worktree routes register without a serve mux tab or child process", async (t) => {
+  const { p } = project();
+  const fake = fakeHerdr(join(p.root, "fake-herdr"));
+  t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
+  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+
+  // `createWorktree` alone (no mux-visible serve tab API involved at all).
+  const created = await createWorktree(ctx, { branch: "feat/s6-created" });
+  assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
+
+  // `startWork` must register and return a real {url,port} serve result without
+  // opening a serve tab or running `serve --foreground` in any pane — today it
+  // still opens one, so this is expected to fail until Task 5 wires the host in.
+  const started = await startWork(ctx, { branch: "feat/s6-started", prompt: "hi" });
+  assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
+  assert.ok(!fake.calls().some((call) => call.argv.some((arg) => arg.includes("--foreground"))));
+  assert.equal(typeof started.serve, "object");
+  const expectedPort = (await assignPorts(ctx, { path: started.path, branch: "feat/s6-started", services: ["maestro"] })).ports.maestro;
+  assert.deepEqual(started.serve, { url: `http://127.0.0.1:${expectedPort}`, port: expectedPort });
+
+  // The shared host (Task 4+) is what `createWorktree` would register `created`
+  // through; until then this throws "not implemented" rather than resolving.
+  await registerServeHost({
+    stateDir: tempDir("maestro-serve-host-worktree-"), entry: "/repo/src/cli/main.ts",
+    spawn: async () => ({ pid: 52 }), kill: async () => undefined, isAlive: () => true,
+    ownsProcess: () => true, fetchHealth: async () => ({ pid: 52 }),
+    clock: { now: () => 1, sleep: async () => undefined },
+    registration: { root: created.path, main: p.root, branch: "feat/s6-created", docsPort: expectedPort! },
+  });
+});
 
 function project(link = false) {
   const p = makeProject(link ? linkedConfig : CONFIG);

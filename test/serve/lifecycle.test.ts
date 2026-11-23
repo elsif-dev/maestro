@@ -7,10 +7,12 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { MAIN_FILE } from '../../src/cli/context.ts';
 import { UsageError } from '../../src/dispatch/launch.ts';
+import type { ServeHostClient, ServeHostContext, ServeHostRegistration } from '../../src/serve/host.ts';
 import { netProbe } from '../../src/ports/probe.ts';
-import { matchesPsServe, proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
+import { findProxy, matchesPsServe, proxyRecordPath, recordPath, serve, serveProxy, stopServe, type ServeRecord } from '../../src/serve/lifecycle.ts';
 import { createDocsServer } from '../../src/serve/server.ts';
 import { readBuildStamp } from '../../src/build-stamp.ts';
+import { retireLegacyServeState } from '../../src/serve/host-lifecycle.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { tempDir } from '../helpers/tmp.ts';
 
@@ -63,6 +65,61 @@ function alive(pid: number): boolean {
 }
 
 const LIFECYCLE_WAIT_MS = 60_000;
+
+test('S8 detached serve and proxy registration/lookup must go through the shared host instead of spawning _serve/_proxy children', async (t) => {
+  const f = proxyFixture('feat/s8-serve');
+  const registrations = new Map<string, ServeHostRegistration>();
+  const calls: string[] = [];
+  const host: ServeHostClient = {
+    register: async (item) => {
+      calls.push('register');
+      const started = !registrations.has(item.root);
+      registrations.set(item.root, item);
+      return { url: `http://127.0.0.1:${item.docsPort}`, port: item.docsPort, pid: 53, started, ...(item.proxy ? { target: item.proxy.target } : {}) };
+    },
+    unregister: async (root) => { calls.push('unregister'); const item = registrations.get(root); registrations.delete(root); return { stopped: !!item, proxyStopped: !!item?.proxy }; },
+    registrations: async () => [...registrations.values()],
+  };
+  // The missing executable makes any accidental legacy child spawn fail fast.
+  const ctx: typeof f.ctx & ServeHostContext = { ...f.ctx, self: ['/maestro-test-no-serve-child'], serveHost: host };
+  t.after(async () => { await stopServe(ctx, { cwd: f.root }); f.project.store.close(); });
+  const docs = await serve(ctx, { cwd: f.root, waitMs: 250 }).catch((error: unknown) =>
+    assert.fail(`expected docs registration through injected host: ${String(error)}`));
+  assert.deepEqual(docs, { url: `http://127.0.0.1:${docs.port}`, port: docs.port, pid: 53, started: true });
+  const proxy = await serveProxy(ctx, { cwd: f.root, target: 'app', slug: 'checkout', waitMs: 250 });
+  assert.deepEqual(proxy, { url: `http://127.0.0.1:${proxy.port}`, port: proxy.port, pid: 53, started: true, target: proxy.target });
+  assert.deepEqual(await findProxy(ctx, { cwd: f.root, slug: 'checkout' }), { url: proxy.url, port: proxy.port });
+  assert.deepEqual(await stopServe(ctx, { cwd: f.root }), { stopped: true, proxyStopped: true });
+  assert.deepEqual(calls, ['register', 'register', 'unregister']);
+  assert.equal(existsSync(f.record), false);
+  assert.equal(existsSync(proxyRecordPath(f.project.root, 'feat/s8-serve')), false);
+});
+
+test('S13 legacy retirement kills only owned serve processes, removes their records, and closes just the matching serve tab', async (t) => {
+  const f = fixture('feat/s13-legacy');
+  t.after(() => f.project.store.close());
+  const ownedPid = 43_210;
+  const foreignPid = 999_999; // never confirmed by `ownsProcess`; must never be signalled
+  mkdirSync(join(f.project.root, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port: 1, pid: ownedPid, started_at: Date.now(), root: f.root }));
+  writeFileSync(proxyRecordPath(f.project.root, 'feat/s13-legacy'), JSON.stringify({ port: 2, pid: foreignPid, started_at: Date.now(), root: f.root, target: 'http://127.0.0.1:5173', slug: 'demo' }));
+
+  const killed: number[] = [];
+  const closed: string[] = [];
+  const result = await retireLegacyServeState({
+    stateDir: tempDir('maestro-serve-host-legacy-'), entry: '/repo/src/cli/main.ts',
+    spawn: async () => ({ pid: ownedPid }), kill: async (pid) => { killed.push(pid); }, isAlive: () => true,
+    ownsProcess: (pid: number) => pid === ownedPid, fetchHealth: async () => ({ pid: ownedPid }),
+    clock: { now: () => 1, sleep: async () => undefined }, root: f.root,
+    processes: [{ pid: ownedPid, kind: '_serve' }, { pid: foreignPid, kind: '_proxy' }],
+    closeServeTab: async (root) => { closed.push(root); },
+  });
+  assert.deepEqual(killed, [ownedPid]);
+  assert.deepEqual(result, { retired: 1, tabClosed: true });
+  assert.deepEqual(closed, [f.root]);
+  assert.equal(existsSync(f.record), false);
+  assert.equal(existsSync(proxyRecordPath(f.project.root, 'feat/s13-legacy')), false);
+});
 
 function running(pid: number): boolean {
   try {

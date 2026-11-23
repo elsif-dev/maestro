@@ -186,6 +186,11 @@ test("serve usage documents foreground mode", () => {
   assert.match(USAGE, /--foreground/);
 });
 
+test("S9 CLI documents explicit shared host restart and deprecated foreground registration", () => {
+  assert.match(USAGE, /serve[^\n]*--restart-host/);
+  assert.match(USAGE, /--foreground[^\n]*(?:deprecated|register)|(?:deprecated|register)[^\n]*--foreground/i);
+});
+
 test('open CLI accepts path, raw URL, and ref forms with the same result fields', async (t) => {
   const p = makeProject(CONFIG + '\nopen: false\ndocs_paths: ["docs/**"]\n');
   mkdirSync(join(p.root, 'docs'), { recursive: true });
