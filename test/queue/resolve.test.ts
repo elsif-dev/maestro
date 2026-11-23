@@ -903,3 +903,61 @@ test("F6 S16: A merges and advances the base, so B's stale memo is discarded and
   assert.equal(x.f.store.mergeQueue.get(a!)?.state, "merged");
   assert.equal(x.f.store.mergeQueue.get(b!)?.state, "merged");
 });
+
+test("F6 bounce replay dispatches once from the same reserved attempt", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 1);
+  const ids = x.entries.map(e => e.id);
+  x.qaMap.script({ entryIds: ids, base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  const ports = makePorts(x);
+  const dispatch = ports.dispatchQa;
+  let interrupted = true;
+  ports.dispatchQa = req => {
+    if (interrupted) { interrupted = false; throw new Error("crash before dispatch"); }
+    return dispatch(req);
+  };
+  await assert.rejects(resolve(x.batch, ids, x.batch.base_tree, ports), /crash before dispatch/);
+  const reserved = x.f.store.mergeQueue.batches.qaFor(x.batch.id, ids.join(","), x.batch.base_tree, "classify");
+  assert.deepEqual(reserved.map(row => [row.attempt, row.state, row.qaRunId]), [[1, "dispatched", undefined]]);
+  ports.dispatchQa = dispatch;
+  await resolve(x.batch, ids, x.batch.base_tree, ports);
+  assert.equal(x.qaDispatchLog.length, 1);
+  assert.equal(x.f.store.mergeQueue.batches.qaFor(x.batch.id, ids.join(","), x.batch.base_tree, "classify").length, 1);
+});
+
+test("F6 bounce replay recovers a tagged run after dispatch before attachment", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 1);
+  const ids = x.entries.map(e => e.id);
+  x.qaMap.script({ entryIds: ids, base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  const ports = makePorts(x);
+  const dispatch = ports.dispatchQa;
+  let runId = "";
+  ports.dispatchQa = req => {
+    const result = dispatch(req);
+    runId = result.runId;
+    throw new Error("crash before attach");
+  };
+  await assert.rejects(resolve(x.batch, ids, x.batch.base_tree, ports), /crash before attach/);
+  const listRuns = x.f.store.listRuns.bind(x.f.store);
+  x.f.store.listRuns = filter => filter.tags?.f6_memo
+    ? [{ ...listRuns({})[0]!, id: runId, tags: { f6_memo: filter.tags.f6_memo } }]
+    : listRuns(filter);
+  ports.dispatchQa = () => { throw new Error("must recover existing run"); };
+  await resolve(x.batch, ids, x.batch.base_tree, ports);
+  assert.equal(x.qaDispatchLog.length, 1);
+  assert.equal(x.f.store.mergeQueue.batches.qaFor(x.batch.id, ids.join(","), x.batch.base_tree, "classify")[0]?.qaRunId, runId);
+});
+
+test("F6 memo insert race observes the reserved attempt without dispatching", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 1);
+  const ids = x.entries.map(e => e.id);
+  const batches = x.f.store.mergeQueue.batches;
+  const insertQa = batches.insertQa.bind(batches);
+  batches.insertQa = row => { insertQa(row); return false; };
+  const result = await resolve(x.batch, ids, x.batch.base_tree, makePorts(x));
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+  assert.equal(x.qaDispatchLog.length, 0);
+  assert.equal(batches.qaFor(x.batch.id, ids.join(","), x.batch.base_tree, "classify").length, 1);
+});

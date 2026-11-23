@@ -605,7 +605,7 @@ async function takeOverBisect(
       const brief = `F6 ${req.phase} attempt ${req.attempt} for PRs ${req.entryIds.join(", ")} on ${req.base}.\n${QA_RESULT_BRIEF}`;
       const result = await deps.dispatch(ctx, { role: "qa", brief, cwd: stackPath, detach: true, worktree: false,
         test: true, setup: setupFor(req), leasePriority: 1, queueChildOf: liveRunId,
-        tags: { queue_batch_id: String(batch.id), queue_attempt: `${req.phase}:${req.attempt}:${req.entryIds.join(",")}:${req.base}` } });
+        tags: { queue_batch_id: String(batch.id), queue_attempt: `${req.phase}:${req.attempt}:${req.entryIds.join(",")}:${req.base}`, f6_memo: req.memoKey } });
       return { runId: result.run_id };
     },
     wait: async runId => qaWaitStatus(await deps.wait(ctx, [runId], TRANSCRIPT_POLL_SECONDS), runId),

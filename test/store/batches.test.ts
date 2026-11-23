@@ -300,6 +300,10 @@ test("F6: original base and aborted_at survive restack and reopen", t => {
   assert.equal(batches.recordSourceSha(batch.id, a.id, "source-a", 15), true);
   assert.equal(batches.recordSourceSha(batch.id, b.id, "source-b", 16), true);
   assert.equal(batches.insertQa({ batchId: batch.id, memberKey, baseTree: "base-1", phase: "classify", attempt: 1, at: 17, qaRunId: "memo-1" }), true);
+  assert.equal(batches.insertQa({ batchId: batch.id, memberKey: "reserved", baseTree: "base-1", phase: "classify", attempt: 1, at: 17 }), true);
+  assert.equal(batches.attachQaMemoRun(batch.id, "reserved", "base-1", "classify", 1, "qa-attached", 18), true);
+  assert.equal(batches.attachQaMemoRun(batch.id, "reserved", "base-1", "classify", 1, "qa-other", 19), false);
+  assert.equal(batches.qaFor(batch.id, "reserved", "base-1", "classify")[0]?.qaRunId, "qa-attached");
 
   const beforeAdvance = picture();
   assert.equal(batches.advanceBase(batch.id, "nope", "base-2", 18), false);

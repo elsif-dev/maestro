@@ -401,6 +401,7 @@ export interface Store {
       advanceBase(batchId: number, fromBase: string, toBase: string, at: number): boolean;
       /** Inserts one memo row. Returns false when the unique key is already stored. */
       insertQa(row: BatchQaInsert): boolean;
+      attachQaMemoRun(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, runId: string, at: number): boolean;
       qaFor(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase): BatchQa[];
       /** True when a classify memo for this member list carries this F4 run id, on any base. */
       hasClassifyRow(batchId: number, memberKey: string, qaRunId: string | null | undefined): boolean;

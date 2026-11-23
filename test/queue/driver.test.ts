@@ -470,20 +470,22 @@ test("F6 review finding 2: qa setup is recomputed for each dispatched subset, no
   assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
   p.store.mergeQueue.setLock({ driver_id: "f6-setup", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const setups: Array<boolean | undefined> = [];
+  const memoTags: string[] = [];
   const resolveStub = async (...args: unknown[]) => {
-    const ports = args[3] as { dispatchQa: (req: { entryIds: readonly number[]; base: string; phase: "classify"; attempt: 1 | 2; testedTree: string }) => Promise<{ runId: string }> };
-    await ports.dispatchQa({ entryIds: [a.id, b.id], base: baseTree, phase: "classify", attempt: 1, testedTree: "t-full" });
-    await ports.dispatchQa({ entryIds: [b.id], base: baseTree, phase: "classify", attempt: 1, testedTree: "t-leaf" });
+    const ports = args[3] as { dispatchQa: (req: { entryIds: readonly number[]; base: string; phase: "classify"; attempt: 1 | 2; testedTree: string; memoKey?: string }) => Promise<{ runId: string }> };
+    await ports.dispatchQa({ entryIds: [a.id, b.id], base: baseTree, phase: "classify", attempt: 1, testedTree: "t-full", memoKey: `${batch.id}:${a.id},${b.id}@${baseTree}:classify:1` });
+    await ports.dispatchQa({ entryIds: [b.id], base: baseTree, phase: "classify", attempt: 1, testedTree: "t-leaf", memoKey: `${batch.id}:${b.id}@${baseTree}:classify:1` });
     void args;
     settleF6Batch(p, batch.id, [a.id, b.id]);
     return { kind: "done" as const };
   };
   await runQueueDriver(ctx, { driverId: "f6-setup" }, {
-    dispatch: async (_inner, options) => { setups.push(options.setup); return { run_id: `qa-${setups.length}` }; },
+    dispatch: async (_inner, options) => { setups.push(options.setup); memoTags.push(options.tags?.f6_memo ?? ""); return { run_id: `qa-${setups.length}` }; },
     wait: async () => ({ reports: [], pending: [] } as never), out: () => {}, sleep: async () => {},
     ...f6DriverSeams([], [], []), resolve: resolveStub,
   } as never);
   assert.deepEqual(setups, [true, false], "setup must follow each subset's combined diff, not the full stack's cached setup");
+  assert.deepEqual(memoTags, [`${batch.id}:${a.id},${b.id}@${baseTree}:classify:1`, `${batch.id}:${b.id}@${baseTree}:classify:1`]);
 });
 
 test("F6 review round 2: a live bisect qa settles in this process with no second qa dispatch or new driver host", async t => {

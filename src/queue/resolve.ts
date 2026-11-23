@@ -14,6 +14,7 @@ type DispatchQa = {
   phase: BatchQaPhase;
   attempt: 1 | 2;
   testedTree: string;
+  memoKey: string;
 };
 
 /**
@@ -246,7 +247,21 @@ async function settle(
   const row = load();
   if (!row) return { kind: "handoff", reason: "precondition" };
   if (row.state !== "dispatched") return knownAttempt(row);
-  const runId = row.qaRunId;
+  let runId = row.qaRunId;
+  if (!runId) {
+    const memoKey = `${batch.id}:${key}@${base}:${phase}:${attempt}`;
+    const found = ports.store.listRuns({ tags: { f6_memo: memoKey } })[0];
+    if (found) {
+      ports.store.mergeQueue.batches.attachQaMemoRun(batch.id, key, base, phase, attempt, found.id, ports.clock.now());
+      runId = rowsFor(ports, batch.id, key, base, phase).find(item => item.attempt === attempt)?.qaRunId;
+    } else {
+      const tree = hint ?? testedTreeFor(ports, batch, ids, base);
+      if (!tree) return { kind: "handoff", reason: "precondition" };
+      const dispatched = await ports.dispatchQa({ entryIds: ids, base, phase, attempt, testedTree: tree, memoKey });
+      ports.store.mergeQueue.batches.attachQaMemoRun(batch.id, key, base, phase, attempt, dispatched.runId, ports.clock.now());
+      runId = rowsFor(ports, batch.id, key, base, phase).find(item => item.attempt === attempt)?.qaRunId;
+    }
+  }
   if (!runId) return { kind: "handoff", reason: "precondition" };
   const status = await ports.wait(runId);
   // A concluded or gone run is the attempt even when the clock is already past `deadlineAt`
@@ -304,10 +319,15 @@ async function dispatchAttempt(
     }
     return { kind: "handoff", reason: "precondition" };
   }
-  const dispatched = await ports.dispatchQa({ entryIds: ids, base, phase, attempt, testedTree: tree });
-  ports.store.mergeQueue.batches.insertQa({
-    batchId: batch.id, memberKey: key, baseTree: base, phase, attempt, at: ports.clock.now(), qaRunId: dispatched.runId,
-  });
+  const memoKey = `${batch.id}:${key}@${base}:${phase}:${attempt}`;
+  if (!ports.store.mergeQueue.batches.insertQa({ batchId: batch.id, memberKey: key, baseTree: base, phase, attempt, at: ports.clock.now() })) {
+    const existing = rowsFor(ports, batch.id, key, base, phase).find(row => row.attempt === attempt);
+    return existing?.qaRunId
+      ? settle(ports, batch, ids, base, phase, attempt, key, tree)
+      : { kind: "handoff", reason: "precondition" };
+  }
+  const dispatched = await ports.dispatchQa({ entryIds: ids, base, phase, attempt, testedTree: tree, memoKey });
+  ports.store.mergeQueue.batches.attachQaMemoRun(batch.id, key, base, phase, attempt, dispatched.runId, ports.clock.now());
   return settle(ports, batch, ids, base, phase, attempt, key, tree);
 }
 

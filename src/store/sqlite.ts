@@ -1205,6 +1205,12 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             throw error;
           }
         },
+        attachQaMemoRun(batchId, memberKey, baseTree, phase, attempt, runId, at) {
+          if (!runId.trim()) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batch_qa SET qa_run_id = ?, updated_at = ?
+            WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ? AND attempt = ?
+              AND state = 'dispatched' AND qa_run_id IS NULL`).run(runId, at, batchId, memberKey, baseTree, phase, attempt).changes) > 0;
+        },
         qaFor(batchId, memberKey, baseTree, phase) {
           return (db.prepare(`SELECT * FROM merge_queue_batch_qa
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
