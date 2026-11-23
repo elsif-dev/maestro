@@ -237,3 +237,40 @@ test("#225 starting a controller server with no lease database writes nothing to
   assert.deepEqual(readdirSync(join(fx.home, ".maestro")), []);
   await server.close();
 });
+
+test("#307 a daemon resolver with session and holder acquires, and a resumed process adopts the lease", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const caller = (pid: number) => () => ({ cwd: p.root, checkout: p.root, sessionId: "session-1",
+    holder: { pid, start: String(pid), bootId: "boot-a" } });
+  const before = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 999, undefined), caller(501)));
+  await before.start();
+  const granted = await before.call("lease_acquire", { command: "npm run build" });
+  assert.equal(granted.isError, undefined, JSON.stringify(granted));
+  const id = granted.structuredContent.lease_id;
+  await before.close();
+  fx.starts.delete(501);
+
+  const resumed = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 999, undefined), caller(502)));
+  await resumed.start();
+  assert.deepEqual((await resumed.call("lease_poll", { lease_id: id })).structuredContent, { lease_id: id, state: "granted" });
+  assert.equal(Number(row(fx.dbPath, id)?.holder_pid), 502, "the resumed process holds the lease, so it is not reclaimed as dead");
+  assert.deepEqual((await resumed.call("lease_release", { lease_id: id })).structuredContent, { lease_id: id, state: "released" });
+  await resumed.close();
+});
+
+test("#307 a resolver never moves a session's lease off a live holder", async () => {
+  const fx = fixture();
+  const p = makeProject();
+  const caller = (pid: number) => () => ({ cwd: p.root, checkout: p.root, sessionId: "session-1",
+    holder: { pid, start: String(pid), bootId: "boot-a" } });
+  const first = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 999, undefined), caller(501)));
+  await first.start();
+  const id = (await first.call("lease_acquire", { command: "npm run build" })).structuredContent.lease_id;
+  const second = link(createServer(() => p.ctx(), p.root, p.ctx().env, undefined, undefined, lease(fx, 999, undefined), caller(502)));
+  await second.start();
+  assert.deepEqual((await second.call("lease_poll", { lease_id: id })).structuredContent, { lease_id: id, state: "granted" });
+  assert.equal(Number(row(fx.dbPath, id)?.holder_pid), 501, "501 is still alive, so its lease stays with it");
+  await first.close();
+  await second.close();
+});

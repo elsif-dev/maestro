@@ -35,7 +35,8 @@ type GhPull = {
   head: { sha: string; ref: string };
   base: { ref: string };
   title: string;
-  body: string;
+  /** GitHub sends null for a PR with no description. */
+  body: string | null;
 };
 
 function toPull(json: GhPull): Pull {
@@ -52,7 +53,7 @@ function toPull(json: GhPull): Pull {
     branch: json.head.ref,
     base: json.base.ref,
     title: json.title,
-    body: json.body,
+    body: json.body ?? "",
   };
 }
 

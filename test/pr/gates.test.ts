@@ -43,7 +43,7 @@ function fixture(t: { after(fn: () => void): void }, feature = true) {
   const head = feature ? git(p.root, "rev-parse", "HEAD") : commitInit(p.root);
   const fake = fakeGh(p.root, { pulls: [{ number: 1, head: "feat", base: "main", title: "test", body: "Closes #38", state: "open", merged: false, sha: head }] });
   const ctx = p.ctx();
-  const d: GateDeps = { client: prClient({ repo: "o/r", env: ctx.env, bin: fake.bin }), store: p.store, env: ctx.env, cfg: ctx.cfg, tracker: null, feature: feature ? { root: p.root, ref, base: head } : null, issueRef: "#38", changedPaths: [] };
+  const d: GateDeps = { client: prClient({ repo: "o/r", env: ctx.env, bin: fake.bin }), store: p.store, env: ctx.env, cfg: ctx.cfg, tracker: null, feature: feature ? { root: p.root, ref, base: head } : null, issueRefs: ["#38"], changedPaths: [] };
   return { p, d, fake, head, tree: git(p.root, "rev-parse", `${head}^{tree}`), run: () => evaluateGates(d, { worktree: p.root, pr: 1, localHead: head }) };
 }
 const gate = (gates: Awaited<ReturnType<typeof evaluateGates>>["gates"], name: GateName) => gates.find(g => g.name === name)!;

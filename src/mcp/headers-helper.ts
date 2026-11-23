@@ -48,10 +48,8 @@ async function waitHealthy(url: string, clock: Clock, healthy: (url: string) => 
 
 function refreshIdentity(store: Store, rawToken: string, configDir: string, parentPid: number, env: Record<string, string | undefined>): void {
   const sessionId = claudeSessionIdFor(configDir, parentPid, env);
-  if (sessionId) {
-    refreshTokenIdentity(store, rawToken, { sessionId });
-    return;
-  }
+  if (sessionId) refreshTokenIdentity(store, rawToken, { sessionId });
+  // The session id keys lease ownership; the holder is the live Claude process the lease broker checks (#307).
   const start = procStart(parentPid);
   const boot = bootId();
   if (start !== null && boot !== null) refreshTokenIdentity(store, rawToken, { holder: { pid: parentPid, start, bootId: boot } });

@@ -28,7 +28,7 @@ import { registerUxTools } from "./ux-tools.ts";
 import { taskItemsSchema } from "../tasks/schema.ts";
 import { addTask, closeTree, createTree, listTrees, presentUpdatedTask, readTree, TaskError, updateTask, WAKING } from "../tasks/tree.ts";
 import { UxError } from "../ux/paths.ts";
-import { createWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
+import { createWorktree, relinkWorktree, removeNamedWorktree, startWork } from "../worktree/manage.ts";
 import { VERSION } from "../version.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { GateError, serializeGateError } from "../feature/gate-error.ts";
@@ -47,7 +47,7 @@ import { adoptExplicit, type Holder, type LeaseDeps } from "../lease/db.ts";
 import { controllerOwnerKey, type CallerIdentityResolver } from "../lease/controller-owner.ts";
 import type { HistoryReader } from "../lease/size.ts";
 
-export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid: number; sessionId?: string };
+export type ControllerLeaseDeps = { dbPath: string; leaseDeps: LeaseDeps; cap: number | undefined; maxWaitS: number | undefined; sizeReader: HistoryReader; parentPid?: number; sessionId?: string };
 
 const leaseDescriptions = {
   lease_acquire: "Acquire capacity before running this heavy command yourself. Returns `granted` or `queued`; queued requests do not block this call. If queued, do not run the command; poll with `lease_poll` or cancel if you no longer need it. Run the command once only after grant, then call `lease_release` as soon as it ends. If the response was lost, repeat acquire with the same command to recover the same active id. Never hold one lease while waiting for another.",
@@ -122,6 +122,7 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     const resolveOwner = () => {
       if (!resolveCaller) {
         if (!stdioOwner) {
+          if (parentPid === undefined) throw new Error("controller holder identity unavailable");
           const start = lease.leaseDeps.procStart(parentPid);
           const bootId = lease.leaseDeps.bootId();
           if (start === null || bootId === null) throw new Error("controller holder identity unavailable");
@@ -137,8 +138,9 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
       if (!caller?.sessionId && !currentHolder) throw new Error("controller holder identity unavailable");
       const identity = caller?.sessionId ? { sessionId: caller.sessionId } : { holder: currentHolder! };
       const key = controllerOwnerKey(lease.dbPath, identity, currentCheckout);
-      // Adoption is idempotent, so refresh holder ownership on each resolver-backed call.
-      if ("holder" in identity && identity.holder && existsSync(lease.dbPath)) adoptExplicit(lease.dbPath, lease.leaseDeps, key, currentCheckout, identity.holder);
+      // Adoption is idempotent, so refresh holder ownership on each resolver-backed call; a resumed
+      // session's new Claude process takes over its leases before they are reclaimed (#225, #307).
+      if (currentHolder && existsSync(lease.dbPath)) adoptExplicit(lease.dbPath, lease.leaseDeps, key, currentCheckout, currentHolder);
       return { ownerKey: key, checkout: currentCheckout, runId: null, attemptN: null, ...(currentHolder ? { holder: currentHolder } : {}) };
     };
     // Take over the session's leases at startup, before another process reclaims them from an exited holder.
@@ -214,6 +216,11 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
     description: "Refuse a dirty worktree, stop its serve server, then remove it and close its workspace. Delete its branch only if merged (by ancestry, or by an equivalent rebase or squash merge into the main checkout's branch or its upstream). Releases its claimed issue by removing status:in-progress; unassigns the current gh user if unmerged.",
     inputSchema: z.object({ branch: z.string() }),
   }, (a) => guarded(() => removeNamedWorktree(getCtx(), a)));
+
+  server.registerTool("issue_relink", {
+    description: "Repoint a worktree's saved issue (default: this controller's worktree). pr_create's `Closes` line uses it, and pr_merge's blocking-issues gate falls back to it when the PR body closes no issue. Use after splitting work into a new task.",
+    inputSchema: z.object({ issue: z.string(), worktree: z.string().optional() }),
+  }, (a) => guarded(() => relinkWorktree(getCtx(), { cwd: a.worktree ?? cwd, issue: a.issue })));
 
   const issue = () => {
     const ctx = getCtx();
