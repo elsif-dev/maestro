@@ -74,15 +74,13 @@ function realProject(marker: string, docsPath = 'docs') {
 function baseOptions(stateDir: string, port: number): ServeHostOptions {
   return {
     stateDir, port,
-    spawn: async () => ({ pid: 42 }), kill: async () => undefined, isAlive: () => true,
-    ownsProcess: () => true, fetchHealth: async () => ({ pid: 42, build: '2026-01-a' }),
     clock: { now: () => 1, sleep: async () => undefined },
   };
 }
 
 async function registration(root: string, o?: { proxyTarget?: string; slug?: string }): Promise<ServeHostRegistration> {
   const docsPort = await freePort();
-  const main = dirname(root);
+  const main = root;
   const base = { root, main, branch: 'feat/test', docsPort };
   if (!o) return base;
   return { ...base, proxy: { proxyPort: await freePort(), target: o.proxyTarget!, slug: o.slug ?? 'demo' } };
@@ -181,14 +179,14 @@ test('S4 proxy navigation, acknowledgement, overlay injection, and CSP nonces st
   const second = await fetch(`http://127.0.0.1:${regTwo.proxy!.proxyPort}/`);
   const firstCsp = first.headers.get('content-security-policy') ?? '';
   const secondCsp = second.headers.get('content-security-policy') ?? '';
-  const firstNonce = /nonce-([\w-]+)/.exec(firstCsp)?.[1];
-  const secondNonce = /nonce-([\w-]+)/.exec(secondCsp)?.[1];
+  const firstNonce = /nonce-([^'\s;]+)/.exec(firstCsp)?.[1];
+  const secondNonce = /nonce-([^'\s;]+)/.exec(secondCsp)?.[1];
   assert.ok(firstNonce && secondNonce, 'both responses carry a CSP nonce');
   assert.notEqual(firstNonce, secondNonce);
   const firstBody = await first.text();
   const secondBody = await second.text();
-  assert.match(firstBody, new RegExp(`nonce="${firstNonce}"`));
-  assert.match(secondBody, new RegExp(`nonce="${secondNonce}"`));
+  assert.ok(firstBody.includes(`nonce="${firstNonce}"`));
+  assert.ok(secondBody.includes(`nonce="${secondNonce}"`));
   assert.match(firstBody, /\/__maestro\/overlay\.js[^>]*data-maestro-slug="one"/);
   assert.match(secondBody, /\/__maestro\/overlay\.js[^>]*data-maestro-slug="two"/);
   const baseOne = `http://127.0.0.1:${regOne.proxy!.proxyPort}`;
@@ -218,7 +216,8 @@ test('S4 proxy navigation, acknowledgement, overlay injection, and CSP nonces st
 
 test('S7 unregister closes only the selected worktree listeners and rejects a hostile control request', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s7-');
-  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  const hostPort = await freePort();
+  const host = await createServeHost(baseOptions(stateDir, hostPort));
   t.after(() => host.close());
   const rootA = tempDir('maestro-proj-a-');
   const rootB = tempDir('maestro-proj-b-');
@@ -234,6 +233,11 @@ test('S7 unregister closes only the selected worktree listeners and rejects a ho
     body: JSON.stringify(await registration(tempDir('maestro-attacker-'))),
   }));
   assert.equal(hostile.status, 403);
+  const token = readFileSync(join(stateDir, 'serve-host.token'), 'utf8').trim();
+  const controlUrl = `http://127.0.0.1:${hostPort}/__maestro/registrations`;
+  assert.equal((await host.control(new Request(controlUrl, { headers: { authorization: `Bearer ${token}` } }))).status, 200);
+  const wrong = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0');
+  assert.equal((await host.control(new Request(controlUrl, { headers: { authorization: `Bearer ${wrong}` } }))).status, 401);
 });
 
 test('S9 newer builds replace and replay once while older and unstamped callers reuse the host', async (t) => {
@@ -308,6 +312,12 @@ test('S9 newer builds replace and replay once while older and unstamped callers 
   assert.equal(spawns.length, beforeIncompatible.spawns);
   assert.equal(kills.length, beforeIncompatible.kills);
   assert.deepEqual(JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')), { version: 99, registrations: [] });
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 0, registrations: [] }));
+  await assert.rejects(ensure('/older/src/cli/main.ts', '2026-01-a', true), /older|unsupported/i);
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 'one', registrations: [] }));
+  await assert.rejects(ensure('/older/src/cli/main.ts', '2026-01-a', true), /invalid|malformed/i);
+  assert.equal(spawns.length, beforeIncompatible.spawns);
+  assert.equal(kills.length, beforeIncompatible.kills);
 });
 
 test('S10 render failures and an upstream hang remain isolated to one registration', async (t) => {
@@ -366,10 +376,19 @@ test('S12 concurrent register, restart, and remove preserve current registry ent
     host.register(regA),
     host.register(regB),
   ]);
-  await Promise.all([
-    ensureServeHost({ ...baseOptions(stateDir, port), entry: '/new/src/cli/main.ts', build: '2026-03-c', restart: true }),
-    host.unregister(rootA),
-  ]);
+  let alive = true;
+  const lifecycle = {
+    stateDir, port, entry: '/new/src/cli/main.ts', build: '2026-03-c', restart: true, client: host,
+    spawn: async () => ({ pid: 9001 }), kill: async () => { alive = false; },
+    isAlive: (pid: number) => pid === process.pid && alive,
+    ownsProcess: () => true,
+    fetchHealth: async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/__maestro`);
+      return await response.json() as { kind: string; pid: number; build?: string };
+    },
+    clock: { now: Date.now, sleep: async () => undefined },
+  };
+  await Promise.all([ensureServeHost(lifecycle), host.unregister(rootA)]);
   assert.deepEqual((await host.registrations()).map((r) => r.root), [rootB]);
   const registryPath = join(stateDir, 'serve-host-registry.json');
   const persisted = JSON.parse(readFileSync(registryPath, 'utf8')) as { version: number; registrations: ServeHostRegistration[] };
@@ -380,6 +399,40 @@ test('S12 concurrent register, restart, and remove preserve current registry ent
   t.after(() => replayed.close());
   assert.deepEqual((await replayed.registrations()).map((r) => r.root), [rootB]);
   assert.equal((await fetch(`http://127.0.0.1:${regB.docsPort}/__maestro`)).status, 200);
+});
+
+test('S12 adopts a healthy host with no record and refuses a non-host port occupant', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-adopt-');
+  const port = await freePort();
+  const host = await createServeHost(baseOptions(stateDir, port));
+  t.after(() => host.close());
+  let spawned = 0;
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned++; throw new Error('unexpected spawn'); },
+    kill: async () => { throw new Error('unexpected kill'); },
+    isAlive: (pid) => pid === process.pid,
+    ownsProcess: () => true,
+    fetchHealth: async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/__maestro`);
+      return await response.json() as { kind: string; pid: number; build?: string };
+    },
+    clock: { now: Date.now, sleep: async () => undefined },
+  });
+  assert.equal(result.pid, process.pid);
+  assert.equal(spawned, 0);
+  assert.equal(JSON.parse(readFileSync(join(stateDir, 'serve-host.json'), 'utf8')).pid, process.pid);
+  const otherPort = await freePort();
+  const other = createServer();
+  await new Promise<void>((done) => other.listen(otherPort, '127.0.0.1', done));
+  t.after(() => new Promise<void>((done) => other.close(() => done())));
+  await assert.rejects(ensureServeHost({
+    stateDir: tempDir('maestro-serve-host-conflict-'), port: otherPort, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { throw new Error('unexpected spawn'); }, kill: async () => undefined,
+    isAlive: () => false, ownsProcess: () => false,
+    fetchHealth: async () => { throw new Error('not a host'); },
+    clock: { now: Date.now, sleep: async () => undefined },
+  }), /occupied by another process/);
 });
 
 test('S12 lost register response is safely retried and the project store closes after its final proxy unregister', async (t) => {

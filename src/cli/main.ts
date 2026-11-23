@@ -64,6 +64,7 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { relinkWorktree, startWork } from "../worktree/manage.ts";
 import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
+import { createServeHost } from "../serve/host.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { expandEnvFile } from "../serve/expand.ts";
@@ -643,6 +644,17 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         const signoff = loadConfig(root, io.env).workflow.signoff_url;
         await runServe(root, Number(pos[1]), { env: io.env, ...(signoff ? { signoffUrl: expandEnvFile(signoff, root) } : {}) });
         return OK;
+      }
+      case "_serve-host": {
+        if (pos.length !== 2 || !/^\d+$/.test(pos[1]!) || Number(pos[1]) < 1 || Number(pos[1]) > 65535)
+          throw new UsageError("usage: maestro _serve-host <state-dir> <port>");
+        const stateDir = resolve(pos[0]!), port = Number(pos[1]);
+        const host = await createServeHost({ stateDir, port, env: io.env, build: readBuildStamp(),
+          clock: { now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
+        });
+        const shutdown = () => { void host.close().finally(() => process.exit(0)); };
+        process.once('SIGTERM', shutdown); process.once('SIGINT', shutdown);
+        return await new Promise<number>(() => {});
       }
       case "_mcp-daemon": {
         if (pos.length !== 2 || !/^\d+$/.test(pos[1]!) || Number(pos[1]) < 1 || Number(pos[1]) > 65535) {

@@ -29,8 +29,6 @@ test('S5 open_page reuses the existing UX tab for a route the shared host would 
   await new Promise<void>((resolve) => portProbe.close(() => resolve()));
   const host = await createServeHost({
     stateDir: tempDir('maestro-serve-host-open-page-'), port: 0,
-    spawn: async () => ({ pid: 51 }), kill: async () => undefined, isAlive: () => true,
-    ownsProcess: () => true, fetchHealth: async () => ({ pid: 51 }),
     clock: { now: () => 1, sleep: async () => undefined },
   });
   t.after(async () => { await host.close(); f.project.store.close(); });
