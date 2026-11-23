@@ -297,3 +297,12 @@ test("#299: a daemon URL makes the maestro server remote with the run token head
   });
   assert.ok(!c.env.OPENCODE_CONFIG_CONTENT!.includes("--worker"));
 });
+
+test("#299: a checkout containing an OpenCode substitution pattern keeps the stdio server", () => {
+  for (const checkout of ["/w/{env:HOME}", "/w/{file:/etc/passwd}"]) {
+    const c = opencode.command({ ...base, checkout, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "http://127.0.0.1:47990/mcp" } });
+    const server = JSON.parse(c.env.OPENCODE_CONFIG_CONTENT!).mcp.servers.maestro;
+    assert.equal(server.type, "local");
+    assert.ok(!c.env.OPENCODE_CONFIG_CONTENT!.includes(checkout));
+  }
+});

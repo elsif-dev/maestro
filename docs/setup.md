@@ -23,7 +23,7 @@ How each runtime points its worker at the daemon (each was checked against the r
 | Grok | agent-file `mcpServers` entry with `url` and `headers` | `bearer_token_env_var: MAESTRO_RUN_TOKEN`; Grok does not expand `${...}` in headers |
 | OpenCode | `mcp.servers.maestro` with `type: "remote"` and `headers` | `Authorization: Bearer {env:MAESTRO_RUN_TOKEN}`, expanded by OpenCode |
 
-Every entry also sends `X-Maestro-Checkout` with the run's checkout. No runtime needs the stdio fallback today; it remains for `MAESTRO_MCP_DAEMON=off`.
+Every entry also sends `X-Maestro-Checkout` with the run's checkout. Stdio remains the fallback for `MAESTRO_MCP_DAEMON=off`, and for OpenCode when the checkout path contains `{env:` or `{file:`, because OpenCode would substitute those patterns in the header.
 
 ## Install
 

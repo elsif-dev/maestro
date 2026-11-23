@@ -39,7 +39,9 @@ function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): s
   if (spec.inbox) {
     config.mcp = {
       servers: {
-        maestro: spec.inbox.url
+        // OpenCode substitutes {env:...}/{file:...} across the whole config text, so a checkout that
+        // contains one cannot go in a header verbatim; that rare checkout keeps stdio (#299).
+        maestro: spec.inbox.url && !/\{(?:env|file):/.test(spec.checkout)
           ? {
             type: "remote", codemode: true, url: spec.inbox.url,
             headers: { Authorization: "Bearer {env:MAESTRO_RUN_TOKEN}", "X-Maestro-Checkout": spec.checkout },
