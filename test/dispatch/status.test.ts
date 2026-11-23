@@ -505,6 +505,7 @@ test("F6 S6 null probe readings and threshold provenance stay explicit", async (
   const cases = [
     { probe: { load1: () => null, freeMemBytes: () => { throw new Error("unavailable"); }, cores: () => 0 }, env: {}, expected: { load1: null, freeMemBytes: null, cores: null, threshold: null, thresholdSource: "unavailable" } },
     { probe: { load1: () => 0, freeMemBytes: () => 0, cores: () => 8 }, env: {}, expected: { load1: 0, freeMemBytes: 0, cores: 8, threshold: 7.2, thresholdSource: "auto" } },
+    { probe: { load1: () => 45.6, freeMemBytes: () => 0, cores: () => 24, cpuBusy: () => 4.56 }, env: {}, expected: { load1: 45.6, freeMemBytes: 0, cores: 24, cpuBusy: 4.56, threshold: 21.6, thresholdSource: "auto" } },
     { probe: { load1: () => null, freeMemBytes: () => null, cores: () => 0 }, env: { MAESTRO_LEASE_CAPACITY: "3" }, expected: { load1: null, freeMemBytes: null, cores: null, threshold: 3, thresholdSource: "override" } },
   ];
   try {
@@ -520,8 +521,8 @@ test("F6 S6 null probe readings and threshold provenance stay explicit", async (
 });
 
 // T296 S12/S13: the status read model carries the same estimate and held-back fields as the MCP
-// status tool, while `machine.load` deliberately keeps its original five-key shape.
-test("S12 S13 machine lease rows carry estimate and held-back fields without widening load", async () => {
+// status tool, while `machine.load` retains its established fields unless optional probe data exists.
+test("S12 S13 machine lease rows carry estimate and held-back fields", async () => {
   const p = makeProject();
   const { ctx } = f6Ctx(p);
   try {
