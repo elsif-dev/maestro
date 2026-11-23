@@ -141,7 +141,14 @@ export function dequeueEntry(store: Store, now: number, pr: number): QueueEntry 
 
 export function resetActive(store: Store, now: number): QueueEntry[] {
   return store.tx(() => {
-    const active = store.mergeQueue.list({}).filter((e) => isActive(e.state));
+    // A claimed multi-member batch is owned by F6's bisect loop across run boundaries. Its
+    // members keep their in-flight states; a one-entry batch still goes back to `queued`.
+    const claimed = new Set<number>();
+    for (const batch of store.mergeQueue.batches.listOpen()) {
+      if (store.mergeQueue.batches.claimedMemberCount(batch.id) < 2) continue;
+      for (const member of batch.members) claimed.add(member.entry_id);
+    }
+    const active = store.mergeQueue.list({}).filter((e) => isActive(e.state) && !claimed.has(e.id));
     for (const entry of active) {
       if (!store.mergeQueue.cas(entry.id, { state: entry.state }, { state: "queued", updated_at: now })) {
         throw new QueueError(`merge queue: pr ${entry.pr} changed state concurrently`, "illegal_transition");

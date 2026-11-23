@@ -340,7 +340,7 @@ export function buildAttempt(
   if (testCommand) {
     brief += `\n\nMaestro already ran \`${testCommand}\` on the host in ${run.cwd} ${reused !== undefined ? "for an earlier attempt of this run, on the same tree and HEAD you start on" : "before you started"}. Its full output is in ${testLogPath(log_path)}; the last line is \`maestro test exit <code>\`. Use it for the test results your task needs (it can be long: read the end first and search for failures) instead of running the test command again for them.`;
     brief += queueChild
-      ? " This run only reports test results: report pass/fail totals, the exit code and every failure's details, edit nothing, and do not record sign-off verdicts (no `feature_signoff`, no `maestro feature signoff`) or start servers."
+      ? " This run only reports test results: report pass/fail totals, the exit code and every failure's details, edit nothing, and do not record sign-off verdicts (no `feature_signoff`, no `maestro feature signoff`) or start servers. Call qa_result exactly once with the totals and the failing test names."
       : " This output is context and does not narrow your task: still do everything the brief above asks.";
   }
   const queueSnapshot = isQueueRole ? resolveQueueGitPaths(ctx.cfg.mainCheckout, queueWorktrees ?? []) : undefined;

@@ -1,0 +1,38 @@
+maestro merge-queue status
+
+ driver: idle
+ #485 bounced: real_red: 1 failure: unit-linux  batch_id=batch-205
+
+merge_queue_status (JSON)
+{
+  "entries": [
+    {
+      "pr": 485,
+      "state": "bounced",
+      "reason": "real_red: 1 failure: unit-linux",
+      "batch_id": "batch-205"
+    }
+  ],
+  "queue": [
+    {
+      "pr": 485,
+      "state": "bounced",
+      "reason": "real_red: 1 failure: unit-linux",
+      "batch_id": "batch-205"
+    }
+  ],
+  "lock": null,
+  "driver": {
+    "state": "idle"
+  },
+  "incident": null
+}
+
+merge_queue_wait (controller; PR 485)
+{
+  "entry_id": 9105,
+  "pr": 485,
+  "state": "bounced",
+  "reason": "real_red: 1 failure: unit-linux",
+  "next_step": "fix, then merge_queue_enqueue again"
+}
