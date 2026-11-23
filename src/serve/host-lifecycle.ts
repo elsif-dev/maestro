@@ -1,6 +1,6 @@
 import type { ServeHostClient, ServeHostClock, ServeHostRegistration } from './host.ts';
 import { readServeHostRegistry } from './host.ts';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { homedir } from 'node:os';
 import { spawn as spawnChild } from 'node:child_process';
@@ -8,6 +8,8 @@ import { createConnection } from 'node:net';
 import { resolveDaemonMainEntry } from '../mcp/daemon-lifecycle.ts';
 import { readBuildStamp } from '../build-stamp.ts';
 import { ownsServeHostProcess } from './process-owner.ts';
+import { findMainCheckout } from '../config/checkout.ts';
+import type { ServeRecord } from './process-owner.ts';
 
 export type ServeHostLifecycleOptions = {
   stateDir: string;
@@ -17,7 +19,7 @@ export type ServeHostLifecycleOptions = {
   spawn: (entry: string, args: string[]) => Promise<{ pid: number }>;
   kill: (pid: number) => Promise<void>;
   isAlive: (pid: number) => boolean;
-  ownsProcess: (pid: number, kind: '_serve-host') => boolean;
+  ownsProcess: (pid: number, kind: '_serve-host' | '_serve' | '_proxy' | 'foreground') => boolean;
   fetchHealth: (port: number) => Promise<{ kind?: string; pid: number; build?: string }>;
   clock: ServeHostClock;
   restart?: boolean;
@@ -160,10 +162,37 @@ async function controlCall<T>(options: ServeHostLifecycleOptions, method: 'GET' 
   throw lastError;
 }
 
-export async function retireLegacyServeState(_options: ServeHostLifecycleOptions & {
+export async function retireLegacyServeState(options: ServeHostLifecycleOptions & {
   processes: Array<{ pid: number; kind: '_serve' | '_proxy' | 'foreground' }>;
   closeServeTab?: (root: string) => Promise<void>;
   root: string;
+  main?: string;
 }): Promise<{ retired: number; tabClosed: boolean }> {
-  throw new Error('not implemented');
+  const root = resolve(options.root);
+  const main = options.main ?? findMainCheckout(root);
+  const dir = join(main, '.maestro', 'runs', 'serve');
+  const records: string[] = [];
+  if (existsSync(dir)) for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const path = join(dir, name);
+    try {
+      const record = JSON.parse(readFileSync(path, 'utf8')) as ServeRecord;
+      if (record.root !== root) continue;
+      records.push(path);
+    } catch { /* Ignore incomplete records owned by another worktree. */ }
+  }
+  let retired = 0;
+  const seen = new Set<number>();
+  for (const process of options.processes) {
+    if (seen.has(process.pid) || !Number.isInteger(process.pid) || process.pid <= 0) continue;
+    seen.add(process.pid);
+    const owned = options.ownsProcess(process.pid, process.kind);
+    if (!owned) continue;
+    await options.kill(process.pid);
+    retired++;
+  }
+  const matchingRecord = records.length > 0;
+  if (matchingRecord && options.closeServeTab) await options.closeServeTab(root);
+  for (const path of records) rmSync(path, { force: true });
+  return { retired, tabClosed: matchingRecord && !!options.closeServeTab };
 }

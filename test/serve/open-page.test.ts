@@ -11,7 +11,7 @@ import { netProbe } from '../../src/ports/probe.ts';
 import { proxyRecordPath, serve, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
 import { assignPorts } from '../../src/ports/assign.ts';
 import { openPage } from '../../src/serve/open.ts';
-import { createServeHost, type ServeHostContext } from '../../src/serve/host.ts';
+import { createServeHost, type ServeHost, type ServeHostClient, type ServeHostContext } from '../../src/serve/host.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { fakeGh } from '../helpers/fake-gh.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -32,7 +32,7 @@ test('S5 open_page reuses the existing UX tab for a route the shared host would 
     clock: { now: () => 1, sleep: async () => undefined },
   });
   t.after(async () => { await host.close(); f.project.store.close(); });
-  const started = await host.register({ root: f.cwd, main: f.project.root, branch: 'feat/open-page-test', docsPort });
+  const started = await host.register({ root: f.cwd, main: f.project.root, branch: f.branch, docsPort });
   const ctx: typeof f.deps.ctx & ServeHostContext = { ...f.deps.ctx, serveHost: host, self: ['/maestro-test-no-serve-child'] };
   const deps = { ...f.deps, ctx };
   const tab = await watchNavigate(started.url, '/events', true);
@@ -126,12 +126,15 @@ function fixture() {
   writeFileSync(join(project.root, '.maestro/runs/issues/batch.md'), '# Batch');
   commitInit(project.root);
   const cwd = join(project.root, 'linked');
-  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/open-page-test', cwd]);
-  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const branch = `feat/open-page-test-${++fixtureNumber}`;
+  execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', branch, cwd]);
+  const ctx = { ...project.ctx({ self: ['/maestro-test-no-serve-child'], ports: netProbe }), serveHost: testHostClient() };
   const opened: string[] = [];
   const deps = { ctx, cwd, hasDisplay: true, opener: async (url: string) => { opened.push(url); return true; } };
-  return { project, cwd, deps, opened };
+  return { project, cwd, deps, opened, branch };
 }
+
+let fixtureNumber = 0;
 
 /** A standalone task (no PRD, resolved through the tracker) — the folder/branch/ticket shapes `refFor` must still handle. */
 function taskFixture() {
@@ -145,11 +148,28 @@ function taskFixture() {
   const gh = fakeGh(join(project.root, 'ghbin'), { issues: [{ id: 1066, number: 66, title: 'Demo task', body: 'Spec', state: 'open', labels: [], type: 'task', html_url: 'https://github.com/o/r/issues/66' }] });
   const cwd = join(project.root, 'linked');
   execFileSync('git', ['-C', project.root, 'worktree', 'add', '-qb', 'feat/tasks-t66-demo-task', cwd]);
-  const ctx = project.ctx({ self: [process.execPath, MAIN_FILE], ports: netProbe });
+  const ctx = { ...project.ctx({ self: ['/maestro-test-no-serve-child'], ports: netProbe }), serveHost: testHostClient() };
   ctx.env.PATH = `${dirname(gh.bin)}:${ctx.env.PATH}`;
   const opened: string[] = [];
   const deps = { ctx, cwd, hasDisplay: true, opener: async (url: string) => { opened.push(url); return true; } };
   return { project, cwd, deps, opened };
+}
+
+function testHostClient(): ServeHostClient {
+  let host: Promise<ServeHost> | undefined;
+  const get = () => host ??= createServeHost({ stateDir: tempDir('maestro-open-host-'), port: 0,
+    clock: { now: Date.now, sleep: async () => undefined } });
+  return {
+    register: async (item) => (await get()).register(item),
+    registrations: async () => host ? (await host).registrations() : [],
+    unregister: async (root) => {
+      if (!host) return { stopped: false, proxyStopped: false };
+      const active = await host;
+      const result = await active.unregister(root);
+      if ((await active.registrations()).length === 0) { await active.close(); host = undefined; }
+      return result;
+    },
+  };
 }
 
 async function watchNavigate(base: string, eventsPath: string, ack: boolean) {
@@ -421,7 +441,7 @@ test('app service starts and reuses its proxy and sends only proxy URLs to navig
   const f = fixture();
   const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
   t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
-  const assigned = await assignPorts(ctx, { path: f.cwd, branch: 'feat/open-page-test', services: ['app'] });
+  const assigned = await assignPorts(ctx, { path: f.cwd, branch: f.branch, services: ['app'] });
   const appPort = assigned.ports.app!;
   await appServer(t, appPort);
   const original = globalThis.fetch;
@@ -438,11 +458,11 @@ test('app service starts and reuses its proxy and sends only proxy URLs to navig
     assert.equal(first.url, `${proxy}/catalog?view=1#top`);
     assert.notEqual(proxy, `http://127.0.0.1:${appPort}`);
     assert.deepEqual(first, { url: first.url, opened: true, via: 'browser' });
-    const recordPath = proxyRecordPath(f.project.root, 'feat/open-page-test');
-    const pid = JSON.parse(readFileSync(recordPath, 'utf8')).pid;
+    const registration = (await ctx.serveHost.registrations()).find((item) => item.root === f.cwd);
+    assert.equal(registration?.proxy?.slug, 'review-app');
     const second = await openPage({ ...f.deps, ctx }, { app: { service: 'app', path: '/catalog?view=1#top', slug: 'review-app' } });
     assert.deepEqual(second, first);
-    assert.equal(JSON.parse(readFileSync(recordPath, 'utf8')).pid, pid);
+    assert.deepEqual((await ctx.serveHost.registrations()).find((item) => item.root === f.cwd), registration);
     assert.deepEqual(f.opened, [first.url, first.url]);
     assert.deepEqual(navigations, [first, second].map(() => ({ url: `${proxy}/__maestro/navigate`, origin: proxy, target: first.url })));
     const page = await fetch(first.url);
@@ -489,12 +509,11 @@ test('openPage restarts an app proxy when the target slug changes', async (t) =>
   t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
   const port = await appServer(t);
   const first = await openPage(f.deps, { app: { port, slug: 'first-review' } });
-  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
-  const firstPid = JSON.parse(readFileSync(record, 'utf8')).pid;
+  const firstRegistration = (await f.deps.ctx.serveHost.registrations()).find((item) => item.root === f.cwd);
+  assert.equal(firstRegistration?.proxy?.slug, 'first-review');
   const second = await openPage(f.deps, { app: { port, slug: 'second-review' } });
-  const updated = JSON.parse(readFileSync(record, 'utf8'));
-  assert.notEqual(updated.pid, firstPid);
-  assert.equal(updated.slug, 'second-review');
+  const updated = (await f.deps.ctx.serveHost.registrations()).find((item) => item.root === f.cwd);
+  assert.equal(updated?.proxy?.slug, 'second-review');
   assert.equal(new URL(second.url).origin, new URL(first.url).origin);
 });
 
@@ -502,7 +521,7 @@ test('invalid app targets reject before creating a proxy record or calling the o
   const f = fixture();
   const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
   t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
-  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  const record = proxyRecordPath(f.project.root, f.branch);
   for (const target of [
     { app: { service: 'unknown' } },
     { app: { service: 'app', port: 5173 } },
@@ -519,7 +538,7 @@ test('an app service with no assignable port fails before proxy startup', async 
   t.after(() => f.project.store.close());
   const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } }, ports: { isFree: async () => false } };
   await assert.rejects(openPage({ ...f.deps, ctx }, { app: { service: 'app' } }), (error) => error instanceof UsageError && /port/.test(error.message));
-  assert.equal(existsSync(proxyRecordPath(f.project.root, 'feat/open-page-test')), false);
+  assert.equal(existsSync(proxyRecordPath(f.project.root, f.branch)), false);
   assert.deepEqual(f.opened, []);
 });
 
@@ -527,7 +546,7 @@ test('app path rejects a double leading slash and any backslash before starting 
   const f = fixture();
   const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: { app: 5173 } } };
   t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
-  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  const record = proxyRecordPath(f.project.root, f.branch);
   for (const path of ['//evil.com', '/\\evil', '/foo\\bar']) {
     await assert.rejects(openPage({ ...f.deps, ctx }, { app: { service: 'app', path } }), UsageError);
     assert.equal(existsSync(record), false);
@@ -539,8 +558,8 @@ test('openPage rejects an app service that is no longer configured despite a sta
   const f = fixture();
   const ctx = { ...f.deps.ctx, cfg: { ...f.deps.ctx.cfg, services: {} } };
   t.after(async () => { await stopServe(ctx, { cwd: f.cwd }); f.project.store.close(); });
-  await assignPorts(ctx, { path: f.cwd, branch: 'feat/open-page-test', services: ['removed-app'] });
-  const record = proxyRecordPath(f.project.root, 'feat/open-page-test');
+  await assignPorts(ctx, { path: f.cwd, branch: f.branch, services: ['removed-app'] });
+  const record = proxyRecordPath(f.project.root, f.branch);
   await assert.rejects(
     openPage({ ...f.deps, ctx }, { app: { service: 'removed-app' } }),
     (error) => error instanceof UsageError && /unknown service removed-app/.test((error as Error).message),
