@@ -8,7 +8,7 @@ import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "
 import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
-import { driverProcessAlive, ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { continueGeneration, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -245,9 +245,11 @@ export async function queueDriverConclude(
       throw new UsageError("stale_queue_run: queue driver no longer owns the lock");
     }
     resetActive(ctx.store, ctx.now());
-    if (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
-      ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
-        run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
+    // An open batch with a non-terminal survivor still owns a live QA row. Conclude the generation
+    // the same way as queued work; never fall through to legacy and strand that row.
+    const liveBatch = hasLiveBisectSurvivor(ctx);
+    if (liveBatch || (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued"))) {
+      continueGeneration(ctx, o.driverId, o.generation);
       return { action: "continue" };
     }
     ctx.store.mergeQueue.clearLock();
@@ -259,7 +261,12 @@ export async function queueDriverConclude(
 
 export async function queueStop(ctx: Ctx, deps?: Pick<DriverDeps, "processAlive">, o?: { reason?: string }): Promise<{ outcome: "stopped" | "already_gone" | "unknown" }> {
   const lock = ctx.store.mergeQueue.lock();
-  if (!lock || lock.state === "legacy") return { outcome: "already_gone" };
+  if (!lock || lock.state === "legacy") {
+    // No driver to disarm, but an open batch can still be unmarked. Mark it aborted so a later
+    // generation cannot reset its members. abortOpen only writes open, unmarked rows.
+    ctx.store.tx(() => { ctx.store.mergeQueue.batches.abortOpen(ctx.now()); });
+    return { outcome: "already_gone" };
+  }
 
   let alive: boolean | "unknown" = "unknown";
   if (lock.driver_pid && lock.driver_start) {
@@ -267,10 +274,14 @@ export async function queueStop(ctx: Ctx, deps?: Pick<DriverDeps, "processAlive"
     catch { /* the process identity could not be confirmed */ }
   }
 
-  // Disarm the driver before waiting for its run to stop; its next generation must not continue.
-  ctx.store.mergeQueue.setLock({ state: "legacy", generation: (lock.generation ?? 0) + 1,
-    heartbeat_at: ctx.now(), driver_pid: lock.driver_pid, driver_start: lock.driver_start,
-    pane_ref: lock.pane_ref });
+  // Disarm the driver and mark every open batch aborted in one transaction: its next generation
+  // must neither continue the bisect nor reset its members. The cursor and member states survive.
+  ctx.store.tx(() => {
+    ctx.store.mergeQueue.batches.abortOpen(ctx.now());
+    ctx.store.mergeQueue.setLock({ state: "legacy", generation: (lock.generation ?? 0) + 1,
+      heartbeat_at: ctx.now(), driver_pid: lock.driver_pid, driver_start: lock.driver_start,
+      pane_ref: lock.pane_ref });
+  });
 
   if (alive !== true) return { outcome: "unknown" };
   let settled = true;

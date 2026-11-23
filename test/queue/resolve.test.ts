@@ -428,6 +428,9 @@ test("F6 step 4: later-base leaf re-qas on the original base, then bounces, comb
       failureCount: 1, failureNames: ["unit"], at: 5,
     }), true);
     assert.equal(api.advanceBase(x.batch.id, originalBase, laterBase, 6), true);
+    // The earlier member's merge moved main to the later prefix. The leaf's original-base
+    // re-qa must still retarget the stack to the stored historical base (finding 3).
+    x.stack.advanceMain(laterBase);
     if (outcome === "bounce") x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
     if (outcome === "combination") x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
     if (outcome === "infra") x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "inconclusive", reason: "timeout" }, { class: "inconclusive", reason: "timeout" }]);
@@ -531,7 +534,9 @@ test("F6: one retry per memo key across continuations and store reopen", async t
     { class: "inconclusive", reason: "timeout" },
     { live: true },
   ]);
-  const first = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x, { deadlineAt: 0 }));
+  // The second scripted attempt stays live, which is the handoff that lets this test inspect the
+  // memo and reopen the store; no deadline is needed to force it.
+  const first = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.deepEqual(first, { kind: "handoff", reason: "precondition" });
   assert.notDeepEqual(first, { kind: "stop", reason: "aborted" });
   assert.equal(x.qaDispatchLog.length, 2);
@@ -605,6 +610,36 @@ test("F6: queueStop returns aborted with no sibling and no new marks", async t =
   const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
   assert.deepEqual(result, { kind: "stop", reason: "aborted" });
   assert.equal(x.qaDispatchLog.length, 0);
+});
+
+test("F6 review round 2: confirm keeps an aborted stop past the deadline", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 4);
+  const trees = x.entries.map(e => ({ entry_id: e.id, expected_tree: `prefix-${e.id}` }));
+  assert.equal(x.f.store.mergeQueue.batches.setExpectedTrees(x.batch.id, trees, 3), true);
+  assert.equal(x.f.store.mergeQueue.batches.recordQa(x.batch.id, { qa_class: "real_red", updated_at: 3 }), true);
+  const entryIds = x.entries.map(e => e.id);
+  const [a, b, c, d] = entryIds;
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "confirm" }, [{ class: "green" }]);
+  let now = 1000;
+  const ports = makePorts(x, { clock: { now: () => now }, deadlineAt: 1001 });
+  const dispatchQa = ports.dispatchQa;
+  ports.dispatchQa = (req: F6DispatchQaReq) => {
+    const dispatched = dispatchQa(req);
+    if (req.phase === "confirm") {
+      // The operator stops the queue while the confirming qa is concluding; the clock is already
+      // past the generation budget by the time classify settles.
+      assert.equal(x.f.store.mergeQueue.batches.abortOpen(1002), 1);
+      now = 1002;
+    }
+    return dispatched;
+  };
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, ports);
+  assert.deepEqual(result, { kind: "stop", reason: "aborted" }, "an aborted stop must not be downgraded to a deadline handoff");
+  assert.equal(x.qaDispatchLog.filter(req => req.phase === "confirm").length, 1);
+  for (const entry of x.entries) assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "integrating", "no member is marked on an aborted stop");
 });
 
 test("F6: an uncertain_merge cursor is not overwritten", async t => {
@@ -714,4 +749,78 @@ test("F6: f4Evidence reads the qa_result row, and a missing row keeps the no-nam
   assert.deepEqual(result, { kind: "done" });
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "failed");
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "qa report missing for run qa-f4-no-row");
+});
+
+test("F6 deadline: a finished class is kept but no new qa starts after the deadline", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 4);
+  const entryIds = x.entries.map(e => e.id);
+  const [a, b, c, d] = entryIds;
+  assert.equal(x.f.store.mergeQueue.batches.recordQa(x.batch.id, { qa_class: "real_red", updated_at: 3 }), true);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "confirm" }, [{ class: "green" }]);
+  let now = 1000;
+  const ports = makePorts(x, { clock: { now: () => now }, deadlineAt: 1001 });
+  const wait = ports.wait;
+  ports.wait = async runId => {
+    const status = await wait(runId);
+    now = 1002;
+    return status;
+  };
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, ports);
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+  assert.deepEqual(x.qaDispatchLog.map(req => [...req.entryIds]), [[a!, b!]], "only the first half is dispatched before the deadline");
+  assert.equal(x.f.store.mergeQueue.batches.qaFor(x.batch.id, `${a},${b}`, x.batch.base_tree, "classify")[0]?.class, "green", "a class that concluded past the deadline is still recorded on its memo");
+  for (const entry of x.entries) assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "integrating", "no member is marked after the deadline");
+  const replay = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x, { clock: { now: () => now }, deadlineAt: 2000 }));
+  assert.deepEqual(replay, { kind: "done" });
+  assert.deepEqual(x.qaDispatchLog.map(req => [...req.entryIds]), [[a!, b!], [c!, d!], entryIds],
+    "a fresh deadline replays the memo and dispatches only the second half and the confirm");
+});
+
+test("F6 deadline (reviewer finding 4): a leaf concluding on the original base past the deadline hands off without a mark", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 2);
+  const [earlier, later] = x.entries;
+  assert.equal(x.f.store.mergeQueue.cas(earlier!.id, { state: "integrating" }, { state: "merged", merge_sha: "landed-earlier", updated_at: 3 }), true);
+  const originalBase = x.batch.base_tree;
+  const laterBase = "later-base-tree";
+  const entryIds = [later!.id];
+  const api = x.f.store.mergeQueue.batches as unknown as F6QaMemoApi;
+  assert.equal(api.insertQa({
+    batchId: x.batch.id, memberKey: String(later!.id), baseTree: laterBase, phase: "classify", attempt: 1,
+    class: "real_red", testedTree: f6DerivedTree(laterBase, entryIds), qaRunId: "qa-later-leaf",
+    failureCount: 1, failureNames: ["unit"], at: 5,
+  }), true);
+  assert.equal(api.advanceBase(x.batch.id, originalBase, laterBase, 6), true);
+  x.qaMap.script({ entryIds, base: originalBase, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  let now = 1000;
+  const ports = makePorts(x, { clock: { now: () => now }, deadlineAt: 1001 });
+  const wait = ports.wait;
+  ports.wait = async runId => { const status = await wait(runId); now = 1002; return status; };
+  const result = await resolve(x.batch, entryIds, laterBase, ports);
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(later!.id)?.state, "integrating", "a class concluded past the deadline must not bounce or fail the leaf");
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor !== undefined, true, "the cursor survives the handoff");
+});
+
+test("F6 S16: A merges and advances the base, so B's stale memo is discarded and B is re-qa'd", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 2);
+  const [a, b] = x.entries.map(e => e.id);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: [a!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  x.qaMap.script({ entryIds: [b!], base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  const advancedBase = f6DerivedTree(x.batch.base_tree, [a!]);
+  x.qaMap.script({ entryIds: [b!], base: advancedBase, phase: "classify" }, [{ class: "green" }]);
+  const result = await resolve(x.batch, [a!, b!], x.batch.base_tree, makePorts(x));
+  assert.deepEqual(result, { kind: "done" });
+  const bDispatches = x.qaDispatchLog.filter(req => req.entryIds.length === 1 && req.entryIds[0] === b);
+  assert.deepEqual(bDispatches.map(req => req.base), [x.batch.base_tree, advancedBase], "B is re-qa'd on the advanced base after A merges");
+  const db = new DatabaseSync(x.f.dbPath);
+  try { assert.equal(db.prepare("SELECT base_tree FROM merge_queue_batches WHERE id = ?").get(x.batch.id)?.base_tree, f6DerivedTree(advancedBase, [b!])); }
+  finally { db.close(); }
+  assert.equal(x.f.store.mergeQueue.get(a!)?.state, "merged");
+  assert.equal(x.f.store.mergeQueue.get(b!)?.state, "merged");
 });

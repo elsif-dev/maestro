@@ -37,6 +37,9 @@ export function createF6StackBoundary(
   let appliedIds: number[] = [];
   let mergedIds: number[] = [];
   let currentMain: string = initialMain;
+  // Mirrors production's first-parent history: a previously published tree stays a valid
+  // qa-only base even after main moves past it.
+  const knownBases = new Set<string>([initialMain]);
   const stackCalls: Array<{ op: "reset" | "apply"; entryId?: number }> = [];
   const merges: Array<{ pr: number; merged: boolean; tree?: string }> = [];
   const heads = new Map<number, { sha: string; tree: string }>();
@@ -60,7 +63,7 @@ export function createF6StackBoundary(
     reprepareStack(batchId: number, _path: string, baseTree: string) {
       if (preparedBase === undefined) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
       if (baseTree === preparedBase) return;
-      if (currentMain !== baseTree) throw new Error("main tree changed before stacking");
+      if (!knownBases.has(baseTree)) throw new Error("main tree changed before stacking");
       preparedBase = baseTree;
     },
     preparedBaseCommit(batchId: number) {
@@ -87,6 +90,7 @@ export function createF6StackBoundary(
     const outcome = mergeOf(member.pr);
     const tree = outcome.treeOverride ?? derivedOrOverridden(mergedIds);
     currentMain = tree;
+    knownBases.add(tree);
     merges.push({ pr: member.pr, merged: true, tree });
     return { pr: member.pr, kind: "backend" as const, url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: outcome.merge_sha };
   }
@@ -131,6 +135,8 @@ export function createF6StackBoundary(
     prMerge,
     stackCalls,
     merges,
+    /** Simulate an earlier member's merge advancing main to a published prefix tree. */
+    advanceMain: (tree: string) => { currentMain = tree; knownBases.add(tree); },
     headManifest: createHeadManifest(),
     /** The tree `resolve` would derive and store as `tested_tree` for `ids` on the base this boundary was last reset to. */
     derivedTree: (ids: readonly number[]) => derivedOrOverridden(ids),

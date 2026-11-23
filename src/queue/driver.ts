@@ -3,26 +3,53 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { dispatch as launch, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
+import { stop as stopRuns } from "../dispatch/stop.ts";
 import { wait as waitRun, type WaitResult } from "../dispatch/wait.ts";
+import { prMerge } from "../pr/merge.ts";
+import { prClient } from "../pr/github-pr.ts";
+import { resolveRepo } from "../pr/repo.ts";
+import { reviewerVerdict } from "../pr/gates.ts";
 import { procStart } from "../runner/procs.ts";
 import { MuxUnavailable } from "../mux/mux.ts";
-import { resetActive } from "./queue.ts";
+import { batchSetupNeeded } from "./batch-qa.ts";
+import { combinedDiffPaths, stackTipTree } from "./combined-diff.ts";
+import { mergeBatch as mergeBatchBoundary, mergeStack as mergeStackBoundary } from "./batch-merge.ts";
+import { restackSurvivors } from "./batch-restack.ts";
+import { createHeadManifest } from "./head-manifest.ts";
+import { createMergeBoundary } from "./merge-boundary.ts";
+import { resetActive, transition } from "./queue.ts";
 import { queueDriverConclude } from "./ops.ts";
+import { resolve as resolveBatch, type ResolvePorts, type ResolveResult } from "./resolve.ts";
+import { canonicalPath } from "./stack.ts";
+import { createStackGitBoundary, StackNotReadyError } from "./stack-git.ts";
+import { realRedReason } from "./verdict.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
-import type { QueueLock } from "../store/store.ts";
+import type { MergeQueueBatch, QueueLock, QueueEntry } from "../store/store.ts";
+import type { BatchMergeDeps, HeadManifest, MergeBoundary, StackBoundary } from "./boundaries.ts";
 import { createQueueEventRenderer, redactQueueText, renderQueueTranscript } from "./render.ts";
 import { staleBuildCheck } from "../build-stamp.ts";
 import { readQueueProcedure } from "./procedure.ts";
 
 type Alive = boolean | "unknown";
+type StopSeam = (ids: readonly string[], reason?: string) => Promise<{ stopped: string[]; unknown: string[]; already_ended: string[]; alive?: string[] }>;
 const TRANSCRIPT_POLL_SECONDS = 1;
+// A live QA row is re-resolved on this short, injected sleep so the same `dispatched` memo row is
+// waited on in this process, rather than concluding a generation and starting another driver.
+const BISECT_POLL_MS = 250;
 export const DRIVER_STALE_HEARTBEAT_MS = 10 * 60_000;
 const STALLED_NEXT_STEP = "fix the cause, then run merge_queue_resume (maestro queue resume)";
+// The same 120 as the role dispatch's `timeoutMin: 120`, reused as the fresh bisect budget.
+const FRESH_BISECT_BUDGET_MS = 120 * 60 * 1000;
+const QA_RESULT_BRIEF = "Call qa_result exactly once with the totals and the failing test names.";
 export type DriverDeps = {
   spawnDriver: (o: { argv: string[]; cwd: string; logPath: string; env: Record<string, string> }) => Promise<{ pid: number; start: string }>;
   processAlive: (pid: number, start: string) => Promise<Alive>;
   dispatch: (ctx: Ctx, o: DispatchOpts) => Promise<{ run_id: string }>;
   wait: (ctx: Ctx, ids: string[], forSeconds: number) => Promise<Pick<WaitResult, "reports" | "pending">>;
+  stop: StopSeam;
+  resolve: (batch: MergeQueueBatch, ids: readonly number[], base: string, ports: ResolvePorts) => Promise<ResolveResult>;
+  // Present only for test seams that prove takeover never reaches for the operator abort helper.
+  queueStop?: (...args: unknown[]) => Promise<unknown>;
   out: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
   staleCheck: () => string | undefined;
@@ -49,6 +76,8 @@ function defaults(ctx: Ctx): DriverDeps {
     processAlive: driverProcessAlive,
     dispatch: async (c, o) => launch(c, o) as Promise<{ run_id: string }>,
     wait: (c, ids, seconds) => waitRun(c, ids, seconds, { tasks: false }),
+    stop: (ids, reason) => stopRuns(ctx, [...ids], reason),
+    resolve: (batch, ids, base, ports) => resolveBatch(batch, ids, base, ports),
     out: line => { process.stdout.write(line + "\n"); },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     staleCheck: staleBuildCheck({}),
@@ -90,12 +119,133 @@ function observed(lock: QueueLock, status: "pending" | "running", diagnostic?: s
     pane_ref: lock.pane_ref, recovered: 0, ...(diagnostic ? { diagnostic } : {}) };
 }
 
+function hasAbortedBatch(ctx: Ctx): boolean {
+  return ctx.store.mergeQueue.batches.listOpen().some(batch => batch.aborted_at !== undefined);
+}
+
+function survivorIds(batch: MergeQueueBatch): number[] {
+  return batch.members.filter(member => !member.removed_at).map(member => member.entry_id);
+}
+
+const settledStates = ["merged", "bounced", "failed", "dequeued"];
+
+/** True while an open, unaborted batch still has a survivor with work left to do. */
+export function hasLiveBisectSurvivor(ctx: Ctx): boolean {
+  return ctx.store.mergeQueue.batches.listOpen().some(batch => batch.aborted_at === undefined
+    && survivorIds(batch).some(id => !settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? "")));
+}
+
+/**
+ * End a spent generation the same way a queued-work continuation does: keep the lock live, clear
+ * the finished run and bump the generation so the next pass gets a fresh 120-minute bisect budget.
+ * Never writes `legacy` or `stalled_reason` — a live bisect outlives its role's budget.
+ */
+export function continueGeneration(ctx: Ctx, driverId: string, generation: number): void {
+  ctx.store.tx(() => {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== driverId || lock.generation !== generation || lock.state !== "running") return;
+    ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
+      run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
+  });
+}
+
+function completeExpectedTrees(batch: MergeQueueBatch): boolean {
+  const survivors = batch.members.filter(member => !member.removed_at);
+  return survivors.length > 0 && survivors.every(member => Boolean(member.expected_tree?.trim()));
+}
+
+function currentBaseMemo(ctx: Ctx, batch: MergeQueueBatch, key: string): boolean {
+  const batches = ctx.store.mergeQueue.batches;
+  return (["classify", "confirm"] as const).some(phase => batches.qaFor(batch.id, key, batch.base_tree, phase).length > 0);
+}
+
+/**
+ * After a split, only a half may be memoized while both halves are still unremoved. There is no
+ * store accessor for "all memos of this batch", so probe the proper non-empty subsets of the
+ * survivors. Historical memos are excluded by the current-base check in `currentBaseMemo`.
+ */
+function currentBaseSubsetMemo(ctx: Ctx, batch: MergeQueueBatch, ids: readonly number[]): boolean {
+  if (ids.length < 2 || ids.length > 10) return false;
+  for (let mask = 1; mask < 2 ** ids.length - 1; mask++) {
+    const key = ids.filter((_, index) => (mask & (1 << index)) !== 0).join(",");
+    if (currentBaseMemo(ctx, batch, key)) return true;
+  }
+  return false;
+}
+
+function bisectReady(ctx: Ctx, batch: MergeQueueBatch): boolean {
+  if (!completeExpectedTrees(batch)) return false;
+  // A backstop or a finished bisect can leave every survivor terminal in a still-open batch
+  // (bounces do not close it). Nothing is left to bisect, so let the normal drain proceed.
+  const ids = survivorIds(batch);
+  if (ids.length && ids.every(id => settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? ""))) return false;
+  if (batch.qa_class) return true;
+  const key = ids.join(",");
+  const cursor = batch.resolve_cursor;
+  if (cursor?.startsWith("bisect:")) {
+    const body = cursor.slice("bisect:".length);
+    const at = body.lastIndexOf("@");
+    if (at >= 0 && body.slice(0, at) === key && body.slice(at + 1) === batch.base_tree) return true;
+  }
+  return currentBaseMemo(ctx, batch, key) || currentBaseSubsetMemo(ctx, batch, ids);
+}
+
+function mergingMember(ctx: Ctx, batch: MergeQueueBatch): boolean {
+  return survivorIds(batch).some(id => ctx.store.mergeQueue.get(id)?.state === "merging");
+}
+
+type RedEvidence = { failures: number; failure_names: string[] };
+
+function parseRedEvidence(json: string): RedEvidence | undefined {
+  try {
+    const value = JSON.parse(json) as { class?: unknown; failures?: unknown; failure_names?: unknown };
+    if (value.class !== "real_red" || typeof value.failures !== "number") return undefined;
+    const names = Array.isArray(value.failure_names)
+      ? value.failure_names.filter((name): name is string => typeof name === "string")
+      : undefined;
+    if (!names) return undefined;
+    return { failures: value.failures, failure_names: names };
+  } catch { return undefined; }
+}
+
+function f4Evidence(ctx: Ctx, qaRunId?: string | null): RedEvidence | undefined {
+  const runId = qaRunId?.trim();
+  if (!runId) return undefined;
+  const row = ctx.store.readRunQaResult(runId);
+  return row ? parseRedEvidence(row.qa_result) : undefined;
+}
+
+function memoEvidence(ctx: Ctx, batch: MergeQueueBatch, entryId: number): RedEvidence | undefined {
+  const row = ctx.store.mergeQueue.batches.qaFor(batch.id, String(entryId), batch.base_tree, "classify")
+    .find(item => item.class === "real_red" && item.failureNames?.length && item.failureCount === item.failureNames.length);
+  return row?.failureNames && row.failureCount !== undefined
+    ? { failures: row.failureCount, failure_names: [...row.failureNames] } : undefined;
+}
+
+function oneEntryBackstop(ctx: Ctx, batch: MergeQueueBatch): boolean {
+  const store = ctx.store;
+  if (store.mergeQueue.batches.claimedMemberCount(batch.id) !== 1 || batch.qa_class !== "real_red") return false;
+  const member = batch.members.find(entry => !entry.removed_at);
+  if (!member) return false;
+  const entry = store.mergeQueue.get(member.entry_id);
+  if (!entry || entry.state === "bounced" || ["merged", "failed", "dequeued", "merging"].includes(entry.state)) return false;
+  const names = memoEvidence(ctx, batch, entry.id) ?? f4Evidence(ctx, batch.qa_run_id);
+  if (names && names.failure_names.length > 0) {
+    transition(store, ctx.now(), entry.pr, "bounced", { reason: realRedReason(names) });
+  } else {
+    const runId = batch.qa_run_id?.trim();
+    transition(store, ctx.now(), entry.pr, "failed", { reason: runId ? `qa report missing for run ${runId}` : "qa report missing" });
+  }
+  return true;
+}
+
 export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean; restartStalled?: boolean } = {}) {
   const deps = { ...defaults(ctx), ...injected };
   const role = ctx.cfg.roles["merge-queue"];
   if (!role || !role.grants.queue) return { status: "configuration_error" as const, diagnostic: "merge-queue role is missing or lacks the queue grant" };
+  if (hasAbortedBatch(ctx)) return { status: "aborted" as const, reason: "merge queue was stopped" };
   const prior = ctx.store.mergeQueue.lock();
-  if (prior?.state === "legacy" && prior.stalled_reason && !options.restartStalled) {
+  if (prior?.stalled_reason && !options.restartStalled) {
     return { status: "stalled" as const, reason: prior.stalled_reason, stalled_at: prior.stalled_at, next_step: STALLED_NEXT_STEP };
   }
   let recoveryReason: "process gone" | "pane gone" | "concluded run with stale heartbeat" | "launch lease expired" | "stale heartbeat" | undefined;
@@ -239,12 +389,39 @@ function stallDriver(ctx: Ctx, driverId: string, generation: number, reason: str
   ctx.store.tx(() => {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== driverId || lock.generation !== generation) return;
-    resetActive(ctx.store, ctx.now());
+    // A live bisect outlives this driver: keep the lock marked stalled (never legacy, never a
+    // running lock naming a dead pid) and leave the batch, its memos, cursor and members intact.
+    // An explicit resume starts a replacement driver that re-enters resolve from that state.
+    const liveBatch = hasLiveBisectSurvivor(ctx);
+    if (!liveBatch) resetActive(ctx.store, ctx.now());
     const pending = ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued");
     ctx.store.mergeQueue.clearLock();
+    ctx.store.mergeQueue.setLock({ state: liveBatch ? "running" : "legacy", generation: generation + 1,
+      heartbeat_at: ctx.now(), pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start,
+      ...(liveBatch || pending ? { stalled_reason: reason, stalled_at: ctx.now() } : {}) });
+  });
+}
+
+/**
+ * A settled bisect may leave a terminal member in an open batch (bounces do not close it). The
+ * generation may only be concluded once nothing is queued or in flight and no open batch still
+ * has a survivor with work left to do.
+ */
+function queueIdle(ctx: Ctx): boolean {
+  const active = ["queued", "testing", "integrating", "merging"];
+  if (ctx.store.mergeQueue.list({}).some(entry => active.includes(entry.state))) return false;
+  const done = ["merged", "bounced", "failed", "dequeued"];
+  return ctx.store.mergeQueue.batches.listOpen().every(batch => batch.aborted_at !== undefined
+    || survivorIds(batch).every(id => done.includes(ctx.store.mergeQueue.get(id)?.state ?? "")));
+}
+
+function concludeIdleGeneration(ctx: Ctx, driverId: string, generation: number): void {
+  ctx.store.tx(() => {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== driverId || lock.generation !== generation || !queueIdle(ctx)) return;
+    ctx.store.mergeQueue.clearLock();
     ctx.store.mergeQueue.setLock({ state: "legacy", generation: generation + 1, heartbeat_at: ctx.now(),
-      pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start,
-      ...(pending ? { stalled_reason: reason, stalled_at: ctx.now() } : {}) });
+      pane_ref: lock.pane_ref, driver_pid: lock.driver_pid, driver_start: lock.driver_start });
   });
 }
 
@@ -269,6 +446,231 @@ function allowlist(ctx: Ctx): string[] {
   return [...paths];
 }
 
+function qaWaitStatus(result: Pick<WaitResult, "reports" | "pending">, runId: string): "gone" | "concluded" | "live" {
+  const report = result.reports.find(item => item.run_id === runId);
+  if (report) return report.status === "error" ? "gone" : "concluded";
+  return result.pending.includes(runId) ? "live" : "gone";
+}
+
+type StackPort = StackBoundary<QueueEntry & { sourceSha?: string }>;
+
+/** Find the default branch from any owner worktree we have, without trusting the caller's list. */
+function batchMainRef(ctx: Ctx, paths: readonly string[], batch: MergeQueueBatch): string {
+  const candidates = [...paths, ...batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)?.worktree)];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const ref = resolveQueueGitPaths(ctx.cfg.mainCheckout, [candidate]).gitPaths[0]?.defaultBranch;
+      if (ref) return ref;
+    } catch { /* not a usable owner worktree; try the next one */ }
+  }
+  // Only consulted when resolve actually runs a git merge; a memo-only replay never reaches it.
+  return "main";
+}
+
+/**
+ * `proceed`  no takeover happened: fall through to the normal role run.
+ * `continue` the bisect settled: go back to the top of the driver loop and claim the next work.
+ * `restart`  the bisect budget expired: the generation was continued; restart under a fresh budget
+ *            without dispatching a role (the F8 continuation).
+ * `prepare`  the stack is not ready: dispatch the merge-queue role to prepare it and protect that
+ *            run from takeover until it concludes.
+ * `exit`     a real abort: leave the driver, which the abort check at the top of that loop owns.
+ */
+type TakeOverDecision = { kind: "proceed" | "continue" | "restart" | "prepare" | "exit" };
+
+async function takeOverBisect(
+  ctx: Ctx,
+  deps: DriverDeps,
+  batch: MergeQueueBatch,
+  lock: QueueLock,
+  generation: number,
+  paths: string[],
+  writeLine: (line: string) => void,
+  driverId: string,
+): Promise<TakeOverDecision> {
+  const liveRunId = lock.run_id;
+  const liveRun = liveRunId ? ctx.store.getRun(liveRunId) : undefined;
+  // One fresh budget for this generation. Spending it continues the generation (never legacy,
+  // never a stall): the same process re-resolves under a new budget with the live QA row intact.
+  const deadlineAt = liveRun?.deadline_at ?? ctx.now() + FRESH_BISECT_BUDGET_MS;
+  if (oneEntryBackstop(ctx, batch)) return { kind: "continue" };
+  // A `pr_merge` is in flight inside mergeBatch: do not stop the run and do not resolve. Let the
+  // normal driver flow wait for / resume that run; the next generation rechecks readiness.
+  if (mergingMember(ctx, batch)) return { kind: "proceed" };
+  const initialIds = survivorIds(batch);
+  if (!initialIds.length) return { kind: "continue" };
+
+  const stackPath = batch.stack_worktree ?? canonicalPath(batch.id, ctx.cfg.mainCheckout);
+  const identity = { run_id: liveRunId ?? driverId, generation };
+  type Prepared = { stack: StackPort; headManifest: HeadManifest; mergeDeps: BatchMergeDeps & MergeBoundary };
+  let prepared: Prepared | undefined;
+
+  // Git-heavy setup is deferred to the first port that needs it. The store, clock and the live
+  // run's deadline are available without git, and tests inject `resolve` so no setup runs there.
+  const prepare = (): Prepared => {
+    if (prepared) return prepared;
+    const mainRef = batchMainRef(ctx, paths, batch);
+    const stack = createStackGitBoundary({
+      repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`,
+      currentRun: { id: liveRunId ?? driverId, emptySandboxStubs: [] }, env: ctx.env,
+    });
+    // The role already registered the stack worktree. Adopt it with the history-aware
+    // reprepareStack: removing it and calling prepareStack rejects a base that main has moved
+    // past, and the swallowed error would let qa run against a missing/unprepared worktree.
+    // A main move is merge safety's job (mergeStack restacks). A missing worktree is not created
+    // here; the stack port throws and resolve hands off without dispatching qa.
+    try {
+      stack.reprepareStack!(batch.id, stackPath, batch.base_tree);
+    } catch (error) {
+      throw error instanceof StackNotReadyError ? error : new StackNotReadyError(String(error));
+    }
+    const headManifest = createHeadManifest({
+      store: ctx.store, stack, repo: ctx.cfg.mainCheckout, clock: { now: ctx.now }, env: ctx.env,
+      remoteHead: async pr => (await prClient({ repo: resolveRepo(ctx.cfg, ctx.cfg.mainCheckout, ctx.env), env: ctx.env }).get(pr)).head,
+    });
+    const boundary = createMergeBoundary({
+      repo: ctx.cfg.mainCheckout, mainRef, env: ctx.env,
+      prMerge: member => prMerge(ctx, { cwd: member.worktree }),
+    });
+    const mergeDeps: BatchMergeDeps & MergeBoundary = {
+      ...boundary,
+      store: ctx.store, clock: { now: ctx.now }, stack, checkoutRoot: ctx.cfg.mainCheckout, lockIdentity: identity, headManifest,
+      approvalOf: (entry: QueueEntry) => {
+        const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(member => member.entry_id === entry.id)?.review_run_id;
+        const review = reviewId ? ctx.store.getRun(reviewId) : undefined;
+        const result = (review?.report as { result?: unknown } | undefined)?.result;
+        return review?.role === "reviewer" && review.concluded_at !== undefined && review.cwd === entry.worktree && reviewerVerdict(result);
+      },
+      restackSurvivors: (batchId, tree) => restackSurvivors(ctx.store, batchId, tree, stack, identity,
+        ctx.cfg.mainCheckout, { now: ctx.now }, { repo: ctx.cfg.mainCheckout, mainRef, env: ctx.env }),
+    };
+    prepared = { stack, headManifest, mergeDeps };
+    return prepared;
+  };
+
+  // Setup depends on the subset and base actually being qa'd. Recompute it per dispatch after
+  // replaying that subset on the stack; a cached full-stack value would leak dependency setup
+  // into leaf qa runs (and miss setup introduced only in part of the stack).
+  const setupFor = (req: { entryIds: readonly number[]; base: string }): boolean => {
+    const stack = prepare().stack;
+    try {
+      stack.reprepareStack?.(batch.id, stackPath, req.base);
+      stack.resetStack(batch.id, stackPath, req.base);
+      for (const id of req.entryIds) {
+        const entry = ctx.store.mergeQueue.get(id);
+        if (!entry) return false;
+        const sourceSha = ctx.store.mergeQueue.batches.sourceShaOf(batch.id, id);
+        const applied = stack.apply(sourceSha ? { ...entry, sourceSha } : entry, stackPath);
+        if (applied.class === "non_trivial") return false;
+      }
+      return batchSetupNeeded(combinedDiffPaths(req.base, stackTipTree(stackPath), stackPath));
+    } catch { return false; /* a classifiable diff still runs qa without dependency setup */ }
+  };
+
+  const lazyStack: StackPort = {
+    mainTree: () => prepare().stack.mainTree(),
+    prepareStack: (...args) => prepare().stack.prepareStack(...args),
+    ownerDirty: entry => prepare().stack.ownerDirty(entry),
+    apply: (...args) => prepare().stack.apply(...args),
+    resetStack: (...args) => prepare().stack.resetStack(...args),
+    reprepareStack: (...args) => prepare().stack.reprepareStack?.(...args),
+    preparedBaseCommit: id => prepare().stack.preparedBaseCommit!(id),
+    removeStack: (...args) => prepare().stack.removeStack(...args),
+  };
+  const lazyHeadManifest: HeadManifest = {
+    pushAndRecord: (...args) => prepare().headManifest.pushAndRecord(...args),
+    validateHead: (...args) => prepare().headManifest.validateHead(...args),
+    headOf: id => prepare().headManifest.headOf(id),
+  };
+  const ports: ResolvePorts = {
+    store: ctx.store, clock: { now: ctx.now },
+    deadlineAt,
+    dispatchQa: async req => {
+      // Adopt/prime before dispatch; if the worktree is missing this throws and resolve hands off
+      // rather than starting a qa run against an unprepared stack.
+      prepare();
+      const brief = `F6 ${req.phase} attempt ${req.attempt} for PRs ${req.entryIds.join(", ")} on ${req.base}.\n${QA_RESULT_BRIEF}`;
+      const result = await deps.dispatch(ctx, { role: "qa", brief, cwd: stackPath, detach: true, worktree: false,
+        test: true, setup: setupFor(req), leasePriority: 1, queueChildOf: liveRunId,
+        tags: { queue_batch_id: String(batch.id), queue_attempt: `${req.phase}:${req.attempt}:${req.entryIds.join(",")}:${req.base}` } });
+      return { runId: result.run_id };
+    },
+    wait: async runId => qaWaitStatus(await deps.wait(ctx, [runId], TRANSCRIPT_POLL_SECONDS), runId),
+    readRunQaResult: runId => ctx.store.readRunQaResult(runId),
+    f4Evidence: runId => f4Evidence(ctx, runId),
+    mergeBatch: current => mergeBatchBoundary(current, prepare().mergeDeps),
+    mergeStack: (current, subset, base, testedTree) => mergeStackBoundary(current, subset, base, testedTree, prepare().mergeDeps),
+    stack: lazyStack,
+    headManifest: lazyHeadManifest,
+    isAborted: () => ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.aborted_at !== undefined,
+    originalBaseTreeOf: batchId => ctx.store.mergeQueue.batches.readOpen({ id: batchId })?.original_base_tree,
+    bounce: (entryId, reason, at) => {
+      const entry = ctx.store.mergeQueue.get(entryId);
+      if (entry && !["merged", "bounced", "failed", "dequeued"].includes(entry.state)) {
+        transition(ctx.store, at, entry.pr, "bounced", { reason });
+      }
+    },
+    fail: (entryId, reason, at) => {
+      const entry = ctx.store.mergeQueue.get(entryId);
+      if (entry && !["merged", "bounced", "failed", "dequeued"].includes(entry.state)) {
+        transition(ctx.store, at, entry.pr, "failed", { reason });
+      }
+    },
+  };
+  if (liveRunId && liveRun?.role === "merge-queue") {
+    await deps.stop([liveRunId], "F6 bisect takeover");
+  }
+
+  // Only class, base and member outcomes count as progress. resolve writes the `bisect:` cursor
+  // before the first dispatch, so it must not turn the first live-QA handoff into a "changed"
+  // result that would end the process.
+  const progress = (): string => {
+    const open = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+    return JSON.stringify({
+      qa_class: open?.qa_class ?? null,
+      base_tree: open?.base_tree ?? null,
+      members: open?.members.map(member => {
+        const entry = ctx.store.mergeQueue.get(member.entry_id);
+        return [member.entry_id, entry?.state ?? null, entry?.reason ?? null];
+      }) ?? [],
+    });
+  };
+
+  for (;;) {
+    if (hasAbortedBatch(ctx)) return { kind: "exit" };
+    if (ctx.now() >= deadlineAt) {
+      continueGeneration(ctx, driverId, generation);
+      return { kind: "restart" };
+    }
+    const fresh = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+    if (!fresh || !bisectReady(ctx, fresh)) return { kind: "proceed" };
+    if (oneEntryBackstop(ctx, fresh)) return { kind: "continue" };
+    if (mergingMember(ctx, fresh)) return { kind: "proceed" };
+    const ids = survivorIds(fresh);
+    if (!ids.length) return { kind: "continue" };
+    const before = progress();
+    let result: ResolveResult;
+    try {
+      result = await deps.resolve(fresh, ids, fresh.base_tree, ports);
+    } catch (error) {
+      if (!(error instanceof StackNotReadyError)) throw error;
+      // Priming failed (missing/unprepared stack worktree). Nothing was dispatched and no memo
+      // row was written. The merge-queue role must prepare the stack; its run id is tracked by
+      // the caller and is protected from takeover until it concludes.
+      writeLine(`[BISECT] batch ${batch.id}: prepare stack (${error.message})`);
+      return { kind: "prepare" };
+    }
+    writeLine(`[BISECT] batch ${batch.id}: ${result.kind}${result.kind === "done" ? "" : ` (${result.reason})`}`);
+    if (result.kind === "stop") return { kind: "exit" };
+    if (result.kind === "done") return { kind: "continue" };
+    // A handoff that changed durable state (for example a restack cleared the class) leaves the
+    // rest to the role run. A no-op handoff is a live qa row: keep polling it in this process.
+    if (progress() !== before) return { kind: "proceed" };
+    await deps.sleep(BISECT_POLL_MS);
+  }
+}
+
 export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; recovery?: { count: number; reason: string } }, injected?: Partial<DriverDeps>): Promise<void> {
   const ctx: Ctx = { ...driverCtx, self: driverSelf(driverCtx) ?? driverCtx.self };
   const deps = { ...defaults(ctx), ...injected };
@@ -284,6 +686,13 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
   });
   let continuation = false;
   let continuationOf: string | undefined;
+  // Runs dispatched to prepare an unprimed stack own the next takeover of that batch. They are
+  // protected until their own wait concludes, so a bisect-ready cursor cannot stop the very role
+  // that was asked to build the stack.
+  const protectedRuns = new Set<string>();
+  let prepareNextDispatch = false;
+  const takeoverAllowed = (current: QueueLock | undefined): boolean =>
+    current?.run_id === undefined || !protectedRuns.has(current.run_id);
   let deadlineNotice: { runId: string; pr: number } | undefined;
   let continuationNotice: { pr: number } | undefined;
   let recoveryNotice = o.recovery;
@@ -298,7 +707,7 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
         testedTree: entry.tested_tree, sha: entry.merge_sha, reason: entry.reason }] }));
     }
   };
-  for (;;) {
+  driverLoop: for (;;) {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== o.driverId || !["launching", "running"].includes(lock.state ?? "")) return;
     const generation = lock.generation!;
@@ -313,6 +722,21 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       return true;
     });
     if (!claimed) return;
+    if (hasAbortedBatch(ctx)) return;
+    const readyBatch = ctx.store.mergeQueue.batches.listOpen()
+      .sort((a, b) => a.id - b.id)
+      .find(batch => bisectReady(ctx, batch));
+    if (readyBatch && !prepareNextDispatch && takeoverAllowed(lock)) {
+      const decision = await takeOverBisect(ctx, deps, readyBatch, lock, generation, paths, writeLine, o.driverId);
+      if (decision.kind === "exit") return;
+      if (decision.kind === "restart") continue driverLoop;
+      if (decision.kind === "prepare") prepareNextDispatch = true;
+      // A settled backstop/bisect keeps this process alive and drains whatever is queued next.
+      if (decision.kind === "continue") {
+        concludeIdleGeneration(ctx, o.driverId, generation);
+        continue driverLoop;
+      }
+    }
     // Dispatch allocates the run ID internally, so use a fresh driver generation directory.
     const runtimeRoot = join(runsDir(ctx.cfg), "merge-queue", "runtime");
     mkdirSync(runtimeRoot, { recursive: true });
@@ -340,6 +764,10 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       ctx.store.mergeQueue.setLock({ ...current, state: "running", run_id, heartbeat_at: ctx.now(), run_allowlist: paths });
       return true;
     })) return;
+    if (prepareNextDispatch) {
+      protectedRuns.add(run_id);
+      prepareNextDispatch = false;
+    }
     if (deadlineNotice) writeLine(renderQueueTranscript("", { notices: [{ type: "deadline", ...deadlineNotice, continuationRunId: run_id }] }));
     deadlineNotice = undefined;
     writeLine(renderQueueTranscript("", { header: {
@@ -398,9 +826,29 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       }
     };
     let finalReport: WaitResult["reports"][number] | undefined;
+    let settledByBisect = false;
+    let generationRestarted = false;
     for (;;) {
       emitStates();
       tailAttempt();
+      // A batch can become bisect-ready while this role run is still live (its QA produced the
+      // real_red class). Take over here rather than waiting for the role run to drain on its own —
+      // except while the live run is the stack-preparation role itself.
+      const readyNow = ctx.store.mergeQueue.batches.listOpen()
+        .sort((a, b) => a.id - b.id)
+        .find(batch => bisectReady(ctx, batch));
+      const currentLock = ctx.store.mergeQueue.lock() ?? lock;
+      if (readyNow && takeoverAllowed(currentLock)) {
+        const decision = await takeOverBisect(ctx, deps, readyNow, currentLock, generation, paths, writeLine, o.driverId);
+        if (decision.kind === "exit") return;
+        if (decision.kind === "restart") { generationRestarted = true; break; }
+        if (decision.kind === "prepare") { prepareNextDispatch = true; break; }
+        if (decision.kind === "continue") {
+          concludeIdleGeneration(ctx, o.driverId, generation);
+          settledByBisect = true;
+          break;
+        }
+      }
       const result = await deps.wait(ctx, [run_id], TRANSCRIPT_POLL_SECONDS);
       if (!ctx.store.tx(() => {
         const current = ctx.store.mergeQueue.lock();
@@ -411,11 +859,20 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       emitStates();
       tailAttempt();
       finalReport = result.reports.find(r => r.run_id === run_id);
-      if (finalReport) break;
+      if (finalReport) {
+        protectedRuns.delete(run_id);
+        break;
+      }
       if (!result.pending.includes(run_id)) await deps.sleep(250);
     }
     emitStates();
     tailAttempt();
+    // The generation was already continued by takeOverBisect: its run id is gone and its number
+    // bumped, so concluding it here would throw a stale_queue_run (or write legacy).
+    if (generationRestarted) continue driverLoop;
+    // The bisect settled inside this role run. Do not conclude that stopped run as if it drained;
+    // restart the outer loop so the same process claims and drains the next queue work.
+    if (settledByBisect) continue driverLoop;
     const timedOut = finalReport?.status === "timeout";
     const timedOutEntry = ctx.store.mergeQueue.list({}).find(entry => entry.state !== "queued");
     const emptySeenAt = ctx.store.mergeQueue.lock()?.empty_seen_at;
@@ -423,7 +880,9 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     const staleMessage = deps.staleCheck();
     const result = await queueDriverConclude(ctx, { driverId: o.driverId, generation, runId: run_id, stopAfterRun: staleMessage !== undefined });
     if (staleMessage) {
-      if (ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
+      // A live bisect also continues its generation (with no queued entry), so either queued work
+      // or a lock the conclusion deliberately kept running needs a fresh host.
+      if (ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued") || ctx.store.mergeQueue.lock()?.state === "running") {
         writeLine(`[STALE BUILD] ${staleMessage}; relaunching driver`);
         // Normal launch path: hosted in a fresh queue pane when the mux allows it (this process still owns the old one).
         await ensureQueueDriver(ctx, injected);

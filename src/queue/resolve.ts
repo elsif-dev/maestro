@@ -1,5 +1,6 @@
 import type { BatchQa, BatchQaPhase, MergeQueueBatch, QueueEntry, Store } from "../store/store.ts";
 import type { BatchMergeResult, HeadManifest, MergeStackResult, QaClass, StackBoundary } from "./boundaries.ts";
+import { StackNotReadyError } from "./stack-git.ts";
 import { realRedReason } from "./verdict.ts";
 
 export type ResolveResult =
@@ -69,6 +70,11 @@ function stateOf(ports: ResolvePorts, entryId: number): string | undefined {
 
 function isTerminal(state: string | undefined): boolean {
   return state !== undefined && terminal.has(state);
+}
+
+/** A spent budget stops new work; a run that already concluded still settles from its qa row. */
+function deadlinePassed(ports: ResolvePorts): boolean {
+  return ports.deadlineAt !== undefined && ports.clock.now() >= ports.deadlineAt;
 }
 
 function hasOriginal(ports: ResolvePorts, batchId: number): boolean {
@@ -179,7 +185,10 @@ function testedTreeFor(ports: ResolvePorts, batch: MergeQueueBatch, ids: readonl
       if (!tree) return undefined;
     }
     return tree;
-  } catch {
+  } catch (error) {
+    // A missing/unprepared stack worktree is not a "no qa needed" signal: let the driver hand the
+    // batch back rather than polling an impossible setup. Other diff errors stay classifiable.
+    if (error instanceof StackNotReadyError) throw error;
     return undefined;
   }
 }
@@ -269,6 +278,7 @@ async function dispatchAttempt(
 ): Promise<AttemptResult | ResolveResult> {
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   const tree = testedTreeFor(ports, batch, ids, base);
   if (!tree) {
     // Step 4: original base unknown, and this base is not one the stack can qa. Do not dispatch.
@@ -328,6 +338,7 @@ async function mergeGreen(
 ): Promise<ResolveResult> {
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   if (!testedTree?.trim()) return { kind: "handoff", reason: "precondition" };
   const batch = openBatch(ports, batchId);
   if (!batch) return { kind: "done" };
@@ -360,6 +371,7 @@ function bounceOrMissing(ports: ResolvePorts, batch: MergeQueueBatch, entryId: n
 async function leaf(ports: ResolvePorts, batchId: number, entryId: number, base: string, value: MemoClass): Promise<ResolveResult> {
   const batch = openBatch(ports, batchId);
   if (!batch) return { kind: "done" };
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   const original = ports.originalBaseTreeOf(batchId);
   if (typeof original !== "string" || !original.trim()) {
     failIds(ports, [entryId], "original base was not recorded");
@@ -367,6 +379,10 @@ async function leaf(ports: ResolvePorts, batchId: number, entryId: number, base:
   }
   if (base === original) return bounceOrMissing(ports, batch, entryId, value, true);
   const again = await classify(ports, batch, [entryId], original, "classify");
+  // The original-base retest may have concluded after the budget expired. Its class is still
+  // recorded on the memo (a concluded run always settles), but the mark belongs to the next
+  // budget, so hand off now rather than bounce/fail here.
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   if (again.kind === "second-inconclusive") {
     failIds(ports, [entryId], again.reason);
     return finish(ports, batchId);
@@ -388,6 +404,7 @@ async function applyClass(
   base: string,
   value: MemoClass,
 ): Promise<ResolveResult> {
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   if (value.class === "green") return mergeGreen(ports, batch.id, ids, base, value.testedTree);
   if (value.class !== "real_red") {
     failIds(ports, ids, value.reason ?? "timeout");
@@ -404,6 +421,10 @@ async function confirm(ports: ResolvePorts, batchId: number, ids: readonly numbe
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
   const result = await classify(ports, batch, ids, base, "confirm");
+  // An aborted stop (or any other terminal result from classify) must survive the clock check
+  // unchanged. The deadline handoff applies only to the class/second-inconclusive outcomes below.
+  if (result.kind === "stop" || result.kind === "handoff" || result.kind === "done") return result;
+  if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   if (result.kind === "second-inconclusive") {
     failIds(ports, ids, result.reason);
     return finish(ports, batchId);
@@ -426,6 +447,7 @@ async function applyKnown(
   outcome: Extract<StepResult, { kind: "class" | "second-inconclusive" }>,
 ): Promise<ResolveResult> {
   if (outcome.kind === "second-inconclusive") {
+    if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
     failIds(ports, ids, outcome.reason);
     return finish(ports, batch.id);
   }
@@ -477,6 +499,7 @@ export async function resolve(
   if (ids.length > 0 && ids.every(id => isTerminal(stateOf(ports, id)))) return finish(ports, open.id);
   const classified = await classify(ports, open, ids, base, "classify");
   if (classified.kind === "second-inconclusive") {
+    if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
     failIds(ports, ids, classified.reason);
     return finish(ports, open.id);
   }

@@ -369,6 +369,21 @@ test("F6: queueStop sets aborted_at and leaves the cursor", async t => {
   assert.equal(f.p.store.mergeQueue.get(b.id)?.state, "testing");
 });
 
+test("F6 review round 2: queueStop marks an open batch aborted even with a legacy lock", async t => {
+  const f = fixture(t);
+  const a = f.p.store.mergeQueue.insert({ pr: 513, branch: "a", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = f.p.store.mergeQueue.insert({ pr: 514, branch: "b", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = f.p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(f.p.store.mergeQueue.batches.setResolveCursor(batch.id, "bisect:9101,9102@base", 4), true);
+  f.p.store.mergeQueue.setLock({ state: "legacy", generation: 2, heartbeat_at: f.clock.now() });
+  assert.deepEqual(await queueStop(f.ctx), { outcome: "already_gone" });
+  const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id }) as (ReturnType<typeof f.p.store.mergeQueue.batches.readOpen> & { aborted_at?: number });
+  assert.equal(reopened?.aborted_at !== undefined, true, "a legacy lock must still abort an open batch");
+  assert.equal(reopened?.resolve_cursor, "bisect:9101,9102@base");
+  assert.equal(f.p.store.mergeQueue.get(a.id)?.state, "testing");
+  assert.equal(f.p.store.mergeQueue.get(b.id)?.state, "testing");
+});
+
 test("S7: wait returns a dequeued entry immediately", async t => {
   const f = fixture(t);
   const entry = f.p.store.mergeQueue.insert({ pr: 7, branch: "b7", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "dequeued", updated_at: 1 });
@@ -746,4 +761,22 @@ test("F4 batch QA update accepts its attached run and final expected tree", asyn
   assert.equal(updated?.qa_run_id, "qa-1");
   assert.equal(updated?.tested_tree, "tip");
   assert.deepEqual(members.map(m => f.p.store.mergeQueue.get(m.id)?.state), ["testing", "testing"]);
+});
+
+test("F6 review round 3: queueDriverConclude continues while an open batch has a live survivor", async t => {
+  const f = fixture(t);
+  const members = [148, 149].map((pr, i) => f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root,
+    report_to: "owner", enqueued_at: i + 1, state: "testing", updated_at: i + 1 }));
+  f.p.store.mergeQueue.batches.open({ entry_ids: members.map(m => m.id), base_tree: "base", at: f.clock.now() });
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), generation: 1, state: "running",
+    driver_id: "driver-bisect", run_id: "run-bisect" } as never);
+  const conclude = (queueOps as unknown as { queueDriverConclude: (ctx: typeof f.ctx, o: { driverId: string; generation: number; runId: string }) => Promise<{ action: string }> }).queueDriverConclude;
+  assert.deepEqual(await conclude(f.ctx, { driverId: "driver-bisect", generation: 1, runId: "run-bisect" }), { action: "continue" });
+  const lock = f.p.store.mergeQueue.lock()!;
+  assert.equal(lock.state, "running", "a live bisect must never conclude to legacy");
+  assert.equal(lock.generation, 2, "the generation bumps like the queued-work continue path");
+  assert.equal(lock.run_id, undefined);
+  assert.equal(lock.stalled_reason, undefined);
+  assert.deepEqual(members.map(m => f.p.store.mergeQueue.get(m.id)?.state), ["testing", "testing"], "live members are untouched");
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "the batch stays open");
 });
