@@ -144,6 +144,7 @@ function f6Ports(
   };
   const qaDispatchLog: F6DispatchQaReq[] = [];
   const ports = {
+    store: p.store,
     clock: deps.clock,
     deadlineAt: undefined as number | undefined,
     dispatchQa: (req: F6DispatchQaReq) => {
@@ -233,11 +234,15 @@ test("F6: incident beats abort beats bisect", async t => {
   assert.deepEqual(status.driver, { state: "stopped", reason: "tree mismatch" }, "an unresolved incident must outrank an abort");
 });
 
-function openBatch204(p: ReturnType<typeof makeProject>) {
+function openBatch204(p: ReturnType<typeof makeProject>, initialState: "testing" | "integrating" = "testing") {
   const entries = [481, 482, 483, 484].map((pr, i) => p.store.mergeQueue.insert({
-    pr, branch: `pr-${pr}`, worktree: `/work/pr-${pr}`, report_to: "signoff", enqueued_at: i + 1, state: "testing", updated_at: i + 1,
+    pr, branch: `pr-${pr}`, worktree: `/work/pr-${pr}`, report_to: "signoff", enqueued_at: i + 1, state: initialState, updated_at: i + 1,
   }));
-  const batch = p.store.mergeQueue.batches.open({ base_tree: F6_BASE, entry_ids: entries.map(e => e.id), at: 10 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: F6_BASE, entry_ids: entries.map(e => e.id), at: 10,
+    stack_worktree: "/checkout/.maestro/worktrees/merge-queue-stack-204" });
+  for (const entry of entries) {
+    assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, 10), true);
+  }
   return { entries, batch, base: F6_BASE, entryIds: entries.map(e => e.id) };
 }
 
@@ -345,7 +350,9 @@ function confirmingGreenMerges(): Map<number, F6MergeOutcome> {
 test("F6 sign-off frame: confirming-green", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const resolve = await f6ResolveOrThrow();
-  const { batch, base, entryIds } = openBatch204(p);
+  // A green merge needs the ready/integrating state that F5 hands to the driver; the final
+  // assertions below still check the mockup's terminal states.
+  const { batch, base, entryIds } = openBatch204(p, "integrating");
   const [a, b, c, d] = entryIds;
   const qaMap = createF6QaMap(() => p.store);
   qaMap.script({ entryIds, base, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
@@ -372,7 +379,7 @@ test("F6 sign-off frame: confirming-green", async t => {
 test("F6 sign-off frame: infra-fail-earlier-half", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const resolve = await f6ResolveOrThrow();
-  const { batch, base, entryIds } = openBatch204(p);
+  const { batch, base, entryIds } = openBatch204(p, "integrating");
   const [a, b, c, d] = entryIds;
   const qaMap = createF6QaMap(() => p.store);
   qaMap.script({ entryIds, base, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
@@ -404,7 +411,7 @@ test("F6 sign-off frame: infra-fail-earlier-half", async t => {
 test("F6 sign-off frame: combination-not-bounced", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const resolve = await f6ResolveOrThrow();
-  const { batch, base, entryIds } = openBatch204(p);
+  const { batch, base, entryIds } = openBatch204(p, "integrating");
   const [a, b, c, d] = entryIds;
   const laterBase = "4f2a9c81b3d6e0a75c1f8429d6b03e7a91c5f2d8";
   const reason = `combination: real_red on ${laterBase}; green on original base ${base}`;
@@ -455,7 +462,7 @@ test("F6 sign-off frame: combination-not-bounced", async t => {
 test("F6 sign-off frame: tree-mismatch-during-half", async t => {
   const p = makeProject(); t.after(() => p.store.close());
   const resolve = await f6ResolveOrThrow();
-  const { batch, base, entryIds } = openBatch204(p);
+  const { batch, base, entryIds } = openBatch204(p, "integrating");
   const [a, b, c, d] = entryIds;
   const qaMap = createF6QaMap(() => p.store);
   qaMap.script({ entryIds, base, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
@@ -481,6 +488,11 @@ test("F6 sign-off frame: tree-mismatch-during-half", async t => {
     [c!, "92b4e6f8103a5c7d9e1f2046a8b3c5d7e9f10234"],
     [d!, "a3c5e7f9012b4d6f8a0c1e3b5d7f9024a6c8e013"],
   ]);
+  // Persist those trees on the members so the mismatch reason uses the mockup's expected_tree
+  // rather than an unset column (buildStack does this before the driver takes over).
+  const expectedTrees = entryIds.map((id, i) => ({ entry_id: id,
+    expected_tree: entryTreeOverrides.get(id) ?? f6DerivedTree(base, entryIds.slice(0, i + 1)) }));
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, expectedTrees, 11), true);
   const { ports } = f6Ports(p, qaMap, base, mismatchMerges, entryTreeOverrides);
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());

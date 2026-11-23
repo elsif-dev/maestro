@@ -320,6 +320,22 @@ test("F6 AC8: qa map and fakes only, and a 4-member red may span the deadline", 
   assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor !== undefined, true, "the cursor must remain for the next run");
 });
 
+test("F6: a live first-half qa keeps the cursor on the open subset", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 4);
+  const entryIds = x.entries.map(e => e.id);
+  const [a, b] = entryIds;
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [{ live: true }]);
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, makePorts(x));
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+  assert.equal(
+    x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor,
+    `bisect:${a},${b}@${x.batch.base_tree}`,
+    "the cursor names the open half, not the full survivor list, while its qa is live",
+  );
+});
+
 test("F6 step 1: missing class dispatches once and a shorter list does not copy the batch class", async t => {
   const resolve = await loadResolve();
   const x = fixture(t, 2);
@@ -777,6 +793,34 @@ test("F6 deadline: a finished class is kept but no new qa starts after the deadl
   assert.deepEqual(replay, { kind: "done" });
   assert.deepEqual(x.qaDispatchLog.map(req => [...req.entryIds]), [[a!, b!], [c!, d!], entryIds],
     "a fresh deadline replays the memo and dispatches only the second half and the confirm");
+});
+
+test("F6 deadline: a second-inconclusive A hands off with the cursor still naming A", async t => {
+  const resolve = await loadResolve();
+  const x = fixture(t, 4);
+  const entryIds = x.entries.map(e => e.id);
+  const [a, b, c, d] = entryIds;
+  x.qaMap.script({ entryIds, base: x.batch.base_tree, phase: "classify" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
+  x.qaMap.script({ entryIds: [a!, b!], base: x.batch.base_tree, phase: "classify" }, [
+    { class: "inconclusive", reason: "timeout" },
+    { class: "inconclusive", reason: "timeout" },
+  ]);
+  x.qaMap.script({ entryIds: [c!, d!], base: x.batch.base_tree, phase: "classify" }, [{ class: "green" }]);
+  let now = 1000;
+  const ports = makePorts(x, { clock: { now: () => now }, deadlineAt: 1001 });
+  const dispatchQa = ports.dispatchQa;
+  ports.dispatchQa = (req: F6DispatchQaReq) => {
+    const dispatched = dispatchQa(req);
+    if (req.entryIds[0] === c) now = 1002; // B is classified in time; A's handling misses the budget.
+    return dispatched;
+  };
+  const result = await resolve(x.batch, entryIds, x.batch.base_tree, ports);
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" });
+  assert.equal(
+    x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.resolve_cursor,
+    `bisect:${a},${b}@${x.batch.base_tree}`,
+    "A is still unresolved after B was classified, so status must name A, not B",
+  );
 });
 
 test("F6 deadline (reviewer finding 4): a leaf concluding on the original base past the deadline hands off without a mark", async t => {

@@ -22,8 +22,8 @@ export function redactQueueLine(value: string): string {
 
 function statusEntryLine(entry: StatusEntry): string {
   const detail = entry.merge_sha ? `: merge_sha=${redactQueueLine(entry.merge_sha)}`
-    : entry.reason ? `: ${entry.batch_activity?.includes("handed to F6") ? "batch QA " : ""}${redactQueueLine(entry.reason)}`
-      : entry.batch_activity ? `: ${entry.batch_activity.includes("handed to F6") ? "batch QA " : ""}${redactQueueLine(entry.batch_activity)}` : "";
+    : entry.reason ? `: ${redactQueueLine(entry.reason)}`
+      : entry.batch_activity ? `: ${redactQueueLine(entry.batch_activity)}` : "";
   const label = `#${entry.pr} ${entry.state}${detail}`;
   const batch = entry.batch_id ? `${detail ? "  " : " ".repeat(Math.max(2, 33 - label.length))}batch_id=${redactQueueLine(entry.batch_id)}` : "";
   const progress = entry.batch_progress ? `  (${entry.batch_progress.member_index} of ${entry.batch_progress.total})` : "";

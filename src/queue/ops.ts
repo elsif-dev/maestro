@@ -58,14 +58,26 @@ export async function queueEnqueue(
 
 export type StatusEntry = QueueEntry & { batch_id?: string; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
 export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
-  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" };
+  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" | "aborted" };
   incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
     state: "pending_comparison" | "confirmed_mismatch"; drain: "stopped"; next_step: string } | null };
 
-function batchActivity(batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
-  if (batch.resolve_cursor) return batch.resolve_cursor;
+function bisectActivity(store: Store, cursor: string): string | undefined {
+  const parsed = /^bisect:(\d+(?:,\d+)*)@(.+)$/.exec(cursor);
+  if (!parsed) return undefined;
+  const prs: string[] = [];
+  for (const id of parsed[1]!.split(",")) {
+    // `get` still finds removed members: their entry rows outlive their batch membership.
+    const member = store.mergeQueue.get(Number(id));
+    if (!member) return undefined;
+    prs.push(`#${member.pr}`);
+  }
+  return `bisect PRs ${prs.join(" ")} on ${parsed[2]}`;
+}
+
+function batchActivity(store: Store, batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
+  if (batch.resolve_cursor) return bisectActivity(store, batch.resolve_cursor) ?? batch.resolve_cursor;
   if (entry.state !== "testing" && entry.state !== "integrating") return undefined;
-  if (batch.qa_class === "real_red" || batch.qa_class === "inconclusive") return `${batch.qa_class}; handed to F6 bisect; no merge attempted`;
   if (!batch.qa_class && entry.reason?.includes("restack")) return entry.reason;
   if (batch.stack_worktree && !batch.qa_class) return "stack ready; new QA required";
   return undefined;
@@ -75,7 +87,7 @@ function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQ
   const batchId = store.mergeQueue.batches.forEntry(entry.id);
   if (batchId === undefined) return { fields: {} };
   const batch = open ? open.get(batchId) : store.mergeQueue.batches.readOpen({ id: batchId });
-  const activity = batch && batchActivity(batch, entry);
+  const activity = batch && batchActivity(store, batch, entry);
   return { id: batchId, fields: { batch_id: `batch-${batchId}`, ...(activity ? { batch_activity: activity } : {}) } };
 }
 
@@ -102,8 +114,15 @@ export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise
   const incident = incidentRow ? { batch_id: `batch-${incidentRow.batchId}`, landed_pr: incidentRow.landedPr,
     merge_sha: incidentRow.mergeSha, expected_tree: incidentRow.expectedTree, actual_tree: incidentRow.actualTree,
     state: incidentRow.state, drain: incidentRow.drain, next_step: incidentRow.nextStep } : null;
-  return { entries, queue: entries, lock: lock ?? null,
-    driver: incident ? { state: "stopped", reason: "tree mismatch" } : await queueDriverHealth(ctx, deps), incident };
+  let driver: QueueStatus["driver"];
+  if (incident) driver = { state: "stopped", reason: "tree mismatch" };
+  else if ([...open.values()].some(batch => batch.aborted_at !== undefined)) driver = { state: "stopped", reason: "aborted" };
+  else {
+    const health = await queueDriverHealth(ctx, deps);
+    driver = health.state === "running" && !health.reason && entries.some(entry => entry.batch_activity?.startsWith("bisect PRs "))
+      ? { ...health, reason: "bisect" } : health;
+  }
+  return { entries, queue: entries, lock: lock ?? null, driver, incident };
 }
 
 export async function queueDequeue(

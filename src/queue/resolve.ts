@@ -100,6 +100,21 @@ function failIds(ports: ResolvePorts, ids: readonly number[], reason: string): v
   }
 }
 
+/**
+ * The cursor names the open `(S, base)` for status and F8, not a program counter. Every entry
+ * that can dispatch or merge — `resolve`, `classify` (halves, leaf re-qa, confirm), and
+ * `mergeGreen` — records its own pair before doing so. F5's `uncertain_merge:` handoff is never
+ * replaced; `finish` clears only `bisect:` cursors when the batch closes.
+ */
+function recordBisectCursor(ports: ResolvePorts, batchId: number, ids: readonly number[], base: string): void {
+  const open = openBatch(ports, batchId);
+  if (!open || open.resolve_cursor?.startsWith("uncertain_merge:")) return;
+  const cursor = `bisect:${memberKey(ids)}@${base}`;
+  if (open.resolve_cursor !== cursor) {
+    ports.store.mergeQueue.batches.setResolveCursor(open.id, cursor, ports.clock.now());
+  }
+}
+
 function finish(ports: ResolvePorts, batchId: number): ResolveResult {
   const open = openBatch(ports, batchId);
   if (!open) return { kind: "done" };
@@ -305,6 +320,7 @@ async function classify(
   const fresh = openBatch(ports, batch.id) ?? batch;
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
+  recordBisectCursor(ports, fresh.id, ids, base);
   const key = memberKey(ids);
   if (phase === "classify") copyF4(ports, fresh, ids, base, key);
   const existing = rowsFor(ports, fresh.id, key, base, phase);
@@ -338,6 +354,7 @@ async function mergeGreen(
 ): Promise<ResolveResult> {
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
+  recordBisectCursor(ports, batchId, ids, base);
   if (deadlinePassed(ports)) return { kind: "handoff", reason: "precondition" };
   if (!testedTree?.trim()) return { kind: "handoff", reason: "precondition" };
   const batch = openBatch(ports, batchId);
@@ -469,12 +486,16 @@ async function split(ports: ResolvePorts, batchId: number, ids: readonly number[
     return confirm(ports, batchId, ids, base);
   }
   const afterA = openBatch(ports, batchId) ?? batch;
+  // classify(B) left the cursor on B, but A is handled first: name A before any deadline or
+  // boundary handoff can return from applyKnown, then name B before taking the sibling step.
+  recordBisectCursor(ports, batchId, earlier, base);
   const aResult = await applyKnown(ports, afterA, earlier, base, classA);
   if (aResult.kind !== "done") return aResult;
   const blocked = boundary(ports, later);
   if (blocked) return blocked;
   const fresh = openBatch(ports, batchId);
   if (!fresh) return { kind: "done" };
+  recordBisectCursor(ports, batchId, later, fresh.base_tree);
   // B's memo is valid only while the durable base is still the base that memo was classified on.
   if (fresh.base_tree !== base) return resolve(fresh, later, fresh.base_tree, ports);
   return applyKnown(ports, fresh, later, base, classB);
@@ -492,10 +513,7 @@ export async function resolve(
   if (open.resolve_cursor?.startsWith("uncertain_merge:")) return { kind: "stop", reason: "uncertain_merge" };
   const blocked = boundary(ports, ids);
   if (blocked) return blocked;
-  const cursor = `bisect:${memberKey(ids)}@${base}`;
-  if (!open.resolve_cursor?.startsWith("uncertain_merge:") && open.resolve_cursor !== cursor) {
-    ports.store.mergeQueue.batches.setResolveCursor(open.id, cursor, ports.clock.now());
-  }
+  recordBisectCursor(ports, open.id, ids, base);
   if (ids.length > 0 && ids.every(id => isTerminal(stateOf(ports, id)))) return finish(ports, open.id);
   const classified = await classify(ports, open, ids, base, "classify");
   if (classified.kind === "second-inconclusive") {
