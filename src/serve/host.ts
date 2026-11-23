@@ -13,6 +13,7 @@ export type ServeHostOptions = {
   port?: number;
   build?: string;
   env?: Record<string, string>;
+  proxyTimeouts?: { connectTimeoutMs?: number; headersTimeoutMs?: number; bodyTimeoutMs?: number };
   clock: ServeHostClock;
   readRegistry?: () => Promise<unknown>;
   openProjectStore?: (main: string) => Promise<unknown>;
@@ -116,8 +117,15 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   };
   const bind = async (value: ServeHostRegistration): Promise<Active> => {
     let paths: string[] | undefined;
-    try { paths = loadConfig(value.root, options.env ?? {}).docs_paths; } catch { /* A plain root still gets a docs listener. */ }
-    const docs = createDocsServer({ root: value.root, env: options.env ?? {}, ...(paths ? { docsPaths: paths } : {}) });
+    let configError: Error | undefined;
+    try { paths = loadConfig(value.root, options.env ?? {}).docs_paths; }
+    catch (error) {
+      // Plain roots used by control-only registrations have no project config.
+      if (existsSync(join(value.root, '.maestro', 'config.yml')) || existsSync(join(value.main, '.maestro', 'config.yml')))
+        configError = error instanceof Error ? error : new Error(String(error));
+    }
+    const docs = createDocsServer({ root: value.root, env: options.env ?? {}, ...(paths ? { docsPaths: paths } : {}),
+      ...(configError ? { configError } : {}) });
     let proxy: Server | undefined, local: ReturnType<typeof createLocalHandler> | undefined;
     try {
       await listen(docs, value.docsPort);
@@ -133,7 +141,9 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
         try {
           local = createLocalHandler({ store: shared.store as Store, root: value.root, checkout: value.root, slug: value.proxy.slug,
             target: new URL(value.proxy.target), now: options.clock.now, log: (line) => process.stderr.write(line + '\n') });
-          proxy = createProxyServer({ target: new URL(value.proxy.target), slug: value.proxy.slug, local });
+          proxy = createProxyServer({ target: new URL(value.proxy.target), slug: value.proxy.slug, local,
+            ...options.proxyTimeouts,
+            log: (line) => process.stderr.write(`[${value.root}] ${line}\n`) });
           await listen(proxy, value.proxy.proxyPort);
         } catch (error) {
           local?.close();
@@ -220,17 +230,24 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
     const chunks: Buffer[] = []; let size = 0, tooLarge = false;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 65536) { tooLarge = true; res.writeHead(413).end(); req.pause(); }
+      if (size > 65536) { if (!tooLarge) res.writeHead(413).end(); tooLarge = true; }
       else chunks.push(chunk);
     });
     req.on('end', () => {
       if (tooLarge) return;
-      const request = new Request('http://127.0.0.1:' + port + (req.url ?? '/'), { method: req.method,
-        headers: req.headers as HeadersInit,
-        ...(['PUT', 'DELETE'].includes(req.method ?? '') ? { body: Buffer.concat(chunks) } : {}) });
-      void control(request).then(async (answer) => { res.writeHead(answer.status, Object.fromEntries(answer.headers)); res.end(Buffer.from(await answer.arrayBuffer())); })
-        .catch((error) => { res.writeHead(500).end(String(error)); });
+      try {
+        const request = new Request('http://127.0.0.1:' + port + (req.url ?? '/'), { method: req.method,
+          headers: req.headers as HeadersInit,
+          ...(['PUT', 'DELETE'].includes(req.method ?? '') ? { body: Buffer.concat(chunks) } : {}) });
+        void control(request).then(async (answer) => { res.writeHead(answer.status, Object.fromEntries(answer.headers)); res.end(Buffer.from(await answer.arrayBuffer())); })
+          .catch((error) => { process.stderr.write(`serve host control failed: ${String(error)}\n`); if (!res.headersSent) res.writeHead(500); res.end(); });
+      } catch (error) { process.stderr.write(`serve host control failed: ${String(error)}\n`); res.writeHead(400).end(); }
     });
+  });
+  server.on('error', (error) => process.stderr.write(`serve host control listener failed: ${String(error)}\n`));
+  server.on('clientError', (error, socket) => {
+    process.stderr.write(`serve host control client error: ${String(error)}\n`);
+    if (!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
   });
   await listen(server, port);
   try {

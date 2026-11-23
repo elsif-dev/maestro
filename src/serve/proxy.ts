@@ -88,13 +88,33 @@ function writeUpgradeRequest(socket: Socket, req: IncomingMessage, target: URL):
 }
 
 const DEFAULT_MAX_INJECT_BYTES = 8 * 1024 * 1024;
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
 const DEFAULT_HEADERS_TIMEOUT_MS = 30_000;
+const DEFAULT_BODY_TIMEOUT_MS = 120_000;
 
-export function createProxyServer(o: { target: URL; slug: string; local: LocalHandler; overlayOnError?: boolean; maxInjectBytes?: number; headersTimeoutMs?: number }): Server {
+export function createProxyServer(o: { target: URL; slug: string; local: LocalHandler & { close?: () => void }; overlayOnError?: boolean; maxInjectBytes?: number; connectTimeoutMs?: number; headersTimeoutMs?: number; bodyTimeoutMs?: number; log?: (line: string) => void }): Server {
   const { target, slug, local } = o;
   const overlayOnError = o.overlayOnError ?? true;
   const maxInjectBytes = o.maxInjectBytes ?? DEFAULT_MAX_INJECT_BYTES;
   const headersTimeoutMs = o.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
+  const connectTimeoutMs = o.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const bodyTimeoutMs = o.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
+  const log = o.log ?? ((line: string) => console.error(line));
+
+  function fail(res: ServerResponse, error: unknown): void {
+    if (res.destroyed || res.writableEnded) return;
+    log(`proxy ${target} failed: ${String(error)}`);
+    if (res.headersSent) { res.destroy(); return; }
+    res.writeHead(500).end();
+  }
+
+  function gatewayTimeout(res: ServerResponse): void {
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) { res.destroy(); return; }
+    const body = errorPage(target, slug, overlayOnError, 504, 'Gateway Timeout');
+    res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': String(body.length) });
+    res.end(body);
+  }
 
   function proxyPort(): number {
     const address = server.address();
@@ -105,7 +125,8 @@ export function createProxyServer(o: { target: URL; slug: string; local: LocalHa
     let ended = false;
     res.writeHead(status, headers as OutgoingHttpHeaders);
     upstreamRes.on('end', () => { ended = true; });
-    upstreamRes.on('close', () => { if (!ended) res.destroy(); });
+    upstreamRes.on('close', () => { if (!ended && !res.writableEnded) res.destroy(); });
+    upstreamRes.on('error', (error) => fail(res, error));
     upstreamRes.pipe(res);
   }
 
@@ -134,42 +155,47 @@ export function createProxyServer(o: { target: URL; slug: string; local: LocalHa
     let size = 0;
 
     upstreamRes.on('data', (chunk: Buffer) => {
-      if (overflowed) return;
-      size += chunk.length;
-      chunks.push(chunk);
-      if (size > maxInjectBytes) {
-        overflowed = true;
-        console.error(`maestro: proxy response from ${target} exceeded maxInjectBytes (${maxInjectBytes}); passing through uninjected`);
-        const liveHeaders = { ...headers };
-        delete liveHeaders['content-length'];
-        res.writeHead(status, liveHeaders as OutgoingHttpHeaders);
-        res.write(Buffer.concat(chunks));
-        chunks.length = 0;
-        upstreamRes.pipe(res);
-      }
+      try {
+        if (overflowed) return;
+        size += chunk.length;
+        chunks.push(chunk);
+        if (size > maxInjectBytes) {
+          overflowed = true;
+          log(`proxy response from ${target} exceeded maxInjectBytes (${maxInjectBytes}); passing through uninjected`);
+          const liveHeaders = { ...headers };
+          delete liveHeaders['content-length'];
+          res.writeHead(status, liveHeaders as OutgoingHttpHeaders);
+          res.write(Buffer.concat(chunks));
+          chunks.length = 0;
+          upstreamRes.pipe(res);
+        }
+      } catch (error) { fail(res, error); upstreamRes.destroy(); }
     });
-    upstreamRes.on('close', () => { if (!ended) res.destroy(); });
+    upstreamRes.on('close', () => { if (!ended && !res.writableEnded) res.destroy(); });
     upstreamRes.on('end', () => {
-      ended = true;
-      if (overflowed) return;
-      const raw = Buffer.concat(chunks);
-      const encoding = firstHeader(headers['content-encoding']);
-      const decoded = decodeBody(raw, encoding);
-      if (decoded === undefined) {
+      try {
+        ended = true;
+        if (overflowed) return;
+        const raw = Buffer.concat(chunks);
+        const encoding = firstHeader(headers['content-encoding']);
+        const decoded = decodeBody(raw, encoding);
+        if (decoded === undefined) {
+          res.writeHead(status, headers as OutgoingHttpHeaders);
+          res.end(raw);
+          return;
+        }
+        const nonce = newNonce();
+        const html = injectOverlay(decoded.toString('utf8'), { nonce, slug });
+        delete headers['content-encoding'];
+        const csp = firstHeader(headers['content-security-policy']);
+        if (csp !== undefined) headers['content-security-policy'] = patchCsp(csp, nonce);
+        const body = Buffer.from(html, 'utf8');
+        headers['content-length'] = String(body.length);
         res.writeHead(status, headers as OutgoingHttpHeaders);
-        res.end(raw);
-        return;
-      }
-      const nonce = newNonce();
-      const html = injectOverlay(decoded.toString('utf8'), { nonce, slug });
-      delete headers['content-encoding'];
-      const csp = firstHeader(headers['content-security-policy']);
-      if (csp !== undefined) headers['content-security-policy'] = patchCsp(csp, nonce);
-      const body = Buffer.from(html, 'utf8');
-      headers['content-length'] = String(body.length);
-      res.writeHead(status, headers as OutgoingHttpHeaders);
-      res.end(body);
+        res.end(body);
+      } catch (error) { fail(res, error); }
     });
+    upstreamRes.on('error', (error) => fail(res, error));
   }
 
   function forward(req: IncomingMessage, res: ServerResponse): void {
@@ -189,19 +215,29 @@ export function createProxyServer(o: { target: URL; slug: string; local: LocalHa
       headers,
     }, (upstreamRes) => {
       clearTimeout(headersTimer);
-      handleUpstreamResponse(req, res, upstreamRes);
+      if (!/^text\/event-stream\b/i.test(firstHeader(upstreamRes.headers['content-type']) ?? '')) {
+        upstreamRes.setTimeout(bodyTimeoutMs, () => {
+          timedOut = true;
+          gatewayTimeout(res);
+          upstreamReq.destroy();
+        });
+      }
+      try { handleUpstreamResponse(req, res, upstreamRes); }
+      catch (error) { fail(res, error); upstreamReq.destroy(); }
     });
 
-    // Bounds only the wait for response headers; once they arrive, this timer
-    // is cleared and the body (SSE, long-poll, streaming) stays open forever.
+    upstreamReq.on('socket', (socket) => {
+      if (!socket.connecting) return;
+      const timer = setTimeout(() => { timedOut = true; gatewayTimeout(res); upstreamReq.destroy(); }, connectTimeoutMs);
+      socket.once('connect', () => clearTimeout(timer));
+      socket.once('close', () => clearTimeout(timer));
+    });
+
+    // Headers have a deadline of their own; non-SSE bodies also have an idle deadline.
     const headersTimer = setTimeout(() => {
       timedOut = true;
       upstreamReq.destroy();
-      if (!res.headersSent) {
-        const body = errorPage(target, slug, overlayOnError, 504, 'Gateway Timeout');
-        res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': String(body.length) });
-        res.end(body);
-      }
+      gatewayTimeout(res);
     }, headersTimeoutMs);
 
     upstreamReq.on('error', () => {
@@ -220,41 +256,53 @@ export function createProxyServer(o: { target: URL; slug: string; local: LocalHa
   }
 
   const server = createServer((req, res) => {
-    if (!hostGuard(req, proxyPort())) { res.writeHead(403).end(); req.resume(); return; }
-    const urlPath = req.url ?? '/';
-    if (urlPath === '/__maestro' || urlPath.startsWith('/__maestro/')) { local(req, res); return; }
-    forward(req, res);
+    try {
+      if (!hostGuard(req, proxyPort())) { res.writeHead(403).end(); req.resume(); return; }
+      const urlPath = req.url ?? '/';
+      if (urlPath === '/__maestro' || urlPath.startsWith('/__maestro/')) { local(req, res); return; }
+      forward(req, res);
+    } catch (error) { fail(res, error); }
   });
+  server.on('error', (error) => log(`proxy listener ${target} failed: ${String(error)}`));
+  server.on('clientError', (error, socket) => {
+    log(`proxy client ${target} failed: ${String(error)}`);
+    if (!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  });
+  server.once('close', () => local.close?.());
 
   server.on('upgrade', (req, socket: Socket, head: Buffer) => {
-    const urlPath = req.url ?? '/';
-    if (urlPath === '/__maestro' || urlPath.startsWith('/__maestro/')) { socket.destroy(); return; }
-    if (!hostGuard(req, proxyPort())) { socket.destroy(); return; }
-    const upstreamSocket = connect(target.port === '' ? 80 : Number(target.port), target.hostname);
+    try {
+      const urlPath = req.url ?? '/';
+      if (urlPath === '/__maestro' || urlPath.startsWith('/__maestro/')) { socket.destroy(); return; }
+      if (!hostGuard(req, proxyPort())) { socket.destroy(); return; }
+      const upstreamSocket = connect(target.port === '' ? 80 : Number(target.port), target.hostname);
 
-    // Bounds only the wait for the upstream's 101 handshake bytes; once any
-    // data arrives, the connection is piped and stays open indefinitely.
-    const handshakeTimer = setTimeout(() => {
-      socket.destroy();
-      upstreamSocket.destroy();
-    }, headersTimeoutMs);
-    upstreamSocket.once('data', () => clearTimeout(handshakeTimer));
+      // Bounds the wait for the upstream's 101 handshake; an established
+      // WebSocket remains open until either peer closes it.
+      const handshakeTimer = setTimeout(() => {
+        socket.destroy();
+        upstreamSocket.destroy();
+      }, headersTimeoutMs);
+      upstreamSocket.once('data', () => clearTimeout(handshakeTimer));
 
-    upstreamSocket.on('connect', () => {
-      writeUpgradeRequest(upstreamSocket, req, target);
-      if (head.length > 0) upstreamSocket.write(head);
-      socket.pipe(upstreamSocket);
-      upstreamSocket.pipe(socket);
-    });
-    // Both sockets have allowHalfOpen behavior: the other side's FIN only
-    // ends the readable half, so 'close' never fires on its own. Destroying
-    // on 'end' as well as 'close'/'error' guarantees the other side follows.
-    upstreamSocket.on('error', () => { clearTimeout(handshakeTimer); socket.destroy(); });
-    upstreamSocket.on('end', () => upstreamSocket.destroy());
-    upstreamSocket.on('close', () => { clearTimeout(handshakeTimer); socket.destroy(); });
-    socket.on('error', () => { clearTimeout(handshakeTimer); upstreamSocket.destroy(); });
-    socket.on('end', () => socket.destroy());
-    socket.on('close', () => { clearTimeout(handshakeTimer); upstreamSocket.destroy(); });
+      upstreamSocket.on('connect', () => {
+        try {
+          writeUpgradeRequest(upstreamSocket, req, target);
+          if (head.length > 0) upstreamSocket.write(head);
+          socket.pipe(upstreamSocket);
+          upstreamSocket.pipe(socket);
+        } catch (error) { log(`proxy upgrade ${target} failed: ${String(error)}`); upstreamSocket.destroy(); socket.destroy(); }
+      });
+      // Both sockets have allowHalfOpen behavior: the other side's FIN only
+      // ends the readable half, so 'close' never fires on its own. Destroying
+      // on 'end' as well as 'close'/'error' guarantees the other side follows.
+      upstreamSocket.on('error', () => { clearTimeout(handshakeTimer); socket.destroy(); });
+      upstreamSocket.on('end', () => upstreamSocket.destroy());
+      upstreamSocket.on('close', () => { clearTimeout(handshakeTimer); socket.destroy(); });
+      socket.on('error', () => { clearTimeout(handshakeTimer); upstreamSocket.destroy(); });
+      socket.on('end', () => socket.destroy());
+      socket.on('close', () => { clearTimeout(handshakeTimer); upstreamSocket.destroy(); });
+    } catch (error) { log(`proxy upgrade ${target} failed: ${String(error)}`); socket.destroy(); }
   });
 
   return server;

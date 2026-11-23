@@ -30,11 +30,11 @@ function httpSend(port: number, method: string, path: string, body: string, o?: 
   });
 }
 
-async function fixture(t: import('node:test').TestContext, handler: Parameters<typeof createUpstream>[0], o?: { local?: LocalHandler; overlayOnError?: boolean; upgrade?: Parameters<typeof createUpstream>[1]; maxInjectBytes?: number; headersTimeoutMs?: number; target?: URL }) {
+async function fixture(t: import('node:test').TestContext, handler: Parameters<typeof createUpstream>[0], o?: { local?: LocalHandler; overlayOnError?: boolean; upgrade?: Parameters<typeof createUpstream>[1]; maxInjectBytes?: number; headersTimeoutMs?: number; bodyTimeoutMs?: number; target?: URL }) {
   const upstream = createUpstream(handler, o?.upgrade ? { upgrade: o.upgrade } : undefined);
   const upstreamPort = await listen(upstream);
   const target = o?.target ?? new URL(`http://127.0.0.1:${upstreamPort}/`);
-  const proxy = createProxyServer({ target, slug: 'demo', local: o?.local ?? noopLocal, overlayOnError: o?.overlayOnError, maxInjectBytes: o?.maxInjectBytes, headersTimeoutMs: o?.headersTimeoutMs });
+  const proxy = createProxyServer({ target, slug: 'demo', local: o?.local ?? noopLocal, overlayOnError: o?.overlayOnError, maxInjectBytes: o?.maxInjectBytes, headersTimeoutMs: o?.headersTimeoutMs, bodyTimeoutMs: o?.bodyTimeoutMs });
   const proxyPort = await listen(proxy);
   t.after(async () => { await close(proxy); await close(upstream); });
   return { upstream, upstreamPort, proxy, proxyPort };
@@ -368,6 +368,19 @@ test('an upstream that never responds gets a 504 page after headersTimeoutMs', a
   const r = await httpGet(f.proxyPort, '/');
   assert.equal(r.status, 504);
   assert.match(r.body.toString(), new RegExp(String(f.upstreamPort)));
+});
+
+test('an HTML upstream that sends headers then stalls gets a 504 while the proxy stays usable', async (t) => {
+  const f = await fixture(t, (req, res) => {
+    if (req.url === '/stalled') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.flushHeaders();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' }).end('healthy');
+  }, { headersTimeoutMs: 150, bodyTimeoutMs: 150 });
+  assert.equal((await httpGet(f.proxyPort, '/stalled')).status, 504);
+  assert.equal((await httpGet(f.proxyPort, '/healthy')).body.toString(), 'healthy');
 });
 
 test('an SSE upstream that sends headers then idles past headersTimeoutMs stays open', async (t) => {

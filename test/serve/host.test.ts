@@ -322,7 +322,8 @@ test('S9 newer builds replace and replay once while older and unstamped callers 
 
 test('S10 render failures and an upstream hang remain isolated to one registration', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s10-');
-  const host = await createServeHost(baseOptions(stateDir, await freePort()));
+  const host = await createServeHost({ ...baseOptions(stateDir, await freePort()),
+    proxyTimeouts: { connectTimeoutMs: 150, headersTimeoutMs: 150, bodyTimeoutMs: 150 } });
   t.after(() => host.close());
   // Replaces `.maestro/docs` with a plain file instead of a directory, so this
   // registration's docs index can't help throwing (ENOTDIR) when it reads it.
@@ -331,17 +332,26 @@ test('S10 render failures and an upstream hang remain isolated to one registrati
   writeFileSync(join(broken.root, '.maestro', 'docs'), 'not a directory');
   const healthy = realProject('marker-healthy');
   t.after(() => { broken.store.close(); healthy.store.close(); });
+  const badConfig = realProject('marker-bad-config');
+  t.after(() => badConfig.store.close());
+  writeFileSync(join(badConfig.root, '.maestro', 'config.yml'), 'roles: [');
   const hangingUpstream = createUpstream(() => { /* never responds */ });
   const hangingPort = await listen(hangingUpstream);
   t.after(async () => { hangingUpstream.closeAllConnections(); await close(hangingUpstream); });
   const regBroken = await registration(broken.root, { proxyTarget: `http://127.0.0.1:${hangingPort}`, slug: 'hang' });
   const regHealthy = await registration(healthy.root);
+  const regBadConfig = await registration(badConfig.root);
   await host.register(regBroken);
   await host.register(regHealthy);
+  await host.register(regBadConfig);
   const brokenDocs = await fetch(`http://127.0.0.1:${regBroken.docsPort}/docs/`);
   assert.ok(brokenDocs.status >= 400, `expected a render failure status, got ${brokenDocs.status}`);
+  const hangStarted = Date.now();
   const hung = await fetch(`http://127.0.0.1:${regBroken.proxy!.proxyPort}/`, { signal: AbortSignal.timeout(4000) });
   assert.equal(hung.status, 504);
+  assert.ok(Date.now() - hangStarted < 1500, 'injected timeout should keep the hang test fast');
+  assert.equal((await fetch(`http://127.0.0.1:${regBadConfig.docsPort}/docs/`)).status, 500);
+  assert.equal((await fetch(`http://127.0.0.1:${regBadConfig.docsPort}/__maestro`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${regHealthy.docsPort}/__maestro`)).status, 200);
 });
 
