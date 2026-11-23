@@ -8,9 +8,22 @@ import type { ServeHostClient, ServeHostContext, ServeHostRegistration } from '.
 import { createServeHost } from '../../src/serve/host.ts';
 import { netProbe } from '../../src/ports/probe.ts';
 import { findProxy, matchesPsServe, proxyRecordPath, recordPath, serve, serveForeground, serveProxy, stopServe } from '../../src/serve/lifecycle.ts';
-import { retireLegacyServeState } from '../../src/serve/host-lifecycle.ts';
+import { ensureServeHost, retireLegacyServeState, serveHostDefaults } from '../../src/serve/host-lifecycle.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { tempDir } from '../helpers/tmp.ts';
+
+test('fixture-only serve host setting refuses startup before spawning a child', async () => {
+  const options = serveHostDefaults({ HOME: tempDir('maestro-no-detached-host-'), MAESTRO_SERVE_HOST_PORT: 'disabled' });
+  assert.equal(options.port, 0);
+  assert.equal(serveHostDefaults({ HOME: options.stateDir, MAESTRO_SERVE_HOST_PORT: '12345' }).port, 12345);
+  await assert.rejects(options.spawn(options.entry, ['_serve-host', options.stateDir, '47991']), /serve host is disabled/);
+  let spawned = false;
+  await assert.rejects(ensureServeHost({ ...options,
+    spawn: async () => { spawned = true; throw new Error('detached host spawned'); },
+    fetchHealth: async () => { throw new Error('no host'); },
+  }), /serve host is disabled/);
+  assert.equal(spawned, false);
+});
 
 function fixture(branch: string, config = CONFIG) {
   const project = makeProject(config);

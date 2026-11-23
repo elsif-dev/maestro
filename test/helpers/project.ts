@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../../src/config/load.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
+import type { ServeHostClient, ServeHostRegistration } from "../../src/serve/host.ts";
 import type { HostOpts, Multiplexer } from "../../src/mux/mux.ts";
 import { noneMux } from "../../src/mux/none.ts";
 import type { Probe } from "../../src/routing/probe.ts";
@@ -97,12 +98,41 @@ export type Project = {
   binDir: string;
   runsDir: string;
   store: Store;
+  serveHost: ServeHostClient;
   /** (Re)writes a fake runtime binary. */
   bin(name: "claude" | "codex" | "opencode", cfg: FakeConfig): void;
   /** The JSON lines a fake recorded, one per call. */
   calls(name: string): Array<{ argv: string[]; env: Record<string, string>; cwd: string; stdin: string }>;
   ctx(over?: Partial<Ctx>, options?: { mcpDaemon?: false }): Ctx;
 };
+
+export function fakeServeHost(registryPath?: string): ServeHostClient {
+  const registrations = new Map<string, ServeHostRegistration>();
+  const entries = () => registryPath && existsSync(registryPath)
+    ? JSON.parse(readFileSync(registryPath, "utf8")) as ServeHostRegistration[]
+    : [...registrations.values()];
+  const save = (values: ServeHostRegistration[]) => {
+    registrations.clear();
+    for (const value of values) registrations.set(value.root, value);
+    if (registryPath) writeFileSync(registryPath, JSON.stringify(values));
+  };
+  return {
+    async register(value) {
+      const current = entries();
+      const started = JSON.stringify(current.find((item) => item.root === value.root)) !== JSON.stringify(value);
+      save([...current.filter((item) => item.root !== value.root), value]);
+      return { url: `http://127.0.0.1:${value.docsPort}`, port: value.docsPort, pid: process.pid, started,
+        ...(value.proxy ? { target: value.proxy.target } : {}) };
+    },
+    async unregister(path) {
+      const current = entries();
+      const previous = current.find((item) => item.root === path);
+      save(current.filter((item) => item.root !== path));
+      return { stopped: previous !== undefined, proxyStopped: previous?.proxy !== undefined };
+    },
+    async registrations() { return entries(); },
+  };
+}
 
 /** A temp git repo with a six-tier `.maestro/config.yml` and fake runtimes replaying the Shin fixtures. */
 export function makeProject(config = CONFIG): Project {
@@ -114,6 +144,8 @@ export function makeProject(config = CONFIG): Project {
   mkdirSync(binDir);
   const runsDir = join(root, ".maestro", "runs");
   const store = openStore(join(root, ".maestro", "maestro.db"));
+  const serveHostRegistry = join(tempDir("maestro-test-host-"), "registry.json");
+  const serveHost = fakeServeHost(serveHostRegistry);
   const bin = (name: string, cfg: FakeConfig) => fakeBin(binDir, name, cfg);
   bin("claude", { stdout: fixture("claude", "success") });
   bin("codex", { stdout: fixture("codex", "success") });
@@ -123,6 +155,8 @@ export function makeProject(config = CONFIG): Project {
     HOME: root,
     LANG: "C.UTF-8",
     MAESTRO_MCP_DAEMON: "off",
+    MAESTRO_SERVE_HOST_PORT: "disabled",
+    MAESTRO_TEST_SERVE_HOST_REGISTRY: serveHostRegistry,
     CLAUDE_CODE_ENTRYPOINT: "cli",
     // Set by test/global-setup.ts; CLI and MCP subprocesses load their config from this env.
     ...(process.env.MAESTRO_PORTS_RANGE ? { MAESTRO_PORTS_RANGE: process.env.MAESTRO_PORTS_RANGE } : {}),
@@ -132,6 +166,7 @@ export function makeProject(config = CONFIG): Project {
     binDir,
     runsDir,
     store,
+    serveHost,
     bin,
     calls(name) {
       const p = join(binDir, `${name}.calls`);
@@ -147,6 +182,7 @@ export function makeProject(config = CONFIG): Project {
         now: Date.now,
         env,
         self: [process.execPath, RUN_ENTRY],
+        serveHost,
         ...(options.mcpDaemon === false ? { mcpDaemon: undefined } : {}),
         ...over,
       };

@@ -64,7 +64,8 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { relinkWorktree, startWork } from "../worktree/manage.ts";
 import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
-import { createServeHost } from "../serve/host.ts";
+import { createServeHost, type ServeHostClient } from "../serve/host.ts";
+import { ensureServeHost, serveHostDefaults } from "../serve/host-lifecycle.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
 import { expandEnvFile } from "../serve/expand.ts";
@@ -74,7 +75,7 @@ import { renderChecklist } from "../tasks/view.ts";
 import { UxError, validSlug } from "../ux/paths.ts";
 import { runUx } from "./ux.ts";
 import { isCommand, parseCommand, parseMux, parseNumber, parseTags, USAGE } from "./args.ts";
-import { buildCtx } from "./context.ts";
+import { buildCtx as baseBuildCtx } from "./context.ts";
 import { FeatureError } from "../feature/ref.ts";
 import { startFeature } from "../feature/start.ts";
 import { finishFeature } from "../feature/finish.ts";
@@ -99,7 +100,7 @@ import { configuredCommands } from "../lease/match.ts";
 import { appendBypassEvent } from "../lease/coverage.ts";
 import type { LoadObservation } from "../lease/load-verdict.ts";
 
-export { buildCtx };
+export { baseBuildCtx as buildCtx };
 
 function appendLoadObservation(path: string, observation: LoadObservation): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -122,6 +123,8 @@ export type IO = {
   env: Record<string, string>;
   cwd: string;
   ports?: PortProbe;
+  /** In-process serve host for callers that already own one. */
+  serveHost?: ServeHostClient;
   /** A ready multiplexer for `feature start` and `finish`, in place of the configured one (tests). */
   mux?: Multiplexer;
   /** Where `--brief -` reads; defaults to process.stdin. */
@@ -262,7 +265,7 @@ function issueState(value: unknown, allowAll = false): "open" | "closed" | "all"
 }
 
 async function configCheck(io: IO): Promise<number> {
-  const ctx = buildCtx(io.cwd, io.env, "none");
+  const ctx = baseBuildCtx(io.cwd, io.env, "none");
   try {
     const { cfg, probe } = ctx;
     const tiers = [];
@@ -298,6 +301,11 @@ async function configCheck(io: IO): Promise<number> {
 }
 
 async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: string[]): Promise<number> {
+  const buildCtx: typeof baseBuildCtx = (...args) => {
+    const ctx = baseBuildCtx(...args);
+    if (io.serveHost) Object.assign(ctx, { serveHost: io.serveHost });
+    return ctx;
+  };
   const { values: v, positionals: pos } = parseCommand(cmd, argv);
 
   if (cmd === "config") {
@@ -581,12 +589,35 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         return OK;
       }
       case "serve": {
+        if (v["restart-host"] === true) {
+          if (v.stop === true || v.proxy === true || v.foreground === true || v.slug !== undefined || pos.length)
+            throw new UsageError("usage: maestro serve --restart-host [--json]");
+          if (io.serveHost) {
+            const count = (await io.serveHost.registrations()).length;
+            if (v.json === true) json(io, { restarted: true, registrations: count, failed: {} });
+            else io.stdout.write(`serve host restarted; ${count} registrations, 0 failed\n`);
+            return OK;
+          }
+          const options = { ...serveHostDefaults(io.env), restart: true };
+          const host = await ensureServeHost(options);
+          const token = readFileSync(join(options.stateDir, "serve-host.token"), "utf8").trim();
+          const response = await fetch(`http://127.0.0.1:${host.port}/__maestro/registrations`, {
+            headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1500),
+          });
+          if (!response.ok) throw new Error(`serve host replay report failed: ${response.status}`);
+          const report = await response.json() as { registrations: unknown[]; errors: Record<string, string> };
+          const result = { restarted: true, pid: host.pid, registrations: report.registrations.length, failed: report.errors };
+          if (v.json === true) json(io, result);
+          else io.stdout.write(`serve host restarted (pid ${host.pid}); ${result.registrations} registrations, ${Object.keys(result.failed).length} failed\n` +
+            Object.entries(result.failed).map(([root, error]) => `${root}: ${error}\n`).join(""));
+          return OK;
+        }
         if (v.foreground === true) {
           if (v.stop === true || v.proxy === true || v.slug !== undefined || v.json === true || pos.length > 1) {
             throw new UsageError("usage: maestro serve --foreground [<root>]");
           }
           ctx = buildCtx(cwd, io.env, undefined, io.ports);
-          await serveForeground(ctx, { cwd, ...(pos[0] ? { root: pos[0] } : {}) });
+          await serveForeground(ctx, { cwd, out: io.stdout, ...(pos[0] ? { root: pos[0] } : {}) });
           return OK;
         }
         if (v.proxy === true) {

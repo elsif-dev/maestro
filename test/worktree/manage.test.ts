@@ -4,20 +4,16 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, w
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
-import { MAIN_FILE } from "../../src/cli/context.ts";
-import { herdrMux, shQuote } from "../../src/mux/herdr.ts";
+import { herdrMux } from "../../src/mux/herdr.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
 import { assignPorts } from "../../src/ports/assign.ts";
-import { recordPath, serve, stopServe, type ServeRecord } from "../../src/serve/lifecycle.ts";
 import { COORDINATION_SECTION, withCoordination } from "../../src/worktree/coordination.ts";
 import { createWorktree, namedWorktreePath, relinkWorktree, removeNamedWorktree, startWork } from "../../src/worktree/manage.ts";
 import { WorktreeError } from "../../src/worktree/worktree.ts";
-import { registerServeHost } from "../../src/serve/host-lifecycle.ts";
 import { fakeHerdr } from "../helpers/fake-herdr.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { commitInit, CONFIG, makeProject, until } from "../helpers/project.ts";
 import { initRepo } from "../helpers/git.ts";
-import { tempDir } from "../helpers/tmp.ts";
 
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const processAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -33,9 +29,7 @@ test("S6 create and start worktree routes register without a serve mux tab or ch
   const created = await createWorktree(ctx, { branch: "feat/s6-created" });
   assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
 
-  // `startWork` must register and return a real {url,port} serve result without
-  // opening a serve tab or running `serve --foreground` in any pane — today it
-  // still opens one, so this is expected to fail until Task 5 wires the host in.
+  // Both creation paths register without running serve in a pane.
   const started = await startWork(ctx, { branch: "feat/s6-started", prompt: "hi" });
   assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
   assert.ok(!fake.calls().some((call) => call.argv.some((arg) => arg.includes("--foreground"))));
@@ -43,15 +37,7 @@ test("S6 create and start worktree routes register without a serve mux tab or ch
   const expectedPort = (await assignPorts(ctx, { path: started.path, branch: "feat/s6-started", services: ["maestro"] })).ports.maestro;
   assert.deepEqual(started.serve, { url: `http://127.0.0.1:${expectedPort}`, port: expectedPort });
 
-  // The shared host (Task 4+) is what `createWorktree` would register `created`
-  // through; until then this throws "not implemented" rather than resolving.
-  await registerServeHost({
-    stateDir: tempDir("maestro-serve-host-worktree-"), entry: "/repo/src/cli/main.ts",
-    spawn: async () => ({ pid: 52 }), kill: async () => undefined, isAlive: () => true,
-    ownsProcess: () => true, fetchHealth: async () => ({ pid: 52 }),
-    clock: { now: () => 1, sleep: async () => undefined },
-    registration: { root: created.path, main: p.root, branch: "feat/s6-created", docsPort: expectedPort! },
-  });
+  assert.ok((await p.serveHost.registrations()).some((item) => item.root === created.path && item.docsPort === created.serve.port));
 });
 
 function project(link = false) {
@@ -170,7 +156,8 @@ test("remove reports release failure after removing the worktree", async () => {
 test("create new named branch at main HEAD with its configured link", async () => {
   const { p, base } = project(true);
   const out = await createWorktree(p.ctx(), { branch: "feat/x" });
-  assert.deepEqual(out, { branch: "feat/x", path: namedWorktreePath(p.root, "feat/x"), base, workspace: null, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." });
+  assert.deepEqual(out, { branch: "feat/x", path: namedWorktreePath(p.root, "feat/x"), base, workspace: null,
+    ports: { maestro: out.serve.port }, serve: { url: `http://127.0.0.1:${out.serve.port}`, port: out.serve.port } });
   assert.equal(out.path, join(p.root, ".maestro", "worktrees", "feat-x"));
   assert.equal(git(out.path, "branch", "--show-current"), "feat/x");
   assert.equal(git(p.root, "rev-parse", "feat/x"), base);
@@ -185,16 +172,16 @@ test("create assigns configured and given services", async () => {
   const { p } = project();
   const ctx = p.ctx({ ports: freePorts, cfg: { ...p.ctx().cfg, services: { web: 3000 } } });
   const out = await createWorktree(ctx, { branch: "feat/ports", services: ["api"] });
-  assert.deepEqual(Object.keys(out.ports), ["web", "api"]);
+  assert.deepEqual(Object.keys(out.ports), ["web", "maestro", "api"]);
   assert.equal(out.hint, undefined);
-  assert.match(readFileSync(join(out.path, ".env.worktree"), "utf8"), /WEB_PORT=\d+\nAPI_PORT=\d+/);
+  assert.match(readFileSync(join(out.path, ".env.worktree"), "utf8"), /WEB_PORT=\d+\nMAESTRO_PORT=\d+\nAPI_PORT=\d+/);
 });
 
-test("create with no services gives a hint and writes no env file", async () => {
+test("create with no configured services still assigns and registers maestro", async () => {
   const { p } = project();
   const out = await createWorktree(p.ctx(), { branch: "feat/empty-services" });
-  assert.match(out.hint ?? "", /No ports assigned/);
-  assert.equal(existsSync(join(out.path, ".env.worktree")), false);
+  assert.equal(out.ports.maestro, out.serve.port);
+  assert.match(readFileSync(join(out.path, ".env.worktree"), "utf8"), /MAESTRO_PORT=\d+/);
 });
 
 test("create keeps a recorded worktree when port assignment fails", async () => {
@@ -319,34 +306,25 @@ test("startWork with none mux returns a working command and preserves the prompt
   await assert.rejects(startWork(p.ctx(), { branch: "feat/nul", prompt: "x\0y" }), UsageError);
 });
 
-test("startWork reports why serve was skipped when there is no mux", async () => {
+test("startWork registers docs without a mux", async () => {
   const { p } = project();
   try {
     const out = await startWork(p.ctx({ ports: freePorts }), { branch: "feat/no-serve-mux", prompt: "hi", mux: "none" });
-    assert.deepEqual(out.serve, { reason: "no-mux" });
+    assert.equal(out.serve.port, out.ports.maestro);
+    assert.ok((await p.serveHost.registrations()).some((item) => item.root === out.path));
   } finally { p.store.close(); }
 });
 
-test("startWork adds an unfocused serve tab after the controller in a new workspace", async (t) => {
+test("startWork registers docs without creating a serve tab", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
-  const ctx = p.ctx({ mux: herdrMux({ env: p.ctx().env, store: p.store, runsDir: p.runsDir, bin: fake.bin }), ports: freePorts });
+  const ctx = herdrContext(p, fake);
   const out = await startWork(ctx, { branch: "feat/serve-tab", prompt: "hi" });
-  const tabs = fake.state().tabs;
-  const serveTab = tabs.find(tab => tab.label === "serve");
-  assert.ok(serveTab);
-  const calls = fake.calls().map(call => call.argv);
-  const serveCreate = calls.findIndex(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("serve"));
-  assert.ok(serveCreate >= 0);
-  assert.ok(calls.some(argv => argv[0] === "tab" && argv[1] === "create" && argv.includes("--no-focus")));
-  const run = calls.findLast(argv => argv[0] === "pane" && argv[1] === "run");
-  assert.equal(run?.[3], [...ctx.self, "serve", "--foreground", out.path].map(shQuote).join(" "));
-  assert.doesNotMatch(run?.[3] ?? "", /^exec\b/);
-  const paneRuns = calls.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "pane" && item.argv[1] === "run");
-  assert.ok(paneRuns.length >= 2);
-  assert.ok(paneRuns[0]!.index < serveCreate && serveCreate < paneRuns.at(-1)!.index);
-  assert.equal(typeof out.serve, "object");
+  assert.equal(out.controller, "started");
+  assert.equal(out.serve.port, out.ports.maestro);
+  assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
+  assert.equal(fake.calls().some((call) => call.argv.some((arg) => arg.includes("--foreground"))), false);
 });
 
 test("reopening with a serve tab at the worktree cwd leaves its pane untouched and returns its URL", async (t) => {
@@ -368,17 +346,17 @@ test("reopening with a serve tab at the worktree cwd leaves its pane untouched a
   assert.equal(fake.calls().slice(before).some(call => call.argv[0] === "pane" && call.argv[1] === "run" && call.argv[2] === servePane), false);
 });
 
-test("reopening without a serve tab creates one", async (t) => {
+test("reopening without a serve tab keeps docs registered", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const reused = await reusedWorktree(p, fake, "feat/serve-missing");
   const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
-  assert.ok(fake.state().tabs.some(tab => tab.label === "serve"));
-  assert.equal(typeof out.serve, "object");
+  assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
+  assert.ok((await p.serveHost.registrations()).some((item) => item.root === out.path));
 });
 
-test("fresh worktree reuses the serve tab in a workspace herdr already has open", async (t) => {
+test("fresh worktree leaves an existing obsolete serve tab untouched", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
@@ -402,7 +380,7 @@ test("fresh worktree reuses the serve tab in a workspace herdr already has open"
   assert.equal(typeof out.serve, "object");
 });
 
-test("controller start failure with a workspace still opens the serve tab and leaves the original pane alone", async (t) => {
+test("controller start failure keeps docs registered and leaves the original pane alone", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
@@ -411,129 +389,92 @@ test("controller start failure with a workspace still opens the serve tab and le
   fake.failRunOnce();
   const out = await startWork(reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
   assert.equal(typeof out.controller, "object");
-  assert.ok(fake.state().tabs.some(tab => tab.label === "serve"));
+  assert.equal(fake.state().tabs.some((tab) => tab.label === "serve"), false);
+  assert.ok((await p.serveHost.registrations()).some((item) => item.root === out.path));
   assert.equal(fake.state().panes.find(pane => pane.id === original.id)?.typed.length, 0);
 });
 
-test("serve_tab false skips the tab with the disabled reason", async (t) => {
+test("serve_tab false no longer suppresses registration", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const base = herdrContext(p, fake);
-  const ctx = { ...base, cfg: { ...base.cfg, serve_tab: false } } as typeof base;
+  const ctx = { ...base, cfg: { ...base.cfg, serve_tab: false } };
   const out = await startWork(ctx, { branch: "feat/serve-disabled", prompt: "hi" });
-  assert.deepEqual(out.serve, { reason: "disabled" });
+  assert.equal(out.serve.port, out.ports.maestro);
   assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
 });
 
-test("mux with a workspace but no openTab reports no-open-tab", async (t) => {
+test("mux without openTab still registers docs", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const base = herdrContext(p, fake);
-  const mux = { ...base.mux, openTab: undefined };
-  const out = await startWork({ ...base, mux }, { branch: "feat/serve-no-open-tab", prompt: "hi" });
-  assert.deepEqual(out.serve, { reason: "no-open-tab" });
+  const out = await startWork({ ...base, mux: { ...base.mux, openTab: undefined } }, { branch: "feat/serve-no-open-tab", prompt: "hi" });
+  assert.equal(out.serve.port, out.ports.maestro);
 });
 
-test("findTab failure keeps controller start and reports lookup-failed once", async (t) => {
+test("findTab failure does not affect docs registration", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const reused = await reusedWorktree(p, fake, "feat/serve-lookup-failed");
-  const original = reused.ctx.mux;
-  const ctx = { ...reused.ctx, mux: { ...original, findTab: async () => { throw new MuxUnavailable("offline"); } } };
-  let stderr = "";
-  const write = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
-  try {
-    const out = await startWork(ctx as typeof reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
-    assert.equal(out.controller, "started");
-    assert.deepEqual(out.serve, { reason: "lookup-failed" });
-  } finally { process.stderr.write = write; }
-  assert.equal(stderr.trim().split("\n").length, 1);
+  const ctx = { ...reused.ctx, mux: { ...reused.ctx.mux, findTab: async () => { throw new MuxUnavailable("offline"); } } };
+  const out = await startWork(ctx as typeof reused.ctx, { branch: reused.branch, prompt: "again", reopen: true });
+  assert.equal(out.controller, "started");
+  assert.equal(out.serve.port, out.ports.maestro);
 });
 
-test("openTab failure keeps controller start and reports open-failed once", async (t) => {
+test("openTab failure does not affect docs registration", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const base = herdrContext(p, fake);
   const mux = { ...base.mux, openTab: async () => { throw new Error("pane unavailable"); } };
-  let stderr = "";
-  const write = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
-  try {
-    const out = await startWork({ ...base, mux }, { branch: "feat/serve-open-failed", prompt: "hi" });
-    assert.equal(out.controller, "started");
-    assert.deepEqual(out.serve, { reason: "open-failed" });
-  } finally { process.stderr.write = write; }
-  assert.equal(stderr.trim().split("\n").length, 1);
+  const out = await startWork({ ...base, mux }, { branch: "feat/serve-open-failed", prompt: "hi" });
+  assert.equal(out.controller, "started");
+  assert.equal(out.serve.port, out.ports.maestro);
 });
 
-test("serve port assignment failure keeps controller start and reports ports once", async (t) => {
+test("serve port assignment failure is reported to the caller", async (t) => {
   const { p } = project();
   const fake = fakeHerdr(join(p.root, "fake-herdr"));
   t.after(() => { stopFakePaneChildren(fake); p.store.close(); });
   const base = herdrContext(p, fake);
-  const ctx = {
-    ...base,
-    cfg: { ...base.cfg, ports: { range: [20000, 20000] as [number, number], block: 1 } },
-    ports: { isFree: async () => false },
-  };
-  let stderr = "";
-  const write = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => { stderr += chunk.toString(); return true; }) as typeof process.stderr.write;
-  try {
-    const out = await startWork(ctx as typeof base, { branch: "feat/serve-ports-failed", prompt: "hi" });
-    assert.equal(out.controller, "started");
-    assert.deepEqual(out.serve, { reason: "ports" });
-    assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
-  } finally { process.stderr.write = write; }
-  assert.equal(stderr.trim().split("\n").length, 1);
+  const ctx = { ...base, cfg: { ...base.cfg, ports: { range: [20000, 20000] as [number, number], block: 1 } },
+    ports: { isFree: async () => false } };
+  await assert.rejects(startWork(ctx, { branch: "feat/serve-ports-failed", prompt: "hi" }), /no free port block/);
+  assert.equal(fake.state().tabs.some(tab => tab.label === "serve"), false);
 });
 
-test("clean remove stops serve before closing the workspace", async (t) => {
+test("clean remove unregisters docs before deleting the worktree", async (t) => {
   const { p } = project();
-  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  const ctx = p.ctx({ ports: freePorts });
   const worktree = await createWorktree(ctx, { branch: "feat/remove-serve" });
-  const server = await serve(ctx, { cwd: worktree.path });
-  t.after(async () => { await stopServe(ctx, { branch: worktree.branch }); p.store.close(); });
-  const ref = { workspace: "w-remove-test" };
-  p.store.muxState.set("worktree", worktree.path, JSON.stringify({ mux: "none", ref, links: [] }));
-  let signalSent = false;
-  let snapshot: { recordGone: boolean; signalSent: boolean } | undefined;
-  const kill = process.kill;
-  process.kill = ((pid: number, signal?: NodeJS.Signals | number) => {
-    if (pid === server.pid && signal === "SIGTERM") signalSent = true;
-    return kill(pid, signal);
-  }) as typeof process.kill;
-  ctx.mux = {
-    ...ctx.mux,
-    async closeWorktree() {
-      snapshot = { recordGone: !existsSync(recordPath(p.root, worktree.branch)), signalSent };
-    },
-  };
-  let result: Awaited<ReturnType<typeof removeNamedWorktree>>;
-  try { result = await removeNamedWorktree(ctx, { branch: worktree.branch }); }
-  finally { process.kill = kill; }
-  assert.equal(result.removed, true);
-  assert.deepEqual(snapshot, { recordGone: true, signalSent: true });
+  t.after(() => p.store.close());
+  const host = p.serveHost;
+  let rootPresentAtUnregister = false;
+  Object.assign(ctx, { serveHost: { ...host, async unregister(root: string) {
+    rootPresentAtUnregister = existsSync(root);
+    return host.unregister(root);
+  } } });
+  await removeNamedWorktree(ctx, { branch: worktree.branch });
+  assert.equal(rootPresentAtUnregister, true);
+  assert.equal(existsSync(worktree.path), false);
+  assert.equal((await host.registrations()).some((item) => item.root === worktree.path), false);
 });
 
-test("dirty remove keeps the serve record and workspace open", async (t) => {
+test("dirty remove keeps the host registration and workspace open", async (t) => {
   const { p } = project();
-  const ctx = p.ctx({ self: [process.execPath, MAIN_FILE], ports: freePorts });
+  const ctx = p.ctx({ ports: freePorts });
   const worktree = await createWorktree(ctx, { branch: "feat/dirty-serve" });
-  const server = await serve(ctx, { cwd: worktree.path });
-  t.after(async () => { await stopServe(ctx, { branch: worktree.branch }); p.store.close(); });
+  t.after(() => p.store.close());
   writeFileSync(join(worktree.path, "untracked.txt"), "dirty\n");
   let closed = false;
   p.store.muxState.set("worktree", worktree.path, JSON.stringify({ mux: "none", ref: { workspace: "w-dirty-test" }, links: [] }));
   ctx.mux = { ...ctx.mux, async closeWorktree() { closed = true; } };
   await assert.rejects(removeNamedWorktree(ctx, { branch: worktree.branch }), /worktree has changes/);
-  assert.equal(existsSync(recordPath(p.root, worktree.branch)), true);
-  assert.equal(processAlive(server.pid), true);
+  assert.ok((await p.serveHost.registrations()).some((item) => item.root === worktree.path));
   assert.equal(closed, false);
 });
 
@@ -873,7 +814,7 @@ test("remove closes the workspace only after everything else is cleaned up", asy
   const ctx = p.ctx({ mux, ports: freePorts });
   const out = await createWorktree(ctx, { branch: "feat/x", services: ["web"] });
   assert.ok(out.ports?.web);
-  assert.equal(ctx.store.ports.list("feat/x").length, 1);
+  assert.equal(ctx.store.ports.list("feat/x").length, 2);
   const branchExists = () => {
     try { git(p.root, "show-ref", "--verify", "--quiet", "refs/heads/feat/x"); return true; }
     catch { return false; }

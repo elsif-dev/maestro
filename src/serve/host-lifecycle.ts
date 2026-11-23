@@ -9,6 +9,7 @@ import { resolveDaemonMainEntry } from '../mcp/daemon-lifecycle.ts';
 import { readBuildStamp } from '../build-stamp.ts';
 import { ownsServeHostProcess } from './process-owner.ts';
 import { findMainCheckout } from '../config/checkout.ts';
+import { serveHostControlPort } from '../config/load.ts';
 import type { ServeRecord } from './process-owner.ts';
 
 export type ServeHostLifecycleOptions = {
@@ -28,10 +29,11 @@ export type ServeHostLifecycleOptions = {
 
 export function serveHostDefaults(env: Record<string, string>): ServeHostLifecycleOptions {
   const stateDir = join(env.XDG_STATE_HOME ?? join(env.HOME ?? homedir(), '.local', 'state'), 'maestro');
-  const port = 47991;
+  const port = serveHostControlPort(env);
   return {
     stateDir, port, entry: resolveDaemonMainEntry(import.meta.url), build: readBuildStamp(),
     spawn: async (entry, args) => {
+      if (port === 0) throw new Error('serve host is disabled; inject an in-process serveHost client');
       const log = openSync(join(stateDir, 'serve-host.log'), 'a');
       try {
         const child = spawnChild(process.execPath, [entry, ...args], { detached: true, stdio: ['ignore', log, log], env });
@@ -55,6 +57,7 @@ export function serveHostDefaults(env: Record<string, string>): ServeHostLifecyc
 }
 
 export async function ensureServeHost(options: ServeHostLifecycleOptions): Promise<{ pid: number; port: number; build?: string }> {
+  if (options.port === 0) throw new Error('serve host is disabled; inject an in-process serveHost client');
   const stateDir = resolve(options.stateDir), port = options.port ?? 47991;
   mkdirSync(stateDir, { recursive: true });
   const path = join(stateDir, 'serve-host.json'), lock = path + '.lock';

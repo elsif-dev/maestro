@@ -138,15 +138,17 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
   fixture(p);
   execFileSync("git", ["-C", p.root, "worktree", "add", "-b", "feat/demo-f3-workflow", join(p.root, ".maestro/worktrees/feat-demo-f3-workflow")]);
   const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
-  let pid: number | undefined;
   try {
     let stdout = "";
-    const code = await main(["feature", "start", "F3", "--report-to", "main-session"], { cwd: p.root, env: p.ctx().env, stdout: output((s) => stdout += s), stderr: output(() => {}) });
+    const code = await main(["feature", "start", "F3", "--report-to", "main-session"], { cwd: p.root, env: p.ctx().env, serveHost: p.serveHost, stdout: output((s) => stdout += s), stderr: output(() => {}) });
     assert.equal(code, 0);
     assert.equal(JSON.parse(stdout).ref.key, "demo/F3-workflow");
     assert.match(USAGE, /feature start REF.*\[--report-to NAME\]/);
+    assert.ok((await p.serveHost.registrations()).some((item) => item.branch === "feat/demo-f3-workflow"));
 
-    const child = spawn(process.execPath, [join(process.cwd(), "src/cli/main.ts"), "mcp"], { cwd: p.root, env: p.ctx().env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [join(process.cwd(), "test/helpers/mcp-entry.ts"), p.root], {
+      cwd: p.root, env: { ...p.ctx().env, MCP_TEST_ENV: JSON.stringify(p.ctx().env) }, stdio: ["pipe", "pipe", "pipe"],
+    });
     const pending = new Map<number, (value: any) => void>();
     let buffer = "";
     child.stdout.on("data", (chunk: Buffer) => {
@@ -172,25 +174,10 @@ test("feature start CLI and MCP surfaces accept a ref and return structured resu
       await new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.stdin.end(); });
     }
   } finally {
-    const path = recordPath(p.root, "feat/demo-f3-workflow");
-    try {
-      if (existsSync(path)) pid = (JSON.parse(readFileSync(path, "utf8")) as { pid: number }).pid;
-    } finally {
-      try { await stopServe(p.ctx(), { cwd: join(p.root, ".maestro/worktrees/feat-demo-f3-workflow") }); }
-      finally { p.store.close(); }
-    }
+    try { await stopServe(p.ctx(), { cwd: join(p.root, ".maestro/worktrees/feat-demo-f3-workflow") }); }
+    finally { p.store.close(); }
   }
-  assert.ok(pid, "feature start did not create a docs server");
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try { process.kill(pid, 0); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") break; throw error; }
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
-  }
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "feature start left its docs server running");
   const root = join(p.root, ".maestro/worktrees/feat-demo-f3-workflow");
-  for (let attempt = 0; attempt < 20 && serveChildrenForRoot(root).length; attempt++) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
-  }
   assert.deepEqual(serveChildrenForRoot(root), [], "feature start left a serve or proxy child running");
 });
 
@@ -211,7 +198,7 @@ test("feature start CLI uses the configured multiplexer and starts the controlle
   const output = (f: (s: string) => void) => new Writable({ write(c, _e, done) { f(c.toString()); done(); } });
   try {
     let stdout = "", stderr = "";
-    const code = await main(["feature", "start", "F3"], { cwd: p.root, env: p.ctx().env, mux, stdout: output((s) => stdout += s), stderr: output((s) => stderr += s) });
+    const code = await main(["feature", "start", "F3"], { cwd: p.root, env: p.ctx().env, mux, serveHost: p.serveHost, stdout: output((s) => stdout += s), stderr: output((s) => stderr += s) });
     assert.equal(code, 0, stderr);
     const out = JSON.parse(stdout);
     assert.equal(out.controller, "started");

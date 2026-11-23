@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type FeatureAudit, RUN_ORDER, RUNS, auditWorld, expectedBeta, expectedComplete, runMaestro, seedBeta, seedComplete, seedRuns } from "../helpers/audit-fixture.ts";
@@ -15,7 +15,7 @@ import { initRepo } from "../helpers/git.ts";
 import { GROK_PROBE_TIMEOUT_MS } from "../../src/budget/sources/grok.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { cmuxMux } from "../../src/mux/cmux.ts";
-import { parseCommand, parseMux, USAGE } from "../../src/cli/args.ts";
+import { isCommand, parseCommand, parseMux, USAGE } from "../../src/cli/args.ts";
 import { buildCtx } from "../../src/cli/context.ts";
 import { main } from "../../src/cli/main.ts";
 import { openPage } from '../../src/serve/open.ts';
@@ -31,6 +31,11 @@ const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "c
 const envs = new WeakMap<Project, Record<string, string>>();
 
 const freePorts: PortProbe = { isFree: async () => true };
+
+test("hidden serve host command parses its startup arguments", () => {
+  assert.equal(isCommand("_serve-host"), true);
+  assert.deepEqual(parseCommand("_serve-host", ["/tmp/maestro-state", "47991"]).positionals, ["/tmp/maestro-state", "47991"]);
+});
 
 test("session CLI documents kickoff and all prepare, finalize, summary, and cursor options", () => {
   assert.match(USAGE, /session kickoff \[--cursor C\]/);
@@ -172,13 +177,13 @@ test("serve --stop --json includes proxyStopped", async () => {
   } finally { p.store.close(); }
 });
 
-test("start reports a skipped serve result", async () => {
+test("start registers docs with no mux", async () => {
   const p = makeProject();
   commitInit(p.root);
   try {
     const started = await maestroWithPorts(p, ["start", "feat/serve-result", "--prompt", "hello", "--mux", "none"]);
     assert.equal(started.code, 0, started.stderr);
-    assert.deepEqual(started.json.serve, { reason: "no-mux" });
+    assert.deepEqual(started.json.serve, { url: `http://127.0.0.1:${started.json.ports.maestro}`, port: started.json.ports.maestro });
   } finally { p.store.close(); }
 });
 
@@ -189,6 +194,19 @@ test("serve usage documents foreground mode", () => {
 test("S9 CLI documents explicit shared host restart and deprecated foreground registration", () => {
   assert.match(USAGE, /serve[^\n]*--restart-host/);
   assert.match(USAGE, /--foreground[^\n]*(?:deprecated|register)|(?:deprecated|register)[^\n]*--foreground/i);
+});
+
+test("serve --restart-host reports settled registrations", async () => {
+  const p = makeProject();
+  commitInit(p.root);
+  try {
+    const started = await maestroWithPorts(p, ["start", "feat/restart-report", "--prompt", "work", "--mux", "none"]);
+    assert.equal(started.code, 0, started.stderr);
+    const restarted = await maestroWithPorts(p, ["serve", "--restart-host", "--json"]);
+    assert.equal(restarted.code, 0, restarted.stderr);
+    assert.deepEqual(restarted.json, { restarted: true, registrations: 1, failed: {} });
+    assert.equal((await p.serveHost.registrations()).length, 1);
+  } finally { p.store.close(); }
 });
 
 test('open CLI accepts path, raw URL, and ref forms with the same result fields', async (t) => {
@@ -312,7 +330,7 @@ async function maestroWithPorts(p: Project, args: string[], cwd = p.root, openDe
   let stderr = "";
   const stream = (write: (s: string) => void) => new Writable({ write(chunk, _encoding, done) { write(chunk.toString()); done(); } });
   const code = await main(args, {
-    cwd, env: p.ctx().env, ports: freePorts, ...openDeps,
+    cwd, env: p.ctx().env, ports: freePorts, serveHost: p.serveHost, ...openDeps,
     stdout: stream((s) => { stdout += s; }),
     stderr: stream((s) => { stderr += s; }),
   });
@@ -348,7 +366,14 @@ test("start --issue with --prompt - reads stdin", async () => {
   const p = makeProject(CONFIG.replace("multiplexer: none\n", "multiplexer: none\nissue_tracker: {kind: github, repo: o/r}\n"));
   commitInit(p.root);
   const gh = fakeGh(join(p.root, "ghbin"), { issues: [{ id: 1042, number: 42, title: "Repair login", body: "Spec", state: "open", labels: [], type: "Bug", html_url: "https://github.com/o/r/issues/42" }] });
-  const out = await maestro(p, ["start", "--issue", "42", "--prompt", "-"], { stdin: "stdin issue prompt", env: { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` } });
+  let stdout = "", stderr = "";
+  const stream = (write: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { write(String(chunk)); done(); } });
+  const code = await main(["start", "--issue", "42", "--prompt", "-"], {
+    cwd: p.root, env: { ...p.ctx().env, PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` },
+    serveHost: p.serveHost, ports: freePorts, stdin: Readable.from(["stdin issue prompt"]),
+    stdout: stream((value) => { stdout += value; }), stderr: stream((value) => { stderr += value; }),
+  });
+  const out = { code, stdout, stderr, json: JSON.parse(stdout) };
   assert.equal(out.code, 0, out.stderr);
   assert.equal(out.json.branch, "fix/42-repair-login");
   assert.equal(readFileSync(join(p.runsDir, "start-fix-42-repair-login.prompt.md"), "utf8"), withCoordination("stdin issue prompt"));
@@ -661,6 +686,19 @@ test("pr create pushes the branch and opens a PR", async () => {
 });
 
 function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
+  if (args[0] === "start") {
+    let stdout = "", stderr = "";
+    const stream = (write: (value: string) => void) => new Writable({ write(chunk, _encoding, done) { write(String(chunk)); done(); } });
+    return main(args, {
+      cwd: o.cwd ?? p.root, env: { ...p.ctx().env, ...o.env }, ports: freePorts, serveHost: p.serveHost,
+      stdin: Readable.from([o.stdin ?? ""]), stdout: stream((value) => { stdout += value; }),
+      stderr: stream((value) => { stderr += value; }),
+    }).then((code) => {
+      let json: any;
+      try { json = JSON.parse(stdout); } catch { json = undefined; }
+      return { code, stdout, stderr, json };
+    });
+  }
   return new Promise((resolve, reject) => {
     let base = envs.get(p);
     if (!base) envs.set(p, (base = p.ctx().env));

@@ -5,7 +5,7 @@ import { mintControllerEnv } from "../mcp/headers-helper.ts";
 import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { assignPorts } from "../ports/assign.ts";
-import { stopServe } from "../serve/lifecycle.ts";
+import { serve, stopServe } from "../serve/lifecycle.ts";
 import { ENV_FILE, envVar } from "../ports/envfile.ts";
 import { claimIssue, issueBranch, issuePrompt, releaseIssue } from "../tracker/claim.ts";
 import { requireTracker, trackerFor } from "../tracker/select.ts";
@@ -32,7 +32,7 @@ function isOriginalLink(main: string, path: string, p: string): boolean {
 export async function createWorktree(
   ctx: Ctx,
   o: { branch: string; base?: string; mux?: MuxName; services?: string[]; issue?: string },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; serve: { url: string; port: number } }> {
   const { mainCheckout: main, worktree_links: linkPaths } = ctx.cfg;
   try {
     git(main, ctx.env, "check-ref-format", "--branch", o.branch);
@@ -65,20 +65,18 @@ export async function createWorktree(
 async function withPorts(
   ctx: Ctx,
   o: { branch: string; path: string; base: string; workspace: unknown | null; services?: string[] },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; serve: { url: string; port: number } }> {
   const { services, ...out } = o;
-  if (Object.keys(ctx.cfg.services).length === 0 && (services?.length ?? 0) === 0) {
-    return { ...out, ports: {}, hint: "No ports assigned. If this worktree runs services, call ports(...) with them." };
-  }
-  const assigned = await assignPorts(ctx, { path: o.path, branch: o.branch, services });
-  return { ...out, ports: assigned.ports };
+  const assigned = await assignPorts(ctx, { path: o.path, branch: o.branch, services: ["maestro", ...(services ?? [])] });
+  const registered = await serve(ctx, { cwd: o.path });
+  return { ...out, ports: assigned.ports, serve: { url: registered.url, port: registered.port } };
 }
 
 /** Opens a workspace for an existing named worktree, keeping its recorded links and issue. */
 async function reopenWorktree(
   ctx: Ctx,
   o: { branch: string; path: string; mux?: MuxName; services?: string[]; issue?: string },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string }> {
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; serve: { url: string; port: number } }> {
   const raw = ctx.store.muxState.get("worktree", o.path);
   const saved = raw === undefined ? undefined : JSON.parse(raw) as Saved;
   const links = saved?.links ?? [];
@@ -107,7 +105,7 @@ export async function relinkWorktree(ctx: Ctx, o: { cwd: string; issue: string }
 export async function startWork(
   ctx: Ctx,
   o: { branch?: string; prompt?: string; issue?: string; issueLabels?: string[]; base?: string; mux?: MuxName; services?: string[]; reportTo?: string; reopen?: boolean },
-): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; hint?: string; controller: "started" | { command: string }; serve: { url: string; port: number } | { reason: "disabled" | "not-a-worktree" | "no-mux" | "no-open-tab" | "lookup-failed" | "open-failed" | "ports" }; issue?: Awaited<ReturnType<typeof claimIssue>>; reopened?: true }> {
+): Promise<{ branch: string; path: string; base: string; workspace: unknown | null; ports: Record<string, number>; controller: "started" | { command: string }; serve: { url: string; port: number }; issue?: Awaited<ReturnType<typeof claimIssue>>; reopened?: true }> {
   if (o.reportTo !== undefined && (!o.reportTo.trim() || /[\r\n\0]/.test(o.reportTo) || o.reportTo.length > 300)) {
     throw new UsageError("reportTo must be nonempty, contain no newline or NUL byte, and be at most 300 characters");
   }
@@ -133,52 +131,10 @@ export async function startWork(
     ...Object.fromEntries(Object.entries(created.ports).map(([service, port]) => [envVar(service), String(port)])),
     ...mintControllerEnv(ctx, created.path, scope),
   };
-  const serveResult = async (): Promise<{ url: string; port: number } | { reason: "disabled" | "not-a-worktree" | "no-mux" | "no-open-tab" | "lookup-failed" | "open-failed" | "ports" }> => {
-    if (!ctx.cfg.serve_tab) return { reason: "disabled" };
-    if (realpathSync(created.path) === realpathSync(ctx.cfg.mainCheckout)) return { reason: "not-a-worktree" };
-    if (mux.name === "none" || !mux.capabilities.has("worktree") || created.workspace === null) return { reason: "no-mux" };
-    if (!mux.openTab) return { reason: "no-open-tab" };
-    const root = realpathSync(created.path);
-    const workspaceCreated = typeof created.workspace === "object" && created.workspace !== null &&
-      "created" in created.workspace && created.workspace.created === true;
-    let existing: unknown | undefined;
-    if (!workspaceCreated) {
-      try {
-        existing = await mux.findTab?.({ cwd: root, label: "serve", workspace: created.workspace });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`maestro: could not look up the serve tab for ${branch}: ${message.split("\n")[0]}\n`);
-        return { reason: "lookup-failed" };
-      }
-    }
-    let port: number;
-    try {
-      const assigned = await assignPorts(ctx, { path: created.path, branch, services: ["maestro"] });
-      const assignedPort = assigned.ports.maestro;
-      if (assignedPort === undefined) throw new Error("maestro port was not assigned");
-      port = assignedPort;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`maestro: could not assign the serve port for ${branch}: ${message.split("\n")[0]}\n`);
-      return { reason: "ports" };
-    }
-    if (!existing) {
-      const command = [...ctx.self, "serve", "--foreground", root].map(shQuote).join(" ");
-      try {
-        await mux.openTab({ cwd: root, label: "serve", command, env, workspace: created.workspace });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`maestro: could not open the serve tab for ${branch}: ${message.split("\n")[0]}\n`);
-        return { reason: "open-failed" };
-      }
-    }
-    return { url: `http://127.0.0.1:${port}`, port };
-  };
-  const withServe = async <T extends { controller: "started" | { command: string } }>(value: T) => ({ ...value, serve: await serveResult() });
   if (created.workspace !== null && mux.startController) {
     try {
       await mux.startController(created.workspace, { cwd: created.path, argv: ["claude", withCoordination(prompt, { reportTo: o.reportTo })], env, label: "controller" });
-      return withServe({ ...result, controller: "started" as const });
+      return { ...result, controller: "started" as const };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`maestro: could not start the controller for ${branch}: ${message.split("\n")[0]}\n`);
@@ -188,7 +144,7 @@ export async function startWork(
   mkdirSync(runsDir(ctx.cfg), { recursive: true });
   writeFileSync(promptFile, withCoordination(prompt, { reportTo: o.reportTo }), { mode: 0o600 });
   const source = Object.keys(created.ports).length ? `set -a && . ./${ENV_FILE} && set +a && ` : "";
-  return withServe({ ...result, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } });
+  return { ...result, controller: { command: `cd ${shQuote(created.path)} && ${source}claude "$(cat ${shQuote(promptFile)})"` } };
 }
 
 function isAncestor(main: string, env: Record<string, string>, ancestor: string, descendant: string): boolean {
