@@ -17,37 +17,45 @@ test("S20: patch-id ignores line offset and detects a content change in a temp r
   const env = { PATH: process.env.PATH ?? "" };
   execFileSync("git", ["init", "-q", dir]);
   git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "--allow-empty", "-qm", "base");
-  const baseTree = git("rev-parse", "HEAD^{tree}");
 
-  // A leading blank line shifts every later line by one without changing its content.
-  writeFileSync(join(dir, "file.txt"), "one\ntwo\nthree\n");
-  git("add", "file.txt");
-  git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "offset base");
-  const offsetBase = git("rev-parse", "HEAD^{tree}");
+  const commit = (content: string, message: string) => {
+    writeFileSync(join(dir, "file.txt"), content);
+    git("add", "file.txt");
+    git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", message);
+    return git("rev-parse", "HEAD^{tree}");
+  };
 
-  writeFileSync(join(dir, "file.txt"), "one\ntwo\nthree\nfour\n");
-  git("add", "file.txt");
-  git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "append four, no offset");
-  const resultNoOffset = git("rev-parse", "HEAD^{tree}");
+  // 20 numbered lines, long enough that the default 3-line diff context around a change in the
+  // middle never reaches the extra lines prepended ahead of it below.
+  const base = Array.from({ length: 20 }, (_, i) => `line${i + 1}`).join("\n") + "\n";
+  const withInsertion = (text: string, extra: string[], index: number) => {
+    const lines = text.split("\n").filter(line => line.length > 0);
+    lines.splice(15 + index, 0, ...extra);
+    return lines.join("\n") + "\n";
+  };
 
-  writeFileSync(join(dir, "file.txt"), "zero\none\ntwo\nthree\nfour\n");
-  git("add", "file.txt");
-  git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "append four, with a leading-line offset");
-  const resultWithOffset = git("rev-parse", "HEAD^{tree}");
+  // Pair A: the insertion lands directly after line15 of the 20-line base.
+  const parentA = commit(base, "parent A");
+  const resultA = commit(withInsertion(base, ["inserted"], 0), "result A: insert after line15");
 
-  const idNoOffset = gitPatchId(dir, env, baseTree, resultNoOffset);
-  const idWithOffset = gitPatchId(dir, env, offsetBase, resultWithOffset);
-  assert.equal(idNoOffset, idWithOffset, "a pure line-offset difference between parents must not change the patch id");
-  assert.equal(idNoOffset, gitPatchId(dir, env, baseTree, resultNoOffset), "patch id is deterministic for the same pair");
+  // Pair B: two unrelated lines are prepended ahead of the same base content, shifting every
+  // later line number by 2 — but the insertion itself is still "after the original line15" and
+  // its surrounding context lines are byte-for-byte identical to pair A's. Only the diff hunk
+  // header's line numbers (which patch-id must ignore) differ between the two pairs.
+  const shiftedBase = "extra1\nextra2\n" + base;
+  const parentB = commit(shiftedBase, "parent B: two unrelated lines prepended");
+  const resultB = commit(withInsertion(shiftedBase, ["inserted"], 2), "result B: same insertion, shifted by the prepended lines");
 
-  writeFileSync(join(dir, "file.txt"), "one\ntwo\nthree\nFOUR-CHANGED\n");
-  git("add", "file.txt");
-  git("-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "different content change");
-  const differentContent = git("rev-parse", "HEAD^{tree}");
-  const idDifferentContent = gitPatchId(dir, env, baseTree, differentContent);
-  assert.notEqual(idDifferentContent, idNoOffset, "a one-line content change must produce a different patch id");
+  const idA = gitPatchId(dir, env, parentA, resultA);
+  const idB = gitPatchId(dir, env, parentB, resultB);
+  assert.equal(idA, idB, "a pure line-offset difference between parents must not change the patch id");
+  assert.equal(idA, gitPatchId(dir, env, parentA, resultA), "patch id is deterministic for the same pair");
 
-  assert.throws(() => gitPatchId(dir, env, baseTree, baseTree), /empty|patch/i, "an empty diff has no patch-id output");
+  const differentContent = commit(withInsertion(base, ["inserted-but-different"], 0), "different content change");
+  const idDifferentContent = gitPatchId(dir, env, parentA, differentContent);
+  assert.notEqual(idDifferentContent, idA, "a one-line content change must produce a different patch id");
+
+  assert.throws(() => gitPatchId(dir, env, parentA, parentA), /empty|patch/i, "an empty diff has no patch-id output");
 });
 
 test("S20: gitMergedDiff's port closes over repo and env and delegates to gitPatchId", async t => {
