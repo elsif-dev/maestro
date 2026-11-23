@@ -61,6 +61,8 @@ export interface StackBoundary<Entry = { id: number; branch: string; worktree: s
   ownerDirty(entry: Entry): { dirty: boolean; paths: string[] };
   apply(entry: Entry, stackPath: string): StackApplyResult;
   resetStack(batchId: number, path: string, baseTree: string): void;
+  reprepareStack?(batchId: number, path: string, baseTree: string): void;
+  preparedBaseCommit?(batchId: number): string;
   removeStack(batchId: number, path: string): void;
 }
 
@@ -68,6 +70,12 @@ export type BatchMergeResult =
   | { kind: "closed" }
   | { kind: "handoff"; reason: "not_green" | "precondition" | "gate_refused" | "external_move" | "read_error" }
   | { kind: "stop"; reason: "pending_comparison" | "confirmed_mismatch" | "uncertain_merge" };
+
+export type MergeStackResult =
+  | { kind: "merged" }
+  | { kind: "closed" }
+  | { kind: "handoff"; reason: "precondition" | "external_move" | "gate_refused" | "read_error" }
+  | { kind: "stop"; reason: "confirmed_mismatch" | "pending_comparison" | "uncertain_merge" };
 
 export interface MergeBoundary {
   prMerge(member: QueueEntry): Promise<MergeResult>;
@@ -94,8 +102,8 @@ export interface BatchMergeDeps {
 }
 
 export interface HeadManifest {
-  pushAndRecord(batch: MergeQueueBatch, member: QueueEntry, survivorIndex: number, stackPath: string, baseCommit: string, env: Record<string, string>): Promise<void>;
-  validateHead(batch: MergeQueueBatch, member: QueueEntry): void | Promise<void>;
+  pushAndRecord(batch: MergeQueueBatch, member: QueueEntry, survivorIndex: number, stackPath: string, baseCommit: string, env: Record<string, string>, expectedTree?: string): Promise<void>;
+  validateHead(batch: MergeQueueBatch, member: QueueEntry, expectedTree?: string): void | Promise<void>;
   headOf(entryId: number): { sha: string; tree: string } | undefined;
 }
 

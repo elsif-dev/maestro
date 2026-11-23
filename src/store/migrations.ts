@@ -631,6 +631,42 @@ export const migrations: Migration[] = [
       ALTER TABLE tokens ADD COLUMN holder TEXT;
     `,
   },
+  {
+    // merge-queue-batching F6 (#245): original base, operator abort, bisect memo rows, and per-run qa results.
+    id: "2026-11-19-merge-queue-bisect",
+    sql: `
+      ALTER TABLE merge_queue_batches ADD COLUMN original_base_tree TEXT;
+      ALTER TABLE merge_queue_batches ADD COLUMN aborted_at INTEGER;
+      CREATE TABLE merge_queue_batch_qa (
+        id INTEGER PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES merge_queue_batches(id),
+        member_key TEXT NOT NULL,
+        base_tree TEXT NOT NULL,
+        phase TEXT NOT NULL CHECK (phase IN ('classify', 'confirm')),
+        attempt INTEGER NOT NULL CHECK (attempt IN (1, 2)),
+        state TEXT NOT NULL CHECK (state IN ('dispatched', 'classified', 'vanished')),
+        class TEXT CHECK (class IN ('green', 'real_red', 'inconclusive')),
+        tested_tree TEXT,
+        qa_run_id TEXT,
+        failure_count INTEGER,
+        failure_names TEXT,
+        inconclusive_reason TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (batch_id, member_key, base_tree, phase, attempt),
+        CHECK (state = 'dispatched' OR class IS NOT NULL),
+        CHECK (class IS NULL OR class != 'inconclusive' OR inconclusive_reason IS NOT NULL),
+        CHECK (state != 'vanished' OR (class = 'inconclusive' AND inconclusive_reason = 'timeout'))
+      );
+      CREATE INDEX merge_queue_batch_qa_lookup
+        ON merge_queue_batch_qa (batch_id, member_key, base_tree, phase);
+      CREATE TABLE run_qa_results (
+        run_id TEXT PRIMARY KEY REFERENCES runs (id),
+        qa_result TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL
+      );
+    `,
+  },
 ];
 
 /**

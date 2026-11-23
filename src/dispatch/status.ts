@@ -25,7 +25,7 @@ import { refFor } from "../feature/surface.ts";
 export type StatusRow = Omit<Report, "status" | "result"> & { status: RunStatus; open_questions: number; docs_url?: string; task?: { id: string; state: TaskState }; lease_wait_s?: number; lease_position?: number; lease_waiter?: "live" | "dead"; lease_error?: string; audit?: FeatureAudit };
 
 export type MachineSummary = LeaseSummary & {
-  load: { load1: number | null; freeMemBytes: number | null; cores: number | null; threshold: number | null; thresholdSource: "override" | "auto" | "unavailable" };
+  load: { load1: number | null; freeMemBytes: number | null; cores: number | null; cpuBusy?: number | null; threshold: number | null; thresholdSource: "override" | "auto" | "unavailable" };
   error?: string;
 };
 
