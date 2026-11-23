@@ -83,7 +83,7 @@ Output is JSON on stdout except `costs`, which prints a table unless `--json` is
 | `maestro answer <question-id> (--text T \| --file F)` | Answers an open question; the run goes back to `running`. |
 | `maestro send <run> --kind note\|fix-request\|stop (--text T \| --file F)` | Sends a message to a run; `--kind stop` also stops it with reason `stop: <text>`. |
 | `maestro config check` | Validates configuration and probes tier reachability. |
-| `maestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches (see [Inbox](#inbox)). |
+| `maestro mcp [--worker]` | Starts the stdio MCP server; `--worker` is the per-run server a worker's runtime launches when the MCP daemon is off (see [Inbox](#inbox)). |
 
 Start each task, feature or bug in its own named worktree with `maestro start` or the MCP `start_work` tool. It launches a Claude controller there with your prompt when the multiplexer can host the session; otherwise it returns a command to run manually. The controller dispatches its workers from that worktree.
 
@@ -109,7 +109,7 @@ For a worktree run, `worktree` reports its `branch`, `base`, commit and removal 
 
 `maestro mcp` serves the `dispatch`, `wait`, `resume`, `stop`, `status`, `costs`, `inbox`, `answer`, and `send` tools over stdio. The host must launch it with the project as its working directory. Follow [docs/setup.md](docs/setup.md) for Claude Code, Codex, OpenCode, and Grok Build registration.
 
-`maestro mcp --worker` is the other, per-run MCP server: Maestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)), so you never register or launch it by hand.
+`maestro mcp --worker` is the other, per-run MCP server: with `MAESTRO_MCP_DAEMON=off`, Maestro's runtime adapters inject it automatically for every dispatched worker (see [Inbox](#inbox)); otherwise workers on every runtime reach the shared MCP daemon over HTTP with their run token. You never register or launch it by hand.
 
 ## Multiplexers and access
 

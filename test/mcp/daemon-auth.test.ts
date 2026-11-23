@@ -135,7 +135,8 @@ test("S10: worker token exposes only worker tools for its own run checkout", asy
   const response = await f.request("tools/list", token, f.project.root, {}, sid);
   const body = await response.json() as { result?: { tools?: Array<{ name: string }> } };
   const actual = body.result?.tools?.map(tool => tool.name);
-  assert.deepEqual(actual?.sort(), expected.sort());
+  // The daemon always wires lease deps for workers (#314); the bare direct server has none.
+  assert.deepEqual(actual?.sort(), [...expected, "lease_acquire", "lease_cancel", "lease_poll", "lease_release"].sort());
   for (const controllerOnly of ["start_work", "create_worktree", "remove_worktree", "feature_start", "feature_finish", "issue_create"]) {
     assert.ok(!actual?.includes(controllerOnly), `${controllerOnly} must not leak into the worker server`);
   }

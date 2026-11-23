@@ -187,6 +187,20 @@ test("a merge-queue child gets no signoff scope even from a granting role, and i
   assert.doesNotMatch(a.argv.join("\n"), /does not narrow your task/);
 });
 
+test("F6: the queue-child qa suffix includes qa_result", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  ctx.cfg.workflow.test_command = "npm run test:quiet";
+  const tier = ctx.cfg.tiers.find((t) => t.name === "free-cloud")!;
+  const queueRun = { id: "qa-result-queue-run", role: "explorer", requested_tier: "free-cloud", label: "", tags: { test: "true", [QUEUE_CHILD_TAG]: "queue-run" }, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const };
+  const queueAttempt = buildAttempt(ctx, queueRun, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.match(queueAttempt.argv.join("\n"), /Call qa_result exactly once with the totals and the failing test names\./);
+
+  const nonQueueRun = { ...queueRun, id: "qa-result-non-queue-run", tags: { test: "true" } };
+  const nonQueueAttempt = buildAttempt(ctx, nonQueueRun, 1, { tier, model: tier.models[0]! }, ctx.cfg.roles.explorer!, "b");
+  assert.doesNotMatch(nonQueueAttempt.argv.join("\n"), /Call qa_result exactly once/);
+});
+
 test("buildAttempt includes inboxNudge with _inbox-pending and --run <run.id>", () => {
   const p = makeProject();
   const ctx = p.ctx();
@@ -630,7 +644,12 @@ test("S18/S21: last model unavailable climbs to the next usable rung, skipping u
 test("a daemon startup failure on rerun concludes that run and wait reports the other run", async () => {
   const p = makeProject();
   const probe = { ...upProbe, onPath: (b: string) => b !== "codex" };
-  const ctx = p.ctx({ probe, mcpDaemon: async () => { throw new Error("pid 123 exited before becoming healthy"); } });
+  // Both first attempts (opencode) reach the daemon; it fails only for the rerun (#299).
+  let ensures = 0;
+  const ctx = p.ctx({ probe, mcpDaemon: async () => {
+    if (++ensures > 2) throw new Error("pid 123 exited before becoming healthy");
+    return { url: "http://127.0.0.1:47990/mcp" };
+  } });
   const good = runIdOf(await dispatch(ctx, { role: "explorer", brief: "good", cwd: p.root, detach: true }));
   await until(() => p.store.getAttempt(good, 1)?.exit_code !== undefined);
   p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
@@ -651,7 +670,10 @@ test("a daemon failure during rerun does not overwrite a newer attempt or conclu
     p.bin("opencode", { stdout: fixture("opencode", "model_unavailable"), status: 1 });
     let id = "";
     let failures = 0;
+    let ensures = 0;
     const ctx = p.ctx({ probe, mcpDaemon: async () => {
+      // Attempts 1 and 2 (opencode) reach the daemon; it fails only when choosing attempt 3 (#299).
+      if (++ensures <= 2) return { url: "http://127.0.0.1:47990/mcp" };
       failures++;
       if (race === "newer") {
         const run = p.store.getRun(id)!;

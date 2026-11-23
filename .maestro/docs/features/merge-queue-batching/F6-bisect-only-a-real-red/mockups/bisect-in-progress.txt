@@ -1,0 +1,83 @@
+maestro merge-queue status
+
+ driver: running (bisect)
+ #481 testing: bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61  batch_id=batch-204
+ #482 testing: bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61  batch_id=batch-204
+ #483 testing: bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61  batch_id=batch-204
+ #484 testing: bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61  batch_id=batch-204
+
+merge_queue_status (JSON)
+{
+  "entries": [
+    {
+      "pr": 481,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 482,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 483,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 484,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    }
+  ],
+  "queue": [
+    {
+      "pr": 481,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 482,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 483,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    },
+    {
+      "pr": 484,
+      "state": "testing",
+      "batch_id": "batch-204",
+      "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+    }
+  ],
+  "lock": {
+    "state": "running"
+  },
+  "driver": {
+    "state": "running",
+    "reason": "bisect"
+  },
+  "incident": null
+}
+
+merge_queue_wait (controller; PR 481)
+{
+  "entry_id": 9101,
+  "pr": 481,
+  "pending": true,
+  "state": "testing",
+  "position": 1,
+  "batch_id": "batch-204",
+  "eta_s": 1080,
+  "batch_activity": "bisect PRs #481 #482 on 8a3f9c20d14b672e9f0c31a86bd47210c5e83f61"
+}
