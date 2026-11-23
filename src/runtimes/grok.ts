@@ -41,7 +41,10 @@ export const grok: RuntimeAdapter = {
     const front = {
       name: "maestro-worker",
       description: "Maestro worker",
-      ...(spec.inbox ? { mcpServers: [{ name: "maestro", command: spec.inbox.node, args: [spec.inbox.main, "mcp", "--worker"] }] } : {}),
+      ...(spec.inbox ? { mcpServers: [spec.inbox.url
+        // grok does not expand env references in headers, so the bearer comes from bearer_token_env_var (#299).
+        ? { name: "maestro", url: spec.inbox.url, bearer_token_env_var: "MAESTRO_RUN_TOKEN", headers: { "X-Maestro-Checkout": spec.checkout } }
+        : { name: "maestro", command: spec.inbox.node, args: [spec.inbox.main, "mcp", "--worker"] }] } : {}),
       ...(Object.keys(hooks).length ? { hooks } : {}),
     };
     const body = [spec.prompt, ...(spec.inbox ? [ROLE_PREAMBLE] : []), ...(spec.task ? [taskPreamble(spec.task.id)] : [])].join("\n\n");

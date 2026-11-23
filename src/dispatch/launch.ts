@@ -62,9 +62,12 @@ export type Ctx = {
   mcpDaemon?: () => Promise<{ url: string }>;
 };
 
-/** Resolve a Claude worker's daemon URL for this attempt; other runtimes stay on stdio. */
+/** Runtimes whose worker MCP config takes an HTTP server with a bearer header (verified per CLI, #299). */
+const DAEMON_MCP_RUNTIMES = new Set(["claude", "codex", "grok", "opencode"]);
+
+/** Resolve the shared daemon URL for this attempt's worker MCP; without a daemon, workers use stdio. */
 export async function mcpUrlForAttempt(ctx: Ctx, runtime: string): Promise<string | undefined> {
-  if (runtime !== "claude" || !ctx.mcpDaemon) return undefined;
+  if (!DAEMON_MCP_RUNTIMES.has(runtime) || !ctx.mcpDaemon) return undefined;
   return (await ctx.mcpDaemon()).url;
 }
 
@@ -349,7 +352,7 @@ export function buildAttempt(
     grants: role.grants,
     docsPaths: ctx.cfg.docs_paths,
     checkout: run.checkout,
-    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(place.tier.runtime === "claude" && mcpUrl ? { url: mcpUrl } : {}) },
+    inbox: { node: ctx.self[0]!, main: ctx.self[1]!, ...(mcpUrl ? { url: mcpUrl } : {}) },
     agentEvent,
     inboxNudge,
     agentFile: join(dir, `${run.id}.${n}.agent.md`),

@@ -333,3 +333,22 @@ test("view: agent message, command and patch starts only", () => {
   assert.deepEqual(codex.view({ type: "turn.completed" }), []);
   assert.deepEqual(codex.view(null), []);
 });
+
+test("#299: a daemon URL points the worker MCP at the daemon with its run token, with no stdio server", () => {
+  const c = codex.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "http://127.0.0.1:47990/mcp" } });
+  assert.deepEqual(c.argv, [
+    "codex", "exec", "--json", "-m", "gpt-6", "-s", "workspace-write",
+    "-c", 'mcp_servers.maestro.url="http://127.0.0.1:47990/mcp"',
+    "-c", 'mcp_servers.maestro.bearer_token_env_var="MAESTRO_RUN_TOKEN"',
+    "-c", 'mcp_servers.maestro.http_headers={"X-Maestro-Checkout"="/w/repo"}',
+    "-c", 'mcp_servers.maestro.default_tools_approval_mode="approve"',
+    "-c", 'approval_policy="never"', "--skip-git-repo-check", "--ignore-user-config", "--enable", "hooks", "--dangerously-bypass-hook-trust", "-",
+  ]);
+  assert.ok(!c.argv.join(" ").includes("--worker"));
+  assert.deepEqual(c.env, {});
+});
+
+test("#299: the daemon checkout header is TOML-quoted", () => {
+  const c = codex.command({ ...base, checkout: '/w/a "b"\\c', inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "http://127.0.0.1:1/mcp" } });
+  assert.ok(c.argv.includes('mcp_servers.maestro.http_headers={"X-Maestro-Checkout"="/w/a \\"b\\"\\\\c"}'));
+});

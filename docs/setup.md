@@ -12,7 +12,18 @@ The plugin's hooks also use HTTP: Bash lease admission posts to `/hooks/lease`, 
 
 Until step 1, the new plugin's helper command and hooks fail. The hooks fail non-blocking, and the MCP server shows failed until the rebuild. `maestro mcp --restart` reports the replacement daemon's URL and pid. If another process holds port 47990, check that process and read the daemon log at the path above. An unwritable state directory also prevents daemon startup; a user-scope stdio MCP entry is an escape hatch.
 
-For Claude workers, set `MAESTRO_MCP_DAEMON=off` to keep using stdio. You can also add a separate MCP entry under another name to run the old per-session server, for example `{"command":"maestro","args":["mcp"]}`; its tool names use that entry's name (`mcp__<name>__*`), so they differ from the plugin's. `MAESTRO_MCP_URL` can override the daemon port for launched sessions; hooks continue to use port 47990. Codex, Grok and OpenCode workers still use stdio `maestro mcp --worker`; routing them through the daemon is follow-up issue #299.
+Dispatched workers on every runtime (Claude, Codex, Grok and OpenCode) reach the daemon over HTTP with their run token as the bearer, so no per-run `maestro mcp --worker` process starts. Set `MAESTRO_MCP_DAEMON=off` to keep workers on stdio. You can also add a separate MCP entry under another name to run the old per-session server, for example `{"command":"maestro","args":["mcp"]}`; its tool names use that entry's name (`mcp__<name>__*`), so they differ from the plugin's. `MAESTRO_MCP_URL` can override the daemon port for launched sessions; hooks continue to use port 47990.
+
+How each runtime points its worker at the daemon (each was checked against the real CLI: Codex 0.171, Grok 1.0.92, OpenCode 2.4.1):
+
+| Runtime | Worker MCP config | Token |
+| --- | --- | --- |
+| Claude | `--mcp-config` entry with `type: "http"` and `headers` | `Authorization: Bearer ${MAESTRO_RUN_TOKEN}`, expanded by Claude |
+| Codex | `-c mcp_servers.maestro.url`, `http_headers` for the checkout | `bearer_token_env_var = "MAESTRO_RUN_TOKEN"` |
+| Grok | agent-file `mcpServers` entry with `url` and `headers` | `bearer_token_env_var: MAESTRO_RUN_TOKEN`; Grok does not expand `${...}` in headers |
+| OpenCode | `mcp.servers.maestro` with `type: "remote"` and `headers` | `Authorization: Bearer {env:MAESTRO_RUN_TOKEN}`, expanded by OpenCode |
+
+Every entry also sends `X-Maestro-Checkout` with the run's checkout. Stdio remains the fallback for `MAESTRO_MCP_DAEMON=off`, and for OpenCode when the checkout path contains `{env:` or `{file:`, because OpenCode would substitute those patterns in the header.
 
 ## Install
 
