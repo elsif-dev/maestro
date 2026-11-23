@@ -20,6 +20,320 @@ import { resolve as resolveBatch } from "../../src/queue/resolve.ts";
 import { mergeStack as mergeStackBoundary } from "../../src/queue/batch-merge.ts";
 import { createF6QaMap } from "../helpers/f6-qa-map.ts";
 import { createF6StackBoundary, f6DerivedTree } from "../helpers/f6-stack.ts";
+import type { MergeQueueBatch } from "../../src/store/store.ts";
+
+/**
+ * F7's driver-loop scenarios (S1, S17, S21) depend on `removeMemberAndRetest` from
+ * `src/queue/member-removal.ts` (Task 5), which `src/queue/driver.ts` (Task 10) calls internally —
+ * driver.ts exposes no new named export for that capability, so these three guard on the dependency
+ * instead. S13 is `dispatchRetest`, assumed (per the plan) to live in `src/queue/retest-dispatch.ts`
+ * (Task 7) with this shape, documented here because the plan does not pin it:
+ *
+ *   type RetestDeps = {
+ *     store: Store; clock: { now(): number };
+ *     dispatch(req: DispatchRequest): DispatchReturn;
+ *     stackCwd: string; generationRunId: string; setup: boolean;
+ *     qaBrief: string; reviewerBrief(entryId: number): string;
+ *   };
+ *   dispatchRetest(batch: MergeQueueBatch, deps: RetestDeps): Promise<unknown>;
+ */
+async function requireRemovalModule(): Promise<void> {
+  const mod = await import("../../src/queue/member-removal.ts").catch(() => ({})) as Record<string, unknown>;
+  assert.equal(typeof mod.removeMemberAndRetest, "function", "F7 removeMemberAndRetest is not implemented");
+}
+
+async function loadDispatchRetest(): Promise<(...args: unknown[]) => unknown> {
+  const mod = await import("../../src/queue/retest-dispatch.ts").catch(() => ({})) as Record<string, unknown>;
+  assert.equal(typeof mod.dispatchRetest, "function", "F7 dispatchRetest is not implemented");
+  return mod.dispatchRetest as (...args: unknown[]) => unknown;
+}
+
+/**
+ * Drives one real `merge-queue` role run through `runQueueDriver`. `dispatch` allows the first
+ * call (the merge-queue role itself) plus a handful more (the retest qa and any reviewer this
+ * generation's removal drain may fire) to succeed with fresh ids, so a correct implementation
+ * that dispatches the retest inline this same generation is not forced to throw; beyond that
+ * budget it fails out through the existing `failures >= 3` dispatch-retry stall path, so the test
+ * cannot hang even if the logic under test never calls `stop` or never settles. `wait` echoes
+ * back whatever ids it is asked about as pending for a few polls, then reports all of them
+ * concluded, regardless of whether the rejection check runs before or after it.
+ */
+function boundedDriverSeams(liveRunId: string, dispatchedRoles: string[], stopCalls: string[][]) {
+  let dispatchCalls = 0;
+  let waitCalls = 0;
+  return {
+    dispatch: async (_inner: unknown, options: { role: string }) => {
+      dispatchedRoles.push(options.role);
+      dispatchCalls++;
+      if (dispatchCalls === 1) return { run_id: liveRunId };
+      if (dispatchCalls <= 8) return { run_id: `bounded-run-${dispatchCalls}` };
+      throw new Error("F7 test stub: bounded dispatch — only the live role run and its retest dispatch(es) are modeled");
+    },
+    wait: async (_ctx: unknown, ids: readonly string[]) => {
+      waitCalls++;
+      if (waitCalls > 20) return { reports: ids.map(id => ({ run_id: id, status: "done" })), pending: [] } as never;
+      return { reports: [], pending: [...ids] } as never;
+    },
+    stop: async (ids: readonly string[], reason?: string) => { stopCalls.push([...ids]); void reason; return { stopped: [...ids], unknown: [], already_ended: [], alive: [] }; },
+    resolve: async () => ({ kind: "done" }) as never,
+    out: () => {}, sleep: async () => {},
+  };
+}
+
+test("S1: a rejection during F4 polling stops the role with the dispatch stop helper and leaves aborted_at unset", async t => {
+  await requireRemovalModule();
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 711, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 712, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "rr-a", 4), true);
+  // `dispatch` below allocates this id for the only role run this fixture models; it is not an
+  // id this test invents ahead of the real dispatch.
+  const liveRunId = "f7-live-merge-queue-run";
+  p.store.insertRun({
+    id: "rr-a", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
+    brief_path: "r.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "done",
+    concluded_at: 5, report: { result: "changes requested" },
+  });
+  p.store.mergeQueue.setLock({ driver_id: "f7-s1", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  const stopCalls: string[][] = [];
+  await runQueueDriver(ctx, { driverId: "f7-s1" }, boundedDriverSeams(liveRunId, dispatchedRoles, stopCalls) as never);
+  assert.ok(stopCalls.some(ids => ids.includes(liveRunId)), "the live merge-queue role run must be stopped through the dispatch stop helper");
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.aborted_at, undefined, "a rejection takeover must not set aborted_at");
+});
+
+function dispatchRetestDeps(f: ReturnType<typeof createFakeDrain>) {
+  return { store: f.store, clock: { now: () => 10 }, dispatch: (req: unknown) => f.dispatch(req as never),
+    stackCwd: "/stack", generationRunId: "gen-1", setup: false, qaBrief: "qa", reviewerBrief: () => "rev" };
+}
+
+/** Builds a batch with two survivors already past a restack: needs_retest=1, removal_entry_id
+ * null, qa_run_id null, aborted_at unset, expected trees complete, batch open — every gate
+ * dispatchRetest must check satisfied at once. Each S13 case below violates exactly one. */
+function readyRetestBatch(f: ReturnType<typeof createFakeDrain>) {
+  const a = f.store.mergeQueue.insert({ pr: 751, branch: "a", worktree: "/owner/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = f.store.mergeQueue.insert({ pr: 752, branch: "b", worktree: "/owner/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }], 4), true);
+  const commitRestack = (f.store.mergeQueue.batches as unknown as { commitRestack?: (...args: unknown[]) => boolean }).commitRestack;
+  assert.equal(typeof commitRestack, "function", "F7 Store.mergeQueue.batches.commitRestack is not implemented");
+  const survivors = [{ entry_id: a.id, expected_tree: "ta2", merged_diff_id: "d1" }, { entry_id: b.id, expected_tree: "tb2", merged_diff_id: "d2" }];
+  assert.equal(commitRestack!(batch.id, "base", "base2", survivors, [], 5, true), true);
+  const ready = f.store.mergeQueue.batches.readOpen({ id: batch.id })! as unknown as MergeQueueBatch & { needs_retest?: number; removal_entry_id?: number };
+  assert.equal(ready.needs_retest, 1);
+  assert.equal(ready.removal_entry_id, undefined);
+  assert.equal(ready.qa_run_id, undefined);
+  assert.equal(ready.aborted_at, undefined);
+  return { a, b, batch: ready };
+}
+
+function setBatchColumn(f: ReturnType<typeof createFakeDrain>, batchId: number, column: string, value: unknown) {
+  const db = new DatabaseSync(f.dbPath);
+  try { db.prepare(`UPDATE merge_queue_batches SET ${column} = ? WHERE id = ?`).run(value as never, batchId); } finally { db.close(); }
+}
+
+test("S13: the retest dispatch gate and first-qa protection", async t => {
+  const dispatchRetest = await loadDispatchRetest();
+
+  await t.test("a fresh batch with needs_retest 0 must not steal F4's first qa", async () => {
+    const f = createFakeDrain();
+    try {
+      const a = f.store.mergeQueue.insert({ pr: 721, branch: "a", worktree: "/owner/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+      const fresh = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id], at: 3 });
+      await dispatchRetest(fresh, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0, "a fresh batch with needs_retest 0 must not call the removal helper or steal F4's first qa");
+    } finally { f.close(); }
+  });
+
+  await t.test("needs_retest 0 on an otherwise-ready batch still refuses", async () => {
+    const f = createFakeDrain();
+    try {
+      const { batch } = readyRetestBatch(f);
+      setBatchColumn(f, batch.id, "needs_retest", 0);
+      const stale = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      await dispatchRetest(stale, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0);
+    } finally { f.close(); }
+  });
+
+  await t.test("a set removal_entry_id refuses even with needs_retest 1", async () => {
+    const f = createFakeDrain();
+    try {
+      const { a, batch } = readyRetestBatch(f);
+      setBatchColumn(f, batch.id, "removal_entry_id", a.id);
+      const stale = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      await dispatchRetest(stale, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0, "a pending removal must finish before the retest qa is dispatched");
+    } finally { f.close(); }
+  });
+
+  await t.test("a set qa_run_id refuses — a second qa is never attached on top of the first", async () => {
+    const f = createFakeDrain();
+    try {
+      const { batch } = readyRetestBatch(f);
+      setBatchColumn(f, batch.id, "qa_run_id", "already-running");
+      const stale = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      await dispatchRetest(stale, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0);
+    } finally { f.close(); }
+  });
+
+  await t.test("aborted_at set refuses", async () => {
+    const f = createFakeDrain();
+    try {
+      const { batch } = readyRetestBatch(f);
+      assert.ok(f.store.mergeQueue.batches.abortOpen(6) >= 1);
+      const stale = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.notEqual(stale.aborted_at, undefined);
+      await dispatchRetest(stale, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0, "aborted_at suppresses the retest dispatch");
+    } finally { f.close(); }
+  });
+
+  await t.test("an incomplete expected tree on a survivor refuses", async () => {
+    const f = createFakeDrain();
+    try {
+      const { b, batch } = readyRetestBatch(f);
+      const db = new DatabaseSync(f.dbPath);
+      try { db.prepare("UPDATE merge_queue_batch_members SET expected_tree = NULL WHERE batch_id = ? AND entry_id = ?").run(batch.id, b.id); } finally { db.close(); }
+      const stale = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      await dispatchRetest(stale, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0);
+    } finally { f.close(); }
+  });
+
+  await t.test("a closed batch refuses even if the caller's snapshot still shows needs_retest 1", async () => {
+    const f = createFakeDrain();
+    try {
+      const { a, b, batch } = readyRetestBatch(f);
+      assert.equal(f.store.mergeQueue.cas(a.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-a", updated_at: 7 }), true);
+      assert.equal(f.store.mergeQueue.cas(b.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-b", updated_at: 7 }), true);
+      assert.equal(f.store.mergeQueue.batches.closeTerminal(batch.id, 8), true);
+      assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the batch is now closed");
+      await dispatchRetest(batch, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0, "dispatchRetest must re-check openness through the store, not trust a stale snapshot");
+    } finally { f.close(); }
+  });
+
+  await t.test("an external-move restack (needsRetest: false) never sets the gate", async () => {
+    const f = createFakeDrain();
+    try {
+      const a = f.store.mergeQueue.insert({ pr: 761, branch: "a", worktree: "/owner/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+      const fresh = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(fresh.id, [{ entry_id: a.id, expected_tree: "ta" }], 4), true);
+      const commitRestack = (f.store.mergeQueue.batches as unknown as { commitRestack?: (...args: unknown[]) => boolean }).commitRestack!;
+      assert.equal(commitRestack(fresh.id, "base", "external-base", [{ entry_id: a.id, expected_tree: "ta-ext", merged_diff_id: "d-ext" }], [], 5, false), true);
+      const afterExternalMove = f.store.mergeQueue.batches.readOpen({ id: fresh.id })! as unknown as MergeQueueBatch & { needs_retest?: number };
+      assert.equal(afterExternalMove.needs_retest ?? 0, 0, "external move must not set needs_retest");
+      await dispatchRetest(afterExternalMove, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 0);
+    } finally { f.close(); }
+  });
+
+  await t.test("every gate satisfied dispatches once, then stays idempotent", async () => {
+    const f = createFakeDrain();
+    try {
+      const { batch } = readyRetestBatch(f);
+      f.scriptQa({ tests_run: 1, failures: 0 });
+      f.scriptReviewer("approve"); f.scriptReviewer("approve");
+      await dispatchRetest(batch, dispatchRetestDeps(f));
+      assert.equal(f.dispatchCount("qa"), 1);
+      const stackCall = f.calls.find(c => c.role === "qa");
+      assert.equal(stackCall?.cwd, "/stack");
+      const afterFirstQa = f.store.mergeQueue.batches.readOpen({ id: batch.id });
+      assert.equal((afterFirstQa as unknown as { needs_retest?: number } | undefined)?.needs_retest, 0, "attachQaRun must clear needs_retest in the same write");
+
+      const dispatchedBefore = f.calls.length;
+      await dispatchRetest(afterFirstQa!, dispatchRetestDeps(f));
+      assert.equal(f.calls.length, dispatchedBefore, "a second call with qa_run_id already set must not dispatch another qa");
+    } finally { f.close(); }
+  });
+});
+
+test("S17: an aborted batch removes but does not dispatch a retest", async t => {
+  await requireRemovalModule();
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 731, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id], at: 2 });
+  assert.equal(p.store.mergeQueue.batches.abortOpen(3) >= 1, true);
+  p.store.mergeQueue.setLock({ driver_id: "f7-s17", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  await runQueueDriver(ctx, { driverId: "f7-s17" }, {
+    dispatch: throwingDispatchStub(dispatchedRoles),
+    wait: async () => ({ reports: [], pending: [] } as never),
+    stop: async () => ({ stopped: [], unknown: [], already_ended: [], alive: [] }),
+    resolve: async () => ({ kind: "done" }) as never,
+    out: () => {}, sleep: async () => {},
+  } as never);
+  assert.ok(!dispatchedRoles.includes("qa"), "an aborted batch must not dispatch the retest qa");
+  assert.ok(!dispatchedRoles.includes("merge-queue"), "an aborted batch must not dispatch the merge-queue role");
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.aborted_at, 3, "the aborted flag must stay set, not be cleared by F7");
+});
+
+test("S21: one removal at a time before the retest dispatch", async t => {
+  await requireRemovalModule();
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  // a and b are both concluded not-approve; c is approved and must survive both removals.
+  const a = p.store.mergeQueue.insert({ pr: 741, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 742, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const c = p.store.mergeQueue.insert({ pr: 743, branch: "c", worktree: p.root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id, c.id], at: 4 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }, { entry_id: c.id, expected_tree: "tc" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 5), true);
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "rr-a", 5), true);
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "rr-b", 5), true);
+  assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, c.id, "rr-c", 5), true);
+  const liveRunId = "f7-s21-merge-queue-run";
+  for (const [runId, entry] of [["rr-a", a], ["rr-b", b]] as const) {
+    p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
+      brief_path: "r.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "done",
+      concluded_at: 5, report: { result: `changes requested for ${entry.pr}` } });
+  }
+  p.store.mergeQueue.setLock({ driver_id: "f7-s21", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+  const dispatchedRoles: string[] = [];
+  const stopCalls: string[][] = [];
+  // Ordering evidence: snapshot each entry's state at the moment of every dispatch call. A
+  // correct one-at-a-time drain can only reach a "qa" dispatch once *both* a and b already show
+  // bounced in the store; a bulk/concurrent bug could instead let the qa jump ahead of the
+  // second removal, or ahead of both.
+  const dispatchSnapshots: Array<{ role: string; aState?: string; bState?: string }> = [];
+  const seams = boundedDriverSeams(liveRunId, dispatchedRoles, stopCalls);
+  await runQueueDriver(ctx, { driverId: "f7-s21" }, {
+    ...seams,
+    dispatch: async (inner: unknown, options: { role: string }) => {
+      const result = await seams.dispatch(inner, options);
+      dispatchSnapshots.push({ role: options.role, aState: p.store.mergeQueue.get(a.id)?.state, bState: p.store.mergeQueue.get(b.id)?.state });
+      return result;
+    },
+  } as never);
+
+  assert.equal(p.store.mergeQueue.get(a.id)?.state, "bounced");
+  assert.equal(p.store.mergeQueue.get(b.id)?.state, "bounced");
+  assert.equal(p.store.mergeQueue.get(c.id)?.state, "integrating", "the approved survivor must not itself be touched by the drain");
+  const qaDispatches = dispatchSnapshots.filter(s => s.role === "qa");
+  for (const snapshot of qaDispatches) {
+    assert.equal(snapshot.aState, "bounced", "the retest qa must not be dispatched before PR a's removal has committed");
+    assert.equal(snapshot.bState, "bounced", "the retest qa must not be dispatched before PR b's removal has committed");
+  }
+  assert.equal(qaDispatches.length, 1, "exactly one retest qa is dispatched, only once both rejections have drained");
+  // A bulk/concurrent removal bug would also leave the batch in a torn state (a stuck
+  // removal_entry_id, or a restack derived from a stale pre-removal member list). Draining one
+  // rejection at a time instead leaves one coherent, fully-settled restack reflecting both
+  // removals: no pending removal, and the survivor's own expected tree has moved off its
+  // pre-removal value because it was restacked after both a and b were gone.
+  const finalBatch = p.store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as (MergeQueueBatch & { removal_entry_id?: number; needs_retest?: number }) | undefined;
+  assert.ok(finalBatch, "the survivor keeps the batch open");
+  assert.equal(finalBatch!.removal_entry_id, undefined, "no removal is left pending after the drain");
+  const survivorRow = finalBatch!.members.find(m => m.entry_id === c.id);
+  assert.ok(survivorRow, "c is still an active member");
+  assert.notEqual(survivorRow!.expected_tree, "tc", "c must have been restacked after both removals, not left on its pre-removal tree");
+});
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
   const f = createFakeDrain(); t.after(() => f.close());

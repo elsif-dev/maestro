@@ -9,6 +9,49 @@ import type { Run, Store } from "../../src/store/store.ts";
 import type { FeatureAudit } from "../../src/feature/gate-audit-events.ts";
 import { tempDir } from "../helpers/tmp.ts";
 import { openLease } from "../../src/lease/db.ts";
+import { BATCH_ENABLED } from "../../src/queue/window.ts";
+
+test("S23: the F7 migration appends after the bisect id and opens old stores", () => {
+  const ids = migrations.map(migration => migration.id);
+  const bisect = ids.indexOf("2026-11-19-merge-queue-bisect");
+  assert.equal(ids.filter(id => id === "2026-11-19-merge-queue-member-removal").length, 1);
+  assert.equal(ids[bisect + 1], "2026-11-19-merge-queue-member-removal");
+  assert.equal(BATCH_ENABLED, false);
+
+  const db = new DatabaseSync(tmpDb());
+  try {
+    const bisectIndex = migrations.findIndex(m => m.id === "2026-11-19-merge-queue-bisect");
+    assert.notEqual(bisectIndex, -1);
+    migrate(db, migrations.slice(0, bisectIndex + 1));
+    db.prepare(`INSERT INTO merge_queue (id, pr, branch, worktree, report_to, enqueued_at, state, updated_at)
+      VALUES (1, 901, 'a', '/w/a', 'o', 1, 'integrating', 1)`).run();
+    db.prepare(`INSERT INTO merge_queue_batches (id, state, base_tree, claimed_at, updated_at)
+      VALUES (1, 'open', 'base', 1, 1)`).run();
+    db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (1, 1, 0)").run();
+    migrate(db, migrations);
+    assert.ok(hasColumn(db, "merge_queue_batches", "needs_retest"));
+    assert.ok(hasColumn(db, "merge_queue_batches", "removal_entry_id"));
+    assert.ok(hasColumn(db, "merge_queue_batch_members", "merged_diff_id"));
+    const batch = db.prepare("SELECT * FROM merge_queue_batches WHERE id = 1").get() as Record<string, unknown>;
+    assert.equal(batch.needs_retest, 0, "needs_retest defaults to 0 for a batch that predates the column");
+    assert.equal(batch.removal_entry_id, null, "removal_entry_id stays null for a pre-existing open batch");
+    const member = db.prepare("SELECT * FROM merge_queue_batch_members WHERE batch_id = 1 AND entry_id = 1").get() as Record<string, unknown>;
+    assert.equal(member.merged_diff_id, null, "merged_diff_id stays null for a pre-existing member");
+  } finally { db.close(); }
+
+  const leasePath = join(tempDir("f7-lease-schema-"), "leases.db");
+  openLease(leasePath, {
+    env: {}, homedir: () => "/tmp", now: () => 1, procStart: () => null, bootId: () => null,
+    readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 8 },
+  });
+  const leaseDb = new DatabaseSync(leasePath, { readOnly: true });
+  try {
+    assert.equal((leaseDb.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 1, "F7 must not bump the lease database major version");
+    const tables = leaseDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+    assert.deepEqual(tables.map(r => r.name), ["explicit_receipt", "lease", "lease_meta", "lease_sample"], "F7 must not add or remove lease tables");
+  } finally { leaseDb.close(); }
+});
 
 test("S3: project batch migrations do not change the lease database major version or tables", () => {
   const leasePath = join(tempDir("f4-lease-schema-"), "leases.db");

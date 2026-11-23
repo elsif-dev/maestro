@@ -6,6 +6,18 @@ import { openStore } from "../../src/store/sqlite.ts";
 import type { Store } from "../../src/store/store.ts";
 import { QueueError, claimNext, dequeueEntry, enqueueEntry, resetActive, transition } from "../../src/queue/queue.ts";
 
+test("S14: a queued non-member dequeue stays the single-entry path", () => {
+  const store = tmpStore();
+  try { const row = enqueueEntry(store, 1, req(900)); assert.equal(dequeueEntry(store, 2, row.entry.pr).state, "dequeued"); assert.equal(store.mergeQueue.batches.listOpen().length, 0); }
+  finally { store.close(); }
+});
+test("S15: queueDequeue still throws the merging QueueError", () => {
+  const store = tmpStore(); const row = enqueueEntry(store, 1, req(901)); claimNext(store, 2);
+  transition(store, 3, row.entry.pr, "testing"); transition(store, 4, row.entry.pr, "reviewing"); transition(store, 5, row.entry.pr, "merging");
+  try { assert.throws(() => dequeueEntry(store, 6, row.entry.pr), (error: unknown) => error instanceof QueueError && error.code === "merging"); }
+  finally { store.close(); }
+});
+
 function tmpStore(): Store {
   return openStore(join(tempDir("maestro-queue-"), "db.sqlite"));
 }

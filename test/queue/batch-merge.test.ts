@@ -196,6 +196,114 @@ test("S4: certain gate refusal bounces only that member and restacks survivors",
   await assertRestackActivity(t, x, x.entries.slice(1), `restacked after PR #${x.entries[0]!.pr} removal; new QA required`);
 });
 
+test("F5 S4 carryover: a gate refusal bounces only its member and uses removal", async t => {
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  x.f.scriptPrMerge({ result: { pr: entry.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /required check failed/);
+  const batch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  assert.equal(batch.qa_run_id, undefined);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, `restacked after PR #${entry.pr} removal; new QA required`);
+});
+
+test("S13: an external move keeps review_run_id when the own diff is unchanged", async t => {
+  const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8" }).trim();
+  const repo = tempDir("f7-s13-repo-");
+  const origin = tempDir("f7-s13-origin-");
+  git(origin, "init", "-q", "--bare");
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.invalid");
+  git(repo, "config", "user.name", "Test");
+  writeFileSync(join(repo, ".gitignore"), ".maestro/\n");
+  writeFileSync(join(repo, "base.txt"), "base\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  const oldBaseTree = git(repo, "rev-parse", "HEAD^{tree}");
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "push", "-q", "origin", "main:refs/heads/main");
+
+  const ownerA = join(repo, ".maestro", "worktrees", "owner-a");
+  mkdirSync(dirname(ownerA), { recursive: true });
+  git(repo, "worktree", "add", "-qb", "feature-a", ownerA);
+  writeFileSync(join(ownerA, "a.txt"), "own line a\n");
+  git(ownerA, "add", "."); git(ownerA, "commit", "-qm", "feature a");
+  const sourceA = git(ownerA, "rev-parse", "HEAD");
+  const firstExpectedTree = git(ownerA, "rev-parse", "HEAD^{tree}");
+
+  const ownerB = join(repo, ".maestro", "worktrees", "owner-b");
+  mkdirSync(dirname(ownerB), { recursive: true });
+  git(repo, "worktree", "add", "-qb", "feature-b", ownerB);
+  git(ownerB, "merge", "-q", "feature-a");
+  writeFileSync(join(ownerB, "b.txt"), "own line b\n");
+  git(ownerB, "add", "."); git(ownerB, "commit", "-qm", "feature b");
+  const sourceB = git(ownerB, "rev-parse", "HEAD");
+  const secondExpectedTree = git(ownerB, "rev-parse", "HEAD^{tree}");
+
+  writeFileSync(join(repo, "advance.txt"), "main advanced\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "main advanced");
+  git(repo, "push", "-q", "origin", "main:refs/heads/main");
+  const fetchedBaseTree = git(repo, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(fetchedBaseTree, oldBaseTree);
+
+  const f = createFakeDrain();
+  const entryA = f.store.mergeQueue.insert({ pr: 8301, branch: "feature-a", worktree: ownerA, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const entryB = f.store.mergeQueue.insert({ pr: 8302, branch: "feature-b", worktree: ownerB, report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = f.store.mergeQueue.batches.open({ base_tree: oldBaseTree, entry_ids: [entryA.id, entryB.id], at: 2 });
+  const stackPath = join(repo, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
+  const stack = createStackGitBoundary({ repo, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { f.close(); try { stack.removeStack(batch.id, stackPath); } catch { /* already removed */ } });
+  assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: oldBaseTree, updated_at: 2 }), true);
+  const trees = [{ entry_id: entryA.id, expected_tree: firstExpectedTree }, { entry_id: entryB.id, expected_tree: secondExpectedTree }];
+  assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3), true);
+  assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entryA.id, "review-a", 4), true);
+  assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entryB.id, "review-b", 4), true);
+  assert.equal(f.store.mergeQueue.batches.recordSourceSha(batch.id, entryA.id, sourceA, 5), true);
+  assert.equal(f.store.mergeQueue.batches.recordSourceSha(batch.id, entryB.id, sourceB, 5), true);
+  f.store.mergeQueue.setLock({ driver_id: "f7-s13", generation: 1, state: "running", run_id: "run", heartbeat_at: 5, run_allowlist: [] });
+
+  const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const env = { PATH: dirname(gitBin) };
+  const { gitMergedDiff } = await import("../../src/queue/merged-diff.ts").catch(() => ({})) as Record<string, unknown>;
+  assert.equal(typeof gitMergedDiff, "function", "F7 gitMergedDiff is not implemented");
+
+  stack.prepareStack(batch.id, stackPath, oldBaseTree);
+  const firstOldApply = stack.apply({ ...entryA, sourceSha: sourceA }, stackPath);
+  assert.equal(firstOldApply.class, "clean");
+  const secondOldApply = stack.apply({ ...entryB, sourceSha: sourceB }, stackPath);
+  assert.equal(secondOldApply.class, "clean");
+
+  const { restackSurvivors } = await import("../../src/queue/batch-restack.ts");
+  restackSurvivors(f.store, batch.id, fetchedBaseTree, stack, { run_id: "run", generation: 1 }, repo, { now: () => 10 },
+    { repo, mainRef: "main", env });
+
+  const diff = (gitMergedDiff as (repo: string, env: Record<string, string>) => { patchId(parentTree: string, resultTree: string): string })(repo, env);
+  const afterA = f.store.mergeQueue.batches.readOpen({ id: batch.id })!.members.find(m => m.entry_id === entryA.id)!.expected_tree!;
+  const afterB = f.store.mergeQueue.batches.readOpen({ id: batch.id })!.members.find(m => m.entry_id === entryB.id)!.expected_tree!;
+  assert.equal(
+    diff.patchId(oldBaseTree, firstOldApply.tree!),
+    diff.patchId(fetchedBaseTree, afterA),
+    "PR A's own merged diff must be unchanged by the external move",
+  );
+  assert.equal(
+    diff.patchId(firstOldApply.tree!, secondOldApply.tree!),
+    diff.patchId(afterA, afterB),
+    "PR B's own merged diff must be unchanged by the external move",
+  );
+
+  const saved = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+  const memberA = saved.members.find(m => m.entry_id === entryA.id) as (typeof saved.members[number] & { merged_diff_id?: string });
+  const memberB = saved.members.find(m => m.entry_id === entryB.id) as (typeof saved.members[number] & { merged_diff_id?: string });
+  assert.equal(memberA.merged_diff_id, diff.patchId(fetchedBaseTree, afterA), "commitRestack must store the after id computed with the fetched tree as PR A's parent");
+  assert.equal(memberB.merged_diff_id, diff.patchId(afterA, afterB), "commitRestack must store the after id computed with PR A's new expected tree as PR B's parent");
+  assert.equal(memberA.review_run_id, "review-a", "an unchanged own diff must keep the approve");
+  assert.equal(memberB.review_run_id, "review-b");
+  assert.equal((saved as unknown as { needs_retest?: number }).needs_retest ?? 0, 0, "external move must not set needs_retest");
+  assert.equal((saved as unknown as { removal_entry_id?: number }).removal_entry_id, undefined);
+});
+
 test("S4: refusal of the final non-terminal member closes without restacking", async t => {
   const x = fixture(t, 1);
   x.f.scriptPrMerge({ result: { pr: x.entries[0]!.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
