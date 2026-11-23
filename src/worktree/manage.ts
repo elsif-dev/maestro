@@ -89,6 +89,21 @@ async function reopenWorktree(
   return withPorts(ctx, { branch: o.branch, path: o.path, base, workspace: opened.ref, services: o.services });
 }
 
+/** Repoints a worktree's saved issue, which pr_create's `Closes` line and pr_merge's fallback read. */
+export async function relinkWorktree(ctx: Ctx, o: { cwd: string; issue: string }): Promise<{ path: string; issue: string; previous: string | null }> {
+  let path: string;
+  try { path = git(o.cwd, ctx.env, "rev-parse", "--show-toplevel"); }
+  catch { throw new UsageError(`not in a git checkout: ${o.cwd}`); }
+  const raw = ctx.store.muxState.get("worktree", path);
+  if (raw === undefined) throw new UsageError(`no Maestro worktree at ${path}`);
+  const saved = JSON.parse(raw) as Saved;
+  const tracker = trackerFor(ctx.cfg, { env: ctx.env });
+  const issue = tracker ? (await tracker.get(o.issue)).ref : o.issue.trim();
+  if (!issue) throw new UsageError("issue ref is required");
+  ctx.store.muxState.set("worktree", path, JSON.stringify({ ...saved, issue } satisfies Saved));
+  return { path, issue, previous: saved.issue ?? null };
+}
+
 export async function startWork(
   ctx: Ctx,
   o: { branch?: string; prompt?: string; issue?: string; issueLabels?: string[]; base?: string; mux?: MuxName; services?: string[]; reportTo?: string; reopen?: boolean },

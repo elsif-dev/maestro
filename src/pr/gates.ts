@@ -20,7 +20,8 @@ export type GateDeps = {
   store: Store; env: Record<string, string>; cfg: Config;
   tracker: Tracker | null;
   feature: { root: string; ref: FeatureRef; base: string } | null;
-  issueRef: string | null;
+  /** Issues whose open blockers fail the blocking-issues gate. */
+  issueRefs: string[];
   changedPaths: string[];
 };
 
@@ -128,10 +129,13 @@ export async function evaluateGates(d: GateDeps, o: { worktree: string; pr: numb
     return count ? fail(`${count} unresolved review thread${count === 1 ? "" : "s"}`) : pass("all review threads resolved");
   });
   await add("blocking-issues", async () => {
-    if (!d.issueRef || !d.tracker?.relations) return pass("no linked issue");
-    const relations = await d.tracker.relations(d.issueRef);
-    const blocker = relations.blockedBy.find(ticket => ticket.state === "open");
-    return blocker ? fail(`${blocker.ref} blocks ${d.issueRef} and is open`) : pass("no open blockers");
+    if (!d.issueRefs.length || !d.tracker?.relations) return pass("no linked issue");
+    for (const ref of d.issueRefs) {
+      const relations = await d.tracker.relations(ref);
+      const blocker = relations.blockedBy.find(ticket => ticket.state === "open");
+      if (blocker) return fail(`${blocker.ref} blocks ${ref} and is open`);
+    }
+    return pass("no open blockers");
   });
   await add("docs-approved", () => {
     if (!d.feature) return na();

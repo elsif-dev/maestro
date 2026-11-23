@@ -337,6 +337,8 @@ export interface Store {
       recordSourceSha(id: number, entryId: number, sourceSha: string, at: number): boolean;
       sourceShaOf(id: number, entryId: number): string | undefined;
       forEntry(entryId: number): number | undefined;
+      /** Newest closed classed `duration_ms` values, length at most `cap`. Does not prune. */
+      recentDurations(cap: number): number[];
     };
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;

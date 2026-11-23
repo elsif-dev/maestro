@@ -1,0 +1,4 @@
+$ maestro ux check checkout-review
+settled.json:1: approved review is unhashed: settled.json missing
+settled: unhashed
+exit code: 1

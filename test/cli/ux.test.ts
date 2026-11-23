@@ -179,8 +179,85 @@ test("ux check --json wraps findings in {findings} and still exits 1", async () 
   await maestro(p, ["ux", "init", "check-test-json", "--json"]);
   const out = await maestro(p, ["ux", "check", "check-test-json", "--json"]);
   assert.equal(out.code, 1);
-  assert.ok(Array.isArray(out.json.findings), JSON.stringify(out.json));
+  assert.deepEqual(Object.keys(out.json).sort(), ["findings", "settled"]);
+  assert.equal(out.json.settled, "draft");
+  assert.equal(out.stdout.includes("settled:"), false);
   assert.ok(out.json.findings.length > 0);
+});
+
+test("ux check human output ends with its settlement state", async () => {
+  const p = makeProject(); commitInit(p.root);
+  await maestro(p, ["ux", "init", "state-line", "--json"]);
+  const out = await maestro(p, ["ux", "check", "state-line"]);
+  assert.equal(out.code, 1);
+  assert.match(out.stdout, /settled: draft\n$/);
+});
+
+/** Build an Approved review whose manifest matches the live renderables, with optional drift. */
+async function approvalFixture(p: Project, slug: string, o: { manifest?: "missing" | "corrupt"; mutate?: boolean } = {}) {
+  const initOut = await maestro(p, ["ux", "init", slug, "--json"]);
+  const dir = initOut.json.dir as string;
+  const mockups = join(dir, "mockups");
+  writeFileSync(join(mockups, "a.html"), "<html></html>");
+  writeFileSync(join(dir, "ux.md"), readFileSync(join(dir, "ux.md"), "utf8")
+    .replace("**Status:** Draft", "**Status:** Approved")
+    .replace("## Screens and states\n\n", "## Screens and states\n\n- Home — mockups/a.html\n\n")
+    .replace("## Changes from current app\n\nnone\n", "## Changes from current app\n\n- added a button\n"));
+  const { hashRenderables } = await import("../../src/ux/renderables.ts");
+  if (o.manifest !== "missing") {
+    const record = o.manifest === "corrupt" ? "{" : `${JSON.stringify(hashRenderables(mockups))}\n`;
+    writeFileSync(join(dir, "settled.json"), record);
+  }
+  if (o.mutate) writeFileSync(join(mockups, "a.html"), "<html>changed after approval</html>");
+  return dir;
+}
+
+test("ux check reports settled for a clean Approved review", async () => {
+  const p = makeProject(); commitInit(p.root);
+  await approvalFixture(p, "settled-review");
+  const human = await maestro(p, ["ux", "check", "settled-review"]);
+  assert.equal(human.code, 0, human.stderr);
+  assert.equal(human.stdout, "No findings.\nsettled: settled\n");
+  const json = await maestro(p, ["ux", "check", "settled-review", "--json"]);
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(json.json, { findings: [], settled: "settled" });
+  assert.equal(json.stdout.includes("settled:"), false);
+});
+
+test("ux check reports changed, unhashed, and invalid with exit 1 and matching final line and JSON", async () => {
+  const states: Array<{ slug: string; opts: { manifest?: "missing" | "corrupt"; mutate?: boolean }; settled: string }> = [
+    { slug: "changed-review", opts: { mutate: true }, settled: "changed" },
+    { slug: "unhashed-review", opts: { manifest: "missing" }, settled: "unhashed" },
+    { slug: "invalid-review", opts: { manifest: "corrupt" }, settled: "invalid" },
+  ];
+  for (const state of states) {
+    const p = makeProject(); commitInit(p.root);
+    await approvalFixture(p, state.slug, state.opts);
+    const human = await maestro(p, ["ux", "check", state.slug]);
+    assert.equal(human.code, 1, `${state.slug}: ${human.stderr}`);
+    assert.match(human.stdout, new RegExp(`settled: ${state.settled}\\n$`));
+    const json = await maestro(p, ["ux", "check", state.slug, "--json"]);
+    assert.equal(json.code, 1, `${state.slug}: ${json.stderr}`);
+    assert.equal(json.json.settled, state.settled);
+    assert.ok(json.json.findings.length > 0);
+  }
+});
+
+test("ux check on a Draft with a broken mockups tree exits 1 and stays draft", async () => {
+  const p = makeProject(); commitInit(p.root);
+  const initOut = await maestro(p, ["ux", "init", "draft-broken", "--json"]);
+  const dir = initOut.json.dir as string;
+  writeFileSync(join(dir, "ux.md"), readFileSync(join(dir, "ux.md"), "utf8")
+    .replace("## Screens and states\n\n", "## Screens and states\n\n- Home — mockups/a.html\n\n"));
+  rmSync(join(dir, "mockups"), { recursive: true, force: true });
+  const human = await maestro(p, ["ux", "check", "draft-broken"]);
+  assert.equal(human.code, 1, human.stderr);
+  assert.match(human.stdout, /settled: draft\n$/);
+  assert.match(human.stdout, /invalid renderable tree/);
+  const json = await maestro(p, ["ux", "check", "draft-broken", "--json"]);
+  assert.equal(json.code, 1, json.stderr);
+  assert.equal(json.json.settled, "draft");
+  assert.ok(json.json.findings.some((f: { path: string; message: string }) => f.path.endsWith("mockups") && /invalid renderable tree/.test(f.message)));
 });
 
 test("CLI --json and MCP structuredContent agree on shape for versions and check", async () => {

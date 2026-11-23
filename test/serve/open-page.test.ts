@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -13,6 +13,71 @@ import { assignPorts } from '../../src/ports/assign.ts';
 import { openPage } from '../../src/serve/open.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { fakeGh } from '../helpers/fake-gh.ts';
+import { tempDir } from '../helpers/tmp.ts';
+import { initRepo } from '../helpers/git.ts';
+
+test('the F11 sign-off seed is repeatable, byte-correct, and confined to its throwaway worktree', () => {
+  const root = tempDir('maestro-f11-seed-');
+  const tmp = tempDir('maestro-f11-seed-tmp-');
+  initRepo(root);
+  const folder = '.maestro/docs/features/agent-gates-mockup-ux/F11-ux-review-on-the-rendered-page';
+  const script = join(root, folder, 'signoff-seed.sh');
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, readFileSync(join(process.cwd(), folder, 'signoff-seed.sh')));
+  writeFileSync(join(root, 'README.md'), 'original checkout\n');
+  const env = {
+    PATH: process.env.PATH ?? '', HOME: root, TMPDIR: tmp,
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+  };
+  execFileSync('git', ['-C', root, 'add', '-A'], { env });
+  execFileSync('git', ['-C', root, 'commit', '-qm', 'init'], { env });
+  const gitCommon = execFileSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { env, encoding: 'utf8' }).trim();
+  const stateFile = join(gitCommon, 'f11-signoff-seed-worktree');
+  const other = join(root, '.maestro/docs/ux/another-review');
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, 'keep.txt'), 'untouched');
+  const run = (...args: string[]) => execFileSync('bash', [script, ...args], { env, encoding: 'utf8' });
+
+  run('--settle-copy');
+  const firstWorktree = readFileSync(stateFile, 'utf8').trim();
+  const slug = join(firstWorktree, '.maestro/docs/ux/f11-rendered-review');
+  const files = [
+    'ux.md', 'mockups/checkout.html', 'mockups/output.txt',
+    'mockups/errors/failure.ansi', 'mockups/nested/confirmation.htm', 'mockups/style.css',
+  ];
+  const first = files.map((file) => readFileSync(join(slug, file)));
+  assert.match(first[0]!.toString(), /\*\*Status:\*\* Draft/);
+  assert.equal(existsSync(join(slug, '.gitignore')), false);
+  const inventory = (dir: string, prefix = ''): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    return entry.isDirectory() ? inventory(join(dir, entry.name), path) : [path];
+  });
+  assert.deepEqual(
+    inventory(join(slug, 'mockups')).filter((file) => /\.(?:html|htm|txt|ansi)$/.test(file)).sort(),
+    ['checkout.html', 'errors/failure.ansi', 'nested/confirmation.htm', 'output.txt'],
+  );
+  assert.deepEqual(readFileSync(join(slug, 'mockups/errors/failure.ansi')).subarray(0, 2), Buffer.from([0x1b, 0x5b]));
+  run('--settle-copy');
+  const secondWorktree = readFileSync(stateFile, 'utf8').trim();
+  assert.notEqual(secondWorktree, firstWorktree);
+  assert.equal(existsSync(firstWorktree), false);
+  const second = join(secondWorktree, '.maestro/docs/ux/f11-rendered-review');
+  assert.deepEqual(files.map((file) => readFileSync(join(second, file))), first);
+  run('--reset');
+  assert.equal(existsSync(secondWorktree), false);
+  assert.equal(existsSync(join(root, '.maestro/docs/ux/f11-rendered-review')), false);
+  assert.equal(readFileSync(join(other, 'keep.txt'), 'utf8'), 'untouched');
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), 'original checkout\n');
+});
+
+test('openPage returns the configured docs origin for a UX review', async (t) => {
+  const f = fixture();
+  t.after(async () => { await stopServe(f.deps.ctx, { cwd: f.cwd }); f.project.store.close(); });
+  const started = await serve(f.deps.ctx, { cwd: f.cwd });
+  const result = await openPage(f.deps, { ref: 'review-only', kind: 'ux' });
+  assert.deepEqual(result, { url: `${started.url}/ux/review-only/`, opened: true, via: 'browser' });
+  assert.deepEqual(f.opened, [result.url]);
+});
 
 function fixture() {
   const project = makeProject(CONFIG + '\ndocs_paths: ["docs/**"]\n');

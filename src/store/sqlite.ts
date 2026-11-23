@@ -618,7 +618,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         if (rows.length === 0) return undefined;
         const sorted = rows.map((row) => row.wallMs).sort((a, b) => a - b);
         const middle = Math.floor(sorted.length / 2);
-        return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2;
+        // Whole milliseconds: lease.est_duration_ms is INTEGER STRICT (#306). The even-count average can be
+        // x.5, and command_samples is not STRICT, so a stored wall_ms can itself be fractional.
+        return Math.round(sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2);
       },
     },
     bypassEvents: {
@@ -1081,6 +1083,14 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const row = db.prepare("SELECT batch_id FROM merge_queue_batch_members WHERE entry_id = ? ORDER BY batch_id DESC LIMIT 1")
             .get(entryId) as { batch_id: number } | undefined;
           return row?.batch_id;
+        },
+        recentDurations(cap) {
+          if (typeof cap !== "number" || !Number.isInteger(cap) || cap < 1) throw new Error("merge queue: cap must be a positive integer");
+          const rows = db.prepare(`SELECT duration_ms FROM merge_queue_batches
+            WHERE state = 'closed' AND duration_ms IS NOT NULL AND duration_ms >= 0 AND qa_class IS NOT NULL
+            ORDER BY closed_at DESC, id DESC
+            LIMIT ?`).all(cap) as { duration_ms: number | bigint }[];
+          return rows.map(row => Number(row.duration_ms));
         },
       },
       lock() {

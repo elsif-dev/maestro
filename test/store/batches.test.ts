@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { openStore } from "../../src/store/sqlite.ts";
-import { tempDir } from "../helpers/tmp.ts";
-import { join } from "node:path";
-import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { openLease, type LeaseDeps } from "../../src/lease/db.ts";
 import { claimBatch } from "../../src/queue/queue.ts";
+import { openStore } from "../../src/store/sqlite.ts";
+import type { Store } from "../../src/store/store.ts";
+import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { tempDir } from "../helpers/tmp.ts";
 
 test("S10: child ids attach only to an unchanged open attempt and one live member", t => {
   const f = createFakeDrain(); t.after(() => f.close());
@@ -228,4 +231,104 @@ test("F5 S7/S10: cursor and historical batch lookup survive close and reopen", t
   const closed = f.reopen().mergeQueue.batches as typeof api;
   assert.equal(closed.forEntry(a.id), batch.id);
   assert.equal(closed.forEntry(b.id), batch.id);
+});
+
+function leaseDeps(home: string): LeaseDeps {
+  return {
+    env: { HOME: home, MAESTRO_HOME: home }, homedir: () => home, now: () => 1_000, procStart: () => "start",
+    bootId: () => "boot", readMounts: () => "rootfs / ext4 rw 0 0\n",
+    hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 4 },
+  };
+}
+
+function classedClose(store: Store, pr: number, claimedAt: number, durationMs: number, qa: "green" | "real_red" | "inconclusive" = "green"): number {
+  const entry = store.mergeQueue.insert({
+    pr, branch: `b${pr}`, worktree: `/w/${pr}`, report_to: "o", enqueued_at: claimedAt, state: "merged", merge_sha: `sha-${pr}`, updated_at: claimedAt,
+  });
+  const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [entry.id], at: claimedAt });
+  assert.equal(store.mergeQueue.batches.recordQa(batch.id, { qa_class: qa, qa_run_id: `qa-${pr}`, updated_at: claimedAt }), true);
+  assert.equal(store.mergeQueue.batches.closeTerminal(batch.id, claimedAt + durationMs), true, `closeTerminal pr ${pr}`);
+  return batch.id;
+}
+
+test("F9 S1: recentDurations keeps the newest 20 classed durations and leaves leases.db untouched", () => {
+  const root = tempDir("f9-durations-");
+  const maestro = join(root, ".maestro");
+  mkdirSync(maestro);
+  const dbPath = join(maestro, "maestro.db");
+  const store = openStore(dbPath);
+  const claimedAt = 1_000_000;
+  const wall = store.mergeQueue.insert({
+    pr: 1, branch: "wall", worktree: "/w/wall", report_to: "o", enqueued_at: claimedAt, state: "merged", merge_sha: "sha-wall", updated_at: claimedAt,
+  });
+  const wallBatch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [wall.id], at: claimedAt });
+  assert.equal(store.mergeQueue.batches.recordQa(wallBatch.id, { qa_class: "inconclusive", qa_run_id: "qa-wall", updated_at: claimedAt + 10_000 }), true);
+  assert.equal(store.mergeQueue.batches.recordQa(wallBatch.id, {
+    qa_class: "green", qa_run_id: "qa-wall-2", updated_at: claimedAt + 50_000, inconclusive_retries: 1, previousQaRunId: "qa-wall",
+  }), true);
+  const wallClosedAt = claimedAt + 90_000;
+  assert.equal(store.mergeQueue.batches.closeTerminal(wallBatch.id, wallClosedAt), true);
+
+  const zeroId = classedClose(store, 2, 6_000_000, 0);
+  const negativeId = classedClose(store, 3, 3_000_000, -10_000);
+  const openEntry = store.mergeQueue.insert({
+    pr: 4, branch: "open", worktree: "/w/open", report_to: "o", enqueued_at: 4_000_000, state: "queued", updated_at: 4_000_000,
+  });
+  const openBatch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [openEntry.id], at: 4_000_000 });
+  const emptyEntry = store.mergeQueue.insert({
+    pr: 5, branch: "empty", worktree: "/w/empty", report_to: "o", enqueued_at: 4_500_000, state: "queued", updated_at: 4_500_000,
+  });
+  const emptyBatch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [emptyEntry.id], at: 4_500_000 });
+  assert.equal(store.mergeQueue.batches.removeMember(emptyBatch.id, emptyEntry.id, 4_500_500), true);
+  assert.equal(store.mergeQueue.batches.closeEmpty(emptyBatch.id, 4_501_000), true);
+  const fillerIds = Array.from({ length: 18 }, (_, i) => classedClose(store, 100 + i, 2_999_000, 1_000 + i));
+  const tieLow = classedClose(store, 80, 5_000_000 - 111, 111);
+  const tieHigh = classedClose(store, 81, 5_000_000 - 222, 222);
+
+  const db = new DatabaseSync(dbPath);
+  const durationOf = (id: number) => db.prepare("SELECT duration_ms, qa_class, state, closed_at, claimed_at FROM merge_queue_batches WHERE id = ?").get(id) as {
+    duration_ms: number | null; qa_class: string | null; state: string; closed_at: number | null; claimed_at: number;
+  };
+  const wallRow = durationOf(wallBatch.id);
+  assert.equal(wallRow.duration_ms, wallClosedAt - wallRow.claimed_at);
+  assert.equal(wallRow.duration_ms, 90_000);
+  assert.equal(wallRow.qa_class, "green");
+  assert.equal(wallRow.closed_at, wallClosedAt);
+  assert.equal(durationOf(zeroId).duration_ms, 0);
+  assert.equal(durationOf(negativeId).duration_ms, -10_000);
+  assert.equal(durationOf(openBatch.id).duration_ms, null);
+  assert.equal(durationOf(openBatch.id).state, "open");
+  assert.equal(durationOf(emptyBatch.id).qa_class, null);
+  assert.equal(durationOf(emptyBatch.id).state, "closed");
+  const classedCount = db.prepare(`SELECT COUNT(*) AS n FROM merge_queue_batches
+    WHERE state = 'closed' AND duration_ms IS NOT NULL AND duration_ms >= 0 AND qa_class IS NOT NULL`).get() as { n: number };
+  assert.ok(Number(classedCount.n) >= 21);
+  assert.equal(Number(classedCount.n), 22);
+  const expected = db.prepare(`SELECT duration_ms FROM merge_queue_batches
+    WHERE state = 'closed' AND duration_ms IS NOT NULL AND duration_ms >= 0 AND qa_class IS NOT NULL
+    ORDER BY closed_at DESC, id DESC LIMIT 20`).all() as { duration_ms: number }[];
+  const expectedDurations = expected.map(row => Number(row.duration_ms));
+  assert.equal(expectedDurations.length, 20);
+  assert.deepEqual(expectedDurations.slice(0, 3), [0, 222, 111]);
+  assert.equal(expectedDurations.includes(90_000), false);
+  assert.equal(expectedDurations.includes(1_000), false);
+  assert.equal(durationOf(fillerIds[0]!).duration_ms, 1_000);
+  assert.equal(durationOf(tieHigh).duration_ms, 222);
+  assert.equal(durationOf(tieLow).duration_ms, 111);
+
+  const leasePath = join(maestro, "leases.db");
+  openLease(leasePath, leaseDeps(root));
+  const leaseDb = new DatabaseSync(leasePath, { readOnly: true });
+  assert.equal(leaseDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'merge_queue_batches'").get(), undefined);
+  leaseDb.close();
+
+  const batches = store.mergeQueue.batches as typeof store.mergeQueue.batches & { recentDurations(cap: number): number[] };
+  assert.deepEqual(batches.recentDurations(20), expectedDurations);
+  assert.deepEqual(batches.recentDurations(1), expectedDurations.slice(0, 1));
+  for (const cap of [0, -1, 1.5]) assert.throws(() => batches.recentDurations(cap), Error);
+  const leaseAfter = new DatabaseSync(leasePath, { readOnly: true });
+  assert.equal(leaseAfter.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'merge_queue_batches'").get(), undefined);
+  leaseAfter.close();
+  db.close();
+  store.close();
 });

@@ -58,10 +58,11 @@ import { PROFILE_MIN_SAMPLES } from "../lease/profile.ts";
 import type { ExplicitKind, HistoryReader } from "../lease/size.ts";
 import { profileKey } from "../lease/command-key.ts";
 import { recentSamples } from "../lease/db.ts";
+import { controllerSizeReader, productionLeaseDeps } from "../lease/controller-deps.ts";
 import { resolveToken } from "../inbox/tokens.ts";
 import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
-import { startWork } from "../worktree/manage.ts";
+import { relinkWorktree, startWork } from "../worktree/manage.ts";
 import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
@@ -405,20 +406,12 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       try { ctx = buildCtx(io.cwd, io.env); }
       catch (error) { if (!(error instanceof ConfigError)) throw error; configError = error; }
       const liveCtx = ctx;
-      const dbPath = leaseDbPath(io.env, homedir);
-      const leaseDeps: LeaseDeps = { env: io.env, homedir, now: () => liveCtx?.now() ?? Date.now(), procStart, bootId, readMounts, hostProbe: realHostProbe() };
-      const sizeReader: HistoryReader = identity => {
+      const { dbPath, leaseDeps } = productionLeaseDeps(io.env, () => liveCtx?.now() ?? Date.now());
+      const sizeReader = controllerSizeReader(dbPath, leaseDeps, () => {
         if (configError) throw configError;
         if (!liveCtx) throw new Error("MCP configuration is unavailable");
-        return identity.kind === "explicit"
-          ? (() => {
-            const samples = recentSamples(dbPath, leaseDeps, identity.checkout, profileKey(identity.command));
-            return samples.length >= PROFILE_MIN_SAMPLES
-              ? samples.map(sample => ({ id: sample.id, wallMs: sample.wallMs, cpuRatio: sample.cpuRatio, peakRssBytes: sample.peakRssBytes }))
-              : (["setup", "prepare", "test"] as const).flatMap(kind => liveCtx.store.commandSamples.recent(identity.checkout, kind, identity.command));
-          })()
-          : liveCtx.store.commandSamples.recent(identity.checkout, identity.kind, identity.command);
-      };
+        return liveCtx.store;
+      });
       const sessionId = claudeSessionIdFor(claudeConfigDir(io.env), process.ppid, io.env);
       const lease = { dbPath, leaseDeps, cap: liveCtx?.cfg.leaseCapacity, maxWaitS: liveCtx?.cfg.lease_max_wait_s, sizeReader, parentPid: process.ppid, ...(sessionId ? { sessionId } : {}) } satisfies ControllerLeaseDeps;
       await runStdio(() => { if (configError) throw configError; return ctx!; }, io.cwd, io.env, {
@@ -800,12 +793,12 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       }
       case "issue": {
         const [sub, ...args] = pos;
-        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, comment: 1, search: 1, update: 1 } as const;
+        const arity = { detect: 0, setup: 0, create: 0, get: 1, relations: 1, link: 1, unlink: 1, relink: 1, comment: 1, search: 1, update: 1 } as const;
         if (sub === undefined || !(sub in arity) || args.length !== arity[sub as keyof typeof arity]) {
-          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|comment|search|update ...");
+          throw new UsageError("usage: maestro issue detect|setup|create|get|relations|link|unlink|relink|comment|search|update ...");
         }
         const allowed: Record<keyof typeof arity, readonly string[]> = {
-          detect: [], setup: [], get: [], relations: [],
+          detect: [], setup: [], get: [], relations: [], relink: ["worktree"],
           link: ["parent", "blocked-by", "blocks"], unlink: ["parent", "blocked-by", "blocks"],
           comment: ["body", "body-text"],
           create: ["kind", "title", "body", "body-text", "severity", "priority", "label", "parent", "blocked-by"],
@@ -814,6 +807,11 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         };
         for (const flag of Object.keys(v)) {
           if (!allowed[sub as keyof typeof allowed].includes(flag)) throw new UsageError(`--${flag} is not valid for maestro issue ${sub}`);
+        }
+        if (sub === "relink") {
+          ctx = buildCtx(cwd, io.env);
+          json(io, await relinkWorktree(ctx, { cwd: typeof v.worktree === "string" ? resolve(cwd, v.worktree) : cwd, issue: args[0]! }));
+          return OK;
         }
         if (sub === "link" || sub === "unlink") {
           const blockedBy = v["blocked-by"] as string[] | undefined;

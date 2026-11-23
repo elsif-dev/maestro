@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { procStart } from "../../src/runner/procs.ts";
 import { test } from "node:test";
+import { createServer } from "../../src/mcp/tools.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { CONFIG, commitInit, makeProject, type Project } from "../helpers/project.ts";
@@ -63,7 +66,10 @@ test("queue status without --json prints driver health before entries", async t 
   await maestro(p, ["queue", "enqueue", "--report-to", "controller"], { env });
   const status = await maestro(p, ["queue", "status"], { env });
   assert.equal(status.code, 0, status.stderr);
-  assert.match(status.stdout, /^driver: dead \(no driver\); .*maestro queue resume\)\n#2 queued\n$/);
+  assert.match(status.stdout, /^driver: dead \(no driver\); fix the cause, then run merge_queue_resume \(maestro queue resume\)\n/);
+  assert.match(status.stdout, /#2 queued/);
+  assert.match(status.stdout, /batch_id=projected-/);
+  assert.match(status.stdout, /position=1  eta_s=1080 \(~18m\)\n$/);
 });
 
 test("F5 S6: CLI mismatch block preserves full 40/64-character tree and SHA identifiers", async t => {
@@ -102,6 +108,10 @@ test("F5 S12: CLI green progress prints batch id and member index", async t => {
   assert.equal(shown.code, 0, shown.stderr);
   assert.match(shown.stdout, new RegExp(`#481 merged: merge_sha=7aa1e31f0478c921df9673645530b513b7ecb8a1\\s+batch_id=batch-${batch.id}`));
   assert.match(shown.stdout, new RegExp(`#482 merging\\s+batch_id=batch-${batch.id}\\s+\\(2 of 4\\)`));
+  const mergedLine = shown.stdout.split("\n").find(line => line.startsWith("#481 "));
+  assert.ok(mergedLine);
+  assert.doesNotMatch(mergedLine, /position=/);
+  assert.doesNotMatch(mergedLine, /eta_s=/);
 });
 
 test("queue status exposes a retained idle lock without calling it a live driver", async t => {
@@ -261,4 +271,291 @@ test("F1 S9 non-qa update with session reaches the transition", async t => {
   p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session", run_allowlist: [p.root] });
   const out = await maestro(p, ["queue", "update", "--pr", "205", "--state", "reviewing", "--session", "queue-session"], { env });
   assert.equal(out.code, 0, out.stderr); assert.equal(p.store.mergeQueue.get(entry.id)?.state, "reviewing");
+});
+
+const MERGED_SHA = "7aa1e31f0478c921df9673645530b513b7ecb8a1";
+const DEAD_DRIVER = "driver: dead (no driver); fix the cause, then run merge_queue_resume (maestro queue resume)";
+
+function runningLock(p: Project): void {
+  p.store.mergeQueue.setLock({ heartbeat_at: Date.now(), generation: 4, state: "running", driver_id: "driver", run_id: "queue-session" });
+}
+
+function insertQueued(p: Project, pr: number, state: "queued" | "merging" | "merged", at: number, mergeSha?: string) {
+  return p.store.mergeQueue.insert({
+    pr, branch: `feat-${pr}`, worktree: `/work/pr-${pr}`, report_to: "controller",
+    enqueued_at: at, state, updated_at: at, ...(mergeSha ? { merge_sha: mergeSha } : {}),
+  });
+}
+
+function classedDuration(p: Project, pr: number, claimedAt: number, durationMs: number): number {
+  const entry = p.store.mergeQueue.insert({
+    pr, branch: `hist-${pr}`, worktree: `/w/${pr}`, report_to: "o", enqueued_at: claimedAt, state: "merged",
+    merge_sha: `sha-${pr}`, updated_at: claimedAt,
+  });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [entry.id], at: claimedAt });
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", qa_run_id: `qa-${pr}`, updated_at: claimedAt + 1 }), true);
+  assert.equal(p.store.mergeQueue.batches.closeTerminal(batch.id, claimedAt + durationMs), true);
+  return entry.id;
+}
+
+function hideQueueRows(p: Project, entryIds: readonly number[]): void {
+  const db = new DatabaseSync(join(p.root, ".maestro", "maestro.db"));
+  const members = db.prepare("DELETE FROM merge_queue_batch_members WHERE entry_id = ?");
+  const rows = db.prepare("DELETE FROM merge_queue WHERE id = ?");
+  for (const id of entryIds) {
+    members.run(id);
+    rows.run(id);
+  }
+  db.close();
+}
+
+function classedSamples(p: Project): number[] {
+  const db = new DatabaseSync(join(p.root, ".maestro", "maestro.db"), { readOnly: true });
+  const rows = db.prepare(`SELECT duration_ms FROM merge_queue_batches
+    WHERE state = 'closed' AND duration_ms IS NOT NULL AND duration_ms >= 0 AND qa_class IS NOT NULL
+    ORDER BY closed_at DESC, id DESC`).all() as { duration_ms: number }[];
+  db.close();
+  return rows.map(row => Number(row.duration_ms));
+}
+
+function depth1(t: { after(fn: () => void): void }, config = CONFIG) {
+  const p = makeProject(config);
+  t.after(() => p.store.close());
+  const entry = insertQueued(p, 2, "queued", 1);
+  return { p, entry };
+}
+
+function claimedFixture(t: { after(fn: () => void): void }) {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const history = [classedDuration(p, 9001, 1_000_000, 10_000), classedDuration(p, 9002, 2_000_000, 30_000)];
+  hideQueueRows(p, history);
+  assert.deepEqual(classedSamples(p), [30_000, 10_000]);
+  assert.deepEqual(p.store.mergeQueue.list({ all: true }).map(entry => entry.pr), []);
+  const merging = insertQueued(p, 482, "merging", 10);
+  const mate = insertQueued(p, 483, "queued", 20);
+  const third = insertQueued(p, 490, "queued", 30);
+  const fourth = insertQueued(p, 491, "queued", 40);
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [merging.id, mate.id], at: 50 });
+  runningLock(p);
+  assert.deepEqual(p.store.mergeQueue.list({ all: true }).map(entry => entry.pr), [482, 483, 490, 491]);
+  return { p, batch, merging, mate, third, fourth };
+}
+
+function comparable(value: unknown): unknown {
+  const copy = JSON.parse(JSON.stringify(value)) as { driver?: { heartbeat_age_ms?: number } };
+  if (copy.driver) delete copy.driver.heartbeat_age_ms;
+  return copy;
+}
+
+function assertCompact(out: Out, label: string): void {
+  assert.equal(out.code, 0, `${label} ${out.stderr}`);
+  assert.equal(out.stdout, JSON.stringify(out.json) + "\n", label);
+  assert.equal(out.stdout.includes("(~"), false, label);
+}
+
+async function mcpCall(p: Project, name: string, args: Record<string, unknown> = {}): Promise<{ structuredContent: any; content?: { text: string }[] }> {
+  const server = createServer(() => p.ctx(), p.root, p.ctx().env);
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  const pending = new Map<number, (message: any) => void>();
+  client.onmessage = (message: any) => { if (message && "id" in message) pending.get(Number(message.id))?.(message); };
+  await server.connect(transport);
+  await client.start();
+  let id = 0;
+  const request = (method: string, params: unknown): Promise<any> => new Promise(resolve => {
+    const next = ++id;
+    pending.set(next, resolve);
+    void client.send({ jsonrpc: "2.0", id: next, method, params });
+  });
+  try {
+    assert.ok((await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } })).result);
+    await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const result = (await request("tools/call", { name, arguments: args })).result;
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    return result;
+  } finally {
+    await client.close();
+  }
+}
+
+test("F9 S7: queue wait with and without --json is one compact JSON line with eta_s and batch_id and without a human hint", async t => {
+  const { p, entry } = depth1(t);
+  runningLock(p);
+  const plain = await maestro(p, ["queue", "wait", "--pr", "2", "--for", "0"]);
+  const json = await maestro(p, ["queue", "wait", "--pr", "2", "--for", "0", "--json"]);
+  assertCompact(plain, "plain wait");
+  assertCompact(json, "json wait");
+  assert.deepEqual(plain.json, json.json);
+  assert.equal(plain.json.pending, true);
+  assert.equal(plain.json.state, "queued");
+  assert.equal(plain.json.position, 1);
+  assert.equal(plain.json.batch_id, `projected-${entry.id}`);
+  assert.equal(plain.json.eta_s, 1080);
+  assert.equal(Number.isInteger(plain.json.eta_s), true);
+  assert.equal(plain.json.entry_id, entry.id);
+});
+
+test("F9 S9: depth-1 text contains batch_id=projected-, position=1, and eta_s=1080 (~18m), and the #2 queued line keeps that suffix", async t => {
+  const { p, entry } = depth1(t);
+  runningLock(p);
+  const status = await maestro(p, ["queue", "status"]);
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(status.stdout.includes("\u001b"), false);
+  assert.match(status.stdout, new RegExp(`#2 queued\\s+batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
+});
+
+test("F9 S11: dead driver text keeps the resume sentence and the ETA suffix", async t => {
+  const { p, entry } = depth1(t);
+  const status = await maestro(p, ["queue", "status"]);
+  assert.equal(status.code, 0, status.stderr);
+  assert.match(status.stdout, new RegExp(`^${DEAD_DRIVER.replace(/[()]/g, "\\$&")}\\n#2 queued\\s+batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
+});
+
+test("F9 S12: claimed batch and projected entries match status text and JSON", async t => {
+  const { p, batch, merging, third, fourth } = claimedFixture(t);
+  const shown = await maestro(p, ["queue", "status"]);
+  const json = await maestro(p, ["queue", "status", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(json.code, 0, json.stderr);
+  assert.equal(shown.stdout.includes("\u001b"), false);
+  assert.equal(JSON.stringify(json.json).includes("(~"), false);
+  assert.equal(json.stdout, JSON.stringify(json.json) + "\n");
+  assert.deepEqual(json.json.entries, json.json.queue);
+  assert.deepEqual(json.json.entries[0].batch_progress, { member_index: 1, total: 2, merged: 0 });
+  assert.equal(json.json.driver.state, "running");
+  assert.equal(json.json.lock.driver_pid, undefined);
+  assert.equal(json.json.entries[0].id, merging.id);
+  assert.match(shown.stdout, new RegExp(`#482 merging\\s+batch_id=batch-${batch.id}\\s+\\(1 of 2\\)  position=1  eta_s=20 \\(~20s\\)`));
+  assert.match(shown.stdout, new RegExp(`#483 queued\\s+batch_id=batch-${batch.id}  position=2  eta_s=20 \\(~20s\\)`));
+  assert.match(shown.stdout, new RegExp(`#490 queued\\s+batch_id=projected-${third.id}  position=3  eta_s=40 \\(~40s\\)`));
+  assert.match(shown.stdout, new RegExp(`#491 queued\\s+batch_id=projected-${fourth.id}  position=4  eta_s=60 \\(~1m\\)`));
+  assert.equal(json.json.entries[0].batch_id, `batch-${batch.id}`);
+  assert.equal(json.json.entries[0].position, 1);
+  assert.equal(json.json.entries[0].eta_s, 20);
+  assert.equal(json.json.entries[1].batch_id, `batch-${batch.id}`);
+  assert.equal(json.json.entries[1].position, 2);
+  assert.equal(json.json.entries[1].eta_s, 20);
+  assert.equal(json.json.entries[2].batch_id, `projected-${third.id}`);
+  assert.equal(json.json.entries[2].position, 3);
+  assert.equal(json.json.entries[2].eta_s, 40);
+  assert.equal(json.json.entries[3].batch_id, `projected-${fourth.id}`);
+  assert.equal(json.json.entries[3].position, 4);
+  assert.equal(json.json.entries[3].eta_s, 60);
+  const mcp = await mcpCall(p, "merge_queue_status");
+  assert.deepEqual(comparable(mcp.structuredContent), comparable(json.json));
+  const waited = await maestro(p, ["queue", "wait", "--pr", "482", "--for", "0"]);
+  assertCompact(waited, "claimed wait");
+  assert.equal(waited.json.eta_s, 20);
+  assert.equal(waited.json.batch_id, `batch-${batch.id}`);
+  const mcpWait = await mcpCall(p, "merge_queue_wait", { pr: 482, for: 0 });
+  assert.deepEqual(mcpWait.structuredContent, waited.json);
+});
+
+test("F9 S13: depth-1 fallback status, JSON, and for-0 wait", async t => {
+  const { p, entry } = depth1(t);
+  runningLock(p);
+  const runs = p.store.listRuns({});
+  const shown = await maestro(p, ["queue", "status"]);
+  const json = await maestro(p, ["queue", "status", "--json"]);
+  const waited = await maestro(p, ["queue", "wait", "--pr", "2", "--for", "0"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, new RegExp(`batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
+  assert.equal(json.code, 0, json.stderr);
+  assert.equal(json.json.entries[0].eta_s, 1080);
+  assert.equal(Number.isInteger(json.json.entries[0].eta_s), true);
+  assert.equal(json.json.entries[0].batch_id, `projected-${entry.id}`);
+  assert.equal(JSON.stringify(json.json).includes("(~"), false);
+  assert.deepEqual(json.json.entries, json.json.queue);
+  assertCompact(waited, "depth-1 wait");
+  assert.equal(waited.json.position, 1);
+  assert.equal(waited.json.batch_id, `projected-${entry.id}`);
+  assert.equal(waited.json.eta_s, 1080);
+  const mcpStatus = await mcpCall(p, "merge_queue_status");
+  assert.deepEqual(comparable(mcpStatus.structuredContent), comparable(json.json));
+  const mcpWait = await mcpCall(p, "merge_queue_wait", { pr: 2, for: 0 });
+  assert.deepEqual(mcpWait.structuredContent, waited.json);
+  assert.deepEqual(p.store.listRuns({}), runs);
+  assert.deepEqual(p.store.mergeQueue.batches.listOpen(), []);
+  assert.equal(p.calls("claude").length, 0);
+  assert.equal(p.calls("codex").length, 0);
+  assert.equal(p.calls("opencode").length, 0);
+});
+
+test("F9 S14: empty queue prints driver: idle and no entry row", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const shown = await maestro(p, ["queue", "status"]);
+  const json = await maestro(p, ["queue", "status", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(shown.stdout, "driver: idle\n");
+  assert.equal(json.code, 0, json.stderr);
+  assert.equal(json.stdout, JSON.stringify(json.json) + "\n");
+  assert.deepEqual(json.json, { entries: [], queue: [], lock: null, driver: { state: "idle" }, incident: null });
+});
+
+test("F9 S15: pending wait for the active-batch member is one JSON line and a second poll keeps eta_s", async t => {
+  const { p, batch } = claimedFixture(t);
+  const first = await maestro(p, ["queue", "wait", "--pr", "482", "--for", "0"]);
+  const second = await maestro(p, ["queue", "wait", "--pr", "482", "--for", "0"]);
+  const status = await maestro(p, ["queue", "status", "--json"]);
+  assertCompact(first, "first active wait");
+  assertCompact(second, "second active wait");
+  assert.equal(first.json.pending, true);
+  assert.equal(first.json.state, "merging");
+  assert.equal(first.json.position, 1);
+  assert.equal(first.json.batch_id, `batch-${batch.id}`);
+  assert.equal(first.json.eta_s, 20);
+  assert.equal(Number.isInteger(first.json.eta_s), true);
+  assert.equal(second.json.eta_s, first.json.eta_s);
+  assert.equal(status.json.entries[0].eta_s, first.json.eta_s);
+  assert.equal(status.json.entries[0].batch_id, first.json.batch_id);
+  assert.equal(status.json.entries[0].position, first.json.position);
+});
+
+test("F9 S16: pending wait for the projected entry", async t => {
+  const { p, third } = claimedFixture(t);
+  const first = await maestro(p, ["queue", "wait", "--pr", "490", "--for", "0"]);
+  const second = await maestro(p, ["queue", "wait", "--pr", "490", "--for", "0"]);
+  assertCompact(first, "first projected wait");
+  assertCompact(second, "second projected wait");
+  assert.equal(first.json.pending, true);
+  assert.equal(first.json.state, "queued");
+  assert.equal(first.json.position, 3);
+  assert.equal(first.json.batch_id, `projected-${third.id}`);
+  assert.equal(first.json.eta_s, 40);
+  assert.equal(Number.isInteger(first.json.eta_s), true);
+  assert.equal(second.json.eta_s, 40);
+});
+
+test("F9 S17: merged wait line has entry_id, pr, state, and merge_sha only", async t => {
+  const p = makeProject();
+  t.after(() => p.store.close());
+  const entry = insertQueued(p, 482, "merged", 1, MERGED_SHA);
+  const waited = await maestro(p, ["queue", "wait", "--pr", "482", "--for", "0"]);
+  assertCompact(waited, "merged wait");
+  assert.deepEqual(waited.json, { entry_id: entry.id, pr: 482, state: "merged", merge_sha: MERGED_SHA });
+  assert.deepEqual(Object.keys(waited.json).sort(), ["entry_id", "merge_sha", "pr", "state"]);
+});
+
+test("F9 S18: dead driver keeps the resume sentence and the depth-1 ETA suffix", async t => {
+  const { p, entry } = depth1(t);
+  const status = await maestro(p, ["queue", "status"]);
+  assert.equal(status.code, 0, status.stderr);
+  assert.equal(status.stdout.split("\n")[0], DEAD_DRIVER);
+  assert.match(status.stdout, new RegExp(`#2 queued\\s+batch_id=projected-${entry.id}  position=1  eta_s=1080 \\(~18m\\)\\n$`));
+  assert.equal(status.stdout.includes("\u001b"), false);
+});
+
+test("F9 S19: eta_fallback_s 10 renders eta_s 10 and (~10s) in status text only", async t => {
+  const { p, entry } = depth1(t, CONFIG + "merge_queue: {eta_fallback_s: 10}\n");
+  runningLock(p);
+  const shown = await maestro(p, ["queue", "status"]);
+  const json = await maestro(p, ["queue", "status", "--json"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, new RegExp(`batch_id=projected-${entry.id}  position=1  eta_s=10 \\(~10s\\)\\n$`));
+  assert.equal(json.code, 0, json.stderr);
+  assert.equal(json.json.entries[0].eta_s, 10);
+  assert.equal(Number.isInteger(json.json.entries[0].eta_s), true);
+  assert.equal(JSON.stringify(json.json).includes("(~"), false);
+  assert.equal(json.stdout.includes("(~"), false);
 });

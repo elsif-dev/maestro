@@ -290,6 +290,52 @@ test('serves /ux/ index, versions, assets, reference, nested mockups and compare
   }
 });
 
+test('UX listing contains exactly recursive renderable mockups and omits assets', async () => {
+  const root = setupRoot();
+  const review = join(root, '.maestro/docs/ux/demo-flow');
+  writeFileSync(join(review, 'mockups/output.txt'), 'frame');
+  writeFileSync(join(review, 'mockups/nested.ansi'), '\u001b[31merror');
+  writeFileSync(join(review, 'mockups/settings/summary.htm'), '<h1>Summary</h1>');
+  writeFileSync(join(review, 'mockups/ignored.HTML'), '<h1>Uppercase extension</h1>');
+  const outside = join(root, 'outside.html');
+  writeFileSync(outside, '<h1>must not be listed</h1>');
+  symlinkSync(outside, join(review, 'mockups/leaked.html'));
+  const feature = join(root, '.maestro/docs/features/demo/F1-feature/mockups');
+  mkdirSync(join(feature, 'nested'), { recursive: true });
+  for (const file of ['screen.html', 'nested/state.htm', 'output.txt', 'error.ansi']) {
+    writeFileSync(join(feature, file), file);
+  }
+  writeFileSync(join(feature, 'style.css'), 'asset');
+  writeFileSync(join(feature, 'ignored.HTML'), 'uppercase extension');
+  symlinkSync(outside, join(feature, 'leaked.html'));
+  symlinkSync(join(review, 'mockups/settings'), join(feature, 'linked'));
+  const server = createDocsServer({ root, env: {} }); const port = await listen(server);
+  try {
+    const index = await get(port, '/ux/demo-flow/');
+    assert.equal(index.status, 200);
+    const screens = index.body.match(/<h2>Screens<\/h2><ul>(.*?)<\/ul>/s)?.[1];
+    assert.ok(screens, 'UX page has a Screens list');
+    assert.deepEqual([...screens.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1]), [
+      '/ux/demo-flow/checkout.html',
+      '/ux/demo-flow/nested.ansi',
+      '/ux/demo-flow/output.txt',
+      '/ux/demo-flow/settings/profile.html',
+      '/ux/demo-flow/settings/summary.htm',
+    ]);
+
+    const featureIndex = await get(port, '/mockups/demo/F1-feature/');
+    assert.equal(featureIndex.status, 200);
+    const mockups = featureIndex.body.match(/<h1>Mockups<\/h1><ul>(.*?)<\/ul>/s)?.[1];
+    assert.ok(mockups, 'feature page has a Mockups list');
+    assert.deepEqual([...mockups.matchAll(/<a href="([^"]+)"/g)].map((match) => match[1]), [
+      '/mockups/demo/F1-feature/error.ansi',
+      '/mockups/demo/F1-feature/nested/state.htm',
+      '/mockups/demo/F1-feature/output.txt',
+      '/mockups/demo/F1-feature/screen.html',
+    ]);
+  } finally { await close(server); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a symlinked .maestro or .maestro/docs refuses a /ux file route', async () => {
   const roots: string[] = [];
   for (const symlinkedComponent of ['.maestro', '.maestro/docs'] as const) {

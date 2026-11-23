@@ -14,6 +14,12 @@ export type MergeResult = { mergeable: boolean; merged: boolean; kind: Kind; pr:
 
 const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split(/\r?\n/, 1)[0] ?? "error";
 
+/** Same-repo issues a PR body closes with a GitHub closing keyword (close/fix/resolve and their forms). */
+export function closingRefs(body: string): string[] {
+  const refs = [...body.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(#\d+)\b/gi)].map(m => m[1]!);
+  return [...new Set(refs)];
+}
+
 export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?: string }): Promise<MergeResult> {
   let worktree: string;
   try { worktree = worktreeOf(o.cwd, ctx.env); }
@@ -45,7 +51,9 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
     }
     const saved = ctx.store.muxState.get("worktree", worktree);
     const issue = saved ? (JSON.parse(saved) as { issue?: string }).issue : undefined;
-    const issueRef = issue ?? /^Closes\s+(#\d+)\b/im.exec(pull.body)?.[1] ?? null;
+    // The PR's own closing references win: a split-off task closes a different issue than the worktree was started on.
+    const closing = closingRefs(pull.body);
+    const issueRefs = closing.length ? closing : issue ? [issue] : [];
     let changedPaths: string[] = [];
     let diffError: unknown;
     try { changedPaths = git(worktree, ctx.env, "diff", "--name-only", `${state.base}...HEAD`).split("\n").filter(Boolean); }
@@ -53,7 +61,7 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
     let tracker: GateDeps["tracker"];
     try { tracker = trackerFor(ctx.cfg, { env: ctx.env, bin: o.bin }); }
     catch (error) { tracker = { relations: async () => { throw error; } } as unknown as GateDeps["tracker"]; }
-    const deps: GateDeps = { client, store: ctx.store, env: ctx.env, cfg: ctx.cfg, tracker, feature, issueRef, changedPaths };
+    const deps: GateDeps = { client, store: ctx.store, env: ctx.env, cfg: ctx.cfg, tracker, feature, issueRefs, changedPaths };
     const evaluated = await evaluateGates(deps, { worktree, pr: state.number, localHead: headOf(worktree, ctx.env) });
     ({ kind, head, gates } = evaluated);
     if (featureError !== undefined || diffError !== undefined) gates = gates.map(g => {

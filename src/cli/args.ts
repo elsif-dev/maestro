@@ -27,6 +27,7 @@ export const USAGE = `usage: maestro <command> [options]
   issue relations REF
   issue link REF (--parent R | --blocked-by R | --blocks R)
   issue unlink REF (--parent R | --blocked-by R | --blocks R)
+  issue relink [--worktree PATH] REF
   issue comment REF (--body FILE|- | --body-text T)
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
@@ -117,7 +118,7 @@ const SPECS: Record<string, Spec> = {
     severity: { type: "string" }, priority: { type: "string" }, state: { type: "string" }, limit: { type: "string" },
     parent: { type: "string" }, "blocked-by": { type: "string", multiple: true }, blocks: { type: "string" },
     label: { type: "string", multiple: true }, "add-label": { type: "string", multiple: true }, "remove-label": { type: "string", multiple: true },
-    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" },
+    assignee: { type: "string", multiple: true }, "no-assignees": { type: "boolean" }, worktree: { type: "string" },
   },
   pr: {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
