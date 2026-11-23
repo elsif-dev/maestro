@@ -629,7 +629,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           if (v.json === true) json(io, result); else io.stdout.write(result.url + "\n");
           return OK;
         }
-        if (pos.length || v.slug !== undefined) throw new UsageError("usage: maestro serve [--stop] [--json]");
+        if (pos.length || v.slug !== undefined) throw new UsageError("usage: maestro serve [--stop | --restart-host] [--json]");
         ctx = buildCtx(cwd, io.env, undefined, io.ports);
         if (v.stop === true) {
           const result = await stopServe(ctx, { cwd });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { test } from "node:test";
@@ -9,7 +9,7 @@ import { commitInit, makeProject } from "../helpers/project.ts";
 import { USAGE } from "../../src/cli/args.ts";
 import { main } from "../../src/cli/main.ts";
 import { startDeps, startFeature } from "../../src/feature/start.ts";
-import { recordPath, stopServe } from "../../src/serve/lifecycle.ts";
+import { stopServe } from "../../src/serve/lifecycle.ts";
 import type { Multiplexer } from "../../src/mux/mux.ts";
 import { serveChildrenForRoot } from "../global-setup.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
