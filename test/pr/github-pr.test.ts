@@ -42,6 +42,13 @@ test("get reports a null merge sha when unset", async t => {
   assert.equal(pull.mergeSha, null);
 });
 
+test("#309: get reads GitHub's null body for a PR with no description as empty", async t => {
+  const { client } = fixture(t, {
+    pulls: [{ number: 11, head: "feat", base: "main", title: "t", body: null, state: "open", merged: false, sha: "abc" }],
+  });
+  assert.equal((await client.get(11)).body, "");
+});
+
 test("get maps draft and mergeability fields", async t => {
   const { client, fake } = fixture(t, {
     pulls: [{ number: 7, head: "feat", base: "main", title: "t", body: "b", state: "open", merged: false, sha: "abc", draft: true, mergeable: false, mergeable_state: "dirty" }],

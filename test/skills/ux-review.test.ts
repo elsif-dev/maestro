@@ -34,3 +34,29 @@ test("asks through AskUserQuestion", () => {
 test("hands off to /prd <slug>", () => {
   assert.ok(readSkill().includes("/prd <slug>"));
 });
+
+test("approval opens the rendered UX page in the pane, settles after yes, then checks", () => {
+  const skill = readSkill();
+  const u3 = skill.match(/### U3 gate([\s\S]*?)(?=\n## |$)/)?.[1] ?? "";
+  assert.match(u3, /open_page[\s\S]*?ref:\s*(?:<slug>|slug)[\s\S]*?kind:\s*['`]ux['`]/);
+  assert.match(u3, /Approve this design\?/);
+  assert.ok(u3.indexOf("ux_settle") > u3.indexOf("Approve this design?"));
+  assert.ok(u3.indexOf("ux_check") > u3.indexOf("ux_settle"));
+});
+
+test("drift and change requests iterate through designer without direct artifact edits", () => {
+  const skill = readSkill();
+  assert.match(skill, /More changes first/);
+  assert.match(skill, /changed/);
+  assert.match(skill, /ux-designer/);
+  assert.match(skill, /never edits `ux\.md` or `mockups\//);
+});
+
+test("CLI and hybrid reviews require success and error frames alongside HTML", () => {
+  const skill = readSkill();
+  assert.match(skill, /\.txt/);
+  assert.match(skill, /\.ansi/);
+  assert.match(skill, /error/);
+  assert.match(skill, /hybrid/i);
+  assert.match(skill, /CLI|MCP/);
+});

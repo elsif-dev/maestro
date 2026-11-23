@@ -91,8 +91,8 @@ function fixture() {
   const row = (runId: string) => {
     const db = new DatabaseSync(join(project.root, ".maestro", "maestro.db"));
     try {
-      return db.prepare("SELECT checkout, kind, scope, session_id FROM tokens WHERE run_id = ?").get(runId) as
-        { checkout: string; kind: string; scope: string; session_id: string | null } | undefined;
+      return db.prepare("SELECT checkout, kind, scope, session_id, holder FROM tokens WHERE run_id = ?").get(runId) as
+        { checkout: string; kind: string; scope: string; session_id: string | null; holder: string | null } | undefined;
     } finally { db.close(); }
   };
   const session = (pid: number, sessionId: string) => {
@@ -174,4 +174,14 @@ test("S32: helper parent identity is written onto a launcher-minted token row", 
   f.session(5101, "from-helper-parent");
   await runMcpHeaders({ ...f.options, env: { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root }, parentPid: 5101 });
   assert.equal(f.row("helper-parent")?.session_id, "from-helper-parent");
+});
+
+test("#307: a session-identified token also records the live Claude holder so the daemon can grant leases", async () => {
+  const f = fixture();
+  const token = f.token("with-holder");
+  f.session(process.pid, "session-307");
+  await runMcpHeaders({ ...f.options, env: { MAESTRO_MCP_CALLER: token, MAESTRO_MCP_CHECKOUT: f.project.root }, parentPid: process.pid });
+  assert.equal(f.row("with-holder")?.session_id, "session-307");
+  const holder = JSON.parse(f.row("with-holder")?.holder ?? "null") as { pid: number } | null;
+  assert.equal(holder?.pid, process.pid);
 });

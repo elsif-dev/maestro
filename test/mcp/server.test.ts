@@ -105,7 +105,7 @@ test("tools/list returns the controller tools", async () => {
     await c.init();
     const r = await c.request("tools/list", {});
     assert.deepEqual(r.result.tools.map((t: { name: string }) => t.name).sort(), [
-      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
+      "answer", "balance_agents", "bug_report_context", "bug_report_file", "bug_report_search", "configure_check", "costs", "create_worktree", "dispatch", "feature_approve", "feature_check", "feature_finish", "feature_gate", "feature_gate_ask", "feature_gate_verdict", "feature_new", "feature_resolve", "feature_signoff", "feature_stage", "feature_start", "feature_ux_start", "inbox", "issue_comment", "issue_create", "issue_detect", "issue_get", "issue_link", "issue_relations", "issue_relink", "issue_search", "issue_setup", "issue_unlink", "issue_update", "merge_queue_dequeue", "merge_queue_enqueue", "merge_queue_next", "merge_queue_resume", "merge_queue_status", "merge_queue_update", "merge_queue_wait", "open_page", "ports", "pr_create", "pr_merge", "pr_rerun", "pr_watch", "remove_worktree", "resume", "send", "session_kickoff", "session_restart", "session_wrapup", "signoff_open", "start_work", "status", "stop", "task_add", "task_tree", "task_tree_close", "task_tree_create", "task_trees", "task_update", "tune", "ux_address", "ux_annotations", "ux_check", "ux_init", "ux_revert", "ux_settle", "ux_snapshot", "ux_versions", "wait",
 
     ]);
     const setup = r.result.tools.find((t: { name: string }) => t.name === "issue_setup");
@@ -963,4 +963,21 @@ test("F9 S13 MCP status carries throughput, filtered arrays omit it, and the des
     await client.close();
     p.store.close();
   }
+});
+
+test("#309: issue_relink repoints the controller worktree's saved issue", async () => {
+  const p = makeProject();
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [7, 8].map(number => ({ id: 1000 + number, number, title: `issue ${number}`, body: "", state: "open" as const, labels: [], type: null, html_url: `https://github.com/o/r/issues/${number}` })),
+  });
+  appendFileSync(join(p.root, ".maestro", "config.yml"), "issue_tracker: {kind: github, repo: o/r}\n");
+  const env = p.ctx().env;
+  env.PATH = `${dirname(gh.bin)}:${env.PATH}`;
+  p.store.muxState.set("worktree", p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#7" }));
+  const c = new Client(p);
+  try {
+    await c.init();
+    assert.deepEqual((await c.call("issue_relink", { issue: "#8" })).structuredContent, { path: p.root, issue: "#8", previous: "#7" });
+    assert.equal(JSON.parse(p.store.muxState.get("worktree", p.root)!).issue, "#8");
+  } finally { await c.close(); }
 });

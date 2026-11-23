@@ -8,7 +8,8 @@ import { openStore } from "../store/sqlite.ts";
 import { address, takeQueued, frameAnnotationTarget } from "../ux/annotations.ts";
 import { follow } from "../ux/follow.ts";
 import { frame } from "../inbox/framing.ts";
-import { check, type Finding } from "../ux/check.ts";
+import type { Finding } from "../ux/check.ts";
+import { checkReview } from "../ux/settled.ts";
 import { init } from "../ux/init.ts";
 import { settle } from "../ux/settle.ts";
 import { readRounds, revert, snapshot, type Round } from "../ux/versions.ts";
@@ -128,10 +129,14 @@ export async function runUx(io: IO, pos: string[], v: Record<string, unknown>): 
     }
     case "check": {
       if (rest.length) throw new UsageError("usage: maestro ux check <slug> [--json]");
-      const findings = check(root, requiredSlug, { settling: false });
-      if (asJson) io.stdout.write(`${JSON.stringify({ findings })}\n`);
-      else printFindings(io, findings);
-      return findings.length ? ERROR : OK;
+      const result = checkReview(root, requiredSlug);
+      if (asJson) io.stdout.write(`${JSON.stringify(result)}\n`);
+      else {
+        if (result.findings.length) printFindings(io, result.findings);
+        else io.stdout.write("No findings.\n");
+        io.stdout.write(`settled: ${result.settled}\n`);
+      }
+      return result.findings.length === 0 && (result.settled === "draft" || result.settled === "settled") ? OK : ERROR;
     }
     case "settle": {
       if (rest.length) throw new UsageError("usage: maestro ux settle <slug> [--json]");

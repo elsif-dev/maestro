@@ -10,6 +10,8 @@ export type HookRouteOptions = {
   env: Record<string, string>;
   now: () => number;
   runId?: string;
+  /** Processes whose granted leases cover the caller; defaults to the hook process's own ancestors. */
+  ancestors?: Array<{ pid: number; start: string }>;
   paths: { main: string; toplevel: string };
 };
 
@@ -23,6 +25,7 @@ export async function handleHookRequest(request: Request, options: HookRouteOpti
       configured: configuredCommands(options.ctx.cfg), now: options.now,
       checkout: options.paths.toplevel,
       loadConfig: () => options.ctx.cfg,
+      ...(options.ancestors ? { ancestors: options.ancestors } : {}),
     }).stdout;
   } else if (path.pathname === "/hooks/inbox-pending") {
     const event = path.searchParams.get("event");

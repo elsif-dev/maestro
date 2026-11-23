@@ -419,10 +419,10 @@ export function admit(dbPath: string, deps: LeaseDeps, request: AdmitRequest, ca
     const normalized = request.commands.map((c) => ({ ...c, command: c.command.trim().replace(/\s+/g, " ") }));
     const reason = granted ? null : choice === "grant" ? "behind queued head" : queueReason(deps.hostProbe, cap, liveRows, request);
     const result = db.prepare("INSERT INTO lease (run_id, attempt_n, checkout, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until, est_duration_ms, held_back_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      request.runId, request.attemptN, request.checkout, JSON.stringify(normalized), request.width, request.rssBytes,
+      request.runId, request.attemptN, request.checkout, JSON.stringify(normalized), request.width, wholeBytes(request.rssBytes),
       granted ? "granted" : "queued", request.priority, deps.now(), granted ? deps.now() : null,
       request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,
-      request.estDurationMs ?? null, reason,
+      request.estDurationMs == null ? null : wholeMs(request.estDurationMs), reason,
     );
     const id = Number(result.lastInsertRowid);
     return granted ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
@@ -501,9 +501,9 @@ export function admitExplicit(dbPath: string, deps: LeaseDeps, request: Explicit
     if (mode === "immediate" && !canGrant) return { ok: "refused", reason: "at capacity" };
     const reason = canGrant ? null : choice === "grant" ? "behind queued head" : queueReason(deps.hostProbe, cap, granted, request);
     const inserted = db.prepare("INSERT INTO lease (kind, owner_key, run_id, attempt_n, checkout, command_key, commands, width, rss_bytes, state, priority, enqueued_at, granted_at, holder_pid, holder_start, boot_id, proof, wait_until, est_duration_ms, held_back_reason) VALUES ('explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      request.ownerKey, request.runId, request.attemptN, request.checkout, normalized, JSON.stringify([{ kind: "explicit", command: normalized }]), request.width, request.rssBytes,
+      request.ownerKey, request.runId, request.attemptN, request.checkout, normalized, JSON.stringify([{ kind: "explicit", command: normalized }]), request.width, wholeBytes(request.rssBytes),
       canGrant ? "granted" : "queued", request.priority, deps.now(), canGrant ? deps.now() : null, request.holder.pid, request.holder.start, request.holder.bootId, request.proof, request.waitUntil,
-      request.estDurationMs ?? null, reason,
+      request.estDurationMs == null ? null : wholeMs(request.estDurationMs), reason,
     );
     const id = Number(inserted.lastInsertRowid);
     return canGrant ? { ok: "granted", id } : { ok: "queued", id, position: position(db, id) };
@@ -563,6 +563,14 @@ function aliasNumber(source: Record<string, unknown>, camel: string, snake: stri
   const value = alias(source, camel, snake);
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
+// lease and lease_sample are STRICT, so their INTEGER columns reject REAL values (#306).
+// Durations and cpu time can be fractional (even-count medians, darwin ps seconds x 1000).
+function wholeMs(value: number): number {
+  return Math.round(value);
+}
+function wholeBytes(value: number): number {
+  return Math.ceil(value);
+}
 function insertSampleRow(db: DatabaseSync, sample: LeaseSample): void {
   const source = sample as Record<string, unknown>;
   const leaseId = alias(source, "leaseId", "lease_id");
@@ -571,10 +579,10 @@ function insertSampleRow(db: DatabaseSync, sample: LeaseSample): void {
   db.prepare("INSERT OR IGNORE INTO lease_sample (lease_id, checkout, profile_key, command, started_at, ended_at, wall_ms, cpu_ms, peak_cores, avg_cores, peak_rss_bytes, complete, terminal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
     typeof leaseId === "number" ? leaseId : null,
     sample.checkout, profileKeyText, sample.command,
-    aliasNumber(source, "startedAt", "started_at"), aliasNumber(source, "endedAt", "ended_at"),
-    aliasNumber(source, "wallMs", "wall_ms"), aliasNumber(source, "cpuMs", "cpu_ms"),
+    wholeMs(aliasNumber(source, "startedAt", "started_at")), wholeMs(aliasNumber(source, "endedAt", "ended_at")),
+    wholeMs(aliasNumber(source, "wallMs", "wall_ms")), wholeMs(aliasNumber(source, "cpuMs", "cpu_ms")),
     aliasNumber(source, "peakCores", "peak_cores"), aliasNumber(source, "avgCores", "avg_cores"),
-    aliasNumber(source, "peakRssBytes", "peak_rss_bytes"),
+    wholeBytes(aliasNumber(source, "peakRssBytes", "peak_rss_bytes")),
     complete ? 1 : 0, sample.terminal,
   );
 }
@@ -582,9 +590,9 @@ export function writeCheckpoint(dbPath: string, deps: LeaseDeps, leaseId: number
   const source = checkpoint as Record<string, unknown>;
   run(dbPath, deps, (db) => {
     db.prepare("UPDATE lease SET checkpoint_at = ?, checkpoint_wall_ms = ?, checkpoint_cpu_ms = ?, checkpoint_peak_cores = ?, checkpoint_rss_bytes = ? WHERE id = ?").run(
-      aliasNumber(source, "checkpointAt", "checkpoint_at"), aliasNumber(source, "wallMs", "wall_ms"),
-      aliasNumber(source, "cpuMs", "cpu_ms"), aliasNumber(source, "peakCores", "peak_cores"),
-      aliasNumber(source, "peakRssBytes", "peak_rss_bytes"), leaseId,
+      wholeMs(aliasNumber(source, "checkpointAt", "checkpoint_at")), wholeMs(aliasNumber(source, "wallMs", "wall_ms")),
+      wholeMs(aliasNumber(source, "cpuMs", "cpu_ms")), aliasNumber(source, "peakCores", "peak_cores"),
+      wholeBytes(aliasNumber(source, "peakRssBytes", "peak_rss_bytes")), leaseId,
     );
   });
 }
@@ -663,8 +671,16 @@ export function adoptExplicit(dbPath: string, deps: LeaseDeps, ownerKey: string,
   return run(dbPath, deps, (db) => {
     const rekeyed = db.prepare("UPDATE OR IGNORE lease SET owner_key=? WHERE kind='explicit' AND run_id IS NULL AND checkout=? AND owner_key<>? AND holder_pid=? AND holder_start=? AND boot_id=?")
       .run(ownerKey, checkout, ownerKey, holder.pid, holder.start, holder.bootId).changes;
-    const moved = db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
-      .run(holder.pid, holder.start, holder.bootId, ownerKey, holder.pid, holder.start, holder.bootId).changes;
-    return { adopted: Number(rekeyed) + Number(moved) };
+    // Take over only leases whose holder has exited; never move one off another live process (#307).
+    const boot = deps.bootId();
+    const others = db.prepare("SELECT id, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND owner_key=? AND NOT (holder_pid=? AND holder_start=? AND boot_id=?)")
+      .all(ownerKey, holder.pid, holder.start, holder.bootId) as Array<{ id: number; holder_pid: number; holder_start: string; boot_id: string }>;
+    const move = db.prepare("UPDATE lease SET holder_pid=?, holder_start=?, boot_id=? WHERE id=?");
+    let moved = 0;
+    for (const row of others) {
+      const live = row.boot_id === boot && deps.procStart(Number(row.holder_pid)) === String(row.holder_start);
+      if (!live) moved += Number(move.run(holder.pid, holder.start, holder.bootId, row.id).changes);
+    }
+    return { adopted: Number(rekeyed) + moved };
   });
 }

@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ensureMcpDaemon, type EnsureMcpDaemonOptions, type Health } from "../../src/mcp/daemon-lifecycle.ts";
 import { createDaemon, type Daemon } from "../../src/mcp/daemon.ts";
-import { mintToken } from "../../src/inbox/tokens.ts";
+import { mintToken, refreshTokenIdentity } from "../../src/inbox/tokens.ts";
 import { openStore } from "../../src/store/sqlite.ts";
+import { bootId, procStart } from "../../src/runner/procs.ts";
 import type { Store } from "../../src/store/store.ts";
 import type { Run } from "../../src/store/store.ts";
 import { CONFIG, makeProject } from "../helpers/project.ts";
@@ -413,4 +414,72 @@ test("S33 mcp restart signals recorded pid, waits for exit, and starts one repla
   assert.equal(second.replaced, true);
   assert.equal(second.started, true);
   assert.equal(JSON.parse(readFileSync(recordPath(f.stateDir), "utf8")).pid, second.pid);
+});
+
+test("daemon-served controllers get the four lease tools (#307)", async () => {
+  const project = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test",
+    loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    const sid = await session(daemon, project.root, token);
+    const response = await post(daemon, project.root, token, "tools/list", {}, sid);
+    assert.equal(response.status, 200);
+    const names = ((await response.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name);
+    for (const name of ["lease_acquire", "lease_poll", "lease_cancel", "lease_release"]) {
+      assert.ok(names.includes(name), `${name} missing from daemon controller tools`);
+    }
+  } finally { await daemon.close(); }
+});
+
+test("daemon-served controller acquires and releases a lease owned by its session (#307)", async () => {
+  const project = makeProject();
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test", hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 }, 
+    loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    refreshTokenIdentity(project.store, token, { sessionId: "session-307" });
+    refreshTokenIdentity(project.store, token, { holder: { pid: process.pid, start: procStart(process.pid)!, bootId: bootId()! } });
+    const sid = await session(daemon, project.root, token);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await post(daemon, project.root, token, "tools/call", { name, arguments: args }, sid);
+      assert.equal(response.status, 200);
+      const result = ((await response.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+      assert.ok(!result.isError, result.content[0]?.text);
+      return JSON.parse(result.content[0]!.text) as { lease_id: number; state: string };
+    };
+    const acquired = await call("lease_acquire", { command: "npm test" });
+    assert.equal(acquired.state, "granted");
+    assert.equal((await call("lease_release", { lease_id: acquired.lease_id })).state, "released");
+  } finally { await daemon.close(); }
+});
+
+test("the daemon lease hook lets a controller run the command its granted lease covers (#307)", async () => {
+  const project = makeProject(CONFIG.replace("roles:\n", "workflow:\n  test_command: npm test\n  lease_hook: deny\nroles:\n"));
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test", hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 }, 
+    loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    refreshTokenIdentity(project.store, token, { sessionId: "session-307" });
+    refreshTokenIdentity(project.store, token, { holder: { pid: process.pid, start: procStart(process.pid)!, bootId: bootId()! } });
+    const hook = async () => {
+      const response = await daemon.handle(new Request("http://127.0.0.1/hooks/lease", { method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "x-maestro-checkout": project.root },
+        body: JSON.stringify({ cwd: project.root, tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "tu-1" }) }));
+      assert.equal(response.status, 200);
+      return (await response.json()) as { hookSpecificOutput: { permissionDecision: string; updatedInput?: { command: string } } };
+    };
+    assert.equal((await hook()).hookSpecificOutput.permissionDecision, "deny", "no lease yet");
+    const sid = await session(daemon, project.root, token);
+    const response = await post(daemon, project.root, token, "tools/call", { name: "lease_acquire", arguments: { command: "npm test" } }, sid);
+    const result = ((await response.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+    assert.ok(!result.isError, result.content[0]?.text);
+    const leaseId = (JSON.parse(result.content[0]!.text) as { lease_id: number }).lease_id;
+    const allowed = (await hook()).hookSpecificOutput;
+    assert.equal(allowed.permissionDecision, "allow");
+    assert.match(allowed.updatedInput?.command ?? "", new RegExp(`--attach' '${leaseId}'|--attach ${leaseId} `));
+  } finally { await daemon.close(); }
 });
