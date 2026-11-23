@@ -1,0 +1,76 @@
+maestro merge-queue status
+
+ driver: idle
+ #481 failed: red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912  batch_id=batch-204
+ #482 failed: red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912  batch_id=batch-204
+ #483 failed: red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912  batch_id=batch-204
+ #484 failed: red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912  batch_id=batch-204
+
+merge_queue_status (JSON)
+{
+  "entries": [
+    {
+      "pr": 481,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    }
+  ],
+  "queue": [
+    {
+      "pr": 481,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 482,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 483,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    },
+    {
+      "pr": 484,
+      "state": "failed",
+      "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912",
+      "batch_id": "batch-204"
+    }
+  ],
+  "lock": null,
+  "driver": {
+    "state": "idle"
+  },
+  "incident": null
+}
+
+merge_queue_wait (controller; PR 483)
+{
+  "entry_id": 9103,
+  "pr": 483,
+  "state": "failed",
+  "reason": "red did not isolate; base=8a3f9c20d14b672e9f0c31a86bd47210c5e83f61; tested_tree=b7d1e4f0a2c39b5867d0e1f2a3b4c5d6e7f80912"
+}

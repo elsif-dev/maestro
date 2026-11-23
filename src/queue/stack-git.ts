@@ -9,6 +9,14 @@ type Entry = { id: number; branch: string; worktree: string; sourceSha?: string 
 type Options = { repo: string; mainRef: string; currentRun: { id: string; emptySandboxStubs: string[] }; env?: Record<string, string> };
 type Prepared = { path: string; baseTree: string; baseCommit: string };
 
+/** Priming failed before any qa could be dispatched; the driver must hand the batch back. */
+export class StackNotReadyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StackNotReadyError";
+  }
+}
+
 export function stackCommitAt(stackPath: string, baseCommit: string, survivorIndex: number, env: Record<string, string>): string {
   if (!Number.isSafeInteger(survivorIndex) || survivorIndex < 1) throw new Error("invalid survivor index");
   const commits = worktreeGit(stackPath, env, "rev-list", "--first-parent", "--reverse", `${baseCommit}..HEAD`).split("\n").filter(Boolean);
@@ -61,6 +69,17 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
     return saved;
   }
 
+  /** Resolve a tree to main's tip commit or the first earlier first-parent commit with that tree. */
+  function commitForTree(baseTree: string): string | undefined {
+    if (!/^[0-9a-f]{40,64}$/.test(baseTree)) return undefined;
+    const tip = git(repo, "rev-parse", "--verify", `${options.mainRef}^{commit}`);
+    if (tip && git(repo, "rev-parse", "--verify", `${tip}^{tree}`) === baseTree) return tip;
+    for (const commit of git(repo, "rev-list", "--first-parent", tip).split("\n").filter(Boolean)) {
+      if (git(repo, "rev-parse", "--verify", `${commit}^{tree}`) === baseTree) return commit;
+    }
+    return undefined;
+  }
+
   return {
     sourceHead(entry) {
       const sha = worktreeGit(entry.worktree, options.env ?? {}, "rev-parse", "--verify", "HEAD");
@@ -83,6 +102,36 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
       if (!baseTree || capturedTree !== baseTree) throw new Error("main tree changed before stacking");
       git(repo, "worktree", "add", "--detach", expected, baseCommit);
       prepared.set(batchId, { path: expected, baseTree, baseCommit });
+    },
+    reprepareStack(batchId, path, baseTree) {
+      const expected = batchPath(batchId, path);
+      const saved = prepared.get(batchId);
+      if (!saved || saved.path !== expected) {
+        // A takeover meets the worktree the role already built; this boundary starts with an
+        // empty prepared map. Adopt that worktree instead of removing and recreating it: the
+        // base may be an earlier main prefix, and prepareStack would reject the main move.
+        // A missing worktree is not silently created here — the caller must hand off instead.
+        if (!lstatSync(expected, { throwIfNoEntry: false })) throw new StackNotReadyError("stack worktree is missing");
+        const adopted = commitForTree(baseTree);
+        if (!adopted) throw new StackNotReadyError("main tree changed before stacking");
+        prepared.set(batchId, { path: expected, baseTree, baseCommit: adopted });
+        return;
+      }
+      if (saved.baseTree === baseTree) return;
+      // QA-only stacks are prepared at stored historical bases, so main may have moved on. A
+      // base is valid when its tree is main's current tree OR an earlier commit on main's
+      // first-parent history (the merge commit that produced that prefix). Merge safety is
+      // enforced separately by mergeStack, which compares main with the batch's durable base.
+      const baseCommit = commitForTree(baseTree);
+      if (!baseCommit) throw new StackNotReadyError("main tree changed before stacking");
+      git(path, "reset", "--hard", baseCommit);
+      if (requiredTree(path) !== baseTree) throw new StackNotReadyError("stack reset to unexpected tree");
+      prepared.set(batchId, { path: expected, baseTree, baseCommit });
+    },
+    preparedBaseCommit(batchId) {
+      const saved = prepared.get(batchId);
+      if (!saved) throw new Error(`stack for batch ${batchId} is not prepared at this base`);
+      return saved.baseCommit;
     },
     ownerDirty(entry) {
       const raw = git(entry.worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all");
