@@ -228,6 +228,16 @@ test("session MCP kickoff returns the same done/next or busy result shape as the
   } finally { await c.close(); }
 });
 
+test("F6: the public server does not list qa_result", async () => {
+  const c = new Client(makeProject());
+  try {
+    await c.init();
+    const r = await c.request("tools/list", {});
+    const names = r.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(!names.includes("qa_result"), "qa_result belongs only on the worker server (src/mcp/worker.ts), not the public server");
+  } finally { await c.close(); }
+});
+
 test("tools list includes the five merge_queue tools", async () => {
   const c = new Client(makeProject());
   try {

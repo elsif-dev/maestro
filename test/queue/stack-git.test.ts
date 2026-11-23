@@ -145,3 +145,99 @@ test("F5 S12: recorded source commits omit a bounced middle member after owner b
   assert.equal(readFileSync(join(stack, "a.txt"), "utf8"), "a-own-change\n");
   assert.equal(readFileSync(join(stack, "c.txt"), "utf8"), "c-own-change\n");
 });
+
+test("F6 finding 3: reprepareStack checks out a stored historical base after main advanced", t => {
+  const root = tempDir("stack-historical-base-");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, ".gitignore"), ".maestro/\n");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const baseCommit = git(root, "rev-parse", "HEAD");
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  const stack = join(root, ".maestro", "worktrees", "merge-queue-stack-51");
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { try { boundary.removeStack(51, stack); } catch {} });
+  boundary.prepareStack(51, stack, baseTree);
+  writeFileSync(join(root, "advanced.txt"), "advanced\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "advanced");
+  const advancedTree = git(root, "rev-parse", "HEAD^{tree}");
+  // Main has moved on, but the original base is still a stored historical commit. QA-only
+  // preparation at that base must check it out instead of demanding main equal it.
+  boundary.reprepareStack(51, stack, baseTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), baseCommit);
+  assert.equal(boundary.preparedBaseCommit?.(51), baseCommit);
+  boundary.resetStack(51, stack, baseTree);
+  assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), baseTree);
+  // Retargeting to the current main still works after the historical detour.
+  boundary.reprepareStack(51, stack, advancedTree);
+  assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), advancedTree);
+  // An unregistered tree is still refused.
+  assert.throws(() => boundary.reprepareStack(51, stack, "not-a-tree"), /main tree changed before stacking/);
+});
+
+test("F6 finding 3: reprepareStack finds the merge commit whose tree is an earlier advanced prefix", t => {
+  const root = tempDir("stack-prefix-commit-");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, ".gitignore"), ".maestro/\n");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const stack = join(root, ".maestro", "worktrees", "merge-queue-stack-52");
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { try { boundary.removeStack(52, stack); } catch {} });
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  boundary.prepareStack(52, stack, baseTree);
+  writeFileSync(join(root, "a.txt"), "a\n"); git(root, "add", "."); git(root, "commit", "-qm", "merge A");
+  const prefixCommit = git(root, "rev-parse", "HEAD");
+  const prefixTree = git(root, "rev-parse", "HEAD^{tree}");
+  writeFileSync(join(root, "b.txt"), "b\n"); git(root, "add", "."); git(root, "commit", "-qm", "merge B");
+  const latestTree = git(root, "rev-parse", "HEAD^{tree}");
+  // The stack was prepared at base, but main has since advanced through two merges. Moving to
+  // the latest tree is fine (it is main's tree); moving back to the first merge's prefix must
+  // find that merge commit in history, even though main has moved again.
+  boundary.reprepareStack(52, stack, latestTree);
+  boundary.reprepareStack(52, stack, prefixTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), prefixCommit);
+  assert.equal(boundary.preparedBaseCommit?.(52), prefixCommit);
+  boundary.resetStack(52, stack, prefixTree);
+  assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), prefixTree);
+});
+
+test("reprepareStack retargets an existing stack to current main and resetStack still rejects any other base", t => {
+  const root = tempDir("stack-reprepare-");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, ".gitignore"), ".maestro/\n");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const baseCommit = git(root, "rev-parse", "HEAD");
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  const stack = join(root, ".maestro", "worktrees", "merge-queue-stack-41");
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { try { boundary.removeStack(41, stack); } catch {} });
+  boundary.prepareStack(41, stack, baseTree);
+  assert.equal(boundary.preparedBaseCommit?.(41), baseCommit);
+  assert.throws(() => boundary.resetStack(41, stack, "other-tree"), /not prepared at this base/);
+  writeFileSync(join(root, "advanced.txt"), "advanced\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "advanced");
+  const advancedCommit = git(root, "rev-parse", "HEAD");
+  const advancedTree = git(root, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(advancedTree, baseTree);
+  assert.throws(() => boundary.reprepareStack(41, stack, "other-tree"), /main tree changed before stacking/);
+  boundary.resetStack(41, stack, baseTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), baseCommit);
+  assert.throws(() => boundary.resetStack(41, stack, advancedTree), /not prepared at this base/);
+  boundary.reprepareStack(41, stack, advancedTree);
+  assert.equal(boundary.preparedBaseCommit?.(41), advancedCommit);
+  boundary.resetStack(41, stack, advancedTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), advancedCommit);
+  assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), advancedTree);
+  assert.throws(() => boundary.resetStack(41, stack, baseTree), /not prepared at this base/);
+});

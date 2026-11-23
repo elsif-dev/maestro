@@ -1,23 +1,26 @@
 import type { MergeQueueBatch, MergeQueueBatchMember, QueueEntry } from "../store/store.ts";
-import type { BatchMergeDeps, BatchMergeResult, MergeBoundary } from "./boundaries.ts";
+import type { BatchMergeDeps, BatchMergeResult, MergeBoundary, MergeStackResult } from "./boundaries.ts";
 import { transition } from "./queue.ts";
 
 type Deps = MergeBoundary & BatchMergeDeps;
-const precondition: BatchMergeResult = { kind: "handoff", reason: "precondition" };
+type MergeStop = Extract<MergeStackResult, { kind: "stop" }>;
+type MemberPrefix = { entryId: number; expectedTree: string };
+const precondition = { kind: "handoff" as const, reason: "precondition" as const };
 
-function activeMembers(batch: MergeQueueBatch, deps: Deps) {
-  return batch.members.filter(member => {
-    const state = deps.store.mergeQueue.get(member.entry_id)?.state;
-    return state !== "merged" && state !== "failed" && state !== "bounced" && state !== "dequeued";
-  });
+function terminalState(state: string | undefined): boolean {
+  return state === "merged" || state === "failed" || state === "bounced" || state === "dequeued";
 }
 
-async function validMember(batch: MergeQueueBatch, member: MergeQueueBatchMember, deps: Deps): Promise<QueueEntry | undefined> {
+function activeMembers(batch: MergeQueueBatch, deps: Deps) {
+  return batch.members.filter(member => !terminalState(deps.store.mergeQueue.get(member.entry_id)?.state));
+}
+
+async function validMember(batch: MergeQueueBatch, member: MergeQueueBatchMember, expectedTree: string, deps: Deps): Promise<QueueEntry | undefined> {
   const entry = deps.store.mergeQueue.get(member.entry_id);
-  if (!entry || !member.expected_tree?.trim() || !member.review_run_id?.trim() || !deps.approvalOf(entry)) return undefined;
+  if (!entry || !expectedTree.trim() || !member.review_run_id?.trim() || !deps.approvalOf(entry)) return undefined;
   if (entry.state !== "integrating" && entry.state !== "merging") return undefined;
   if (entry.merge_sha) return undefined;
-  try { await deps.headManifest.validateHead(batch, entry); }
+  try { await deps.headManifest.validateHead(batch, entry, expectedTree); }
   catch { return undefined; }
   return entry;
 }
@@ -30,15 +33,66 @@ function green(batch: MergeQueueBatch): BatchMergeResult | undefined {
   return undefined;
 }
 
-function incident(deps: Deps, batchId: number): BatchMergeResult | undefined {
+function incident(deps: Deps, batchId: number): MergeStop | undefined {
   const latest = deps.store.mergeQueue.batches.latestUnresolvedIncident();
   if (latest?.batchId === batchId) return { kind: "stop", reason: latest.state };
   return undefined;
 }
 
+function stopped(batch: MergeQueueBatch, deps: Deps): MergeStop | undefined {
+  const found = incident(deps, batch.id);
+  if (found) return found;
+  if (batch.resolve_cursor?.startsWith("uncertain_merge:")) return { kind: "stop", reason: "uncertain_merge" };
+  return undefined;
+}
+
+function advanceVerifiedBase(deps: Deps, batchId: number, fromBase: string, toBase: string): void {
+  const open = deps.store.mergeQueue.batches.readOpen({ id: batchId });
+  if (!open) throw new Error(`merge queue: batch ${batchId} is not open`);
+  if (open.base_tree === toBase) return;
+  if (!deps.store.mergeQueue.batches.advanceBase(batchId, fromBase, toBase, deps.clock.now())) {
+    throw new Error(`merge queue: could not advance base for batch ${batchId}`);
+  }
+}
+
 function readMain(deps: Deps): string | undefined {
   try { return deps.mainTree()?.trim() || undefined; }
   catch { return undefined; }
+}
+
+function handoffExternalMove(deps: Deps, batchId: number, actual: string): MergeStackResult {
+  if (!deps.restackSurvivors) return precondition;
+  try { deps.restackSurvivors(batchId, actual); }
+  catch { return precondition; }
+  recordRestackReason(batchId, deps, "restacked on external main tree; new QA required");
+  return { kind: "handoff", reason: "external_move" };
+}
+
+// Walk a merged member by the prefix this stack derived, matching the member loop's replay.
+// The stored full-batch tree can differ from that prefix; using it treats a crash before
+// advanceBase as an external move. Without a derivation, only the durable base is comparable.
+function externalMoveIfMainMoved(
+  deps: Deps,
+  batchId: number,
+  members: readonly MergeQueueBatchMember[],
+  main: string,
+  durableBase: string,
+  prefixes?: readonly MemberPrefix[],
+): MergeStackResult | undefined {
+  const derivedOf = new Map(prefixes?.map(prefix => [prefix.entryId, prefix.expectedTree]));
+  let base = durableBase;
+  for (const member of members) {
+    const state = deps.store.mergeQueue.get(member.entry_id)?.state;
+    if (state === "merged") {
+      const expected = derivedOf.get(member.entry_id)?.trim();
+      if (expected) base = expected;
+      continue;
+    }
+    if (terminalState(state)) continue;
+    if (main !== base) return handoffExternalMove(deps, batchId, main);
+    return undefined;
+  }
+  return undefined;
 }
 
 function recordRestackReason(batchId: number, deps: Deps, reason: string): void {
@@ -54,44 +108,111 @@ function recordRestackReason(batchId: number, deps: Deps, reason: string): void 
   });
 }
 
-export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Promise<BatchMergeResult> {
-  const { store, clock } = boundaries;
+function derivePrefixes(
+  batch: MergeQueueBatch,
+  members: readonly MergeQueueBatchMember[],
+  path: string,
+  base: string,
+  testedTree: string,
+  deps: Deps,
+): MemberPrefix[] | undefined {
+  let derived: string[];
+  try {
+    // A later half's base is the prefix the previous half published. The stack worktree is
+    // still prepared at the original base, so retarget it before reset. resetStack itself
+    // still rejects any base it was not prepared at.
+    deps.stack.reprepareStack?.(batch.id, path, base);
+    deps.stack.resetStack(batch.id, path, base);
+    derived = [];
+    for (const member of members) {
+      const entry = deps.store.mergeQueue.get(member.entry_id);
+      if (!entry) return undefined;
+      const sourceSha = deps.store.mergeQueue.batches.sourceShaOf(batch.id, entry.id);
+      const applied = deps.stack.apply(sourceSha ? { ...entry, sourceSha } : entry, path);
+      if (applied.class === "non_trivial") return undefined;
+      const tree = applied.tree.trim();
+      if (!tree) return undefined;
+      derived.push(tree);
+    }
+  } catch {
+    return undefined;
+  }
+  if (derived.at(-1) !== testedTree) return undefined;
+  return members.map((member, index) => ({ entryId: member.entry_id, expectedTree: derived[index]! }));
+}
+
+async function publishHead(batch: MergeQueueBatch, prefix: MemberPrefix, index: number, path: string, baseCommit: string, deps: Deps): Promise<boolean> {
+  const entry = deps.store.mergeQueue.get(prefix.entryId);
+  if (!entry) return false;
+  try { await deps.headManifest.pushAndRecord(batch, entry, index + 1, path, baseCommit, {}, prefix.expectedTree); }
+  catch { return false; }
+  return true;
+}
+
+async function syncHeads(batch: MergeQueueBatch, prefixes: readonly MemberPrefix[], path: string, deps: Deps): Promise<boolean> {
+  const open = deps.store.mergeQueue.batches.readOpen({ id: batch.id });
+  if (!open) return false;
+  const baseCommit = deps.stack.preparedBaseCommit?.(batch.id) ?? open.base_tree;
+  const stale = new Set(prefixes.filter(prefix => {
+    const manifest = deps.headManifest.headOf(prefix.entryId);
+    return manifest !== undefined && manifest.tree !== prefix.expectedTree;
+  }).map(prefix => prefix.entryId));
+  for (const [index, prefix] of prefixes.entries()) {
+    if (!stale.has(prefix.entryId)) continue;
+    if (!await publishHead(open, prefix, index, path, baseCommit, deps)) return false;
+  }
+  for (const [index, prefix] of prefixes.entries()) {
+    if (deps.store.mergeQueue.batches.headOf(batch.id, prefix.entryId)) continue;
+    const sha = deps.headManifest.headOf(prefix.entryId)?.sha;
+    if (sha) {
+      if (!deps.store.mergeQueue.batches.recordHead(batch.id, prefix.entryId, sha, deps.clock.now())) return false;
+      continue;
+    }
+    if (!await publishHead(open, prefix, index, path, baseCommit, deps)) return false;
+  }
+  return true;
+}
+
+async function mergeMembers(
+  batch: MergeQueueBatch,
+  prefixes: readonly MemberPrefix[],
+  deps: Deps,
+  mode: "batch" | "stack",
+  qaRunId?: string,
+): Promise<MergeStackResult> {
+  const { store, clock } = deps;
   let current = store.mergeQueue.batches.readOpen({ id: batch.id });
   if (!current) return precondition;
-  const stopped = incident(boundaries, batch.id);
-  if (stopped) return stopped;
-  if (current.resolve_cursor?.startsWith("uncertain_merge:")) return { kind: "stop", reason: "uncertain_merge" };
-  const verdict = green(current);
-  if (verdict) return verdict;
-  const qaRunId = current.qa_run_id;
-  for (const member of activeMembers(current, boundaries)) {
-    if (!await validMember(current, member, boundaries)) return precondition;
-  }
-  if (typeof boundaries.mainTree !== "function" || !readMain(boundaries)) return precondition;
-
   let base = current.base_tree;
-  for (const member of current.members) {
+  for (const prefix of prefixes) {
     current = store.mergeQueue.batches.readOpen({ id: batch.id });
     if (!current) return precondition;
-    const fresh = current.members.find(row => row.entry_id === member.entry_id);
+    const fresh = current.members.find(row => row.entry_id === prefix.entryId);
     if (!fresh) continue;
     const state = store.mergeQueue.get(fresh.entry_id)?.state;
-    if (state === "merged") { base = fresh.expected_tree ?? base; continue; }
-    if (state === "failed" || state === "bounced" || state === "dequeued") continue;
-    if (green(current) || current.qa_run_id !== qaRunId) return precondition;
-    const entry = await validMember(current, fresh, boundaries);
-    if (!entry) return precondition;
-    const actual = readMain(boundaries);
-    if (!actual) return precondition;
-    if (actual !== base) {
-      if (!boundaries.restackSurvivors) return precondition;
-      try { boundaries.restackSurvivors(batch.id, actual); }
-      catch { return precondition; }
-      recordRestackReason(batch.id, boundaries, "restacked on external main tree; new QA required");
-      return { kind: "handoff", reason: "external_move" };
+    const expectedTree = prefix.expectedTree;
+    if (state === "merged") {
+      const actual = expectedTree.trim() ? readMain(deps) : undefined;
+      // Main at this prefix means the merge committed and advanceBase did not. Publish the
+      // base and do not call prMerge again. Main elsewhere keeps the previous walk so the
+      // next live member still takes the external-move handoff; do not stop here.
+      if (expectedTree.trim() && actual === expectedTree) {
+        advanceVerifiedBase(deps, batch.id, base, expectedTree);
+        base = expectedTree;
+        continue;
+      }
+      base = expectedTree.trim() ? expectedTree : base;
+      continue;
     }
+    if (terminalState(state)) continue;
+    if (mode === "batch" && (green(current) || current.qa_run_id !== qaRunId)) return precondition;
+    const entry = await validMember(current, fresh, expectedTree, deps);
+    if (!entry) return precondition;
+    const actual = readMain(deps);
+    if (!actual) return precondition;
+    if (actual !== base) return handoffExternalMove(deps, batch.id, actual);
     if (entry.state !== "merging") transition(store, clock.now(), entry.pr, "merging");
-    const result = await boundaries.prMerge(entry);
+    const result = await deps.prMerge(entry);
     const failed = result.gates.filter(gate => !gate.ok);
     if (failed.some(gate => gate.error?.op === "merge") || (result.merged && !result.merge_sha?.trim())) {
       if (!store.mergeQueue.batches.setResolveCursor(batch.id, `uncertain_merge:${entry.id}:${clock.now()}`, clock.now())) {
@@ -108,20 +229,20 @@ export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Prom
           throw new Error(`merge queue: could not remove refused member ${entry.id}`);
         }
       });
-      if (!activeMembers(store.mergeQueue.batches.readOpen({ id: batch.id })!, boundaries).length) {
+      if (!activeMembers(store.mergeQueue.batches.readOpen({ id: batch.id })!, deps).length) {
         if (!store.mergeQueue.batches.closeTerminal(batch.id, clock.now())) return precondition;
         return { kind: "closed" };
       }
-      try { boundaries.restackSurvivors?.(batch.id, base); }
+      try { deps.restackSurvivors?.(batch.id, base); }
       catch { return { kind: "handoff", reason: "gate_refused" }; }
-      if (boundaries.restackSurvivors) recordRestackReason(batch.id, boundaries, `restacked after PR #${entry.pr} removal; new QA required`);
+      if (deps.restackSurvivors) recordRestackReason(batch.id, deps, `restacked after PR #${entry.pr} removal; new QA required`);
       return { kind: "handoff", reason: "gate_refused" };
     }
     const mergeSha = result.merge_sha!.trim();
-    const after = readMain(boundaries);
+    const after = readMain(deps);
     const incidentBase = {
       batchId: batch.id, entryId: entry.id, landedPr: entry.pr, mergeSha,
-      expectedTree: fresh.expected_tree!, drain: "stopped" as const,
+      expectedTree, drain: "stopped" as const,
       nextStep: "inspect the incident and reconcile main before deciding what to do next", at: clock.now(),
     };
     if (!after) {
@@ -133,13 +254,14 @@ export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Prom
       });
       return { kind: "stop", reason: "pending_comparison" };
     }
-    if (after !== fresh.expected_tree) {
+    if (after !== expectedTree) {
+      const openBatch = current;
       store.tx(() => {
         transition(store, clock.now(), entry.pr, "merged", { merge_sha: mergeSha });
-        for (const survivor of current!.members) {
+        for (const survivor of openBatch.members) {
           if (survivor.entry_id === entry.id) continue;
           const other = store.mergeQueue.get(survivor.entry_id);
-          if (other && other.state !== "merged" && other.state !== "failed" && other.state !== "bounced" && other.state !== "dequeued") {
+          if (other && !terminalState(other.state)) {
             transition(store, clock.now(), other.pr, "failed", {
               reason: `batch stopped after tree mismatch; expected_tree=${survivor.expected_tree}; actual_tree=${after}`,
             });
@@ -149,9 +271,69 @@ export async function mergeBatch(batch: MergeQueueBatch, boundaries: Deps): Prom
       });
       return { kind: "stop", reason: "confirmed_mismatch" };
     }
-    transition(store, clock.now(), entry.pr, "merged", { merge_sha: mergeSha });
-    base = fresh.expected_tree!;
+    store.tx(() => {
+      transition(store, clock.now(), entry.pr, "merged", { merge_sha: mergeSha });
+      advanceVerifiedBase(deps, batch.id, base, expectedTree);
+    });
+    base = expectedTree;
   }
-  if (!store.mergeQueue.batches.closeTerminal(batch.id, clock.now())) return precondition;
-  return { kind: "closed" };
+  if (store.mergeQueue.batches.closeTerminal(batch.id, clock.now())) return { kind: "closed" };
+  if (mode === "stack" && store.mergeQueue.batches.readOpen({ id: batch.id })) return { kind: "merged" };
+  return precondition;
+}
+
+export async function mergeBatch(batch: MergeQueueBatch, deps: Deps): Promise<BatchMergeResult> {
+  const current = deps.store.mergeQueue.batches.readOpen({ id: batch.id });
+  if (!current) return precondition;
+  const stop = stopped(current, deps);
+  if (stop) return stop;
+  const verdict = green(current);
+  if (verdict) return verdict;
+  for (const member of activeMembers(current, deps)) {
+    if (!await validMember(current, member, member.expected_tree ?? "", deps)) return precondition;
+  }
+  if (typeof deps.mainTree !== "function" || !readMain(deps)) return precondition;
+  const prefixes = current.members.map(member => ({ entryId: member.entry_id, expectedTree: member.expected_tree ?? "" }));
+  const result = await mergeMembers(batch, prefixes, deps, "batch", current.qa_run_id);
+  if (result.kind === "merged") return precondition;
+  return result;
+}
+
+export async function mergeStack(
+  batch: MergeQueueBatch,
+  entryIds: readonly number[],
+  base: string,
+  testedTree: string,
+  deps: Deps,
+): Promise<MergeStackResult> {
+  const current = deps.store.mergeQueue.batches.readOpen({ id: batch.id });
+  if (!current) return precondition;
+  const stop = stopped(current, deps);
+  if (stop) return stop;
+  if (current.base_tree !== base) return precondition;
+  const path = current.stack_worktree;
+  if (!path) return precondition;
+  if (entryIds.length === 0 || new Set(entryIds).size !== entryIds.length) return precondition;
+  const members: MergeQueueBatchMember[] = [];
+  for (const id of entryIds) {
+    const member = current.members.find(row => row.entry_id === id);
+    if (!member) return precondition;
+    members.push(member);
+  }
+  if (typeof deps.mainTree !== "function") return precondition;
+  const main = readMain(deps);
+  if (!main) return precondition;
+  const prefixes = derivePrefixes(current, members, path, base, testedTree, deps);
+  const moved = externalMoveIfMainMoved(deps, batch.id, members, main, current.base_tree, prefixes);
+  if (moved) return moved;
+  if (!prefixes) return precondition;
+  if (!await syncHeads(current, prefixes, path, deps)) return precondition;
+  const prepared = deps.store.mergeQueue.batches.readOpen({ id: batch.id });
+  if (!prepared) return precondition;
+  for (const prefix of prefixes) {
+    if (terminalState(deps.store.mergeQueue.get(prefix.entryId)?.state)) continue;
+    const row = prepared.members.find(member => member.entry_id === prefix.entryId);
+    if (!row || !await validMember(prepared, row, prefix.expectedTree, deps)) return precondition;
+  }
+  return mergeMembers(batch, prefixes, deps, "stack");
 }

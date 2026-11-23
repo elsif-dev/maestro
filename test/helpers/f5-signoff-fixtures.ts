@@ -116,11 +116,14 @@ function seedFrame(store: Store, frame: SignoffFrame): void {
     }
     case "non-green-bisect": {
       const activity = "real_red; handed to F6 bisect; no merge attempted";
-      const a = store.mergeQueue.insert(entry(481, "testing", 1, { reason: activity }));
-      const b = store.mergeQueue.insert(entry(482, "testing", 2, { reason: activity }));
-      const c = store.mergeQueue.insert(entry(483, "testing", 3, { reason: activity }));
-      const d = store.mergeQueue.insert(entry(484, "testing", 4, { reason: activity }));
+      // F6 retired the render-side `batch QA ` prefix, so the approved F5 line is now stored verbatim.
+      const reason = `batch QA ${activity}`;
+      const a = store.mergeQueue.insert(entry(481, "testing", 1, { reason }));
+      const b = store.mergeQueue.insert(entry(482, "testing", 2, { reason }));
+      const c = store.mergeQueue.insert(entry(483, "testing", 3, { reason }));
+      const d = store.mergeQueue.insert(entry(484, "testing", 4, { reason }));
       const batch = batches.open({ base_tree: "batch-204-base", entry_ids: [a.id, b.id, c.id, d.id], at: 5 });
+      batches.setResolveCursor(batch.id, activity, 6);
       batches.recordQa(batch.id, { qa_class: "real_red", updated_at: 6 });
       seedDriver();
       return;
