@@ -1,0 +1,14 @@
+maestro queue status
+
+driver: idle
+
+maestro queue status --json
+{
+  "entries": [],
+  "queue": [],
+  "lock": null,
+  "driver": {
+    "state": "idle"
+  },
+  "incident": null
+}

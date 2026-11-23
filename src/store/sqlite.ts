@@ -1237,6 +1237,14 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ? AND attempt = ? AND state = 'dispatched'`)
             .run(at, batchId, memberKey, baseTree, phase, attempt).changes) > 0;
         },
+        recentDurations(cap) {
+          if (typeof cap !== "number" || !Number.isInteger(cap) || cap < 1) throw new Error("merge queue: cap must be a positive integer");
+          const rows = db.prepare(`SELECT duration_ms FROM merge_queue_batches
+            WHERE state = 'closed' AND duration_ms IS NOT NULL AND duration_ms >= 0 AND qa_class IS NOT NULL
+            ORDER BY closed_at DESC, id DESC
+            LIMIT ?`).all(cap) as { duration_ms: number | bigint }[];
+          return rows.map(row => Number(row.duration_ms));
+        },
       },
       lock() {
         const row = db.prepare("SELECT * FROM merge_queue_lock WHERE id = 1").get();

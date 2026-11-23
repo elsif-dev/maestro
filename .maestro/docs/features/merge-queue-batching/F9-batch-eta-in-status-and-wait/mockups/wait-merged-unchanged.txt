@@ -1,0 +1,11 @@
+maestro queue wait --pr 482 --for 0
+
+{"entry_id":12,"pr":482,"state":"merged","merge_sha":"7aa1e31f0478c921df9673645530b513b7ecb8a1"}
+
+merge_queue_wait (same object)
+{
+  "entry_id": 12,
+  "pr": 482,
+  "state": "merged",
+  "merge_sha": "7aa1e31f0478c921df9673645530b513b7ecb8a1"
+}

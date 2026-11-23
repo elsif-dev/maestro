@@ -574,3 +574,59 @@ test("F6 sign-off frame: one-pr-real-red", async t => {
   assert.equal("next_step" in wait ? wait.next_step : undefined, "fix, then merge_queue_enqueue again");
   writeSignoffArtifacts("one-pr-real-red", renderQueueStatus(status), status, { 485: wait });
 });
+
+type EtaRow = { id: number; pr: number; state: string; position?: number; batch_id?: string; eta_s?: number };
+
+test("F9 S5: entries and queue are the same array", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const merged = p.store.mergeQueue.insert({ pr: 1, branch: "m", worktree: "/m", report_to: "o", enqueued_at: 1, state: "merged", merge_sha: sha, updated_at: 1 });
+  const queued = p.store.mergeQueue.insert({ pr: 2, branch: "q", worktree: "/q", report_to: "o", enqueued_at: 2, state: "queued", updated_at: 2 });
+  p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [merged.id], at: 3 });
+  const result = await queueStatus(p.ctx());
+  assert.equal(result.entries, result.queue);
+  const rows = result.entries as EtaRow[];
+  const live = rows.find(row => row.pr === 2);
+  const terminal = rows.find(row => row.pr === 1);
+  assert.ok(live && terminal);
+  assert.equal("position" in terminal, false);
+  assert.equal("eta_s" in terminal, false);
+  assert.equal(terminal.batch_id, `batch-${p.store.mergeQueue.batches.forEntry(merged.id)}`);
+  assert.equal(live.position, 1);
+  assert.equal(live.batch_id, `projected-${queued.id}`);
+  assert.equal(live.eta_s, 1080);
+  assert.equal(Number.isInteger(live.eta_s), true);
+});
+
+test("F9 S8: bounced status position is -1 and its eta_s follows the live sequence", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const live = p.store.mergeQueue.insert({ pr: 40, branch: "live", worktree: "/live", report_to: "o", enqueued_at: 1, state: "queued", updated_at: 1 });
+  const openBounced = p.store.mergeQueue.insert({ pr: 41, branch: "open-bounced", worktree: "/ob", report_to: "o", enqueued_at: 2, state: "bounced", reason: "still in the open batch", updated_at: 2 });
+  const openBatch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [live.id, openBounced.id], at: 3 });
+  const survivor = p.store.mergeQueue.insert({ pr: 42, branch: "survivor", worktree: "/sv", report_to: "o", enqueued_at: 4, state: "merged", merge_sha: sha, updated_at: 4 });
+  const closedBounced = p.store.mergeQueue.insert({ pr: 43, branch: "closed-bounced", worktree: "/cb", report_to: "o", enqueued_at: 5, state: "bounced", reason: "closed batch", updated_at: 5 });
+  const closedBatch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [survivor.id, closedBounced.id], at: 1_000 });
+  assert.equal(p.store.mergeQueue.batches.removeMember(closedBatch.id, closedBounced.id, 1_001), true);
+  assert.equal(p.store.mergeQueue.batches.closeTerminal(closedBatch.id, 6_000), true);
+  assert.equal(p.store.mergeQueue.batches.forEntry(closedBounced.id), closedBatch.id);
+  const alone = p.store.mergeQueue.insert({ pr: 44, branch: "alone", worktree: "/alone", report_to: "o", enqueued_at: 7, state: "bounced", reason: "no membership", updated_at: 7 });
+  const rows = (await queueStatus(p.ctx())).entries as EtaRow[];
+  const row = (pr: number) => {
+    const found = rows.find(entry => entry.pr === pr);
+    assert.ok(found, `status row for pr ${pr}`);
+    return found;
+  };
+  assert.equal(row(40).position, 1);
+  assert.equal(row(40).batch_id, `batch-${openBatch.id}`);
+  assert.equal(row(40).eta_s, 1080);
+  assert.equal(row(41).position, -1);
+  assert.equal(row(41).batch_id, `batch-${openBatch.id}`);
+  assert.equal(row(41).eta_s, row(40).eta_s);
+  assert.equal(row(43).position, -1);
+  assert.equal(row(43).batch_id, `batch-${closedBatch.id}`);
+  assert.equal(row(43).eta_s, 0);
+  assert.equal(row(44).position, -1);
+  assert.equal(row(44).batch_id, `projected-${alone.id}`);
+  assert.equal(row(44).eta_s, 0);
+  assert.equal("position" in row(42), false);
+  assert.equal("eta_s" in row(42), false);
+});

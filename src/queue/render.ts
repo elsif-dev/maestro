@@ -20,6 +20,15 @@ export function redactQueueLine(value: string): string {
     .replace(/[\r\n\t]+/g, " ");
 }
 
+export function formatEtaHint(etaS: number): string {
+  if (etaS === 0) return "(~0s)";
+  const hours = Math.floor(etaS / 3600);
+  const minutes = Math.floor((etaS % 3600) / 60);
+  const seconds = etaS % 60;
+  const parts = [hours !== 0 ? `${hours}h` : "", minutes !== 0 ? `${minutes}m` : "", seconds !== 0 ? `${seconds}s` : ""].filter(Boolean);
+  return `(~${parts.join(" ")})`;
+}
+
 function statusEntryLine(entry: StatusEntry): string {
   const detail = entry.merge_sha ? `: merge_sha=${redactQueueLine(entry.merge_sha)}`
     : entry.reason ? `: ${redactQueueLine(entry.reason)}`
@@ -27,7 +36,9 @@ function statusEntryLine(entry: StatusEntry): string {
   const label = `#${entry.pr} ${entry.state}${detail}`;
   const batch = entry.batch_id ? `${detail ? "  " : " ".repeat(Math.max(2, 33 - label.length))}batch_id=${redactQueueLine(entry.batch_id)}` : "";
   const progress = entry.batch_progress ? `  (${entry.batch_progress.member_index} of ${entry.batch_progress.total})` : "";
-  return `${label}${batch}${progress}`;
+  const eta = entry.position !== undefined && entry.eta_s !== undefined
+    ? `  position=${entry.position}  eta_s=${entry.eta_s} ${formatEtaHint(entry.eta_s)}` : "";
+  return `${label}${batch}${progress}${eta}`;
 }
 
 export function renderQueueStatus(out: QueueStatus): string {

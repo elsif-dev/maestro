@@ -408,6 +408,8 @@ export interface Store {
       classifyQa(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, outcome: BatchQaOutcome, at: number): boolean;
       /** Moves one `dispatched` row to `vanished` with class `inconclusive` and reason `timeout`. */
       vanishQa(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, at: number): boolean;
+      /** Newest closed classed `duration_ms` values, length at most `cap`. Does not prune. */
+      recentDurations(cap: number): number[];
     };
     lock(): QueueLock | undefined;
     setLock(l: QueueLock): void;
