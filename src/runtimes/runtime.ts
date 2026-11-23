@@ -33,7 +33,7 @@ export type CommandSpec = {
   runsDir?: string;
   /** Attempt test log whose parent directory must be readable but not writable. */
   testLogPath?: string;
-  /** Set when the worker inbox MCP server should be injected; Claude may use the shared daemon URL. */
+  /** Set when the worker inbox MCP server should be injected; `url` points it at the shared daemon instead of a stdio server. */
   inbox?: { node: string; main: string; url?: string };
   task?: { tree: string; id?: string };
   /** Fixed argv prefix for this attempt's `_agent-event` command. */

@@ -282,3 +282,18 @@ test("no inboxNudge means no MAESTRO_INBOX_NUDGE env", () => {
 test("F10 S12 OpenCode settings do not register the Claude-only lease hook", () => {
   assert.ok(!opencode.command(base).argv.join(" ").includes("_lease-hook"));
 });
+
+test("#299: a daemon URL makes the maestro server remote with the run token header, with no stdio server", () => {
+  const c = opencode.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "http://127.0.0.1:47990/mcp" } });
+  assert.deepEqual(JSON.parse(c.env.OPENCODE_CONFIG_CONTENT!), {
+    mcp: {
+      servers: {
+        maestro: {
+          type: "remote", codemode: true, url: "http://127.0.0.1:47990/mcp",
+          headers: { Authorization: "Bearer {env:MAESTRO_RUN_TOKEN}", "X-Maestro-Checkout": "/w/repo" },
+        },
+      },
+    },
+  });
+  assert.ok(!c.env.OPENCODE_CONFIG_CONTENT!.includes("--worker"));
+});

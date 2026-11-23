@@ -39,11 +39,16 @@ function permissionJson(spec: CommandSpec, exists: (path: string) => boolean): s
   if (spec.inbox) {
     config.mcp = {
       servers: {
-        maestro: {
-          type: "local", codemode: true,
-          command: [spec.inbox.node, spec.inbox.main, "mcp", "--worker"],
-          environment: { MAESTRO_RUN_TOKEN: "{env:MAESTRO_RUN_TOKEN}" },
-        },
+        maestro: spec.inbox.url
+          ? {
+            type: "remote", codemode: true, url: spec.inbox.url,
+            headers: { Authorization: "Bearer {env:MAESTRO_RUN_TOKEN}", "X-Maestro-Checkout": spec.checkout },
+          }
+          : {
+            type: "local", codemode: true,
+            command: [spec.inbox.node, spec.inbox.main, "mcp", "--worker"],
+            environment: { MAESTRO_RUN_TOKEN: "{env:MAESTRO_RUN_TOKEN}" },
+          },
       },
     };
   }
