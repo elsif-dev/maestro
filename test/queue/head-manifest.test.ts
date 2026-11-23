@@ -27,14 +27,14 @@ test("pushAndRecord and validateHead use an explicit derived tree when it differ
   git(repo, "remote", "add", "origin", origin);
   const owner = join(repo, ".maestro", "worktrees", "owner");
   mkdirSync(dirname(owner), { recursive: true });
-  git(repo, "worktree", "add", "-qb", "feature", owner);
+  git(repo, "worktree", "add", "-qb", "f6-head-manifest", owner);
   writeFileSync(join(owner, "feature.txt"), "own-change\n");
   git(owner, "add", "."); git(owner, "commit", "-qm", "feature");
   const source = git(owner, "rev-parse", "HEAD");
-  git(owner, "push", "-q", "origin", "HEAD:refs/heads/feature");
+  git(owner, "push", "-q", "origin", "HEAD:refs/heads/f6-head-manifest");
   const f = createFakeDrain();
   const entry = f.store.mergeQueue.insert({
-    pr: 6101, branch: "feature", worktree: owner, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1,
+    pr: 6101, branch: "f6-head-manifest", worktree: owner, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1,
   });
   const batch = f.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [entry.id], at: 2 });
   const stackPath = join(repo, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
@@ -51,7 +51,7 @@ test("pushAndRecord and validateHead use an explicit derived tree when it differ
   const factory: CreateHeadManifest = createHeadManifest;
   const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
   const env = { PATH: `${dirname(gitBin)}:${process.env.PATH ?? ""}` };
-  const remoteHead = async () => git(origin, "rev-parse", "refs/heads/feature");
+  const remoteHead = async () => git(origin, "rev-parse", "refs/heads/f6-head-manifest");
   const manifest = factory({ store: f.store, stack, repo, remoteHead, clock: { now: () => 5 }, env });
   await assert.rejects(
     manifest.pushAndRecord(batch, entry, 1, stackPath, baseCommit, env),
