@@ -86,14 +86,22 @@ export const codex: RuntimeAdapter = {
   command(spec: CommandSpec): Command {
     const { mode, overrides } = sandboxFlags(spec);
     const sandbox = mode === null ? overrides : spec.resumeSession ? ["-c", `sandbox_mode=${q(mode)}`] : ["-s", mode];
-    const inboxFlags = spec.inbox
+    // With a daemon URL the worker joins the shared daemon over streamable HTTP; codex reads the bearer
+    // from MAESTRO_RUN_TOKEN itself (#299). Without one it falls back to a per-run stdio server.
+    const server = spec.inbox?.url
       ? [
-          "-c", `mcp_servers.maestro.command=${q(spec.inbox.node)}`,
-          "-c", `mcp_servers.maestro.args=[${[spec.inbox.main, "mcp", "--worker"].map(q).join(",")}]`,
-          "-c", 'mcp_servers.maestro.env_vars=["MAESTRO_RUN_TOKEN"]',
-          "-c", 'mcp_servers.maestro.default_tools_approval_mode="approve"',
+          "-c", `mcp_servers.maestro.url=${q(spec.inbox.url)}`,
+          "-c", 'mcp_servers.maestro.bearer_token_env_var="MAESTRO_RUN_TOKEN"',
+          "-c", `mcp_servers.maestro.http_headers={"X-Maestro-Checkout"=${q(spec.checkout)}}`,
         ]
-      : [];
+      : spec.inbox
+        ? [
+            "-c", `mcp_servers.maestro.command=${q(spec.inbox.node)}`,
+            "-c", `mcp_servers.maestro.args=[${[spec.inbox.main, "mcp", "--worker"].map(q).join(",")}]`,
+            "-c", 'mcp_servers.maestro.env_vars=["MAESTRO_RUN_TOKEN"]',
+          ]
+        : [];
+    const inboxFlags = spec.inbox ? [...server, "-c", 'mcp_servers.maestro.default_tools_approval_mode="approve"'] : [];
     const rest = [
       // Grants render only under sandbox_workspace_write; a profile carries its own.
       ...(mode === null ? [] : grantFlags(spec.grants)),

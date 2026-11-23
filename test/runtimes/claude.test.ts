@@ -515,3 +515,15 @@ test("endsSession is true only for a result event", () => {
     assert.equal(claude.endsSession?.(ev), false);
   }
 });
+
+test("#314 a worker gated by the lease hook is allowed the four lease tools", () => {
+  const inbox = { node: "/usr/bin/node", main: "/w/main.js", url: "http://127.0.0.1:1/mcp" };
+  const lease = ["mcp__maestro__lease_acquire", "mcp__maestro__lease_poll", "mcp__maestro__lease_cancel", "mcp__maestro__lease_release"];
+  const gated = claude.command({ ...base, inbox, leaseHook: ["/usr/bin/node", "/w/main.js", "_lease-hook"] }).argv;
+  const allowed = gated.slice(gated.indexOf("--allowedTools") + 1);
+  for (const name of lease) assert.ok(allowed.includes(name), `${name} missing from the allowlist`);
+  const queue = claude.command({ ...base, inbox, leaseHook: ["/usr/bin/node", "/w/main.js", "_lease-hook"], grants: { ...base.grants, queue: true } }).argv;
+  for (const name of lease) assert.ok(queue[queue.indexOf("--allowedTools") + 1]!.split(",").includes(name), `${name} missing from the queue allowlist`);
+  const ungated = claude.command({ ...base, inbox }).argv;
+  assert.ok(!ungated.some(arg => arg.startsWith("mcp__maestro__lease_")), "no lease hook, no lease tools");
+});
