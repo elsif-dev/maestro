@@ -116,6 +116,7 @@ function f6Ports(
   p: ReturnType<typeof makeProject>,
   qaMap: ReturnType<typeof createF6QaMap>,
   base: string,
+  batchId: number,
   mergeOverrides: Map<number, F6MergeOutcome> = new Map(),
   entryTreeOverrides: Map<number, string> = new Map(),
 ) {
@@ -175,7 +176,7 @@ function f6Ports(
     },
     stack: deps.stack,
     headManifest: deps.headManifest,
-    isAborted: (batchId: number) => (p.store.mergeQueue.batches.readOpen({ id: batchId }) as unknown as { aborted_at?: number } | undefined)?.aborted_at !== undefined,
+    isAborted: () => (p.store.mergeQueue.batches.readOpen({ id: batchId }) as unknown as { aborted_at?: number } | undefined)?.aborted_at !== undefined,
     originalBaseTreeOf: (batchId: number) => (p.store.mergeQueue.batches.readOpen({ id: batchId }) as unknown as { original_base_tree?: string } | undefined)?.original_base_tree,
     bounce: (entryId: number, reason: string, at: number) => transition(p.store, at, p.store.mergeQueue.get(entryId)!.pr, "bounced", { reason }),
     fail: (entryId: number, reason: string, at: number) => transition(p.store, at, p.store.mergeQueue.get(entryId)!.pr, "failed", { reason }),
@@ -259,7 +260,7 @@ test("F6 sign-off frame: bisect-in-progress", async t => {
   // The earlier half's classify qa is still live when this frame is captured; that is what
   // leaves the `bisect:` cursor on screen.
   qaMap.script({ entryIds: [a!, b!], base, phase: "classify" }, [{ live: true }]);
-  const { ports } = f6Ports(p, qaMap, base);
+  const { ports } = f6Ports(p, qaMap, base, batch.id);
   await resolve(batch, entryIds, base, ports);
   seedDriver(p);
   const status = await queueStatus(p.ctx());
@@ -299,7 +300,7 @@ test("F6 sign-off frame: red-isolated", async t => {
     scriptRecursiveRealRed(ids.slice(half));
   }
   scriptRecursiveRealRed(entryIds);
-  const { ports } = f6Ports(p, qaMap, base);
+  const { ports } = f6Ports(p, qaMap, base, batch.id);
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   assert.deepEqual(status.driver, { state: "idle" });
@@ -327,7 +328,7 @@ test("F6 sign-off frame: red-did-not-isolate", async t => {
   qaMap.script({ entryIds: [a!, b!], base, phase: "classify" }, [{ class: "green" }]);
   qaMap.script({ entryIds: [c!, d!], base, phase: "classify" }, [{ class: "green" }]);
   qaMap.script({ entryIds, base, phase: "confirm" }, [{ class: "real_red", failures: 1, failure_names: ["unit"] }]);
-  const { ports } = f6Ports(p, qaMap, base, new Map(), new Map([[d!, testedTree]]));
+  const { ports } = f6Ports(p, qaMap, base, batch.id, new Map(), new Map([[d!, testedTree]]));
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   assert.deepEqual(status.driver, { state: "idle" });
@@ -359,7 +360,7 @@ test("F6 sign-off frame: confirming-green", async t => {
   qaMap.script({ entryIds: [a!, b!], base, phase: "classify" }, [{ class: "green" }]);
   qaMap.script({ entryIds: [c!, d!], base, phase: "classify" }, [{ class: "green" }]);
   qaMap.script({ entryIds, base, phase: "confirm" }, [{ class: "green" }]);
-  const { ports } = f6Ports(p, qaMap, base, confirmingGreenMerges());
+  const { ports } = f6Ports(p, qaMap, base, batch.id, confirmingGreenMerges());
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   assert.deepEqual(status.driver, { state: "idle" });
@@ -389,7 +390,7 @@ test("F6 sign-off frame: infra-fail-earlier-half", async t => {
     [483, { merge_sha: "2c3d4e5f60718293a4b5c6d7e8f90123456789a1" }],
     [484, { merge_sha: "3d4e5f60718293a4b5c6d7e8f90123456789a1b2" }],
   ]);
-  const { ports } = f6Ports(p, qaMap, base, laterMerges);
+  const { ports } = f6Ports(p, qaMap, base, batch.id, laterMerges);
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   // The mockup's exact per-PR states and reasons (infra-fail-earlier-half.txt).
@@ -442,7 +443,7 @@ test("F6 sign-off frame: combination-not-bounced", async t => {
     [484, { merge_sha: "3d4e5f60718293a4b5c6d7e8f90123456789a1b2" }],
   ]);
   const entryTreeOverrides = new Map<number, string>([[b!, laterBase]]);
-  const { ports } = f6Ports(p, qaMap, base, merges, entryTreeOverrides);
+  const { ports } = f6Ports(p, qaMap, base, batch.id, merges, entryTreeOverrides);
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   // The mockup's exact per-PR states, merge_sha, and reason (combination-not-bounced.txt).
@@ -493,7 +494,7 @@ test("F6 sign-off frame: tree-mismatch-during-half", async t => {
   const expectedTrees = entryIds.map((id, i) => ({ entry_id: id,
     expected_tree: entryTreeOverrides.get(id) ?? f6DerivedTree(base, entryIds.slice(0, i + 1)) }));
   assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, expectedTrees, 11), true);
-  const { ports } = f6Ports(p, qaMap, base, mismatchMerges, entryTreeOverrides);
+  const { ports } = f6Ports(p, qaMap, base, batch.id, mismatchMerges, entryTreeOverrides);
   await resolve(batch, entryIds, base, ports);
   const status = await queueStatus(p.ctx());
   assert.deepEqual(status.driver, { state: "stopped", reason: "tree mismatch" });
@@ -529,7 +530,7 @@ test("F6 sign-off frame: operator-abort", async t => {
   assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: trees.at(-1)!.expected_tree, qa_run_id: "qa-f4-operator-abort", updated_at: 9 }), true);
   const qaMap = createF6QaMap(() => p.store);
   qaMap.script({ entryIds: [a!, b!], base, phase: "classify" }, [{ live: true }]);
-  const { ports } = f6Ports(p, qaMap, base);
+  const { ports } = f6Ports(p, qaMap, base, batch.id);
   await resolve(batch, entryIds, base, ports);
   const api = p.store.mergeQueue.batches as unknown as { abortOpen?(at: number): number };
   assert.equal(typeof api.abortOpen, "function", "F6 abortOpen is not implemented");
@@ -565,7 +566,7 @@ test("F6 sign-off frame: one-pr-real-red", async t => {
   assert.equal(typeof recordRunQaResult, "function", "F6 Store.recordRunQaResult is not implemented");
   recordRunQaResult!("qa-f4-one-pr", { class: "real_red", tests_run: 2, failures: 1, failure_names: ["unit-linux"] }, 4);
   const qaMap = createF6QaMap(() => p.store);
-  const { ports } = f6Ports(p, qaMap, F6_BASE);
+  const { ports } = f6Ports(p, qaMap, F6_BASE, batch.id);
   await resolve(batch, [entry.id], F6_BASE, ports);
   const status = await queueStatus(p.ctx());
   assert.deepEqual(status.driver, { state: "idle" });
