@@ -65,9 +65,14 @@ function aggregateDigest(files: RenderableFile[]): string {
   return hash.digest('hex');
 }
 
-/** Hash exact file bytes; unsafe or unreadable trees fail closed. */
+/** Hash exact file bytes; a missing root is zero renderables, unsafe or unreadable trees fail closed. */
 export function hashRenderables(mockupsDir: string): RenderableHashes {
-  const rootStat = lstatSync(mockupsDir);
+  let rootStat;
+  try { rootStat = lstatSync(mockupsDir); }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { files: [], digest: aggregateDigest([]) };
+    throw error;
+  }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new Error(`unsafe mockups directory: ${mockupsDir}`);
   const paths: string[] = [];
   walk(mockupsDir, mockupsDir, true, paths);
