@@ -17,6 +17,7 @@ import { claimBatch, claimNext, resetActive, transition } from "../../src/queue/
 import { BATCH_ENABLED } from "../../src/queue/window.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { resolve as resolveBatch } from "../../src/queue/resolve.ts";
+import { canonicalPath } from "../../src/queue/stack.ts";
 import { mergeStack as mergeStackBoundary } from "../../src/queue/batch-merge.ts";
 import { createF6QaMap } from "../helpers/f6-qa-map.ts";
 import { createF6StackBoundary, f6DerivedTree } from "../helpers/f6-stack.ts";
@@ -80,22 +81,76 @@ function boundedDriverSeams(liveRunId: string, dispatchedRoles: string[], stopCa
   };
 }
 
+function gitAt(root: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
+}
+
+/**
+ * Removal patch-ids with `git diff-tree` before transaction 1 and then checks out the canonical
+ * stack. Synthetic tree ids throw there, so the bounce never commits and the driver never reaches
+ * `stop`. Each label is its own commit off main, so restacking the survivors changes their trees.
+ */
+function prepareRemovalRepo(root: string, labels: readonly string[]): { baseTree: string; sources: string[] } {
+  writeFileSync(join(root, ".gitignore"), ".maestro/\nbin/\n");
+  writeFileSync(join(root, "src.txt"), "base\n");
+  gitAt(root, "add", ".");
+  gitAt(root, "commit", "-qm", "base");
+  gitAt(root, "branch", "-M", "main");
+  gitAt(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const baseTree = gitAt(root, "rev-parse", "HEAD^{tree}");
+  const sources: string[] = [];
+  for (const label of labels) {
+    gitAt(root, "checkout", "-q", "main");
+    gitAt(root, "checkout", "-qb", `f7-${label}`);
+    writeFileSync(join(root, `${label}.txt`), `${label}\n`);
+    gitAt(root, "add", ".");
+    gitAt(root, "commit", "-qm", label);
+    sources.push(gitAt(root, "rev-parse", "HEAD"));
+  }
+  gitAt(root, "checkout", "-q", "main");
+  return { baseTree, sources };
+}
+
+function stackExpectedTrees(checkout: string, batchId: number, sources: readonly string[]): { stackPath: string; trees: string[] } {
+  const stackPath = canonicalPath(batchId, checkout);
+  mkdirSync(dirname(stackPath), { recursive: true });
+  gitAt(checkout, "worktree", "add", "--detach", stackPath, "HEAD");
+  const trees: string[] = [];
+  for (const sha of sources) {
+    gitAt(stackPath, "merge", "--no-ff", "--no-edit", sha);
+    trees.push(gitAt(stackPath, "rev-parse", "HEAD^{tree}"));
+  }
+  return { stackPath, trees };
+}
+
 test("S1: a rejection during F4 polling stops the role with the dispatch stop helper and leaves aborted_at unset", async t => {
   await requireRemovalModule();
-  const p = makeProject(); t.after(() => p.store.close());
+  const p = makeProject();
   const ctx = p.ctx();
-  const a = p.store.mergeQueue.insert({ pr: 711, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
-  const b = p.store.mergeQueue.insert({ pr: 712, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
-  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
-  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  const root = ctx.cfg.mainCheckout;
+  let stackPath: string | undefined;
+  t.after(() => {
+    try { if (stackPath && existsSync(stackPath)) gitAt(root, "worktree", "remove", "--force", stackPath); } catch { /* temp-dir cleanup owns a leftover worktree */ }
+    p.store.close();
+  });
+  const { baseTree, sources } = prepareRemovalRepo(root, ["a", "b"]);
+  const a = p.store.mergeQueue.insert({ pr: 711, branch: "a", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 712, branch: "b", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [a.id, b.id], at: 3 });
+  const stacked = stackExpectedTrees(root, batch.id, sources);
+  stackPath = stacked.stackPath;
+  const trees = [{ entry_id: a.id, expected_tree: stacked.trees[0]! }, { entry_id: b.id, expected_tree: stacked.trees[1]! }];
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: baseTree, updated_at: 4 }), true);
   assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, a.id, sources[0]!, 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, b.id, sources[1]!, 4), true);
   assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "rr-a", 4), true);
   // `dispatch` below allocates this id for the only role run this fixture models; it is not an
   // id this test invents ahead of the real dispatch.
   const liveRunId = "f7-live-merge-queue-run";
   p.store.insertRun({
     id: "rr-a", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
-    brief_path: "r.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "done",
+    brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
     concluded_at: 5, report: { result: "changes requested" },
   });
   p.store.mergeQueue.setLock({ driver_id: "f7-s1", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
@@ -277,22 +332,40 @@ test("S17: an aborted batch removes but does not dispatch a retest", async t => 
 
 test("S21: one removal at a time before the retest dispatch", async t => {
   await requireRemovalModule();
-  const p = makeProject(); t.after(() => p.store.close());
+  const p = makeProject();
   const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  let stackPath: string | undefined;
+  t.after(() => {
+    try { if (stackPath && existsSync(stackPath)) gitAt(root, "worktree", "remove", "--force", stackPath); } catch { /* temp-dir cleanup owns a leftover worktree */ }
+    p.store.close();
+  });
+  const { baseTree, sources } = prepareRemovalRepo(root, ["a", "b", "c"]);
   // a and b are both concluded not-approve; c is approved and must survive both removals.
-  const a = p.store.mergeQueue.insert({ pr: 741, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
-  const b = p.store.mergeQueue.insert({ pr: 742, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
-  const c = p.store.mergeQueue.insert({ pr: 743, branch: "c", worktree: p.root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
-  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id, c.id], at: 4 });
-  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }, { entry_id: c.id, expected_tree: "tc" }];
+  const a = p.store.mergeQueue.insert({ pr: 741, branch: "a", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 742, branch: "b", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const c = p.store.mergeQueue.insert({ pr: 743, branch: "c", worktree: root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [a.id, b.id, c.id], at: 4 });
+  const stacked = stackExpectedTrees(root, batch.id, sources);
+  stackPath = stacked.stackPath;
+  const survivorTreeBefore = stacked.trees[2]!;
+  const trees = [
+    { entry_id: a.id, expected_tree: stacked.trees[0]! },
+    { entry_id: b.id, expected_tree: stacked.trees[1]! },
+    { entry_id: c.id, expected_tree: survivorTreeBefore },
+  ];
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: baseTree, updated_at: 5 }), true);
   assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 5), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, a.id, sources[0]!, 5), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, b.id, sources[1]!, 5), true);
+  assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, c.id, sources[2]!, 5), true);
   assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "rr-a", 5), true);
   assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "rr-b", 5), true);
   assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, c.id, "rr-c", 5), true);
   const liveRunId = "f7-s21-merge-queue-run";
   for (const [runId, entry] of [["rr-a", a], ["rr-b", b]] as const) {
     p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
-      brief_path: "r.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: ctx.now(), status: "done",
+      brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
       concluded_at: 5, report: { result: `changes requested for ${entry.pr}` } });
   }
   p.store.mergeQueue.setLock({ driver_id: "f7-s21", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
@@ -332,7 +405,7 @@ test("S21: one removal at a time before the retest dispatch", async t => {
   assert.equal(finalBatch!.removal_entry_id, undefined, "no removal is left pending after the drain");
   const survivorRow = finalBatch!.members.find(m => m.entry_id === c.id);
   assert.ok(survivorRow, "c is still an active member");
-  assert.notEqual(survivorRow!.expected_tree, "tc", "c must have been restacked after both removals, not left on its pre-removal tree");
+  assert.notEqual(survivorRow!.expected_tree, survivorTreeBefore, "c must have been restacked after both removals, not left on its pre-removal tree");
 });
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
