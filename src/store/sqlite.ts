@@ -76,6 +76,8 @@ const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "
 const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 const BATCH_MEMBER_TERMINAL = ["merged", "failed"];
+// Every state with no queue work left. A batch whose members are all settled can never progress.
+const BATCH_MEMBER_SETTLED = ["merged", "failed", "bounced", "dequeued"];
 const QA_PHASES = new Set<BatchQaPhase>(["classify", "confirm"]);
 
 function enc(v: unknown, json: boolean): Cell {
@@ -1075,6 +1077,20 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
           });
         },
+        closeSettled(id, at) {
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch) return false;
+            for (const m of batch.members) {
+              const entry = store.mergeQueue.get(m.entry_id);
+              if (!entry || !BATCH_MEMBER_SETTLED.includes(entry.state)) return false;
+            }
+            return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
+              duration_ms = ? - claimed_at, updated_at = ?,
+              resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
+              WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+          });
+        },
         recordIncident(input) {
           return tx(() => {
             const exists = db.prepare("SELECT 1 FROM merge_queue_batch_incidents WHERE batch_id = ?").get(input.batchId);
@@ -1154,6 +1170,10 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
         abortOpen(at) {
           return Number(db.prepare(`UPDATE merge_queue_batches SET aborted_at = ?, updated_at = ?
             WHERE state = 'open' AND aborted_at IS NULL`).run(at, at).changes);
+        },
+        clearAborted(at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET aborted_at = NULL, updated_at = ?
+            WHERE state = 'open' AND aborted_at IS NOT NULL`).run(at).changes);
         },
         clearHeads(id, entryIds, at) {
           return tx(() => {

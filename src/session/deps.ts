@@ -45,7 +45,7 @@ export function buildDeps(ctx: Ctx): SessionDeps {
 
   return {
     mux: ctx.mux, tracker, prClient: client,
-    queueDriver: { status: () => queueStatus(ctx), resume: () => ensureQueueDriver(ctx), stop: () => queueStop(ctx) },
+    queueDriver: { status: () => queueStatus(ctx), resume: () => ensureQueueDriver(ctx, undefined, { resumeAborted: true }), stop: () => queueStop(ctx) },
     startWork,
     git, clock: { now: ctx.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) },
     claudeConfigDir: claudeConfigDir(ctx.env),

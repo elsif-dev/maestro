@@ -51,7 +51,9 @@ export async function kickoff(
     }
 
     const queue = await deps.queueDriver.status();
-    if (queue.entries.some(entry => entry.state === "queued")) await deps.queueDriver.resume();
+    // A wrap-up stop leaves in-flight entries (testing, reviewing, ...) as well as queued ones.
+    const live = ["queued", "integrating", "testing", "reviewing", "merging"];
+    if (queue.entries.some(entry => live.includes(entry.state))) await deps.queueDriver.resume();
     return { done: true, reopened, skipped, sessionId };
   } finally {
     ctx.store.sessionLock.release(owner);
