@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { cmuxMux } from "../../src/mux/cmux.ts";
 import { MuxUnavailable } from "../../src/mux/mux.ts";
-import { fakeCmux } from "../helpers/fake-cmux.ts";
+import { fakeCmux, LIVE_WORKER_ARGV } from "../helpers/fake-cmux.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -27,7 +27,7 @@ function setup(extraEnv: Record<string, string> = {}, o: { skipSocket?: boolean;
   const call = (...args: string[]) => spawnSync(fake.bin, ["--socket", socket, "--json", ...args], { encoding: "utf8", env });
   return { dir, fake, store, env, mux, socket, addRun, logged, call };
 }
-const SLEEP_ARGV = [process.execPath, "-e", "setTimeout(()=>{}, 10000)"];
+const SLEEP_ARGV = LIVE_WORKER_ARGV;
 const host = (x: ReturnType<typeof setup>, id: string, argv = SLEEP_ARGV, env: Record<string, string> = {}, label = id) => x.mux.host({ runId: id, n: 1, argv, cwd: x.dir, env, label }) as Promise<any>;
 
 test("host creates one durable workspace and workers screen with a labelled worker tab", async () => {
