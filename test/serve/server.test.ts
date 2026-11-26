@@ -13,6 +13,25 @@ import { commitInit, makeProject } from '../helpers/project.ts';
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 
+test('oversized docs and deeply nested indexes fail only on their routes', async (t) => {
+  const root = tempDir('maestro-bounded-docs-');
+  const docs = join(root, '.maestro', 'docs');
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(join(docs, 'huge.md'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  writeFileSync(join(docs, 'healthy.md'), '# Healthy');
+  const server = createDocsServer({ root, env: {} });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const port = (server.address() as AddressInfo).port;
+  assert.equal((await fetch(`http://127.0.0.1:${port}/docs/huge.md?raw`)).status, 413);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/docs/healthy.md?raw`)).status, 200);
+  let nested = docs;
+  for (let i = 0; i < 18; i++) { nested = join(nested, `level-${i}`); mkdirSync(nested); }
+  writeFileSync(join(nested, 'deep.md'), '# Deep');
+  assert.equal((await fetch(`http://127.0.0.1:${port}/docs/`)).status, 413);
+  assert.equal((await fetch(`http://127.0.0.1:${port}/__maestro`)).status, 200);
+});
+
 test('F10 S8-S9 both indexes list recursive renderables and .htm has HTML protections', async (t) => {
   const root = tempDir('maestro-f10-server-');
   const feature = join(root, '.maestro/docs/features/demo/F1-feature');

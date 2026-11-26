@@ -113,6 +113,7 @@ export async function globalSetup(): Promise<void> {
   process.env.TMPDIR = runDir;
   process.env.MAESTRO_HOME = runDir;
   process.env.MAESTRO_PORTS_RANGE = portSlot.range;
+  process.env.MAESTRO_SERVE_HOST_PORT = "disabled";
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {

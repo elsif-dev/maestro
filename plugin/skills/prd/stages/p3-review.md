@@ -8,7 +8,7 @@ Dispatch `architect` for feasibility and sequencing and `po` for slices and supp
 
 ## Check
 
-Run `maestro feature check <prd-path>` after edits. Show the PRD at the worktree server's `/docs` route.
+Run `maestro feature check <prd-path>` after edits. Show the PRD at the shared serve host's `/docs` route for this worktree.
 
 ## Gate
 
