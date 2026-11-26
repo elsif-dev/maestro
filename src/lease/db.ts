@@ -128,7 +128,10 @@ function prepare(path: string, deps: LeaseDeps): void {
   assertMount(path, deps);
   closeSync(openSync(path, "a", 0o600));
   for (const file of [path, path + "-wal", path + "-shm"]) {
-    if (existsSync(file) && (statSync(file).mode & 0o777) !== 0o600) chmodSync(file, 0o600);
+    // Another process's last connection close deletes the sidecars at any moment, so a sidecar
+    // that vanishes between the check and the chmod is gone, not an error (#277).
+    try { if ((statSync(file).mode & 0o777) !== 0o600) chmodSync(file, 0o600); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
 }
 function checkVersion(db: DatabaseSync, path: string): number {

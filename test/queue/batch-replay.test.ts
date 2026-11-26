@@ -105,7 +105,8 @@ async function replay(width: 1 | 4, schedule: Schedule) {
       assert.equal(f.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: trees.at(-1)!.expected_tree, qa_run_id: qaRun.run_id, updated_at: now }), true);
       const deps: MergeBoundary & BatchMergeDeps = {
         store: f.store, clock: { now: () => now }, approvalOf: () => true,
-        stack: boundary, checkoutRoot: repo!, lockIdentity: { run_id: "queue", generation: 1 }, headManifest: manifest,
+        stack: boundary, diff: { patchId: (parentTree, resultTree) => `${parentTree}:${resultTree}` },
+        checkoutRoot: repo!, lockIdentity: { run_id: "queue", generation: 1 }, headManifest: manifest,
         mainTree: () => f.mainTree(), prMerge: async member => f.prMerge(member.pr),
       };
       assert.deepEqual(await mergeBatch(batch, deps), { kind: "closed" });

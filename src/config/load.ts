@@ -28,6 +28,17 @@ import {
 type Obj = Record<string, any>;
 const COMMITTED = "config.yml";
 
+/** The shared host's loopback control port; disabled requires an injected host client. */
+export function serveHostControlPort(env: Record<string, string | undefined>): number {
+  const raw = env.MAESTRO_SERVE_HOST_PORT;
+  if (raw === undefined || raw === "") return 47991;
+  if (raw === "disabled") return 0;
+  const port = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw new ConfigError([`MAESTRO_SERVE_HOST_PORT must be a port from 1 to 65535 or disabled; got ${JSON.stringify(raw)}`]);
+  return port;
+}
+
 /** Project-scoped event identity shared by opt-in observation and classification. */
 export function projectStoreKey(mainCheckout: string): string {
   return realpathSync(mainCheckout);

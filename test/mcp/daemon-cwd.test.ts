@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { createDaemon } from "../../src/mcp/daemon.ts";
 import { MAIN_FILE } from "../../src/cli/context.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
-import { recordPath, stopServe } from "../../src/serve/lifecycle.ts";
+import { stopServe } from "../../src/serve/lifecycle.ts";
 import { commitInit, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -70,9 +70,8 @@ test("S20: worker serve resolves its token-bound run cwd on each call", async (t
   const result = await after.json() as { result?: { isError?: boolean; structuredContent?: { url?: string } } };
   assert.notEqual(result.result?.isError, true);
   assert.match(result.result?.structuredContent?.url ?? "", /^http:\/\/127\.0\.0\.1:/);
-  const record = recordPath(f.project.root, "worker-cwd");
-  assert.equal(existsSync(record), true, "serve selected the run's worktree branch");
-  assert.equal(JSON.parse(readFileSync(record, "utf8")).root, sibling);
+  assert.ok((await f.project.serveHost.registrations()).some((item) =>
+    item.root === sibling && item.branch === "worker-cwd"), "serve selected the run's worktree branch");
 });
 
 test("queue worker cwd reaches handler for a sibling, but not another project", async t => {

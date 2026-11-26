@@ -103,7 +103,8 @@ async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: bool
     },
     mergeBoundaries: () => ({
       store: p.store, clock: { now: () => 6 }, approvalOf: () => true,
-      stack: fake, checkoutRoot: p.root, lockIdentity: { run_id: "f4-queue", generation: 1 },
+      stack: fake, diff: { patchId: (parentTree: string, resultTree: string) => `${parentTree}:${resultTree}` },
+      checkoutRoot: p.root, lockIdentity: { run_id: "f4-queue", generation: 1 },
       headManifest: f5Seams.headManifest!,
       mainTree: () => fake.mainTree(), prMerge: async member => fake.prMerge(member.pr),
       restackSurvivors(batchId, newBaseTree) {

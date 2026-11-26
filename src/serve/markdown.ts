@@ -31,6 +31,7 @@ function isTableSeparator(line: string): boolean {
 }
 
 export function renderMarkdown(src: string, opts?: MarkdownOpts): string {
+  if (Buffer.byteLength(src, 'utf8') > 2 * 1024 * 1024) throw new RangeError('Markdown document exceeds 2 MiB');
   const lines = src.replace(/\r\n?/g, '\n').split('\n');
   const output: string[] = [];
   let i = 0;

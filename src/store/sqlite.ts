@@ -933,7 +933,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             batchRow = rows[0];
           }
           if (!batchRow) return undefined;
-          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha, pushed_sha FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
+          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha, pushed_sha, merged_diff_id FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
             const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number };
             if (r.expected_tree != null) m.expected_tree = r.expected_tree;
             if (r.review_run_id != null) m.review_run_id = r.review_run_id;
@@ -941,6 +941,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             if (r.head_sha != null) m.head_sha = r.head_sha;
             if (r.source_sha != null) m.source_sha = r.source_sha;
             if (r.pushed_sha != null) m.pushed_sha = r.pushed_sha;
+            if (r.merged_diff_id != null) m.merged_diff_id = r.merged_diff_id;
             return m;
           });
           const b: Record<string, unknown> = {
@@ -992,7 +993,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               const member = batch.members[i]!;
               if (expected.entry_id !== member.entry_id || !expected.expected_tree.trim() || expected.expected_tree !== member.expected_tree) return false;
             }
-            return Number(db.prepare(`UPDATE merge_queue_batches SET qa_run_id = ?, updated_at = ?
+            return Number(db.prepare(`UPDATE merge_queue_batches SET qa_run_id = ?, updated_at = ?, needs_retest = 0
               WHERE id = ? AND state = 'open' AND qa_run_id IS NULL`).run(runId, at, id).changes) > 0;
           });
         },
@@ -1077,6 +1078,78 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
           });
         },
+        deleteQaMemos(batchId) {
+          db.prepare("DELETE FROM merge_queue_batch_qa WHERE batch_id = ?").run(batchId);
+        },
+        invalidateRemovedStack(id, entryId, at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET qa_class = NULL, tested_tree = NULL, qa_run_id = NULL,
+            inconclusive_retries = 0, removal_entry_id = ?, needs_retest = 0, updated_at = ?,
+            resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
+            WHERE id = ? AND state = 'open'`).run(entryId, at, id).changes) > 0;
+        },
+        recordMergedDiffIfAbsent(id, entryId, diffId, at) {
+          if (!diffId.trim()) return false;
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET merged_diff_id = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND merged_diff_id IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(diffId, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        clearReviewRun(id, entryId, expectedRunId, at) {
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET review_run_id = NULL
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND review_run_id = ?
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(id, entryId, expectedRunId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        commitRestack(id, previousBase, newBase, survivors, clearReviewEntryIds, at, needsRetest) {
+          return tx(() => {
+            if (!newBase.trim()) return false;
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch || batch.base_tree !== previousBase) return false;
+            if (batch.resolve_cursor?.startsWith("uncertain_merge:")) return false;
+            const nonTerminal = batch.members.filter(m => {
+              const entry = store.mergeQueue.get(m.entry_id);
+              return entry !== undefined && !BATCH_MEMBER_TERMINAL.includes(entry.state);
+            });
+            if (survivors.length !== nonTerminal.length) return false;
+            const survivorIds = new Set<number>();
+            for (const s of survivors) {
+              if (!s.expected_tree.trim() || !s.merged_diff_id.trim() || survivorIds.has(s.entry_id)) return false;
+              survivorIds.add(s.entry_id);
+            }
+            for (const m of nonTerminal) if (!survivorIds.has(m.entry_id)) return false;
+            const update = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = ?, merged_diff_id = ?, head_sha = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            for (const s of survivors) update.run(s.expected_tree, s.merged_diff_id, id, s.entry_id);
+            const clearReview = db.prepare("UPDATE merge_queue_batch_members SET review_run_id = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            for (const entryId of clearReviewEntryIds) clearReview.run(id, entryId);
+            db.prepare(`UPDATE merge_queue_batches SET base_tree = ?, qa_class = NULL, tested_tree = NULL, qa_run_id = NULL,
+              inconclusive_retries = 0, resolve_cursor = NULL, updated_at = ?,
+              needs_retest = CASE WHEN ? THEN 1 ELSE needs_retest END,
+              removal_entry_id = CASE WHEN ? THEN NULL ELSE removal_entry_id END
+              WHERE id = ? AND state = 'open'`).run(newBase, at, needsRetest ? 1 : 0, needsRetest ? 1 : 0, id);
+            return true;
+          });
+        },
+        closeAfterRemoval(id, at) {
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch) return false;
+            for (const m of batch.members) {
+              const entry = store.mergeQueue.get(m.entry_id);
+              if (!entry || !BATCH_MEMBER_TERMINAL.includes(entry.state)) return false;
+            }
+            return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
+              duration_ms = ? - claimed_at, updated_at = ?, removal_entry_id = NULL, needs_retest = 0
+              WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+          });
+        },
         closeSettled(id, at) {
           return tx(() => {
             const batch = store.mergeQueue.batches.readOpen({ id });
@@ -1086,7 +1159,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               if (!entry || !BATCH_MEMBER_SETTLED.includes(entry.state)) return false;
             }
             return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
-              duration_ms = ? - claimed_at, updated_at = ?,
+              duration_ms = ? - claimed_at, updated_at = ?, removal_entry_id = NULL, needs_retest = 0,
               resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
               WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
           });

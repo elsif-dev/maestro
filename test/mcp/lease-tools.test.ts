@@ -355,3 +355,39 @@ test("#235 a worker's lease_acquire takes priority 1 from its trusted run record
     assert.equal(rawRow(fx.dbPath, acquired.result.structuredContent.lease_id)?.priority, c.expected, c.id);
   }
 });
+
+test("#330 a launched worker acquires before the controller's first wait flips its run from pending to running", async (t) => {
+  const fx = leaseFixture();
+  const p = makeProject();
+  for (const [id, status, pid] of [["worker-330-pending", "pending", 401], ["worker-330-input", "input_required", 402]] as const) {
+    p.store.insertRun(run(id, { status }));
+    p.store.insertAttempt({
+      run_id: id, n: 1, tier: "free-cloud", runtime: "grok", model: "m", argv: [], env: {},
+      mux: "none", log_path: "l", launched_at: Date.now(), pid, pid_start: Number(fx.starts.get(pid)),
+    } as any);
+    const worker = link(createWorkerServer({ store: p.store, token: mintToken(p.store, id, Date.now()), now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx) } as any));
+    await worker.start();
+    t.after(worker.close);
+    const granted = await worker.call("lease_acquire", { command: `npm run test:file -- test/${id}.test.ts`, kind: "file" });
+    assert.equal(granted.result.isError, undefined, `${status}: ${JSON.stringify(granted)}`);
+    assert.equal(rawRow(fx.dbPath, granted.result.structuredContent.lease_id)!.run_id, id);
+  }
+});
+
+test("#330 a worker whose run is waiting on its host lease, or already concluded, still has no live attempt", async (t) => {
+  const fx = leaseFixture();
+  const p = makeProject();
+  for (const [id, status] of [["worker-330-waiting", "waiting_lease"], ["worker-330-done", "done"]] as const) {
+    p.store.insertRun(run(id, { status }));
+    p.store.insertAttempt({
+      run_id: id, n: 1, tier: "free-cloud", runtime: "grok", model: "m", argv: [], env: {},
+      mux: "none", log_path: "l", launched_at: Date.now(), pid: 401, pid_start: Number(fx.starts.get(401)),
+    } as any);
+    const worker = link(createWorkerServer({ store: p.store, token: mintToken(p.store, id, Date.now()), now: fx.clock.now, runsDir: p.runsDir, askWaitMs: 1_000, lease: workerLease(fx) } as any));
+    await worker.start();
+    t.after(worker.close);
+    const refused = await worker.call("lease_acquire", { command: "npm run build" });
+    assert.equal(refused.result.isError, true, status);
+    assert.match(refused.result.content[0].text, /worker run has no live attempt/);
+  }
+});

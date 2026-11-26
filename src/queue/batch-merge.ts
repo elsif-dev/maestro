@@ -1,5 +1,6 @@
 import type { MergeQueueBatch, MergeQueueBatchMember, QueueEntry } from "../store/store.ts";
 import type { BatchMergeDeps, BatchMergeResult, MergeBoundary, MergeStackResult } from "./boundaries.ts";
+import { removeMemberAndRetest, reviewerRejection, type RemovalDeps } from "./member-removal.ts";
 import { transition } from "./queue.ts";
 
 type Deps = MergeBoundary & BatchMergeDeps;
@@ -173,6 +174,50 @@ async function syncHeads(batch: MergeQueueBatch, prefixes: readonly MemberPrefix
   return true;
 }
 
+type RemovalHandoff = { kind: "closed" } | { kind: "handoff"; reason: "gate_refused" | "precondition" };
+
+/**
+ * Removes a member and maps the result the way both callers need: `closed` stays `closed`, a
+ * `refused` removal did not bounce anyone so it is never reported as `gate_refused`, and
+ * `retest`/`pending` take the caller's handoff reason.
+ */
+async function removalHandoff(
+  batch: MergeQueueBatch,
+  entryId: number,
+  outcome: { kind: "bounced"; reason: string },
+  deps: Deps,
+  boundReason: "gate_refused" | "precondition",
+): Promise<RemovalHandoff> {
+  const removalDeps: RemovalDeps = {
+    store: deps.store, clock: deps.clock, stack: deps.stack, diff: deps.diff,
+    lockIdentity: deps.lockIdentity, checkoutRoot: deps.checkoutRoot,
+  };
+  const removal = await removeMemberAndRetest(batch, entryId, outcome, removalDeps);
+  if (removal.kind === "closed") return { kind: "closed" };
+  if (removal.kind === "refused") return precondition;
+  return { kind: "handoff", reason: boundReason };
+}
+
+/**
+ * One check, shared by `mergeBatch`'s and `mergeStack`'s pre-loop `validMember` passes and by
+ * the shared member loop itself: a concluded not-approve is removed before any of the three
+ * sites would otherwise return `precondition` for that member. A missing or still-polling
+ * reviewer returns `undefined` here, so the caller's own precondition path still applies and
+ * nobody is bounced.
+ */
+async function reviewerRejectionHandoff(
+  batch: MergeQueueBatch,
+  current: MergeQueueBatch,
+  member: MergeQueueBatchMember,
+  deps: Deps,
+): Promise<RemovalHandoff | undefined> {
+  const entry = deps.store.mergeQueue.get(member.entry_id);
+  if (!entry) return undefined;
+  const rejection = reviewerRejection(deps.store, current, entry);
+  if (rejection === undefined) return undefined;
+  return removalHandoff(batch, entry.id, { kind: "bounced", reason: rejection }, deps, "precondition");
+}
+
 async function mergeMembers(
   batch: MergeQueueBatch,
   prefixes: readonly MemberPrefix[],
@@ -189,7 +234,8 @@ async function mergeMembers(
     if (!current) return precondition;
     const fresh = current.members.find(row => row.entry_id === prefix.entryId);
     if (!fresh) continue;
-    const state = store.mergeQueue.get(fresh.entry_id)?.state;
+    const rawEntry = store.mergeQueue.get(fresh.entry_id);
+    const state = rawEntry?.state;
     const expectedTree = prefix.expectedTree;
     if (state === "merged") {
       const actual = expectedTree.trim() ? readMain(deps) : undefined;
@@ -206,6 +252,8 @@ async function mergeMembers(
     }
     if (terminalState(state)) continue;
     if (mode === "batch" && (green(current) || current.qa_run_id !== qaRunId)) return precondition;
+    const rejected = await reviewerRejectionHandoff(batch, current, fresh, deps);
+    if (rejected) return rejected;
     const entry = await validMember(current, fresh, expectedTree, deps);
     if (!entry) return precondition;
     const actual = readMain(deps);
@@ -223,20 +271,7 @@ async function mergeMembers(
     if (failed.some(gate => gate.error?.op === "read")) return { kind: "handoff", reason: "read_error" };
     if (!result.merged) {
       const reason = failed.map(gate => `${gate.name}: ${gate.detail}`).join("; ") || "pr_merge refused";
-      store.tx(() => {
-        transition(store, clock.now(), entry.pr, "bounced", { reason });
-        if (!store.mergeQueue.batches.removeMember(batch.id, entry.id, clock.now())) {
-          throw new Error(`merge queue: could not remove refused member ${entry.id}`);
-        }
-      });
-      if (!activeMembers(store.mergeQueue.batches.readOpen({ id: batch.id })!, deps).length) {
-        if (!store.mergeQueue.batches.closeTerminal(batch.id, clock.now())) return precondition;
-        return { kind: "closed" };
-      }
-      try { deps.restackSurvivors?.(batch.id, base); }
-      catch { return { kind: "handoff", reason: "gate_refused" }; }
-      if (deps.restackSurvivors) recordRestackReason(batch.id, deps, `restacked after PR #${entry.pr} removal; new QA required`);
-      return { kind: "handoff", reason: "gate_refused" };
+      return removalHandoff(batch, entry.id, { kind: "bounced", reason }, deps, "gate_refused");
     }
     const mergeSha = result.merge_sha!.trim();
     const after = readMain(deps);
@@ -290,6 +325,8 @@ export async function mergeBatch(batch: MergeQueueBatch, deps: Deps): Promise<Ba
   const verdict = green(current);
   if (verdict) return verdict;
   for (const member of activeMembers(current, deps)) {
+    const rejected = await reviewerRejectionHandoff(batch, current, member, deps);
+    if (rejected) return rejected;
     if (!await validMember(current, member, member.expected_tree ?? "", deps)) return precondition;
   }
   if (typeof deps.mainTree !== "function" || !readMain(deps)) return precondition;
@@ -333,7 +370,10 @@ export async function mergeStack(
   for (const prefix of prefixes) {
     if (terminalState(deps.store.mergeQueue.get(prefix.entryId)?.state)) continue;
     const row = prepared.members.find(member => member.entry_id === prefix.entryId);
-    if (!row || !await validMember(prepared, row, prefix.expectedTree, deps)) return precondition;
+    if (!row) return precondition;
+    const rejected = await reviewerRejectionHandoff(batch, prepared, row, deps);
+    if (rejected) return rejected;
+    if (!await validMember(prepared, row, prefix.expectedTree, deps)) return precondition;
   }
   return mergeMembers(batch, prefixes, deps, "stack");
 }

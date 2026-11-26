@@ -208,6 +208,37 @@ test("F6 finding 3: reprepareStack finds the merge commit whose tree is an earli
   assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), prefixTree);
 });
 
+test("S11: checkoutTree matches resetStack at the prepared base, resets to a later first-parent tree, throws on a missing tree, and never fetches", t => {
+  const root = tempDir("stack-checkout-tree-");
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "user.name", "Test");
+  writeFileSync(join(root, "base.txt"), "base\n"); git(root, "add", "."); git(root, "commit", "-qm", "base");
+  const baseCommit = git(root, "rev-parse", "HEAD");
+  const baseTree = git(root, "rev-parse", "HEAD^{tree}");
+  const stack = join(root, ".maestro", "worktrees", "merge-queue-stack-61");
+  mkdirSync(join(root, ".maestro", "worktrees"), { recursive: true });
+  const boundary = createStackGitBoundary({ repo: root, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
+  t.after(() => { try { boundary.removeStack(61, stack); } catch {} });
+  boundary.prepareStack(61, stack, baseTree);
+  writeFileSync(join(stack, "survivor-1.txt"), "one\n"); git(stack, "add", "."); git(stack, "commit", "-qm", "survivor-1");
+  const firstCommit = git(stack, "rev-parse", "HEAD");
+  const firstTree = git(stack, "rev-parse", "HEAD^{tree}");
+  writeFileSync(join(stack, "survivor-2.txt"), "two\n"); git(stack, "add", "."); git(stack, "commit", "-qm", "survivor-2");
+  assert.notEqual(git(stack, "rev-parse", "HEAD"), firstCommit);
+  boundary.checkoutTree(61, stack, baseTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), baseCommit);
+  writeFileSync(join(stack, "survivor-1.txt"), "one\n"); git(stack, "add", "."); git(stack, "commit", "-qm", "survivor-1-again");
+  const replayedFirstCommit = git(stack, "rev-parse", "HEAD");
+  assert.equal(git(stack, "rev-parse", "HEAD^{tree}"), firstTree);
+  writeFileSync(join(stack, "survivor-2.txt"), "two\n"); git(stack, "add", "."); git(stack, "commit", "-qm", "survivor-2-again");
+  boundary.checkoutTree(61, stack, firstTree);
+  assert.equal(git(stack, "rev-parse", "HEAD"), replayedFirstCommit);
+  assert.throws(() => boundary.checkoutTree(61, stack, "0".repeat(40)), /no commit in stack for batch 61 has tree/);
+  assert.deepEqual(git(root, "remote", "-v"), "");
+  assert.deepEqual(git(stack, "remote", "-v"), "");
+});
+
 test("reprepareStack retargets an existing stack to current main and resetStack still rejects any other base", t => {
   const root = tempDir("stack-reprepare-");
   git(root, "init", "-q", "-b", "main");

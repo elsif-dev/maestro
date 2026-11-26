@@ -10,10 +10,13 @@ import { fakeGh } from "../helpers/fake-gh.ts";
 import { featureStage } from "../../src/feature/surface.ts";
 
 const MAIN = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "cli", "main.ts");
+const MCP_ENTRY = join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "mcp-entry.ts");
 
 /** A minimal JSON-RPC client over an `maestro mcp` child process's stdio. */
-function mcpClient(p: { root: string; ctx(): { env: Record<string, string> } }, env = p.ctx().env, cwd = p.root) {
-  const c = spawn(process.execPath, [MAIN, "mcp"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+function mcpClient(p: { root: string; ctx(): { env: Record<string, string> } }, env = p.ctx().env, cwd = p.root, fixtureHost = false) {
+  const c = spawn(process.execPath, fixtureHost ? [MCP_ENTRY, p.root] : [MAIN, "mcp"], {
+    cwd, env: fixtureHost ? { ...env, MCP_TEST_ENV: JSON.stringify(env) } : env, stdio: ["pipe", "pipe", "pipe"],
+  });
   let stderr = "";
   c.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
   const pending = new Map<number, (m: any) => void>();
@@ -153,7 +156,7 @@ test("maestro mcp session_restart accepts the CLI-equivalent branch list and cur
 test("MCP named worktree tools pass branch and base through", async () => {
   const p = makeProject();
   const base = commitInit(p.root);
-  const client = mcpClient(p);
+  const client = mcpClient(p, p.ctx().env, p.root, true);
   await client.init();
   try {
     const created = await client.call("create_worktree", { branch: "feat/mcp", base: "HEAD", mux: "none" });
