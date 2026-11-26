@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import diagnosticsChannel from 'node:diagnostics_channel';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { createServeHost, type ServeHostOptions, type ServeHostRegistration } from '../../src/serve/host.ts';
 import { ensureServeHost, registerServeHost } from '../../src/serve/host-lifecycle.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
@@ -91,7 +91,7 @@ async function registration(root: string, o?: { proxyTarget?: string; slug?: str
 test('S1 one machine host serves worktrees from several projects without per-worktree children', async () => {
   const stateDir = tempDir('maestro-serve-host-s1-');
   const port = await freePort();
-  let current: { pid: number; build?: string } | undefined;
+  let current: { pid: number; build?: string; kind?: string; ready?: boolean } | undefined;
   const spawned: Array<{ entry: string; args: string[] }> = [];
   const killed: number[] = [];
   const entries = new Map<string, ServeHostRegistration>();
@@ -102,7 +102,7 @@ test('S1 one machine host serves worktrees from several projects without per-wor
   };
   const controls = {
     stateDir, port, entry: '/new/src/cli/main.ts', build: '2026-02-b', client,
-    spawn: async (entry: string, args: string[]) => { spawned.push({ entry, args }); current = { pid: 100 + spawned.length, build: '2026-02-b' }; return { pid: current.pid }; },
+    spawn: async (entry: string, args: string[]) => { spawned.push({ entry, args }); current = { pid: 100 + spawned.length, build: '2026-02-b', kind: 'maestro-serve-host', ready: true }; return { pid: current.pid }; },
     kill: async (pid: number) => { killed.push(pid); current = undefined; },
     isAlive: (pid: number) => current?.pid === pid,
     ownsProcess: (pid: number) => current?.pid === pid,
@@ -245,7 +245,7 @@ test('S7 unregister closes only the selected worktree listeners and rejects a ho
 test('S9 newer builds replace and replay once while older and unstamped callers reuse the host', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s9-');
   const port = await freePort();
-  let current: { pid: number; build?: string } | undefined;
+  let current: { pid: number; build?: string; kind?: string; ready?: boolean } | undefined;
   let callerBuild: string | undefined;
   const spawns: Array<{ entry: string; args: string[]; build?: string; pid: number }> = [];
   const kills: number[] = [];
@@ -253,7 +253,7 @@ test('S9 newer builds replace and replay once while older and unstamped callers 
     stateDir, port,
     spawn: async (entry: string, args: string[]) => {
       const pid = 200 + spawns.length;
-      current = { pid, build: callerBuild };
+      current = { pid, build: callerBuild, kind: 'maestro-serve-host', ready: true };
       spawns.push({ entry, args, build: callerBuild, pid });
       return { pid };
     },
@@ -571,4 +571,292 @@ test('startup replay applies the saved registry before control reads or mutation
   const persisted = JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')) as { registrations: ServeHostRegistration[] };
   assert.deepEqual(persisted.registrations.map((item) => item.root), [regOne.root, putReg.root]);
   assert.deepEqual((await host.registrations()).map((item) => item.root), [regOne.root, putReg.root]);
+});
+
+const replayStallMs = 1_600;
+
+function wallClock() {
+  return { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
+}
+
+async function waitFor(label: string, ready: () => boolean | Promise<boolean>) {
+  const deadline = Date.now() + 3_000;
+  while (Date.now() < deadline) {
+    if (await ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(label);
+}
+
+async function hostHealth(port: number) {
+  const response = await fetch(`http://127.0.0.1:${port}/__maestro`, { signal: AbortSignal.timeout(500) });
+  if (!response.ok) throw new Error(`serve host health failed: ${response.status}`);
+  const value = await response.json() as { kind?: string; pid: number; build?: string | null; ready?: boolean };
+  if (value.kind !== 'maestro-serve-host') throw new Error('serve host identity mismatch');
+  return value;
+}
+
+async function restartReport(stateDir: string, port: number) {
+  const token = readFileSync(join(stateDir, 'serve-host.token'), 'utf8').trim();
+  const response = await fetch(`http://127.0.0.1:${port}/__maestro/registrations`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(1500),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  return await response.json() as { registrations: ServeHostRegistration[]; errors: Record<string, string> };
+}
+
+/** A real host whose startup replay blocks inside openProjectStore until release. */
+async function stallReplay(t: TestContext, marker: string) {
+  const stateDir = tempDir(`maestro-serve-host-${marker}-`);
+  const port = await freePort();
+  mkdirSync(stateDir, { recursive: true });
+  const project = realProject(marker);
+  t.after(() => project.store.close());
+  const saved = await registration(project.root, { proxyTarget: 'http://127.0.0.1:9', slug: 'slow' });
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 1, registrations: [saved] }));
+  let releaseReplay = () => {};
+  const gate = new Promise<void>((resolve) => { releaseReplay = resolve; });
+  let replayEntered = false;
+  let creating: ReturnType<typeof createServeHost> | undefined;
+  const start = () => {
+    creating = createServeHost({
+      ...baseOptions(stateDir, port),
+      openProjectStore: async (main) => {
+        replayEntered = true;
+        await gate;
+        return { main };
+      },
+      closeProjectStore: async () => undefined,
+    });
+    return creating;
+  };
+  t.after(() => {
+    releaseReplay();
+    return creating?.then((host) => host.close()).catch(() => undefined);
+  });
+  return { stateDir, port, saved, start, release: () => releaseReplay(), entered: () => replayEntered };
+}
+
+test('ensureServeHost waits for a spawned host whose startup replay outlasts the control timeout', async (t) => {
+  const stalled = await stallReplay(t, 'replay-spawn-wait');
+  let settled = false;
+  let started = false;
+  const options = {
+    stateDir: stalled.stateDir, port: stalled.port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => {
+      if (started) throw new Error('spawned a second host');
+      started = true;
+      stalled.start();
+      return { pid: process.pid };
+    },
+    kill: async () => { throw new Error('killed a host that was still replaying'); },
+    isAlive: (pid: number) => pid === process.pid,
+    ownsProcess: () => true,
+    fetchHealth: hostHealth,
+    clock: wallClock(),
+  };
+  const ensuring = ensureServeHost(options).then((value) => { settled = true; return value; });
+  await waitFor('replay did not reach openProjectStore', stalled.entered);
+  const identity = await hostHealth(stalled.port);
+  assert.equal(identity.pid, process.pid);
+  assert.equal(identity.kind, 'maestro-serve-host');
+  await new Promise((resolve) => setTimeout(resolve, replayStallMs));
+  assert.equal(settled, false, 'ensureServeHost returned before startup replay finished');
+  assert.equal(identity.ready, false);
+  stalled.release();
+  const ensured = await ensuring;
+  assert.equal(ensured.pid, process.pid);
+  const report = await restartReport(stalled.stateDir, stalled.port);
+  assert.deepEqual(report.registrations.map((item) => item.root), [stalled.saved.root]);
+  assert.deepEqual(report.errors, {});
+  const extra = await registration(tempDir('maestro-serve-host-replay-spawn-extra-'));
+  const registered = await registerServeHost({ ...options, registration: extra });
+  assert.equal(registered.started, true);
+  assert.equal(registered.pid, process.pid);
+});
+
+test('ensureServeHost waits for an existing host that is still replaying and does not replace it', async (t) => {
+  const stalled = await stallReplay(t, 'replay-adopt-wait');
+  const creating = stalled.start();
+  await waitFor('replay did not reach openProjectStore', stalled.entered);
+  const identity = await hostHealth(stalled.port);
+  assert.equal(identity.pid, process.pid);
+  assert.equal(identity.kind, 'maestro-serve-host');
+  let settled = false;
+  let spawned = 0;
+  const killed: number[] = [];
+  const options = {
+    stateDir: stalled.stateDir, port: stalled.port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned++; throw new Error('replaced a replaying host'); },
+    kill: async (pid: number) => { killed.push(pid); },
+    isAlive: (pid: number) => pid === process.pid,
+    ownsProcess: () => true,
+    fetchHealth: hostHealth,
+    clock: wallClock(),
+  };
+  const ensuring = ensureServeHost(options).then((value) => { settled = true; return value; });
+  await new Promise((resolve) => setTimeout(resolve, replayStallMs));
+  assert.equal(settled, false, 'ensureServeHost returned before startup replay finished');
+  assert.equal(identity.ready, false);
+  assert.equal(spawned, 0);
+  assert.deepEqual(killed, []);
+  stalled.release();
+  const ensured = await ensuring;
+  assert.equal(ensured.pid, process.pid);
+  const extra = await registration(tempDir('maestro-serve-host-replay-adopt-extra-'));
+  const registered = await registerServeHost({ ...options, registration: extra });
+  assert.equal(registered.started, true);
+  const report = await restartReport(stalled.stateDir, stalled.port);
+  assert.deepEqual(report.registrations.map((item) => item.root).sort(), [stalled.saved.root, extra.root].sort());
+  assert.deepEqual(report.errors, {});
+  assert.equal(spawned, 0);
+  await creating;
+});
+
+test('a live owner keeps the startup lock until it is older than the stale threshold', async () => {
+  const stateDir = tempDir('maestro-serve-host-lock-live-');
+  const port = await freePort();
+  const lock = join(stateDir, 'serve-host.json.lock');
+  mkdirSync(stateDir, { recursive: true });
+  const ownerPid = 424242;
+  writeFileSync(lock, String(ownerPid));
+  const staleWall = new Date(Date.now() - 45_000);
+  utimesSync(lock, staleWall, staleWall);
+  const mtime = statSync(lock).mtimeMs;
+  assert.ok(Date.now() - mtime > 30_000, 'fixture lock is inside the old steal window');
+  let stillOwned = false;
+  let released = false;
+  const killed: number[] = [];
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => ({ pid: 77 }),
+    kill: async (pid) => { killed.push(pid); },
+    isAlive: (pid) => pid === ownerPid || pid === 77,
+    ownsProcess: () => true,
+    fetchHealth: async () => ({ kind: 'maestro-serve-host', pid: 77, ready: true }),
+    clock: {
+      now: () => mtime + 29_000,
+      sleep: async () => {
+        if (released) return;
+        released = true;
+        try { stillOwned = readFileSync(lock, 'utf8') === String(ownerPid); } catch { stillOwned = false; }
+        rmSync(lock, { force: true });
+      },
+    },
+  });
+  assert.equal(stillOwned, true, 'a live owner was stolen before the stale threshold');
+  assert.equal(result.pid, 77);
+  assert.deepEqual(killed, []);
+});
+
+test('releasing the startup lock leaves a lock another caller has taken over', async () => {
+  const stateDir = tempDir('maestro-serve-host-lock-handoff-');
+  const port = await freePort();
+  const lock = join(stateDir, 'serve-host.json.lock');
+  const otherPid = 888888;
+  let spawned = false;
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => {
+      writeFileSync(lock, String(otherPid));
+      spawned = true;
+      return { pid: 70 };
+    },
+    kill: async () => { throw new Error('unexpected kill'); },
+    isAlive: (pid) => pid === 70,
+    ownsProcess: () => true,
+    fetchHealth: async () => {
+      if (!spawned) throw new Error('host absent');
+      return { kind: 'maestro-serve-host', pid: 70, ready: true };
+    },
+    clock: { now: () => 1_000, sleep: async () => undefined },
+  });
+  assert.equal(result.pid, 70);
+  assert.equal(existsSync(lock), true, 'startup must not delete a lock it no longer owns');
+  assert.equal(readFileSync(lock, 'utf8'), String(otherPid));
+});
+
+test('slow-stop and replay both fit in one startup deadline', async () => {
+  const stateDir = tempDir('maestro-serve-host-stop-and-ready-');
+  const port = await freePort();
+  let now = 0;
+  const oldPid = 41;
+  const newPid = 42;
+  let stopping = false;
+  let spawned = false;
+  const killed: number[] = [];
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts', restart: true,
+    spawn: async () => { spawned = true; return { pid: newPid }; },
+    kill: async (pid) => { killed.push(pid); stopping = true; },
+    isAlive: (pid) => pid === oldPid ? !stopping || now < 15_000 : pid === newPid && spawned,
+    ownsProcess: () => true,
+    fetchHealth: async () => spawned
+      ? { kind: 'maestro-serve-host', pid: newPid, ready: now >= 30_000 }
+      : { kind: 'maestro-serve-host', pid: oldPid, ready: true },
+    clock: { now: () => now, sleep: async (ms) => { now += ms; } },
+  });
+  assert.equal(result.pid, newPid);
+  assert.deepEqual(killed, [oldPid]);
+  assert.ok(now >= 30_000 && now < 40_000, `finished at ${now}ms`);
+});
+
+test('a spawned host that never becomes ready is killed when the startup deadline passes', async () => {
+  const stateDir = tempDir('maestro-serve-host-kill-unready-');
+  const port = await freePort();
+  const lock = join(stateDir, 'serve-host.json.lock');
+  let now = 0;
+  let spawned = false;
+  const killed: number[] = [];
+  await assert.rejects(ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned = true; return { pid: 81 }; },
+    kill: async (pid) => { killed.push(pid); },
+    isAlive: () => true,
+    ownsProcess: () => true,
+    fetchHealth: async () => {
+      if (!spawned) throw new Error('host absent');
+      return { kind: 'maestro-serve-host', pid: 81, ready: false };
+    },
+    clock: { now: () => now, sleep: async (ms) => { now += ms; } },
+  }), /did not become healthy/);
+  assert.deepEqual(killed, [81]);
+  assert.equal(existsSync(lock), false);
+});
+
+test('a reused host with no ready field is settled immediately', async () => {
+  const stateDir = tempDir('maestro-serve-host-legacy-ready-');
+  const port = await freePort();
+  let now = 0;
+  let slept = 0;
+  let spawned = 0;
+  const result = await ensureServeHost({
+    stateDir, port, entry: '/older/src/cli/main.ts', build: '2026-01-a',
+    spawn: async () => { spawned++; throw new Error('replaced a legacy host'); },
+    kill: async () => { throw new Error('killed a legacy host'); },
+    isAlive: (pid) => pid === 64,
+    ownsProcess: () => false,
+    fetchHealth: async () => ({ kind: 'maestro-serve-host', pid: 64, build: '2026-02-b' }),
+    clock: { now: () => now, sleep: async (ms) => { slept += ms; now += ms; } },
+  });
+  assert.equal(result.pid, 64);
+  assert.equal(result.build, '2026-02-b');
+  assert.equal(spawned, 0);
+  assert.equal(slept, 0);
+});
+
+test('a proxy target that is not http is rejected', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-https-target-');
+  const host = await createServeHost({
+    ...baseOptions(stateDir, await freePort()),
+    openProjectStore: async (main) => ({ main }),
+    closeProjectStore: async () => undefined,
+  });
+  t.after(() => host.close());
+  const root = tempDir('maestro-serve-host-https-root-');
+  await assert.rejects(host.register({
+    root, main: root, branch: 'feat/test', docsPort: await freePort(),
+    proxy: { proxyPort: await freePort(), target: 'https://127.0.0.1:5173', slug: 'demo' },
+  }), /invalid proxy target/);
 });

@@ -21,7 +21,7 @@ export type ServeHostLifecycleOptions = {
   kill: (pid: number) => Promise<void>;
   isAlive: (pid: number) => boolean;
   ownsProcess: (pid: number, kind: '_serve-host' | '_serve' | '_proxy' | 'foreground') => boolean;
-  fetchHealth: (port: number) => Promise<{ kind?: string; pid: number; build?: string }>;
+  fetchHealth: (port: number) => Promise<{ kind?: string; pid: number; build?: string; ready?: boolean }>;
   clock: ServeHostClock;
   restart?: boolean;
   client?: ServeHostClient;
@@ -48,13 +48,16 @@ export function serveHostDefaults(env: Record<string, string>): ServeHostLifecyc
     fetchHealth: async (checkPort) => {
       const response = await fetch(`http://127.0.0.1:${checkPort}/__maestro`, { signal: AbortSignal.timeout(500) });
       if (!response.ok) throw new Error('serve host health failed');
-      const value = await response.json() as { kind?: string; pid: number; build?: string };
+      const value = await response.json() as { kind?: string; pid: number; build?: string; ready?: boolean };
       if (value.kind !== 'maestro-serve-host') throw new Error('serve host identity mismatch');
       return value;
     },
     clock: { now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
   };
 }
+
+const STARTUP_WAIT_MS = 40_000;
+const STALE_LOCK_MS = STARTUP_WAIT_MS + 10_000;
 
 export async function ensureServeHost(options: ServeHostLifecycleOptions): Promise<{ pid: number; port: number; build?: string }> {
   if (options.port === 0) throw new Error('serve host is disabled; inject an in-process serveHost client');
@@ -73,32 +76,58 @@ export async function ensureServeHost(options: ServeHostLifecycleOptions): Promi
     socket.once('connect', () => { socket.destroy(); done(true); });
     socket.once('error', () => done(false));
   });
+  const releaseLock = () => {
+    try {
+      if (readFileSync(lock, 'utf8') === String(process.pid)) rmSync(lock, { force: true });
+    } catch { /* already removed or replaced */ }
+  };
   for (;;) {
     try { writeFileSync(lock, String(process.pid), { flag: 'wx' }); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
         const owner = Number(readFileSync(lock, 'utf8'));
-        if ((!options.isAlive(owner) && owner !== process.pid) || Date.now() - statSync(lock).mtimeMs > 30_000) rmSync(lock, { force: true });
+        const stale = options.clock.now() - statSync(lock).mtimeMs > STALE_LOCK_MS;
+        if ((owner !== process.pid && !options.isAlive(owner)) || stale) rmSync(lock, { force: true });
       } catch { /* concurrent release */ }
-      await new Promise<void>((done) => setTimeout(done, 25));
+      await options.clock.sleep(25);
+      await new Promise<void>((done) => setImmediate(done));
     }
   }
+  const deadline = options.clock.now() + STARTUP_WAIT_MS;
+  const becomeReady = async (pid: number, killOnTimeout: boolean) => {
+    while (options.clock.now() < deadline && options.isAlive(pid)) {
+      try {
+        const reported = await options.fetchHealth(port);
+        if (reported.pid === pid && reported.ready !== false) return;
+      } catch { /* still starting */ }
+      await options.clock.sleep(50);
+    }
+    if (killOnTimeout) {
+      try { await options.kill(pid); } catch { /* child exited */ }
+    }
+    throw new Error(killOnTimeout
+      ? `serve host pid ${pid} did not become healthy`
+      : `serve host pid ${pid} did not become ready`);
+  };
   try {
     const old = readRecord();
     let health: { pid: number; build?: string } | undefined;
     let discovered = false;
+    let ready = false;
     try {
       const reported = await options.fetchHealth(port);
       if (Number.isInteger(reported.pid) && reported.pid > 0 && options.isAlive(reported.pid)) {
         if (old?.port === port && old.pid === reported.pid || reported.kind === 'maestro-serve-host') {
           health = { pid: reported.pid, ...(typeof reported.build === 'string' ? { build: reported.build } : {}) };
           discovered = old?.pid !== reported.pid || old?.port !== port;
+          ready = reported.ready !== false;
         }
       }
     } catch { /* Missing or unrelated listener. */ }
     const upgrade = options.build !== undefined && (health?.build === undefined || options.build > health.build);
     if (health && !options.restart && !upgrade) {
+      if (!ready) await becomeReady(health.pid, false);
       if (discovered) { readServeHostRegistry(stateDir); writeRecord({ pid: health.pid, port, ...(health.build ? { build: health.build } : {}) }); }
       return { pid: health.pid, port, ...(health.build ? { build: health.build } : {}) };
     }
@@ -107,26 +136,16 @@ export async function ensureServeHost(options: ServeHostLifecycleOptions): Promi
     if (stopPid !== undefined) {
       if (!options.ownsProcess(stopPid, '_serve-host')) throw new Error(`serve host port ${port} belongs to another process`);
       await options.kill(stopPid);
-      const deadline = Date.now() + 20_000;
-      while (options.isAlive(stopPid) && Date.now() < deadline) await new Promise<void>((done) => setTimeout(done, 25));
+      while (options.isAlive(stopPid) && options.clock.now() < deadline) await options.clock.sleep(25);
       if (options.isAlive(stopPid)) throw new Error(`serve host pid ${stopPid} did not stop`);
     }
     if (!options.client && await occupied()) throw new Error(`serve host port ${port} is occupied by another process`);
     const spawned = await options.spawn(options.entry, ['_serve-host', stateDir, String(port)]);
-    if (!options.client) {
-      const deadline = Date.now() + 20_000;
-      let ready = false;
-      while (Date.now() < deadline && options.isAlive(spawned.pid)) {
-        try { ready = (await options.fetchHealth(port)).pid === spawned.pid; } catch { /* still starting */ }
-        if (ready) break;
-        await new Promise<void>((done) => setTimeout(done, 50));
-      }
-      if (!ready) throw new Error(`serve host pid ${spawned.pid} did not become healthy`);
-    }
+    if (!options.client) await becomeReady(spawned.pid, true);
     const record = { pid: spawned.pid, port, ...(options.build ? { build: options.build } : {}) };
     writeRecord(record);
     return record;
-  } finally { rmSync(lock, { force: true }); }
+  } finally { releaseLock(); }
 }
 
 export async function registerServeHost(options: ServeHostLifecycleOptions & { registration: ServeHostRegistration }): Promise<{ url: string; port: number; pid: number; started: boolean; target?: string }> {

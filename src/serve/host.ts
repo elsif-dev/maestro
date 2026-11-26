@@ -78,6 +78,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   const failed = new Map<string, unknown>();
   const stores = new Map<string, { store: unknown; refs: number }>();
   let pending: Promise<unknown> = Promise.resolve();
+  let ready = false;
   const ordered = <T>(fn: () => Promise<T>) => {
     const result = pending.then(fn); pending = result.catch(() => undefined); return result;
   };
@@ -106,7 +107,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
     if (value.proxy) {
       if (!validPort(value.proxy.proxyPort) || typeof value.proxy.target !== 'string' || typeof value.proxy.slug !== 'string') throw new Error('invalid proxy');
       const target = new URL(value.proxy.target);
-      if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) throw new Error('invalid proxy target');
+      if (target.protocol !== 'http:' || target.username || target.password) throw new Error('invalid proxy target');
       validSlug(value.proxy.slug);
     }
     const ports = [value.docsPort, value.proxy?.proxyPort].filter((n): n is number => n !== undefined);
@@ -203,7 +204,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
       origin && !['http://127.0.0.1:' + port, 'http://localhost:' + port].includes(origin))
       return new Response('forbidden', { status: 403 });
     if (url.pathname === '/__maestro' && request.method === 'GET')
-      return Response.json({ kind: 'maestro-serve-host', pid: process.pid, build: options.build ?? null });
+      return Response.json({ kind: 'maestro-serve-host', pid: process.pid, build: options.build ?? null, ready });
     if (url.pathname !== '/__maestro/registrations') return new Response('not found', { status: 404 });
     const authorization = request.headers.get('authorization');
     const supplied = authorization?.startsWith('Bearer ') ? Buffer.from(authorization.slice(7)) : undefined;
@@ -265,6 +266,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
           errors.set(root, String(error)); failed.set(root, item);
         }
       }
+      ready = true;
     });
   } catch (error) { await close(server); throw error; }
   let closed = false;
