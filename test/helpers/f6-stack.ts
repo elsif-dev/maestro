@@ -40,7 +40,7 @@ export function createF6StackBoundary(
   // Mirrors production's first-parent history: a previously published tree stays a valid
   // qa-only base even after main moves past it.
   const knownBases = new Set<string>([initialMain]);
-  const stackCalls: Array<{ op: "reset" | "apply"; entryId?: number }> = [];
+  const stackCalls: Array<{ op: "reset" | "apply" | "checkout"; entryId?: number }> = [];
   const merges: Array<{ pr: number; merged: boolean; tree?: string }> = [];
   const heads = new Map<number, { sha: string; tree: string }>();
 
@@ -83,6 +83,12 @@ export function createF6StackBoundary(
       return { class: "clean" as const, paths: [], tree: derivedOrOverridden(appliedIds) };
     },
     removeStack() { /* no-op fake */ },
+    checkoutTree(_batchId: number, _path: string, tree: string) {
+      stackCalls.push({ op: "checkout" });
+      resetBase = tree;
+      appliedIds = [];
+      mergedIds = [];
+    },
   };
 
   async function prMerge(member: { id: number; pr: number }) {

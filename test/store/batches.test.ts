@@ -4,12 +4,136 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { openLease, type LeaseDeps } from "../../src/lease/db.ts";
-import { claimBatch } from "../../src/queue/queue.ts";
+import { claimBatch, resetActive } from "../../src/queue/queue.ts";
 import { buildStack } from "../../src/queue/stack.ts";
 import { openStore } from "../../src/store/sqlite.ts";
 import type { Store } from "../../src/store/store.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import { tempDir } from "../helpers/tmp.ts";
+
+type F7Batches = ReturnType<typeof openStore>["mergeQueue"]["batches"] & {
+  invalidateRemovedStack?(id: number, entryId: number, at: number): boolean;
+  closeAfterRemoval?(id: number, at: number): boolean;
+  commitRestack?(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string; merged_diff_id: string }[], clearReviewEntryIds: readonly number[], at: number, needsRetest: boolean): boolean;
+}
+
+test("S3: removing the final member closes the batch and dispatches no qa", () => {
+  const store = openStore(join(tempDir("batch-close-after-removal-"), "store.db"));
+  try {
+    const batches = store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.closeAfterRemoval, "function", "F7 closeAfterRemoval is not implemented");
+    const a = store.mergeQueue.insert({ pr: 201, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 202, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    assert.equal(store.mergeQueue.batches.removeMember(batch.id, a.id, 4), true);
+    assert.equal(batches.closeAfterRemoval!(batch.id, 5), false, "a non-terminal unremoved member blocks the close");
+    assert.equal(store.mergeQueue.cas(b.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-b", updated_at: 5 }), true);
+    assert.equal(batches.closeAfterRemoval!(batch.id, 6), true);
+    const closed = store.mergeQueue.batches.readOpen({ id: batch.id });
+    assert.equal(closed, undefined);
+    assert.equal(batches.closeAfterRemoval!(batch.id, 7), false, "already-closed is not a second close");
+  } finally { store.close(); }
+});
+
+test("S10: the removal clear and pending row are persisted", () => {
+  const store = openStore(join(tempDir("batch-removal-clear-"), "store.db"));
+  try {
+    const batches = store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.invalidateRemovedStack, "function", "F7 invalidateRemovedStack is not implemented");
+    const a = store.mergeQueue.insert({ pr: 211, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 212, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+    assert.equal(store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+    assert.equal(store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-1", 5), true);
+    assert.equal(store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "tb", qa_run_id: "qa-1", updated_at: 6 }), true);
+    assert.equal(store.mergeQueue.batches.setResolveCursor(batch.id, "bisect:1@base", 6), true);
+    assert.equal(batches.invalidateRemovedStack!(batch.id, a.id, 7), true);
+    const invalidated = store.mergeQueue.batches.readOpen({ id: batch.id })!;
+    assert.equal(invalidated.qa_class, undefined);
+    assert.equal(invalidated.tested_tree, undefined);
+    assert.equal(invalidated.qa_run_id, undefined);
+    assert.equal(invalidated.inconclusive_retries, 0);
+    assert.equal(invalidated.resolve_cursor, undefined, "a bisect: cursor is cleared");
+    assert.equal((invalidated as unknown as { removal_entry_id?: number }).removal_entry_id, a.id);
+    assert.equal((invalidated as unknown as { needs_retest?: number }).needs_retest, 0, "needs_retest stays 0 until transaction 2");
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id })?.original_base_tree, "base", "original_base_tree is untouched");
+    assert.equal(store.mergeQueue.batches.setResolveCursor(batch.id, "uncertain_merge:9:5", 8), true);
+    assert.equal(batches.invalidateRemovedStack!(batch.id, b.id, 9), true);
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor, "uncertain_merge:9:5", "a non-bisect cursor is left alone");
+  } finally { store.close(); }
+});
+
+test("S13: needs_retest lifecycle and removal_entry_id invariants", () => {
+  const store = openStore(join(tempDir("batch-retest-state-"), "store.db"));
+  try {
+    const batches = store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.commitRestack, "function", "F7 commitRestack is not implemented");
+    assert.equal(typeof batches.closeAfterRemoval, "function", "F7 closeAfterRemoval is not implemented");
+    const a = store.mergeQueue.insert({ pr: 221, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 222, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+    assert.equal(store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+    assert.equal((store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { needs_retest?: number }).needs_retest ?? 0, 0, "setExpectedTrees does not set needs_retest");
+    assert.equal(store.mergeQueue.cas(a.id, { state: "integrating" }, { state: "bounced", reason: "gate refused", updated_at: 4 }), true);
+    assert.equal(store.mergeQueue.batches.removeMember(batch.id, a.id, 4), true);
+    const survivors = [{ entry_id: b.id, expected_tree: "tb2", merged_diff_id: "d2" }];
+    assert.equal(batches.commitRestack!(batch.id, "base", "base2", survivors, [], 5, true), true);
+    const afterRestack = store.mergeQueue.batches.readOpen({ id: batch.id })! as unknown as { needs_retest?: number; removal_entry_id?: number };
+    assert.equal(afterRestack.needs_retest, 1);
+    assert.equal(afterRestack.removal_entry_id, undefined, "commitRestack with needsRetest true clears removal_entry_id in the same write");
+    assert.equal(store.mergeQueue.batches.attachQaRun(batch.id, [{ entry_id: b.id, expected_tree: "tb2" }], "qa-2", 6), true);
+    assert.equal((store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { needs_retest?: number }).needs_retest, 0, "attachQaRun clears needs_retest");
+    assert.equal(batches.commitRestack!(batch.id, "base2", "base3", [{ entry_id: b.id, expected_tree: "tb3", merged_diff_id: "d3" }], [], 7, false), true);
+    assert.equal((store.mergeQueue.batches.readOpen({ id: batch.id }) as unknown as { needs_retest?: number }).needs_retest, 0, "needsRetest false leaves the column as it was");
+    assert.equal(store.mergeQueue.cas(b.id, { state: "integrating" }, { state: "merged", merge_sha: "sha-b", updated_at: 8 }), true);
+    assert.equal(batches.closeAfterRemoval!(batch.id, 9), true);
+    assert.equal(store.mergeQueue.batches.readOpen({ id: batch.id }), undefined);
+  } finally { store.close(); }
+});
+
+test("S18: reopen after transaction 1 keeps the pending removal and the F6 reset guard", () => {
+  const dbFile = join(tempDir("batch-removal-reopen-"), "store.db");
+  let store = openStore(dbFile);
+  try {
+    const batches = store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.invalidateRemovedStack, "function", "F7 invalidateRemovedStack is not implemented");
+    const a = store.mergeQueue.insert({ pr: 231, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 232, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    assert.equal(batches.invalidateRemovedStack!(batch.id, a.id, 4), true);
+    store.close();
+    store = openStore(dbFile);
+    const reopened = store.mergeQueue.batches.readOpen({ id: batch.id })!;
+    assert.equal(reopened.qa_class, undefined);
+    assert.equal((reopened as unknown as { removal_entry_id?: number }).removal_entry_id, a.id);
+    const resettable = resetActive(store, 5);
+    assert.equal(resettable.some(entry => entry.id === a.id || entry.id === b.id), false, "F6's claimedMemberCount >= 2 guard keeps multi-member survivors in the open batch");
+    assert.equal(store.mergeQueue.get(a.id)?.state, "integrating");
+    assert.equal(store.mergeQueue.get(b.id)?.state, "integrating");
+  } finally { store.close(); }
+});
+
+test("S12: a deadline without removal keeps dispatched memo rows", () => {
+  const store = openStore(join(tempDir("batch-deadline-no-removal-"), "store.db"));
+  try {
+    const a = store.mergeQueue.insert({ pr: 241, branch: "a", worktree: "/w/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+    const b = store.mergeQueue.insert({ pr: 242, branch: "b", worktree: "/w/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+    const batch = store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const memberKey = [a.id, b.id].join(",");
+    assert.equal(store.mergeQueue.batches.insertQa({
+      batchId: batch.id, memberKey, baseTree: "base", phase: "classify", attempt: 1, at: 4, qaRunId: "qa-deadline",
+    }), true);
+    // No removal happens here (no removeMember, no invalidateRemovedStack). F6's rule — a row
+    // moves once from dispatched to classified/vanished, and a deadline keeps a dispatched row —
+    // must still hold when F7's removal path is never entered at all.
+    const rows = store.mergeQueue.batches.qaFor(batch.id, memberKey, "base", "classify");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.state, "dispatched");
+    assert.equal(rows[0]?.qaRunId, "qa-deadline");
+  } finally { store.close(); }
+});
 
 test("S10: child ids attach only to an unchanged open attempt and one live member", t => {
   const f = createFakeDrain(); t.after(() => f.close());

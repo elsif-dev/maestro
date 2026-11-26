@@ -1,15 +1,19 @@
-import { UsageError, type Ctx } from "../dispatch/launch.ts";
+import { resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
 import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
 import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "../store/store.ts";
-import { classifyQa } from "./boundaries.ts";
+import { classifyQa, type StackBoundary } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
+import { gitMergedDiff } from "./merged-diff.ts";
+import { removeMemberAndRetest } from "./member-removal.ts";
 import { claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { canonicalPath } from "./stack.ts";
+import { createStackGitBoundary } from "./stack-git.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
-import { continueGeneration, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { continueGeneration, DRIVER_STALE_HEARTBEAT_MS, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -35,6 +39,87 @@ function withQueueErrors<T>(fn: () => T): T {
     if (e instanceof QueueError) throw new UsageError(e.message);
     throw e;
   }
+}
+
+async function withQueueErrorsAsync<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof QueueError) throw new UsageError(e.message);
+    throw e;
+  }
+}
+
+/** The default branch of any owner worktree, matching the driver's batch main ref. */
+function removalMainRef(ctx: Ctx, batch: MergeQueueBatch): string {
+  for (const member of batch.members) {
+    const candidate = ctx.store.mergeQueue.get(member.entry_id)?.worktree;
+    if (!candidate) continue;
+    try {
+      const ref = resolveQueueGitPaths(ctx.cfg.mainCheckout, [candidate]).gitPaths[0]?.defaultBranch;
+      if (ref) return ref;
+    } catch { /* not a usable owner worktree; try the next one */ }
+  }
+  return "main";
+}
+
+/**
+ * Same process check as queueDriverHealth: a confirmed-alive pid owns the stack even when the
+ * heartbeat is stale (hung). An unknown identity owns it only while the heartbeat is fresh.
+ */
+async function liveDriverOwnsStack(ctx: Ctx, processAlive: DriverDeps["processAlive"]): Promise<boolean> {
+  const lock = ctx.store.mergeQueue.lock();
+  if (!lock?.driver_pid || !lock.driver_start) return false;
+  const alive = await processAlive(lock.driver_pid, lock.driver_start);
+  if (alive === true) return true;
+  if (alive === false) return false;
+  return Math.max(0, ctx.now() - lock.heartbeat_at) <= DRIVER_STALE_HEARTBEAT_MS;
+}
+
+/** Checkout throws so removal records transaction 1 and leaves the restack pending for the driver. */
+function stackHeldByLiveDriver(batchId: number): StackBoundary<QueueEntry & { sourceSha?: string }> {
+  const owned = (): never => {
+    throw new Error(`merge queue: driver owns the stack for batch ${batchId}`);
+  };
+  return {
+    mainTree: owned, prepareStack: owned, ownerDirty: owned, apply: owned,
+    resetStack: owned, checkoutTree: owned, removeStack: owned,
+  };
+}
+
+async function dequeueBatchMember(
+  ctx: Ctx, entry: QueueEntry, batch: MergeQueueBatch, processAlive: DriverDeps["processAlive"],
+): Promise<QueueEntry> {
+  const repo = ctx.cfg.mainCheckout;
+  const lock = ctx.store.mergeQueue.lock();
+  const runId = lock?.run_id ?? "dequeue";
+  const live = await liveDriverOwnsStack(ctx, processAlive);
+  const stack = live
+    ? stackHeldByLiveDriver(batch.id)
+    : createStackGitBoundary({
+      repo, mainRef: `origin/${removalMainRef(ctx, batch)}`,
+      currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env,
+    });
+  if (!live) {
+    const path = batch.stack_worktree ?? canonicalPath(batch.id, repo);
+    try { stack.reprepareStack?.(batch.id, path, batch.base_tree); }
+    catch { /* An unprepared stack fails closed inside checkout and the removal stays pending. */ }
+  }
+  const result = await removeMemberAndRetest(batch, entry.id, { kind: "dequeued" }, {
+    store: ctx.store, clock: { now: ctx.now }, stack, diff: gitMergedDiff(repo, ctx.env),
+    lockIdentity: { run_id: runId, generation: lock?.generation ?? 0 }, checkoutRoot: repo,
+    stop: (ids) => { void stop(ctx, [...ids]).catch(() => undefined); },
+  });
+  if (result.kind === "refused") {
+    if (result.reason === "merging") throw new QueueError(`merge queue: pr ${entry.pr} is merging`, "merging");
+    if (result.reason === "not_member" || result.reason === "terminal") {
+      throw new QueueError(`merge queue: no open entry for pr ${entry.pr}`, "no_entry");
+    }
+    throw new QueueError(`merge queue: cannot move pr ${entry.pr} from ${entry.state} to dequeued`, "illegal_transition");
+  }
+  const updated = ctx.store.mergeQueue.get(entry.id);
+  if (!updated) throw new QueueError(`merge queue: no open entry for pr ${entry.pr}`, "no_entry");
+  return updated;
 }
 
 function clientFor(ctx: Ctx, worktree: string, bin?: string) {
@@ -183,7 +268,7 @@ export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise
 }
 
 export async function queueDequeue(
-  ctx: Ctx, o: { pr?: number; cwd: string; bin?: string },
+  ctx: Ctx, o: { pr?: number; cwd: string; bin?: string }, deps?: Pick<DriverDeps, "processAlive">,
 ): Promise<{ entry: QueueEntry; warnings: string[] }> {
   const worktree = worktreeOf(o.cwd, ctx.env);
   let pr = o.pr;
@@ -192,11 +277,18 @@ export async function queueDequeue(
     if (!state) throw new UsageError("no PR for this worktree; run pr_create first");
     pr = state.number;
   }
-  const entry = withQueueErrors(() => ctx.store.tx(() => {
-    const dequeued = dequeueEntry(ctx.store, ctx.now(), pr!);
-    closeSoloBatchOf(ctx.store, ctx.now(), dequeued.id);
-    return dequeued;
-  }));
+  const open = ctx.store.mergeQueue.open(pr!);
+  const found = open ? ctx.store.mergeQueue.batches.readOpen({ entry_id: open.id }) : undefined;
+  // A claimed multi-member batch restacks its survivors (F7). A one-entry batch has none, so it
+  // keeps the solo dequeue and closes once the entry settles (#325).
+  const batch = found && ctx.store.mergeQueue.batches.claimedMemberCount(found.id) >= 2 ? found : undefined;
+  const entry = open && batch
+    ? await withQueueErrorsAsync(() => dequeueBatchMember(ctx, open, batch, deps?.processAlive ?? driverProcessAlive))
+    : withQueueErrors(() => ctx.store.tx(() => {
+      const dequeued = dequeueEntry(ctx.store, ctx.now(), pr!);
+      closeSoloBatchOf(ctx.store, ctx.now(), dequeued.id);
+      return dequeued;
+    }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
   return { entry, warnings };

@@ -6,6 +6,52 @@ import { QueueError, transition } from "../../src/queue/queue.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
+type F7Batches = ReturnType<typeof createFakeDrain>["store"]["mergeQueue"]["batches"] & {
+  invalidateRemovedStack?(id: number, entryId: number, at: number): boolean;
+}
+
+test("S2: a class from the rejected stack is no longer stored", () => {
+  const d = createFakeDrain();
+  try {
+    const batches = d.store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.invalidateRemovedStack, "function", "F7 invalidateRemovedStack is not implemented");
+    const a = entry(d, 301);
+    const b = entry(d, 302);
+    const batch = d.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 2 });
+    const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+    assert.equal(d.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3), true);
+    assert.equal(d.store.mergeQueue.batches.attachQaRun(batch.id, trees, "rejected-qa", 4), true);
+    assert.equal(d.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: "tb", qa_run_id: "rejected-qa", updated_at: 5 }), true);
+    assert.equal(batches.invalidateRemovedStack!(batch.id, a.id, 6), true);
+    const invalidated = d.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+    assert.equal(invalidated.qa_class, undefined, "the rejected stack's class is gone");
+    assert.equal(invalidated.qa_run_id, undefined);
+  } finally { d.close(); }
+});
+
+test("S19: a verdict from the removed stack's qa id is rejected", () => {
+  const d = createFakeDrain();
+  try {
+    const batches = d.store.mergeQueue.batches as F7Batches;
+    assert.equal(typeof batches.invalidateRemovedStack, "function", "F7 invalidateRemovedStack is not implemented");
+    const a = entry(d, 311);
+    const b = entry(d, 312);
+    const batch = d.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 2 });
+    const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+    assert.equal(d.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3), true);
+    assert.equal(d.store.mergeQueue.batches.attachQaRun(batch.id, trees, "removed-qa", 4), true);
+    assert.equal(batches.invalidateRemovedStack!(batch.id, a.id, 5), true);
+    const inconclusiveBefore = d.store.mergeQueue.batches.readOpen({ id: batch.id })!.inconclusive_retries;
+    assert.throws(() => recordQaVerdict(
+      d.store, { batchId: batch.id, entryId: b.id },
+      { class: "green", tests_run: 1, failures: 0, failure_names: [] },
+      6, { qaRunId: "removed-qa", testedTree: "tb" },
+    ), (error: unknown) => error instanceof QueueError && error.code === "illegal_transition");
+    assert.equal(d.store.mergeQueue.batches.readOpen({ id: batch.id })?.inconclusive_retries, inconclusiveBefore, "a rejected old-stack verdict does not count as the inconclusive retry");
+    assert.equal(d.store.mergeQueue.batches.qaFor(batch.id, String(b.id), "base", "classify").length, 0, "F6 does not consume this as a classify attempt");
+  } finally { d.close(); }
+});
+
 function entry(d: ReturnType<typeof createFakeDrain>, pr: number, state: "testing" | "queued" = "testing") {
   return d.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: tempDir("verdict-"), report_to: "owner", enqueued_at: 1, state, updated_at: 1 });
 }

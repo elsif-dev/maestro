@@ -11,6 +11,8 @@ type QaScript = QaInput & { pending?: boolean; waiting_lease?: boolean; lease_po
 type RestackDiff = { pr: number; before: string; after: string };
 type MergeLog = { pr: number; merged: boolean; ci_wait_ms?: number; tree?: string };
 type StackScript = { owner?: { dirty: boolean; paths: string[] }; apply?: { class: "clean" | "trivial" | "non_trivial"; paths: string[]; tree?: string }; error?: Error };
+export type MergedDiffPort = { patchId(parentTree: string, resultTree: string): string };
+export type MergedDiffPhase = { pr: number; before: { parent: string; result: string }; after: { parent: string; result: string } };
 
 export function createFakeDrain() {
   const file = openQueueFileStore();
@@ -24,6 +26,7 @@ export function createFakeDrain() {
   const merges: MergeLog[] = [];
   const stackCalls: Array<{ op: string; batchId?: number; path?: string; baseTree?: string; entryId?: number }> = [];
   const stackScripts: StackScript[] = [];
+  let checkoutError: Error | undefined;
   const ownerPaths = new Map<number, string[]>();
   const combinedDiffScripts: Array<{ baseTree: string; tipTree: string; paths?: string[]; error?: Error }> = [];
   const launchFailures: Error[] = [];
@@ -184,6 +187,11 @@ export function createFakeDrain() {
       if (!row) throw new FakeDrainError("unscripted");
       return { ...row, changed: row.before !== row.after };
     },
+    scriptCheckout(error?: Error) { checkoutError = error; },
+    checkoutTree(batchId: number, path: string, baseTree: string) {
+      stackCalls.push({ op: "checkout", batchId, path, baseTree });
+      if (checkoutError) { const error = checkoutError; checkoutError = undefined; throw error; }
+    },
     conflict(fixture: ConflictFixture) { return { class: fixture.class, paths: [...fixture.paths] }; },
     scriptOwnerDirty(entryId: number, paths: string[]) { ownerPaths.set(entryId, [...paths]); },
     scriptStack(script: StackScript) { stackScripts.push(script); },
@@ -204,5 +212,22 @@ export function createFakeDrain() {
     },
     resetStack(batchId: number, path: string, baseTree: string) { stackCalls.push({ op: "reset", batchId, path, baseTree }); },
     removeStack(batchId: number, path: string) { stackCalls.push({ op: "remove", batchId, path }); },
+  };
+}
+
+export function mergedDiffFromScripts(drain: ReturnType<typeof createFakeDrain>, phases: readonly MergedDiffPhase[]): MergedDiffPort {
+  return {
+    patchId(parentTree, resultTree) {
+      const phase = phases.find(item => item.before.parent === parentTree && item.before.result === resultTree)
+        ?? phases.find(item => item.after.parent === parentTree && item.after.result === resultTree);
+      if (!phase) throw new FakeDrainError("unscripted");
+      if (phase.before.parent === phase.after.parent && phase.before.result === phase.after.result) {
+        const scripted = drain.restackDiff(phase.pr);
+        if (scripted.before !== scripted.after) throw new FakeDrainError("unscripted");
+        return scripted.before;
+      }
+      const isBefore = phase.before.parent === parentTree && phase.before.result === resultTree;
+      return isBefore ? drain.restackDiff(phase.pr).before : drain.restackDiff(phase.pr).after;
+    },
   };
 }
