@@ -1,3 +1,4 @@
+import { MERGE_QUEUE_LEASE_PRIORITY } from "../dispatch/launch.ts";
 import type { DispatchRequest, DispatchReturn } from "./boundaries.ts";
 import type { MergeQueueBatch, Store } from "../store/store.ts";
 
@@ -19,9 +20,10 @@ export type RetestDispatchRequest = DispatchRequest & {
 function withGeneration(input: BatchDispatchInput, role: "qa" | "reviewer"): RetestDispatchRequest {
   const opts: RetestDispatchRequest = {
     role, brief: input.brief, cwd: input.cwd, detach: true, worktree: false,
-    tags: { ...input.tags, queue_child_of: input.generationRunId },
     queueChildOf: input.generationRunId,
   };
+  // Launch stamps queue_child_of from queueChildOf and drops a caller copy of that tag.
+  if (input.tags !== undefined) opts.tags = input.tags;
   if (input.label !== undefined) opts.label = input.label;
   return opts;
 }
@@ -31,7 +33,7 @@ export function batchQaDispatchOptions(input: BatchDispatchInput & { setup: bool
     ...withGeneration(input, "qa"),
     test: true,
     setup: input.setup,
-    leasePriority: 1,
+    leasePriority: MERGE_QUEUE_LEASE_PRIORITY,
   };
 }
 
