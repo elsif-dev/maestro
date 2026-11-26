@@ -211,6 +211,37 @@ test('foreground owner handles three back-to-back SIGHUPs', async (t) => {
   assert.match(child.stdout(), /stopped/);
 });
 
+/** Sends SIGHUP and keeps sending it from the moment cleanup prints "stopped" until the child is gone, the way a slow sender's later signals land while the process exits (#286). */
+async function hupThroughExit(child: ForegroundChild): Promise<ChildResult> {
+  child.child.stdout!.on('data', (chunk: Buffer) => {
+    if (chunk.toString().includes('stopped')) for (let i = 0; i < 50; i++) child.child.kill('SIGHUP');
+  });
+  child.child.kill('SIGHUP');
+  await boundedExit(child.child);
+  return child.exit;
+}
+
+test('foreground owner exits 0 when SIGHUPs keep arriving after cleanup', async (t) => {
+  const f = fixture('feat/foreground-late-hup');
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await foregroundRecord(f, child);
+  const result = await hupThroughExit(child);
+  assert.deepEqual(result, { code: 0, signal: null }, child.stderr());
+  assert.equal(existsSync(f.record), false);
+});
+
+test('adopted foreground exits 0 when SIGHUPs keep arriving after cleanup', async (t) => {
+  const f = fixture('feat/foreground-adopt-late-hup');
+  const server = await serve(f.ctx, { cwd: f.root });
+  const child = foregroundChild(f);
+  t.after(async () => { await terminateChild(child); await stopServe(f.ctx, { cwd: f.root }); f.project.store.close(); });
+  await waitForText(child, server.url);
+  const result = await hupThroughExit(child);
+  assert.deepEqual(result, { code: 0, signal: null }, child.stderr());
+  assert.equal(running(server.pid), false);
+});
+
 test('foreground cleanup completes when stdout closes before the stopped line', async (t) => {
   const f = fixture('feat/foreground-closed-stdout');
   const child = foregroundChild(f);

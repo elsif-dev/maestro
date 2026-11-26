@@ -586,7 +586,11 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           }
           ctx = buildCtx(cwd, io.env, undefined, io.ports);
           await serveForeground(ctx, { cwd, ...(pos[0] ? { root: pos[0] } : {}) });
-          return OK;
+          // Exit here rather than letting the loop drain: a natural exit closes Node's signal
+          // handles first, so a repeated SIGHUP landing in that window would kill the process
+          // by signal after cleanup has already succeeded (#286).
+          await new Promise<void>(done => io.stdout.write("", () => done()));
+          process.exit(OK);
         }
         if (v.proxy === true) {
           if (v.stop === true || pos.length > 1) throw new UsageError("usage: maestro serve --proxy [<service|url>] --slug <slug>");
