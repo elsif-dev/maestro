@@ -1613,6 +1613,23 @@ test("F6: qa_result accepts any subset of the optional keys, classifying what it
   assert.deepEqual(JSON.parse(missingKeysRow!.qa_result), { class: "green", tests_run: 1, failures: 0, failure_names: [] });
 });
 
+test("#329 qa_result records a green run whose worker sent null for the keys that do not apply", async t => {
+  const f = await qaResultFixture(t, { runId: "qa-329-null" }); t.after(() => f.close());
+  assertToolSucceeded(await f.call("qa_result", { tests_run: 3359, failures: 0, failure_names: null, error: null }));
+  const row = (f.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(f.runId);
+  assert.deepEqual(JSON.parse(row!.qa_result), { class: "green", tests_run: 3359, failures: 0, failure_names: [] });
+});
+
+test("#329 qa_result's description says it only records totals and how to count skipped tests", async t => {
+  const f = await qaResultFixture(t, { runId: "qa-329-desc" }); t.after(() => f.close());
+  const tool = ((await f.list()).result.tools as { name: string; description: string }[]).find(tool => tool.name === "qa_result");
+  assert.ok(tool, "qa_result missing");
+  assert.match(tool.description, /not a sign-off/i);
+  assert.match(tool.description, /skipped/i);
+  assert.match(tool.description, /excluded/i);
+  assert.match(tool.description, /null/);
+});
+
 test("F6: an identical qa_result is a no-op", async t => {
   // Controller fix-round-2 decision C: use the byte-identical valid payload twice, plus a
   // reordered-keys copy of it (still the same value — key order is not part of the payload's

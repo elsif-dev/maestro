@@ -36,6 +36,8 @@ export type CommandSpec = {
   /** Set when the worker inbox MCP server should be injected; `url` points it at the shared daemon instead of a stdio server. */
   inbox?: { node: string; main: string; url?: string };
   task?: { tree: string; id?: string };
+  /** qa role only: the worker records its totals with qa_result, so the tool is pre-allowed. */
+  qaResult?: boolean;
   /** Fixed argv prefix for this attempt's `_agent-event` command. */
   agentEvent?: string[];
   /** Fixed argv prefix for this attempt's `_inbox-pending` command. */

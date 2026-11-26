@@ -31,6 +31,12 @@ test("issue tools are allowed only with the issues grant", () => {
   }
 });
 
+test("#329 a qa run pre-allows qa_result so auto mode never judges it", () => {
+  const inbox = { node: "/usr/bin/node", main: "/maestro/main.ts" };
+  assert.equal(claude.command({ ...base, inbox }).argv.includes("mcp__maestro__qa_result"), false);
+  assert.ok(claude.command({ ...base, inbox, qaResult: true }).argv.includes("mcp__maestro__qa_result"));
+});
+
 test("bound task adds the task preamble and task tools after inbox tools", () => {
   const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
   const plain = claude.command({ ...base, inbox });

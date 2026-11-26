@@ -55,12 +55,22 @@ test("S2 classifies structured QA totals and errors", async () => {
   for (const input of [{ tests_run: 4, failures: 2, failure_names: ["only-one"] }, { tests_run: 2, failures: 1 }, { tests_run: 2, failures: 1, failure_names: [""] }]) assert.deepEqual(classifyQa(input), { class: "inconclusive", reason: "name_count" });
   for (const input of [{ failures: 0 }, { tests_run: 1 }, {}]) assert.deepEqual(classifyQa(input), { class: "inconclusive", reason: "missing_totals" });
   for (const tests_run of [-1, 1.5, Infinity, NaN, "3", true]) assert.deepEqual(classifyQa({ tests_run, failures: 0 }), { class: "inconclusive", reason: "invalid_totals" });
-  for (const failure_names of ["bad", [1], null]) assert.deepEqual(classifyQa({ tests_run: 1, failures: 0, failure_names }), { class: "inconclusive", reason: "invalid_totals" });
+  for (const failure_names of ["bad", [1]]) assert.deepEqual(classifyQa({ tests_run: 1, failures: 0, failure_names }), { class: "inconclusive", reason: "invalid_totals" });
   for (const error of ["dispatch", "lease", "sandbox", "timeout"]) {
     assert.deepEqual(classifyQa({ error, tests_run: 2, failures: 0 }), { class: "inconclusive", reason: error });
     assert.deepEqual(classifyQa({ error }), { class: "inconclusive", reason: error });
   }
   assert.deepEqual(classifyQa({ error: "red" }), { class: "inconclusive", reason: "invalid_totals" });
+});
+
+test("#329 classifyQa reads null as an absent key", async () => {
+  const { classifyQa } = await import("../../src/queue/boundaries.ts");
+  assert.deepEqual(classifyQa({ tests_run: 10, failures: 0, error: null }), { class: "green", tests_run: 10, failures: 0, failure_names: [] });
+  assert.deepEqual(classifyQa({ tests_run: 10, failures: 0, failure_names: null, error: null }), { class: "green", tests_run: 10, failures: 0, failure_names: [] });
+  assert.deepEqual(classifyQa({ tests_run: 4, failures: 1, failure_names: ["a"], error: null }), { class: "real_red", tests_run: 4, failures: 1, failure_names: ["a"] });
+  assert.deepEqual(classifyQa({ tests_run: 4, failures: 1, failure_names: null }), { class: "inconclusive", reason: "name_count" });
+  assert.deepEqual(classifyQa({ tests_run: null, failures: 0, error: null }), { class: "inconclusive", reason: "missing_totals" });
+  assert.deepEqual(classifyQa({ tests_run: null, failures: null, failure_names: null, error: "timeout" }), { class: "inconclusive", reason: "timeout" });
 });
 
 test("S6 compares tree ids rather than commit ids", async () => {
