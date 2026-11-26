@@ -27,6 +27,17 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
   }
 }
 
+export function gitWithInput(checkout: string, env: Record<string, string>, input: string, ...args: string[]): string {
+  try {
+    return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
+  } catch (error) {
+    const failure = error as { stderr?: string | Buffer; status?: number; code?: string; message?: string };
+    const wrapped = new WorktreeError(String(failure.stderr ?? "").trim() || failure.message || failure.code || `git exited with status ${failure.status ?? "unknown"}`);
+    wrapped.status = failure.status;
+    throw wrapped;
+  }
+}
+
 export function headOf(checkout: string, env: Record<string, string>): string {
   return git(checkout, env, "rev-parse", "HEAD");
 }
