@@ -108,14 +108,16 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
     try { parsed = new URL(target.url); } catch { throw new UsageError(`invalid URL: ${target.url}`); }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new UsageError(`unsupported URL scheme: ${target.url}`);
     fullUrl = target.url;
-    const served = await serve(ctx, { cwd });
-    if (parsed.origin === new URL(served.url).origin) {
-      serverBase = served.url;
-    } else {
-      const match = /^\/ux\/([^/]+)\//.exec(parsed.pathname);
-      if (match) {
-        const proxy = await findProxy(ctx, { cwd, slug: match[1]! });
-        if (proxy && proxy.url === parsed.origin) serverBase = proxy.url;
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+      const served = await serve(ctx, { cwd });
+      if (parsed.origin === new URL(served.url).origin) {
+        serverBase = served.url;
+      } else {
+        const match = /^\/ux\/([^/]+)\//.exec(parsed.pathname);
+        if (match) {
+          const proxy = await findProxy(ctx, { cwd, slug: match[1]! });
+          if (proxy && proxy.url === parsed.origin) serverBase = proxy.url;
+        }
       }
     }
   }
