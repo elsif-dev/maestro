@@ -16,7 +16,21 @@ import { tempDir } from "../helpers/tmp.ts";
 const initParams = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 const recordPath = (stateDir: string) => join(stateDir, "maestro", "mcp-daemon.json");
 
-function lifecycle() {
+/**
+ * A port nothing listens on right now. The fixture's spawn is fake, so ensureMcpDaemon only probes
+ * this port; a fixed port (once 47991, inside the ephemeral range) fails whenever another process
+ * on the machine happens to hold it (#322).
+ */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return address.port;
+}
+
+async function lifecycle() {
   const home = tempDir("maestro-mcp-home-");
   const stateDir = tempDir("maestro-mcp-state-");
   let now = 1_000;
@@ -26,7 +40,7 @@ function lifecycle() {
   const spawned: Array<{ argv: string[]; logPath: string; pid: number }> = [];
   const signals: Array<{ pid: number; sig: NodeJS.Signals }> = [];
   const clock = { now: () => now, sleep: async (ms: number) => { now += ms; await Promise.resolve(); } };
-  const port = 47991;
+  const port = await freePort();
   const options: EnsureMcpDaemonOptions = {
     env: { HOME: home, XDG_STATE_HOME: stateDir },
     stateDir, port, build: "build-one", clock, startupWaitMs: 1_000, pollMs: 10,
@@ -95,7 +109,7 @@ async function bounded<T>(promise: Promise<T>): Promise<T> {
 }
 
 test("S1 cold start writes a per-user record and /__maestro identifies the daemon", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const started = await ensureMcpDaemon(f.options);
   assert.deepEqual({ port: started.port, pid: started.pid, started: started.started, replaced: started.replaced },
     { port: f.port, pid: f.spawned[0]?.pid, started: true, replaced: false });
@@ -116,7 +130,7 @@ test("S1 cold start writes a per-user record and /__maestro identifies the daemo
 });
 
 test("daemon health over a real listener carries build identity used by ensure", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: f.options.build });
   const listening = await daemon.listen(0);
   f.options.port = listening.port;
@@ -140,7 +154,7 @@ function expectMain(path: string) {
 }
 
 test("S2 foreign listener on the injected port refuses startup and names the conflict", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const foreign = createServer((_req, res) => { res.writeHead(200); res.end("{}"); });
   await new Promise<void>(resolve => foreign.listen(0, "127.0.0.1", resolve));
   try {
@@ -160,7 +174,7 @@ test("S2 foreign listener on the injected port refuses startup and names the con
 });
 
 test("S3 healthy daemon is reused without changing its record", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const first = await ensureMcpDaemon(f.options);
   const before = readFileSync(recordPath(f.stateDir), "utf8");
   const second = await ensureMcpDaemon(f.options);
@@ -170,7 +184,7 @@ test("S3 healthy daemon is reused without changing its record", async () => {
 });
 
 test("S4 concurrent ensure calls start exactly one daemon under the lock", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const [a, b] = await Promise.all([ensureMcpDaemon(f.options), ensureMcpDaemon(f.options)]);
   assert.equal([a, b].filter(row => row.started).length, 1);
   assert.equal(a.pid, b.pid);
@@ -289,7 +303,7 @@ test("MCP session cap evicts the least recently used session", async () => {
 
 // The runMutation seam blocks an admitted JSON-RPC dispatch call after scope checks.
 test("S25 build replacement waits for an in-flight mutation before old daemon exits", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const project = makeProject();
   const entered = deferred<void>(), release = deferred<unknown>();
   const daemon = createDaemon({ env: f.options.env, stateDir: f.stateDir, build: "build-one",
@@ -398,7 +412,7 @@ test("S27 stale session id gets 404 on replacement, then reinitialize succeeds",
 });
 
 test("S33 mcp restart signals recorded pid, waits for exit, and starts one replacement", async () => {
-  const f = lifecycle();
+  const f = await lifecycle();
   const first = await ensureMcpDaemon(f.options);
   let oldGoneAtSpawn = false;
   const spawn = f.options.spawn;

@@ -394,6 +394,8 @@ export interface Store {
       commitRestack(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string; merged_diff_id: string }[], clearReviewEntryIds: readonly number[], at: number, needsRetest: boolean): boolean;
       /** The post-apply close: same checks as `closeTerminal`, plus clears `removal_entry_id` and `needs_retest`. */
       closeAfterRemoval(id: number, at: number): boolean;
+      /** Closes an open batch whose unremoved members are all merged, failed, bounced or dequeued. Clears a `bisect:` cursor, `removal_entry_id` and `needs_retest`. */
+      closeSettled(id: number, at: number): boolean;
       recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
       latestUnresolvedIncident(): BatchIncident | undefined;
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
@@ -407,6 +409,8 @@ export interface Store {
       recordOriginalBaseIfAbsent(id: number, tree: string, at: number): boolean;
       /** Sets `aborted_at` on every open batch that does not already have it. Returns how many rows changed. */
       abortOpen(at: number): number;
+      /** Clears `aborted_at` on every open batch (an operator resume). Returns how many rows changed. */
+      clearAborted(at: number): number;
       /** Nulls `head_sha` and `pushed_sha` for an unremoved subset. An empty list, a duplicate, an unknown id, or a removed member writes nothing. */
       clearHeads(id: number, entryIds: readonly number[], at: number): boolean;
       /** Compare-and-set `base_tree` on an open batch. Updates only `base_tree` and `updated_at`. */

@@ -9,7 +9,7 @@ import { classifyQa, type StackBoundary } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { gitMergedDiff } from "./merged-diff.ts";
 import { removeMemberAndRetest } from "./member-removal.ts";
-import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
 import { canonicalPath } from "./stack.ts";
 import { createStackGitBoundary } from "./stack-git.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
@@ -278,10 +278,17 @@ export async function queueDequeue(
     pr = state.number;
   }
   const open = ctx.store.mergeQueue.open(pr!);
-  const batch = open ? ctx.store.mergeQueue.batches.readOpen({ entry_id: open.id }) : undefined;
-  const entry = await withQueueErrorsAsync(() => open && batch
-    ? dequeueBatchMember(ctx, open, batch, deps?.processAlive ?? driverProcessAlive)
-    : Promise.resolve(dequeueEntry(ctx.store, ctx.now(), pr!)));
+  const found = open ? ctx.store.mergeQueue.batches.readOpen({ entry_id: open.id }) : undefined;
+  // A claimed multi-member batch restacks its survivors (F7). A one-entry batch has none, so it
+  // keeps the solo dequeue and closes once the entry settles (#325).
+  const batch = found && ctx.store.mergeQueue.batches.claimedMemberCount(found.id) >= 2 ? found : undefined;
+  const entry = open && batch
+    ? await withQueueErrorsAsync(() => dequeueBatchMember(ctx, open, batch, deps?.processAlive ?? driverProcessAlive))
+    : withQueueErrors(() => ctx.store.tx(() => {
+      const dequeued = dequeueEntry(ctx.store, ctx.now(), pr!);
+      closeSoloBatchOf(ctx.store, ctx.now(), dequeued.id);
+      return dequeued;
+    }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
   return { entry, warnings };
@@ -316,6 +323,10 @@ export async function queueUpdate(
     if (o.qa === undefined) {
       if (!o.state) throw new QueueError("illegal_transition: merge queue: state required", "illegal_transition");
       const updated = transition(ctx.store, now, o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
+      // The role's own qa verdict opened this entry's one-entry batch; nothing else will close it.
+      // An explicit bounce, and a bounce or failure set by a qa verdict, keep it open for a verdict
+      // replay; the next claim sweeps it.
+      if (updated.state === "merged" || updated.state === "failed") closeSoloBatchOf(ctx.store, now, updated.id);
       ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
       return updated;
     }

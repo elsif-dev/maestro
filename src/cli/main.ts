@@ -918,7 +918,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           return OK;
         }
         if (sub === "resume") {
-          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true });
+          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true, resumeAborted: true });
           if (v.foreground === true && result.status === "started" && result.driver_id) {
             await runQueueDriver(ctx, { driverId: result.driver_id,
               ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {
