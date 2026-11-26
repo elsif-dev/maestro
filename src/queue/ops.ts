@@ -7,7 +7,7 @@ import { readPr, worktreeOf } from "../pr/state.ts";
 import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "../store/store.ts";
 import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
-import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
 import { continueGeneration, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
@@ -192,7 +192,11 @@ export async function queueDequeue(
     if (!state) throw new UsageError("no PR for this worktree; run pr_create first");
     pr = state.number;
   }
-  const entry = withQueueErrors(() => dequeueEntry(ctx.store, ctx.now(), pr!));
+  const entry = withQueueErrors(() => ctx.store.tx(() => {
+    const dequeued = dequeueEntry(ctx.store, ctx.now(), pr!);
+    closeSoloBatchOf(ctx.store, ctx.now(), dequeued.id);
+    return dequeued;
+  }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
   return { entry, warnings };
@@ -227,6 +231,9 @@ export async function queueUpdate(
     if (o.qa === undefined) {
       if (!o.state) throw new QueueError("illegal_transition: merge queue: state required", "illegal_transition");
       const updated = transition(ctx.store, now, o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
+      // The role's own qa verdict opened this entry's one-entry batch; nothing else will close it.
+      // A verdict's own bounce or failure keeps it open for a replay; the next claim sweeps it.
+      if (updated.state === "merged" || updated.state === "failed") closeSoloBatchOf(ctx.store, now, updated.id);
       ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
       return updated;
     }

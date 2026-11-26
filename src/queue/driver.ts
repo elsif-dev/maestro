@@ -17,7 +17,7 @@ import { mergeBatch as mergeBatchBoundary, mergeStack as mergeStackBoundary } fr
 import { restackSurvivors } from "./batch-restack.ts";
 import { createHeadManifest } from "./head-manifest.ts";
 import { createMergeBoundary } from "./merge-boundary.ts";
-import { resetActive, transition } from "./queue.ts";
+import { closeSettledBatches, resetActive, transition } from "./queue.ts";
 import { queueDriverConclude } from "./ops.ts";
 import { resolve as resolveBatch, type ResolvePorts, type ResolveResult } from "./resolve.ts";
 import { canonicalPath } from "./stack.ts";
@@ -239,11 +239,21 @@ function oneEntryBackstop(ctx: Ctx, batch: MergeQueueBatch): boolean {
   return true;
 }
 
-export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean; restartStalled?: boolean } = {}) {
+/**
+ * `resumeAborted` is an operator resume (`queue resume`, `merge_queue_resume`, session kickoff): it
+ * clears `aborted_at` so an aborted live batch resumes from its own state. Implicit ensures (enqueue,
+ * wait) leave an operator stop in place.
+ */
+export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean; restartStalled?: boolean; resumeAborted?: boolean } = {}) {
   const deps = { ...defaults(ctx), ...injected };
   const role = ctx.cfg.roles["merge-queue"];
   if (!role || !role.grants.queue) return { status: "configuration_error" as const, diagnostic: "merge-queue role is missing or lacks the queue grant" };
-  if (hasAbortedBatch(ctx)) return { status: "aborted" as const, reason: "merge queue was stopped" };
+  // An aborted batch with no work left has nothing to protect; it must not hold the stop forever.
+  closeSettledBatches(ctx.store, ctx.now(), batch => batch.aborted_at !== undefined);
+  if (hasAbortedBatch(ctx)) {
+    if (!options.resumeAborted) return { status: "aborted" as const, reason: "merge queue was stopped" };
+    ctx.store.mergeQueue.batches.clearAborted(ctx.now());
+  }
   const prior = ctx.store.mergeQueue.lock();
   if (prior?.stalled_reason && !options.restartStalled) {
     return { status: "stalled" as const, reason: prior.stalled_reason, stalled_at: prior.stalled_at, next_step: STALLED_NEXT_STEP };
@@ -294,6 +304,8 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
     if (lock?.driver_id !== prior?.driver_id || lock?.generation !== prior?.generation || lock?.state !== prior?.state) return undefined;
     const generation = (lock?.generation ?? 0) + 1;
     const driver_id = randomUUID();
+    // No driver is live here, so no merge path is about to close these itself.
+    closeSettledBatches(ctx.store, ctx.now());
     const recovered = resetActive(ctx.store, ctx.now()).length;
     ctx.store.mergeQueue.clearLock();
     ctx.store.mergeQueue.setLock({ driver_id, generation, state: "launching", heartbeat_at: ctx.now(), launch_at: ctx.now(),
