@@ -1627,6 +1627,8 @@ test("#329 qa_result's description says it only records totals and how to count 
   assert.match(tool.description, /not a sign-off/i);
   assert.match(tool.description, /skipped/i);
   assert.match(tool.description, /excluded/i);
+  assert.match(tool.description, /passed plus failed/);
+  assert.match(tool.description, /do not subtract them again/);
   assert.match(tool.description, /null/);
 });
 
