@@ -825,6 +825,47 @@ test('a spawned host that never becomes ready is killed when the startup deadlin
   assert.equal(existsSync(lock), false);
 });
 
+test('an adopted host that never becomes ready is killed on timeout when this process owns it', async () => {
+  const stateDir = tempDir('maestro-serve-host-kill-adopted-');
+  const port = await freePort();
+  let now = 0;
+  let spawned = 0;
+  const killed: number[] = [];
+  const checks: Array<{ pid: number; kind: string }> = [];
+  await assert.rejects(ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned++; throw new Error('spawned over an adopted host'); },
+    kill: async (pid) => { killed.push(pid); },
+    isAlive: () => true,
+    ownsProcess: (pid, kind) => { checks.push({ pid, kind }); return pid === 64 && kind === '_serve-host'; },
+    fetchHealth: async () => ({ kind: 'maestro-serve-host', pid: 64, ready: false }),
+    clock: { now: () => now, sleep: async (ms) => { now += ms; } },
+  }), /serve host pid 64 did not become ready/);
+  assert.deepEqual(killed, [64]);
+  assert.deepEqual(checks, [{ pid: 64, kind: '_serve-host' }]);
+  assert.equal(spawned, 0);
+  assert.equal(existsSync(join(stateDir, 'serve-host.json')), false);
+});
+
+test('an adopted host that never becomes ready is left running when this process does not own it', async () => {
+  const stateDir = tempDir('maestro-serve-host-keep-foreign-');
+  const port = await freePort();
+  let now = 0;
+  let spawned = 0;
+  const killed: number[] = [];
+  await assert.rejects(ensureServeHost({
+    stateDir, port, entry: '/caller/src/cli/main.ts',
+    spawn: async () => { spawned++; throw new Error('spawned over a foreign host'); },
+    kill: async (pid) => { killed.push(pid); },
+    isAlive: () => true,
+    ownsProcess: () => false,
+    fetchHealth: async () => ({ kind: 'maestro-serve-host', pid: 65, ready: false }),
+    clock: { now: () => now, sleep: async (ms) => { now += ms; } },
+  }), /serve host pid 65 did not become ready/);
+  assert.deepEqual(killed, []);
+  assert.equal(spawned, 0);
+});
+
 test('a reused host with no ready field is settled immediately', async () => {
   const stateDir = tempDir('maestro-serve-host-legacy-ready-');
   const port = await freePort();
@@ -859,4 +900,37 @@ test('a proxy target that is not http is rejected', async (t) => {
     root, main: root, branch: 'feat/test', docsPort: await freePort(),
     proxy: { proxyPort: await freePort(), target: 'https://127.0.0.1:5173', slug: 'demo' },
   }), /invalid proxy target/);
+});
+
+test('a failed replacement keeps the previous registration when restoring it also fails', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-restore-failed-');
+  const port = await freePort();
+  let opens = 0;
+  const host = await createServeHost({
+    ...baseOptions(stateDir, port),
+    openProjectStore: async (main) => {
+      opens++;
+      if (opens > 1) throw new Error('store unavailable');
+      return { main };
+    },
+    closeProjectStore: async () => undefined,
+  });
+  t.after(() => host.close());
+  const root = tempDir('maestro-serve-host-restore-root-');
+  const previous = await registration(root, { proxyTarget: 'http://127.0.0.1:9', slug: 'demo' });
+  await host.register(previous);
+  const replacement = await registration(root, { proxyTarget: 'http://127.0.0.1:9', slug: 'next' });
+  await assert.rejects(host.register(replacement), /store unavailable/);
+  const other = await registration(tempDir('maestro-serve-host-restore-other-'));
+  await host.register(other);
+  const persisted = JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')) as { registrations: ServeHostRegistration[] };
+  assert.deepEqual(persisted.registrations.find((item) => item.root === root), previous);
+  assert.equal(persisted.registrations.some((item) => item.root === other.root), true);
+  const token = readFileSync(join(stateDir, 'serve-host.token'), 'utf8').trim();
+  const response = await host.control(new Request(`http://127.0.0.1:${port}/__maestro/registrations`, {
+    headers: { authorization: `Bearer ${token}` },
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json() as { errors: Record<string, string> };
+  assert.match(body.errors[root] ?? '', /store unavailable/);
 });

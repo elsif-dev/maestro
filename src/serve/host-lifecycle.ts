@@ -103,7 +103,8 @@ export async function ensureServeHost(options: ServeHostLifecycleOptions): Promi
       } catch { /* still starting */ }
       await options.clock.sleep(50);
     }
-    if (killOnTimeout) {
+    const timedOut = options.clock.now() >= deadline;
+    if (killOnTimeout || (timedOut && options.ownsProcess(pid, '_serve-host'))) {
       try { await options.kill(pid); } catch { /* child exited */ }
     }
     throw new Error(killOnTimeout
@@ -189,7 +190,7 @@ export async function retireLegacyServeState(options: ServeHostLifecycleOptions 
   closeServeTab?: (root: string) => Promise<void>;
   root: string;
   main?: string;
-}): Promise<{ retired: number; tabClosed: boolean }> {
+}): Promise<{ retired: number; tabClosed: boolean; tabError?: string }> {
   const root = resolve(options.root);
   const main = options.main ?? findMainCheckout(root);
   const dir = join(main, '.maestro', 'runs', 'serve');
@@ -214,7 +215,11 @@ export async function retireLegacyServeState(options: ServeHostLifecycleOptions 
     retired++;
   }
   const matchingRecord = records.length > 0;
-  if (matchingRecord && options.closeServeTab) await options.closeServeTab(root);
+  let tabError: string | undefined;
+  if (matchingRecord && options.closeServeTab) {
+    try { await options.closeServeTab(root); }
+    catch (error) { tabError = error instanceof Error ? error.message : String(error); }
+  }
   for (const path of records) rmSync(path, { force: true });
-  return { retired, tabClosed: matchingRecord && !!options.closeServeTab };
+  return { retired, tabClosed: matchingRecord && !!options.closeServeTab && tabError === undefined, ...(tabError === undefined ? {} : { tabError }) };
 }

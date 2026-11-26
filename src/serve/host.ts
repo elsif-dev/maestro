@@ -165,11 +165,19 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
     if (previous && JSON.stringify(previous.value) === JSON.stringify(value))
       return { url: 'http://127.0.0.1:' + value.docsPort, port: value.docsPort, pid: process.pid, started: false,
         ...(value.proxy ? { target: value.proxy.target } : {}) };
+    const restorePrevious = async () => {
+      if (!previous) return;
+      try { entries.set(value.root, await bind(previous.value)); }
+      catch (restoreError) {
+        errors.set(value.root, String(restoreError));
+        failed.set(value.root, previous.value);
+      }
+    };
     if (previous) { await stop(previous); entries.delete(value.root); }
     let entry: Active;
     try { entry = await bind(value); }
     catch (error) {
-      if (previous) try { entries.set(value.root, await bind(previous.value)); } catch (restoreError) { errors.set(value.root, String(restoreError)); }
+      await restorePrevious();
       throw error;
     }
     entries.set(value.root, entry); errors.delete(value.root); failed.delete(value.root);
@@ -178,7 +186,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
       catch (error) {
         entries.delete(value.root);
         await stop(entry);
-        if (previous) try { entries.set(value.root, await bind(previous.value)); } catch (restoreError) { errors.set(value.root, String(restoreError)); }
+        await restorePrevious();
         throw error;
       }
     }

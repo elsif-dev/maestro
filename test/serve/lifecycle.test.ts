@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { UsageError } from '../../src/dispatch/launch.ts';
+import { MuxUnavailable } from '../../src/mux/mux.ts';
 import type { ServeHostClient, ServeHostContext, ServeHostRegistration } from '../../src/serve/host.ts';
 import { createServeHost } from '../../src/serve/host.ts';
 import { netProbe } from '../../src/ports/probe.ts';
@@ -116,6 +117,59 @@ test('S13 legacy retirement kills only owned processes, removes matching records
   assert.deepEqual(closed, [f.root]);
   assert.equal(existsSync(f.record), false);
   assert.equal(existsSync(proxyRecordPath(f.project.root, f.branch)), false);
+});
+
+test('a throwing closeServeTab still removes the matching legacy record', async (t) => {
+  const f = fixture('feat/legacy-tab-throws');
+  t.after(() => f.project.store.close());
+  mkdirSync(join(f.project.root, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port: 1, pid: 999_999, started_at: 1, root: f.root }));
+  const result = await retireLegacyServeState({
+    stateDir: tempDir('maestro-serve-host-tab-error-'), entry: '/repo/src/cli/main.ts',
+    spawn: async () => ({ pid: 1 }), kill: async () => undefined, isAlive: () => false,
+    ownsProcess: () => false, fetchHealth: async () => ({ pid: 1 }),
+    clock: { now: () => 1, sleep: async () => undefined }, root: f.root,
+    processes: [],
+    closeServeTab: async () => { throw new Error('mux offline'); },
+  });
+  assert.equal(existsSync(f.record), false);
+  assert.deepEqual(result, { retired: 0, tabClosed: false, tabError: 'mux offline' });
+});
+
+test('a failed kill of an owned legacy process aborts before removing its record', async (t) => {
+  const f = fixture('feat/legacy-kill-fails');
+  t.after(() => f.project.store.close());
+  mkdirSync(join(f.project.root, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(f.record, JSON.stringify({ port: 1, pid: 4242, started_at: 1, root: f.root }));
+  let closed = false;
+  await assert.rejects(retireLegacyServeState({
+    stateDir: tempDir('maestro-serve-host-kill-fails-'), entry: '/repo/src/cli/main.ts',
+    spawn: async () => ({ pid: 1 }), kill: async () => { throw new Error('legacy serve pid 4242 did not stop'); },
+    isAlive: () => true, ownsProcess: () => true, fetchHealth: async () => ({ pid: 1 }),
+    clock: { now: () => 1, sleep: async () => undefined }, root: f.root,
+    processes: [{ pid: 4242, kind: '_serve' }],
+    closeServeTab: async () => { closed = true; },
+  }), /legacy serve pid 4242 did not stop/);
+  assert.equal(closed, false);
+  assert.equal(existsSync(f.record), true);
+});
+
+test('serve still registers when a legacy record\'s stored mux tab cannot be closed', async (t) => {
+  const f = fixture('feat/legacy-mux-throws');
+  const ctx = await hosted(t, f);
+  const root = realpathSync(f.root);
+  const main = realpathSync(f.project.root);
+  const record = recordPath(main, f.branch);
+  mkdirSync(join(main, '.maestro', 'runs', 'serve'), { recursive: true });
+  writeFileSync(record, JSON.stringify({ port: 1, pid: 999_999, started_at: 1, root }));
+  f.project.store.muxState.set('worktree', root, JSON.stringify({ mux: ctx.mux.name, ref: { workspace: 'w-legacy' } }));
+  let lookups = 0;
+  ctx.mux = { ...ctx.mux, findTab: async () => { lookups++; throw new MuxUnavailable('offline'); } };
+  const result = await serve(ctx, { cwd: f.root });
+  assert.equal(lookups, 1);
+  assert.equal(result.started, true);
+  assert.equal(existsSync(record), false);
+  assert.ok((await ctx.serveHost.registrations()).some((item) => item.root === root));
 });
 
 test('serve from main uses its own route and configured docs worktree stays isolated', async (t) => {
