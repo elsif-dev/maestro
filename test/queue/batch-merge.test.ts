@@ -2,13 +2,24 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { BatchMergeDeps, BatchMergeResult, CreateHeadManifest, CreateMergeBoundary, MergeBoundary } from "../../src/queue/boundaries.ts";
 import { queueStatus, queueWait } from "../../src/queue/ops.ts";
 import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
-import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { createFakeDrain, type MergedDiffPort } from "../helpers/fake-drain.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+
+/**
+ * A deterministic diff port for the tests in this file that do not pin the own-diff
+ * approve-retention rule (that is S13, which builds its own fixture over real git trees). It
+ * never throws `unscripted`, so a gate refusal's own-diff bookkeeping inside
+ * `removeMemberAndRetest` can always compute a before id.
+ */
+function autoDiffPort(): MergedDiffPort {
+  return { patchId: (parentTree, resultTree) => `patch:${parentTree}>${resultTree}` };
+}
 
 type Fixture = ReturnType<typeof fixture>;
 function fixture(t: { after(fn: () => void): void }, count = 4, qaClass: "green" | "real_red" | "inconclusive" = "green") {
@@ -32,7 +43,7 @@ function fixture(t: { after(fn: () => void): void }, count = 4, qaClass: "green"
   const approval = new Set(entries.map(e => e.id));
   const deps: MergeBoundary & BatchMergeDeps = {
     store: f.store, clock: { now: () => 10 }, approvalOf: e => approval.has(e.id),
-    stack: f, checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
+    stack: f, diff: autoDiffPort(), checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
     headManifest: { async pushAndRecord() { throw new Error("unused in mergeBatch fixture"); }, validateHead(currentBatch, member) {
       const tree = currentBatch.members.find(m => m.entry_id === member.id)?.expected_tree;
       const head = f.headOf(member.id);
@@ -227,7 +238,7 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
 
   const ownerA = join(repo, ".maestro", "worktrees", "owner-a");
   mkdirSync(dirname(ownerA), { recursive: true });
-  git(repo, "worktree", "add", "-qb", "feature-a", ownerA);
+  git(repo, "worktree", "add", "-qb", "f7-s13-owner-a", ownerA);
   writeFileSync(join(ownerA, "a.txt"), "own line a\n");
   git(ownerA, "add", "."); git(ownerA, "commit", "-qm", "feature a");
   const sourceA = git(ownerA, "rev-parse", "HEAD");
@@ -235,16 +246,16 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
 
   const ownerB = join(repo, ".maestro", "worktrees", "owner-b");
   mkdirSync(dirname(ownerB), { recursive: true });
-  git(repo, "worktree", "add", "-qb", "feature-b", ownerB);
-  git(ownerB, "merge", "-q", "feature-a");
+  git(repo, "worktree", "add", "-qb", "f7-s13-owner-b", ownerB);
+  git(ownerB, "merge", "-q", "f7-s13-owner-a");
   writeFileSync(join(ownerB, "b.txt"), "own line b\n");
   git(ownerB, "add", "."); git(ownerB, "commit", "-qm", "feature b");
   const sourceB = git(ownerB, "rev-parse", "HEAD");
   const secondExpectedTree = git(ownerB, "rev-parse", "HEAD^{tree}");
 
   const f = createFakeDrain();
-  const entryA = f.store.mergeQueue.insert({ pr: 8301, branch: "feature-a", worktree: ownerA, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
-  const entryB = f.store.mergeQueue.insert({ pr: 8302, branch: "feature-b", worktree: ownerB, report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const entryA = f.store.mergeQueue.insert({ pr: 8301, branch: "f7-s13-owner-a", worktree: ownerA, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const entryB = f.store.mergeQueue.insert({ pr: 8302, branch: "f7-s13-owner-b", worktree: ownerB, report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
   const batch = f.store.mergeQueue.batches.open({ base_tree: oldBaseTree, entry_ids: [entryA.id, entryB.id], at: 2 });
   const stackPath = join(repo, ".maestro", "worktrees", `merge-queue-stack-${batch.id}`);
   const stack = createStackGitBoundary({ repo, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
@@ -638,7 +649,8 @@ test("F6: mergeStack re-push uses the prepared base commit and replay adopts the
   };
   let landed = false;
   const deps: MergeBoundary & BatchMergeDeps = {
-    store: f.store, clock: { now: () => 20 }, approvalOf: () => true, stack, checkoutRoot: repo,
+    store: f.store, clock: { now: () => 20 }, approvalOf: () => true, stack,
+    diff: autoDiffPort(), checkoutRoot: repo,
     lockIdentity: { run_id: "queue", generation: 1 }, headManifest: manifest,
     mainTree: () => landed ? derived : newBaseTree,
     prMerge: async member => {
@@ -708,18 +720,60 @@ test("S9: failed pending SHA write rolls back the incident", async t => {
 });
 
 test("S4: a refusal remains a gate-refused handoff if restack fails or is unavailable", async t => {
-  for (const restack of ["throws", "missing"] as const) {
-    const x = fixture(t, 2);
-    const entry = x.entries[0]!;
-    x.f.scriptPrMerge({ result: { pr: entry.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
-      gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
-    x.deps.restackSurvivors = restack === "throws" ? () => { throw new Error("restack failed"); } : undefined;
-    assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
-    assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
-    assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === entry.id), false);
-    assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
-    assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, undefined);
-  }
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  x.f.scriptPrMerge({ result: { pr: entry.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
+  x.f.scriptCheckout(new Error("checkout failed"));
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === entry.id), false);
+  const saved = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id });
+  assert.equal(saved?.qa_class, undefined);
+  assert.equal(saved?.removal_entry_id, entry.id);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.reason, undefined);
+});
+
+test("S1: mergeBatch removes a concluded not-approve before the pre-loop validMember precondition", async t => {
+  const x = fixture(t, 2);
+  const rejected = x.entries[0]!;
+  const survivor = x.entries[1]!;
+  // Matches production's real approvalOf, which is false once the reviewer concluded not-approve;
+  // this fixture's own approvalOf is a dumb closure, so clearing it here reproduces the precondition
+  // path mergeBatch's pre-loop validMember would otherwise take before ever reaching mergeMembers.
+  x.approval.delete(rejected.id);
+  x.f.store.insertRun({
+    id: `review-${rejected.id}`, role: "reviewer", requested_tier: "t", label: "", tags: {}, brief_path: "b",
+    checkout: rejected.worktree, cwd: rejected.worktree, timeout_s: 60, created_at: 1,
+    status: "done", concluded_at: 7, report: { result: "changes requested" },
+  });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(rejected.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(rejected.id)?.reason ?? "", /changes requested/);
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === rejected.id), false);
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.state, "integrating");
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.reason, `restacked after PR #${rejected.pr} removal; new QA required`);
+});
+
+test("S16 gate-arm carryover: a merged prefix missing its expected tree refuses removal without a bounce", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  const merged = x.entries[0]!;
+  const refused = x.entries[1]!;
+  assert.equal(x.f.store.mergeQueue.cas(merged.id, { state: "integrating" }, { state: "merged", merge_sha: "already-landed", updated_at: 6 }), true);
+  const db = new DatabaseSync(x.f.dbPath);
+  try {
+    db.prepare("UPDATE merge_queue_batch_members SET expected_tree = NULL WHERE batch_id = ? AND entry_id = ?").run(x.batch.id, merged.id);
+  } finally { db.close(); }
+  x.f.scriptStack({ apply: { class: "clean", paths: [], tree: x.trees[1]!.expected_tree } });
+  x.f.scriptPrMerge({ result: { pr: refused.pr, kind: "backend", url: "", head: "head", mergeable: false, merged: false,
+    gates: [{ name: "checks", ok: false, detail: "required check failed" }] } });
+  const result = await mergeStack(x.batch, [refused.id], x.batch.base_tree, x.trees[1]!.expected_tree, x.deps);
+  assert.deepEqual(result, { kind: "handoff", reason: "precondition" }, "a refused removal must not be reported as gate_refused");
+  assert.equal(x.f.store.mergeQueue.get(refused.id)?.state, "merging", "no bounce: the refusal never wrote a transition");
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members.some(m => m.entry_id === refused.id), true);
+  assert.equal(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.qa_class, "green", "the refusal must not touch the batch's qa class");
 });
 
 test("S12: recorded head tree must equal the member's expected prefix", async t => {

@@ -59,7 +59,8 @@ function fixture(t: { after(fn: () => void): void }, count: number, base = "base
   const stack = createF6StackBoundary(base, mergeOverrides);
   const deps: MergeBoundary & BatchMergeDeps = {
     get store() { return f.store; }, clock: { now: () => 1000 }, approvalOf: e => approval.has(e.id),
-    stack: stack.stack, checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
+    stack: stack.stack, diff: { patchId: (parentTree, resultTree) => `${parentTree}:${resultTree}` },
+    checkoutRoot: "/checkout", lockIdentity: { run_id: "queue", generation: 1 },
     headManifest: stack.headManifest,
     restackSurvivors(batchId, newBaseTree) {
       const current = f.store.mergeQueue.batches.readOpen({ id: batchId })!;

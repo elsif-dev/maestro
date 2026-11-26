@@ -31,6 +31,7 @@ import { canonicalPath } from "../queue/stack.ts";
 import { createHeadManifest } from "../queue/head-manifest.ts";
 import { createMergeBoundary } from "../queue/merge-boundary.ts";
 import { mergeBatch } from "../queue/batch-merge.ts";
+import { gitMergedDiff } from "../queue/merged-diff.ts";
 import { restackSurvivors } from "../queue/batch-restack.ts";
 import { classifyQa, type WorkerBatchSeams } from "../queue/boundaries.ts";
 import { batchQaDispatchOptions, batchReviewerDispatchOptions } from "../queue/retest-dispatch.ts";
@@ -814,7 +815,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       });
       const boundaries = d.mergeBoundaries?.(batch) ?? {
         ...createMergeBoundary({ repo, mainRef, env: ctx.env, prMerge: member => prMerge(ctx, { cwd: member.worktree }) }),
-        store: ctx.store, clock, stack: stackBoundary, checkoutRoot: repo,
+        store: ctx.store, clock, stack: stackBoundary, diff: gitMergedDiff(repo, ctx.env), checkoutRoot: repo,
         lockIdentity: { run_id: runId, generation: lock.generation }, headManifest: manifest,
         approvalOf: (entry: QueueEntry) => {
           const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(m => m.entry_id === entry.id)?.review_run_id;

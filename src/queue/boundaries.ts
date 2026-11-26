@@ -1,6 +1,7 @@
 import type { MergeResult } from "../pr/merge.ts";
 import type { Gate, GateName } from "../pr/gates.ts";
 import type { MergeQueueBatch, QueueEntry, Store } from "../store/store.ts";
+import type { MergedDiffPort } from "./merged-diff.ts";
 
 export type { MergeResult, Gate, GateName };
 
@@ -95,6 +96,7 @@ export interface BatchMergeDeps {
   clock: { now(): number };
   approvalOf(member: QueueEntry): boolean;
   stack: StackBoundary<QueueEntry & { sourceSha?: string }>;
+  diff: MergedDiffPort;
   checkoutRoot: string;
   lockIdentity: { run_id: string; generation: number };
   headManifest: HeadManifest;
