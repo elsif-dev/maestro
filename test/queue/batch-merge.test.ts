@@ -242,12 +242,6 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
   const sourceB = git(ownerB, "rev-parse", "HEAD");
   const secondExpectedTree = git(ownerB, "rev-parse", "HEAD^{tree}");
 
-  writeFileSync(join(repo, "advance.txt"), "main advanced\n");
-  git(repo, "add", "."); git(repo, "commit", "-qm", "main advanced");
-  git(repo, "push", "-q", "origin", "main:refs/heads/main");
-  const fetchedBaseTree = git(repo, "rev-parse", "HEAD^{tree}");
-  assert.notEqual(fetchedBaseTree, oldBaseTree);
-
   const f = createFakeDrain();
   const entryA = f.store.mergeQueue.insert({ pr: 8301, branch: "feature-a", worktree: ownerA, report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const entryB = f.store.mergeQueue.insert({ pr: 8302, branch: "feature-b", worktree: ownerB, report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
@@ -256,6 +250,14 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
   const stack = createStackGitBoundary({ repo, mainRef: "main", currentRun: { id: "run", emptySandboxStubs: [] } });
   t.after(() => { f.close(); try { stack.removeStack(batch.id, stackPath); } catch { /* already removed */ } });
   assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: oldBaseTree, updated_at: 2 }), true);
+  stack.prepareStack(batch.id, stackPath, oldBaseTree);
+
+  writeFileSync(join(repo, "advance.txt"), "main advanced\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "main advanced");
+  git(repo, "push", "-q", "origin", "main:refs/heads/main");
+  const fetchedBaseTree = git(repo, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(fetchedBaseTree, oldBaseTree);
+
   const trees = [{ entry_id: entryA.id, expected_tree: firstExpectedTree }, { entry_id: entryB.id, expected_tree: secondExpectedTree }];
   assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 3), true);
   assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entryA.id, "review-a", 4), true);
@@ -269,7 +271,6 @@ test("S13: an external move keeps review_run_id when the own diff is unchanged",
   const { gitMergedDiff } = await import("../../src/queue/merged-diff.ts").catch(() => ({})) as Record<string, unknown>;
   assert.equal(typeof gitMergedDiff, "function", "F7 gitMergedDiff is not implemented");
 
-  stack.prepareStack(batch.id, stackPath, oldBaseTree);
   const firstOldApply = stack.apply({ ...entryA, sourceSha: sourceA }, stackPath);
   assert.equal(firstOldApply.class, "clean");
   const secondOldApply = stack.apply({ ...entryB, sourceSha: sourceB }, stackPath);
