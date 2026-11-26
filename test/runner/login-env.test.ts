@@ -76,3 +76,10 @@ test("#327: the interactive shell runs in its own session, away from the runner'
   const env = resolveLoginEnv(base(shell), worktree(root, "1.20.4"), { node: process.execPath });
   assert.match(env.PATH!, /tools\/1\.20\.4\/bin/);
 });
+
+test("#327: a profile that resets PATH keeps the resolved dirs first and the attempt's other dirs after", () => {
+  const root = tempDir("maestro-login-env-");
+  const shell = fakeShell(root, "PATH=/usr/bin:/bin; export PATH");
+  const env = resolveLoginEnv(base(shell), worktree(root, "1.20.4"), { node: process.execPath });
+  assert.equal(env.PATH, `${join(root, "wt-1.20.4")}/tools/1.20.4/bin:/usr/bin:/bin:/daemon/elixir-1.20.5/bin`);
+});

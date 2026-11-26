@@ -43,7 +43,15 @@ export function resolveLoginEnv(
   for (const key of Object.keys(env)) {
     const value = resolved[key];
     if (KEEP.has(key) || key.startsWith("MAESTRO_") || typeof value !== "string") continue;
-    out[key] = value;
+    out[key] = key === "PATH" ? mergePath(value, env.PATH ?? "") : value;
   }
   return out;
+}
+
+/** The resolved PATH first, then any dir of the attempt's PATH it dropped, so a profile that resets PATH loses nothing. */
+function mergePath(resolved: string, original: string): string {
+  const dirs = resolved.split(":");
+  const seen = new Set(dirs);
+  for (const dir of original.split(":")) if (dir && !seen.has(dir)) { seen.add(dir); dirs.push(dir); }
+  return dirs.join(":");
 }
