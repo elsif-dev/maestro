@@ -113,7 +113,13 @@ function fixture(t: { after(fn: () => void): void }, count = 2, opts: { skipRevi
   const skip = new Set(opts.skipReviewIndex ?? []);
   for (const [i, entry] of entries.entries()) {
     if (skip.has(i)) continue;
-    assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, `review-${entry.id}`, 4), true);
+    const runId = `review-${entry.id}`;
+    assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, runId, 4), true);
+    f.store.insertRun({
+      id: runId, role: "reviewer", requested_tier: "t", label: "", tags: {}, brief_path: "b",
+      checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,
+      status: "done", concluded_at: 7, report: { result: "verdict: approve" },
+    });
   }
   assert.equal(f.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "green", tested_tree: trees.at(-1)!.expected_tree, qa_run_id: "qa-1", updated_at: 5 }), true);
   f.store.mergeQueue.setLock({ generation: 1, state: "running", driver_id: "driver-1", run_id: "run-1", heartbeat_at: 5, run_allowlist: [] });
@@ -347,14 +353,15 @@ test("S10: transaction 1 invalidates QA before checkout and a git throw stays pe
 
 test("S11: removal checks out the derived k-prefix base without fetching main and fails closed when that commit is gone", async t => {
   await t.test("the derived k-prefix base is used, with no fetch", async t2 => {
-    const x = fixture(t2, 2);
+    const x = fixture(t2, 3);
     const merged = x.entries[0]!;
-    const survivor = x.entries[1]!;
+    const rejected = x.entries[1]!;
+    const survivor = x.entries[2]!;
     assert.equal(x.f.store.mergeQueue.cas(merged.id, { state: "integrating" }, { state: "merged", merge_sha: "landed", updated_at: 6 }), true);
     x.f.moveMain("external-tree");
     scriptSurvivorApplies(x, [survivor], ["after-11"]);
-    const good = await removeMemberAndRetest(x.batch, survivor.id, { kind: "dequeued" }, deps(x));
-    assert.deepEqual(good, { kind: "closed" });
+    const good = await removeMemberAndRetest(x.batch, rejected.id, { kind: "dequeued" }, deps(x));
+    assert.deepEqual(good, { kind: "retest" });
     const checkoutCall = x.f.stackCalls.find(c => c.op === "checkout");
     assert.equal(checkoutCall && "baseTree" in checkoutCall ? (checkoutCall as { baseTree?: string }).baseTree : undefined, x.trees[0]!.expected_tree);
     assert.equal(x.f.stackCalls.some(c => c.op === "fetch"), false);
@@ -413,11 +420,17 @@ test("S12: removal deletes stale memo rows and blocks half merges until the rete
   assert.equal(freshBatch.qa_class, "green");
   assert.equal(freshBatch.qa_run_id, "qa-fresh");
 
+  // The fresh half needs its own apply result: the stale attempt above consumed the removal's
+  // apply scripts, and a reviewer must exist again for the survivor whose approve was voided.
+  const freshTree = "after-a";
+  x.f.scriptStack({ apply: { class: "clean", paths: [], tree: freshTree } });
+  assert.equal(x.f.store.mergeQueue.batches.attachReviewRun(x.batch.id, x.entries[1]!.id, "review-fresh", 8), true);
+  insertReviewerRun(x, "review-fresh", x.entries[1]!.worktree, "verdict: approve");
   x.f.scriptPrMerge({
     result: { pr: x.entries[1]!.pr, kind: "backend", url: "", head: "head", mergeable: true, merged: true, gates: [], merge_sha: "merge-survivor-1" },
-    tree: `tree-${x.entries[1]!.id}`,
+    tree: freshTree,
   });
-  const freshAttempt = await mergeStack(freshBatch, [x.entries[1]!.id], freshBatch.base_tree, `tree-${x.entries[1]!.id}`, mergeBoundaryDepsFor(x));
+  const freshAttempt = await mergeStack(freshBatch, [x.entries[1]!.id], freshBatch.base_tree, freshTree, mergeBoundaryDepsFor(x));
   assert.deepEqual(freshAttempt, { kind: "merged" });
   assert.equal(x.f.merges.length, 1, "a merge only proceeds once a correct, current tested tree replaces the deleted memo");
   assert.equal(x.f.merges[0]!.pr, x.entries[1]!.pr);
