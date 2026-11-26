@@ -151,6 +151,15 @@ test("S5: restart skill and setup docs explain paging, idle policy, reasons, and
   assert.match(setup, /worker.*(?:preserv|untouched)|(?:preserv|untouched).*worker/i);
 });
 
+test("S13: feature workflow skills explain shared serve registration and legacy tab cleanup", () => {
+  for (const skill of ["start", "feature-start"]) {
+    const body = read(`${skill}/SKILL.md`);
+    assert.match(body, /shared.*serve host|serve host.*shared/i, skill);
+    assert.match(body, /no mux|without.*mux/i, skill);
+    assert.doesNotMatch(body, /open.*serve tab|serve tab.*open/i, skill);
+  }
+});
+
 test("pr-merge skill prefers the queue when it is needed", () => {
   const body = read("pr-merge/SKILL.md");
   assert.match(body, /merge_queue_enqueue/);
