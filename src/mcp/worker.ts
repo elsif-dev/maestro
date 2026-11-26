@@ -56,6 +56,7 @@ import { readReadiness, readinessFor } from "../feature/signoff.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { probeReadiness } from "../feature/readiness-probe.ts";
 import { createExplicitLeaseService, type OwnerIdentity } from "../lease/explicit.ts";
+import { liveWorkerAttempt } from "../dispatch/live.ts";
 import type { HistoryReader } from "../lease/size.ts";
 import type { LeaseDeps } from "../lease/db.ts";
 import { registerLeaseTools } from "./tools.ts";
@@ -279,7 +280,7 @@ export function createWorkerServer(d: Deps): McpServer {
       const attempt = d.store.attempts(runId).at(-1);
       const caller = d.resolveCaller?.();
       const owner = { ownerKey: `run:${runId}`, checkout: caller?.checkout ?? run?.checkout ?? "", runId, attemptN: attempt?.n ?? null, priority: runLeasePriority(run) };
-      if (!run || run.status !== "running" || !attempt || attempt.exit_code !== undefined || attempt.pid === undefined || attempt.pid_start === undefined) {
+      if (!liveWorkerAttempt(run, attempt)) {
         if (requireHolder) throw new InboxError("worker run has no live attempt");
         return owner;
       }
