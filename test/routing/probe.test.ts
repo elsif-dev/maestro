@@ -131,3 +131,75 @@ test("F2 S18 realHostProbe treats Windows zero load averages as unknown", async 
   });
   assert.equal(probe.load1(), null);
 });
+
+test("realHostProbe derives busy cores from /proc/stat with deterministic sampling", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const samples = ["cpu 100 0 100 700 100 0 0 0 0 0\n", "cpu 150 0 130 800 120 0 0 0 0 0\n"];
+  let reads = 0;
+  let now = 0;
+  const sleeps: number[] = [];
+  const probe = realHostProbe({
+    readProc: (path) => path === "/proc/stat" ? samples[reads++] ?? null : null,
+    availableParallelism: () => 4,
+    loadavg: () => [0], freemem: () => 0, platform: "linux",
+    now: () => now,
+    sleepSync: (ms) => { sleeps.push(ms); now += ms; },
+  });
+  assert.equal(probe.cpuBusy?.(), 1.6); // 80 busy ticks / 200 total ticks * 4 cores; iowait is idle.
+  assert.deepEqual(sleeps, [250]);
+  assert.equal(reads, 2);
+  assert.equal(probe.cpuBusy?.(), 1.6);
+  assert.equal(reads, 2);
+});
+
+test("realHostProbe cpuBusy samples a new delta after MIN_WINDOW and reboots stale samples", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const samples = [
+    "cpu 100 0 100 700 100 0 0 0 0 0\n", "cpu 150 0 130 800 120 0 0 0 0 0\n",
+    "cpu 200 0 160 900 140 0 0 0 0 0\n", "cpu 250 0 190 1000 160 0 0 0 0 0\n",
+    "cpu 300 0 220 1100 180 0 0 0 0 0\n",
+  ];
+  let reads = 0;
+  let now = 0;
+  const sleeps: number[] = [];
+  const probe = realHostProbe({
+    readProc: (path) => path === "/proc/stat" ? samples[reads++] ?? null : null,
+    availableParallelism: () => 4, now: () => now,
+    sleepSync: (ms) => { sleeps.push(ms); now += ms; },
+  });
+  assert.equal(probe.cpuBusy?.(), 1.6);
+  now += 499;
+  assert.equal(probe.cpuBusy?.(), 1.6);
+  assert.equal(reads, 2);
+  now += 1;
+  assert.equal(probe.cpuBusy?.(), 1.6);
+  assert.equal(reads, 3);
+  now += 60_001;
+  assert.equal(probe.cpuBusy?.(), 1.6);
+  assert.equal(reads, 5);
+  assert.deepEqual(sleeps, [250, 250]);
+});
+
+test("realHostProbe cpuBusy returns null for unreadable or malformed proc stat", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  for (const content of [null, "cpu invalid\n"]) {
+    const probe = realHostProbe({ readProc: (path) => path === "/proc/stat" ? content : null, availableParallelism: () => 4, now: () => 0, sleepSync: () => {} });
+    assert.equal(probe.cpuBusy?.(), null);
+  }
+  const thrown = realHostProbe({ readProc: () => { throw new Error("unreadable"); }, availableParallelism: () => 4, now: () => 0, sleepSync: () => {} });
+  assert.equal(thrown.cpuBusy?.(), null);
+});
+
+test("realHostProbe without IO reuses its shared instance", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  assert.equal(realHostProbe(), realHostProbe());
+});
+
+test("#291 realHostProbe cpuBusy never blocks when /proc/stat is unreadable", async () => {
+  const { realHostProbe } = await import("../../src/routing/probe.ts");
+  const sleeps: number[] = [];
+  let now = 0;
+  const probe = realHostProbe({ readProc: () => null, availableParallelism: () => 4, now: () => now, sleepSync: (ms) => { sleeps.push(ms); now += ms; } });
+  for (let i = 0; i < 5; i += 1) { assert.equal(probe.cpuBusy?.(), null); now += 1_000; }
+  assert.deepEqual(sleeps, []);
+});

@@ -7,9 +7,9 @@ import { readPr, worktreeOf } from "../pr/state.ts";
 import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "../store/store.ts";
 import { classifyQa } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
-import { claimNext, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
-import { driverProcessAlive, ensureQueueDriver, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { continueGeneration, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -59,14 +59,26 @@ export async function queueEnqueue(
 
 export type StatusEntry = QueueEntry & { batch_id?: string; position?: number; eta_s?: number; batch_progress?: { member_index: number; total: number; merged: number }; batch_activity?: string };
 export type QueueStatus = { entries: StatusEntry[]; queue: StatusEntry[]; lock: QueueLock | null;
-  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" };
+  driver: Awaited<ReturnType<typeof queueDriverHealth>> | { state: "stopped"; reason: "tree mismatch" | "aborted" };
   incident: { batch_id: string; landed_pr: number; merge_sha: string; expected_tree: string; actual_tree: string | null;
     state: "pending_comparison" | "confirmed_mismatch"; drain: "stopped"; next_step: string } | null };
 
-function batchActivity(batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
-  if (batch.resolve_cursor) return batch.resolve_cursor;
+function bisectActivity(store: Store, cursor: string): string | undefined {
+  const parsed = /^bisect:(\d+(?:,\d+)*)@(.+)$/.exec(cursor);
+  if (!parsed) return undefined;
+  const prs: string[] = [];
+  for (const id of parsed[1]!.split(",")) {
+    // `get` still finds removed members: their entry rows outlive their batch membership.
+    const member = store.mergeQueue.get(Number(id));
+    if (!member) return undefined;
+    prs.push(`#${member.pr}`);
+  }
+  return `bisect PRs ${prs.join(" ")} on ${parsed[2]}`;
+}
+
+function batchActivity(store: Store, batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
+  if (batch.resolve_cursor) return bisectActivity(store, batch.resolve_cursor) ?? batch.resolve_cursor;
   if (entry.state !== "testing" && entry.state !== "integrating") return undefined;
-  if (batch.qa_class === "real_red" || batch.qa_class === "inconclusive") return `${batch.qa_class}; handed to F6 bisect; no merge attempted`;
   if (!batch.qa_class && entry.reason?.includes("restack")) return entry.reason;
   if (batch.stack_worktree && !batch.qa_class) return "stack ready; new QA required";
   return undefined;
@@ -76,7 +88,7 @@ function batchDetails(store: Store, entry: QueueEntry, open?: Map<number, MergeQ
   const batchId = store.mergeQueue.batches.forEntry(entry.id);
   if (batchId === undefined) return { fields: {} };
   const batch = open ? open.get(batchId) : store.mergeQueue.batches.readOpen({ id: batchId });
-  const activity = batch && batchActivity(batch, entry);
+  const activity = batch && batchActivity(store, batch, entry);
   return { id: batchId, fields: { batch_id: `batch-${batchId}`, ...(activity ? { batch_activity: activity } : {}) } };
 }
 
@@ -159,8 +171,15 @@ export async function queueStatus(ctx: Ctx, deps?: Partial<DriverDeps>): Promise
   const incident = incidentRow ? { batch_id: `batch-${incidentRow.batchId}`, landed_pr: incidentRow.landedPr,
     merge_sha: incidentRow.mergeSha, expected_tree: incidentRow.expectedTree, actual_tree: incidentRow.actualTree,
     state: incidentRow.state, drain: incidentRow.drain, next_step: incidentRow.nextStep } : null;
-  return { entries, queue: entries, lock: lock ?? null,
-    driver: incident ? { state: "stopped", reason: "tree mismatch" } : await queueDriverHealth(ctx, deps), incident };
+  let driver: QueueStatus["driver"];
+  if (incident) driver = { state: "stopped", reason: "tree mismatch" };
+  else if ([...read.open.values()].some(batch => batch.aborted_at !== undefined)) driver = { state: "stopped", reason: "aborted" };
+  else {
+    const health = await queueDriverHealth(ctx, deps);
+    driver = health.state === "running" && !health.reason && entries.some(entry => entry.batch_activity?.startsWith("bisect PRs "))
+      ? { ...health, reason: "bisect" } : health;
+  }
+  return { entries, queue: entries, lock: lock ?? null, driver, incident };
 }
 
 export async function queueDequeue(
@@ -173,7 +192,11 @@ export async function queueDequeue(
     if (!state) throw new UsageError("no PR for this worktree; run pr_create first");
     pr = state.number;
   }
-  const entry = withQueueErrors(() => dequeueEntry(ctx.store, ctx.now(), pr!));
+  const entry = withQueueErrors(() => ctx.store.tx(() => {
+    const dequeued = dequeueEntry(ctx.store, ctx.now(), pr!);
+    closeSoloBatchOf(ctx.store, ctx.now(), dequeued.id);
+    return dequeued;
+  }));
   const client = clientFor(ctx, worktree, o.bin);
   const warnings = await mirror(client, entry.pr, entry.state);
   return { entry, warnings };
@@ -208,6 +231,10 @@ export async function queueUpdate(
     if (o.qa === undefined) {
       if (!o.state) throw new QueueError("illegal_transition: merge queue: state required", "illegal_transition");
       const updated = transition(ctx.store, now, o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
+      // The role's own qa verdict opened this entry's one-entry batch; nothing else will close it.
+      // An explicit bounce, and a bounce or failure set by a qa verdict, keep it open for a verdict
+      // replay; the next claim sweeps it.
+      if (updated.state === "merged" || updated.state === "failed") closeSoloBatchOf(ctx.store, now, updated.id);
       ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
       return updated;
     }
@@ -303,9 +330,11 @@ export async function queueDriverConclude(
       throw new UsageError("stale_queue_run: queue driver no longer owns the lock");
     }
     resetActive(ctx.store, ctx.now());
-    if (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued")) {
-      ctx.store.mergeQueue.setLock({ ...lock, generation: lock.generation! + 1, run_id: undefined,
-        run_allowlist: undefined, heartbeat_at: ctx.now(), empty_seen_at: undefined });
+    // An open batch with a non-terminal survivor still owns a live QA row. Conclude the generation
+    // the same way as queued work; never fall through to legacy and strand that row.
+    const liveBatch = hasLiveBisectSurvivor(ctx);
+    if (liveBatch || (!o.stopAfterRun && ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued"))) {
+      continueGeneration(ctx, o.driverId, o.generation);
       return { action: "continue" };
     }
     ctx.store.mergeQueue.clearLock();
@@ -317,7 +346,12 @@ export async function queueDriverConclude(
 
 export async function queueStop(ctx: Ctx, deps?: Pick<DriverDeps, "processAlive">, o?: { reason?: string }): Promise<{ outcome: "stopped" | "already_gone" | "unknown" }> {
   const lock = ctx.store.mergeQueue.lock();
-  if (!lock || lock.state === "legacy") return { outcome: "already_gone" };
+  if (!lock || lock.state === "legacy") {
+    // No driver to disarm, but an open batch can still be unmarked. Mark it aborted so a later
+    // generation cannot reset its members. abortOpen only writes open, unmarked rows.
+    ctx.store.tx(() => { ctx.store.mergeQueue.batches.abortOpen(ctx.now()); });
+    return { outcome: "already_gone" };
+  }
 
   let alive: boolean | "unknown" = "unknown";
   if (lock.driver_pid && lock.driver_start) {
@@ -325,10 +359,14 @@ export async function queueStop(ctx: Ctx, deps?: Pick<DriverDeps, "processAlive"
     catch { /* the process identity could not be confirmed */ }
   }
 
-  // Disarm the driver before waiting for its run to stop; its next generation must not continue.
-  ctx.store.mergeQueue.setLock({ state: "legacy", generation: (lock.generation ?? 0) + 1,
-    heartbeat_at: ctx.now(), driver_pid: lock.driver_pid, driver_start: lock.driver_start,
-    pane_ref: lock.pane_ref });
+  // Disarm the driver and mark every open batch aborted in one transaction: its next generation
+  // must neither continue the bisect nor reset its members. The cursor and member states survive.
+  ctx.store.tx(() => {
+    ctx.store.mergeQueue.batches.abortOpen(ctx.now());
+    ctx.store.mergeQueue.setLock({ state: "legacy", generation: (lock.generation ?? 0) + 1,
+      heartbeat_at: ctx.now(), driver_pid: lock.driver_pid, driver_start: lock.driver_start,
+      pane_ref: lock.pane_ref });
+  });
 
   if (alive !== true) return { outcome: "unknown" };
   let settled = true;

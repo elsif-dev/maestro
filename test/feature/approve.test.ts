@@ -328,6 +328,26 @@ test('F10 S4-S6 approve records the committed UX document and exact renderable s
   assert.equal(later.ux_approval?.digest, hashRenderables(mockups).digest);
 });
 
+test('#297 approve accepts a started UX gate whose prose ux.md has no mockups folder', async () => {
+  const { root } = repo();
+  const folder = '.maestro/docs/features/demo/F1-demo';
+  const path = `${folder}/ux.md`;
+  mkdirSync(join(root, folder), { recursive: true });
+  writeFileSync(join(root, path), '# UX\n**Status:** Draft\n\n## Flows\nReview.\n\n## Screens and states\nProse only.\n\n## Accessibility\nKeyboard.\n');
+  const rows: GateEvent[] = [];
+  const events = {
+    forGate: () => [...rows],
+    appendOnce: (event: GateEvent) => rows.find((row) => row.unique_key === event.unique_key) ?? (rows.push(event), event),
+  };
+  const featureRef: FeatureRef = { ...ref, kind: 'feature', folder, key: 'demo/F1-demo', id: 'F1' };
+  rows.push({ key: featureRef.key, stage: 'ux', path, version: 1, type: 'gate_start', unique_key: 'gate_start', at: 1, data: {} });
+  const result = await approve({ root, path, ref: featureRef, roles: ['dev'], env, events, now: () => 1_767_225_600_000 });
+  assert.equal(existsSync(join(root, folder, 'mockups')), false);
+  assert.equal(result.ux_approval?.files, 0);
+  assert.equal(rows.find((row) => row.type === 'ux_approval')?.revision_hash, result.commit);
+  assert.match(readFileSync(join(root, path), 'utf8'), /\*\*Status:\*\* Approved/);
+});
+
 test('featureApprove records UX approval with the shared store while a legacy adapter has no events', async () => {
   const { gateEventsFromStore } = await import('../../src/feature/ux-gate.ts');
   assert.equal(gateEventsFromStore({}), undefined);

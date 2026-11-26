@@ -32,7 +32,7 @@ import { createHeadManifest } from "../queue/head-manifest.ts";
 import { createMergeBoundary } from "../queue/merge-boundary.ts";
 import { mergeBatch } from "../queue/batch-merge.ts";
 import { restackSurvivors } from "../queue/batch-restack.ts";
-import type { WorkerBatchSeams } from "../queue/boundaries.ts";
+import { classifyQa, type WorkerBatchSeams } from "../queue/boundaries.ts";
 import { createStackGitBoundary } from "../queue/stack-git.ts";
 import { git as worktreeGit } from "../worktree/worktree.ts";
 import { prClient } from "../pr/github-pr.ts";
@@ -43,7 +43,7 @@ import { requireTracker } from "../tracker/select.ts";
 import { GitHubAuthError } from "../tracker/github-errors.ts";
 import { TrackerError, TrackerUnavailable } from "../tracker/tracker.ts";
 import { registerIssueTools } from "./issue-tools.ts";
-import type { MergeQueueBatch, QueueEntry, QueueState, Run, Store } from "../store/store.ts";
+import { canonicalQaResult, type MergeQueueBatch, type QueueEntry, type QueueState, type Run, type Store } from "../store/store.ts";
 import { addTask, claimTask, readTree, TaskError, treeOf, updateTask } from "../tasks/tree.ts";
 import { nest, present, walk } from "../tasks/view.ts";
 import { VERSION } from "../version.ts";
@@ -73,6 +73,9 @@ const ASK_DEADLINE_ERROR =
 /** A queue child call refused because it is outside this run's lock, entry, or worktree allowlist. */
 class QueueDenied extends Error {}
 
+/** A qa_result call refused because this run is not qa, or the classified value conflicts with the stored row. */
+class QaResultRefused extends Error {}
+
 type ToolResult = {
   content: { type: "text"; text: string }[];
   structuredContent?: Record<string, unknown>;
@@ -92,7 +95,7 @@ async function guarded(fn: () => unknown | Promise<unknown>, issueTool = false):
     return ok(await fn());
   } catch (e) {
     if (issueTool && e instanceof GitHubAuthError) return fail(`${e.message}\nWorkers use gh's stored login: run gh auth login on the host, or add GH_TOKEN to env_passthrough in .maestro/config.yml.`);
-    if (e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof QueueDenied || e instanceof UsageError || e instanceof FeatureError) return fail(e.message);
+    if (e instanceof InboxError || e instanceof TaskError || e instanceof TrackerError || e instanceof TrackerUnavailable || e instanceof QueueDenied || e instanceof QaResultRefused || e instanceof UsageError || e instanceof FeatureError) return fail(e.message);
     throw e;
   }
 }
@@ -398,6 +401,16 @@ export function createWorkerServer(d: Deps): McpServer {
     if (!(e instanceof InboxError)) throw e;
   }
 
+  // Beside the queue tools, not inside them: a qa run has no queue scope and must still see qa_result.
+  // Other roles keep today's tool list; the handler also refuses a non-qa role if the tool is reached.
+  try {
+    const { runId } = resolveToken(d.store, d.token);
+    if (d.store.getRun(runId)?.role === "qa") registerQaResultTool(server, d);
+  } catch (e) {
+    if (!(e instanceof InboxError)) throw e;
+    registerQaResultTool(server, d);
+  }
+
   try {
     if (resolveToken(d.store, d.token).scopes.includes("signoff")) registerSignoffTools(server, d);
   } catch (e) {
@@ -481,6 +494,34 @@ function sandboxStubs(store: Store, runId: string): Record<string, string[]> {
 }
 
 const queueState = z.enum(["queued", "integrating", "testing", "reviewing", "merging", "merged", "bounced", "failed", "dequeued"]);
+
+const qaResultInput = z.object({
+  tests_run: z.unknown().optional(),
+  failures: z.unknown().optional(),
+  failure_names: z.unknown().optional(),
+  error: z.unknown().optional(),
+}).strict();
+
+/** Records classifyQa for the token's qa run. Not inside registerQueueTools, and not on the public server. */
+function registerQaResultTool(server: McpServer, d: Deps): void {
+  server.registerTool("qa_result", {
+    description: `${FRAMING_PREAMBLE} Record this qa run's test totals. Call it exactly once with the totals and the failing test names.`,
+    inputSchema: qaResultInput,
+  }, (a) => guarded(() => {
+    const { runId } = resolveToken(d.store, d.token);
+    const run = d.store.getRun(runId);
+    if (run?.role !== "qa") throw new QaResultRefused("qa_result: role must be qa");
+    const classified = classifyQa(a);
+    return d.store.tx(() => {
+      const stored = d.store.recordRunQaResult(runId, classified, d.now());
+      // recordRunQaResult keeps the first row on every replay. A different classified value is a refusal.
+      if (stored.qa_result !== canonicalQaResult(classified)) {
+        throw new QaResultRefused("qa_result: conflicts with the stored result");
+      }
+      return stored;
+    });
+  }));
+}
 
 /** Identity, queue fencing, and worktree-confined child operations for a queue-granted worker. */
 function registerQueueTools(server: McpServer, d: Deps): void {

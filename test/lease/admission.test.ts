@@ -137,6 +137,24 @@ test("S8 a mid-range cpuPressure leaves the load1 formula unchanged", async () =
   assert.equal(without, true);
 });
 
+test("CPU utilisation replaces load1 in the mid-range PSI band", () => {
+  const base = { load1: 45.6, freeMemBytes: ample, cpuPressure: 25, cores: 24 };
+  const granted = [{ width: 1 }];
+  assert.equal(admissionChoice({ load1: () => 45.6, freeMemBytes: () => ample, cores: () => 24, cpuPressure: () => 25, cpuBusy: () => 4.5 }, undefined, granted, request), "grant");
+  assert.equal(admissionChoice({ load1: () => 45.6, freeMemBytes: () => ample, cores: () => 24, cpuPressure: () => 25, cpuBusy: () => null }, undefined, granted, request), "queue");
+  assert.equal(admits({ ...base, load1: 0, cpuBusy: 20 }, 21.6, [], request), false);
+  assert.equal(admits({ ...base, cpuBusy: 0, cpuPressure: 50 }, 21.6, [], request), false);
+  assert.equal(admits({ ...base, cpuBusy: 2 }, 21.6, [{ width: 18 }], request), false);
+});
+
+test("readSnapshot normalizes cpuBusy and omits it for old probes", () => {
+  for (const cpuBusy of [NaN, -1]) {
+    assert.equal(readSnapshot({ load1: () => 0, freeMemBytes: () => ample, cores: () => 24, cpuBusy: () => cpuBusy }).cpuBusy, null);
+  }
+  assert.equal(readSnapshot({ load1: () => 0, freeMemBytes: () => ample, cores: () => 24, cpuBusy: () => { throw new Error("no"); } }).cpuBusy, null);
+  assert.equal("cpuBusy" in readSnapshot({ load1: () => 0, freeMemBytes: () => ample, cores: () => 24 }), false);
+});
+
 test("S14 queueReason names the three resource failure modes", async () => {
   const { queueReason } = await import("../../src/lease/admission.ts");
   const probe = (over: Record<string, unknown> = {}) => ({ load1: () => 0, freeMemBytes: () => ample, cores: () => 24, ...over });

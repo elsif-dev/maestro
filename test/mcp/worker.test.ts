@@ -1481,3 +1481,176 @@ test("Review Focus 4: a worker spawned in a linked git worktree still finds the 
     await c.close();
   }
 });
+
+async function qaResultFixture(t: { after(fn: () => void): void }, options: { role?: string; scopes?: string[]; runId?: string; token?: string } = {}) {
+  const p = makeProject();
+  const runId = options.runId ?? "f6-qa-run";
+  p.store.insertRun(run(runId, { role: options.role ?? "qa" }));
+  const token = options.token ?? mintScopedToken(p, runId, options.scopes ?? []);
+  const server = createWorkerServer({ store: p.store, token, now: () => 100, runsDir: p.runsDir, askWaitMs: 1 });
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  await server.connect(transport);
+  await client.start();
+  let id = 0;
+  const pending = new Map<number, (result: any) => void>();
+  client.onmessage = (message: any) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+  const request = (method: string, params: unknown): Promise<any> => new Promise(resolve => {
+    const next = ++id; pending.set(next, resolve); void client.send({ jsonrpc: "2.0", id: next, method, params });
+  });
+  await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "f6-test", version: "0" } });
+  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  t.after(() => { p.store.close(); });
+  return {
+    p, runId,
+    call: (name: string, args: unknown) => request("tools/call", { name, arguments: args }),
+    list: () => request("tools/list", {}),
+    close: async () => { await client.close(); },
+  };
+}
+
+function assertToolFailed(result: any): void {
+  assert.ok(result.error !== undefined || result.result?.isError === true, `expected a refusal, got ${JSON.stringify(result)}`);
+}
+
+function assertToolSucceeded(result: any): void {
+  assert.equal(result.error, undefined, JSON.stringify(result));
+  assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+}
+
+test("F6: qa_result stores classifyQa for the calling qa run", async t => {
+  const f = await qaResultFixture(t); t.after(() => f.close());
+  const readRunQaResult = (f.p.store as unknown as { readRunQaResult?(runId: string): { qa_result: string; recorded_at: number } | undefined }).readRunQaResult;
+  assert.equal(typeof readRunQaResult, "function", "F6 Store.readRunQaResult is not implemented");
+  const result = await f.call("qa_result", { tests_run: 10, failures: 0, failure_names: [], error: undefined });
+  assertToolSucceeded(result);
+  const row = readRunQaResult!(f.runId);
+  assert.ok(row, "qa_result did not record a row for the calling run");
+  assert.deepEqual(JSON.parse(row!.qa_result), { class: "green", tests_run: 10, failures: 0, failure_names: [] });
+
+  const red = await qaResultFixture(t, { runId: "f6-qa-run-red" }); t.after(() => red.close());
+  const redResult = await red.call("qa_result", { tests_run: 10, failures: 2, failure_names: ["unit-linux", "lint"], error: undefined });
+  assertToolSucceeded(redResult);
+  const redRow = (red.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(red.runId);
+  assert.deepEqual(JSON.parse(redRow!.qa_result), { class: "real_red", tests_run: 10, failures: 2, failure_names: ["unit-linux", "lint"] });
+
+  const inconclusive = await qaResultFixture(t, { runId: "f6-qa-run-inconclusive" }); t.after(() => inconclusive.close());
+  const inconclusiveResult = await inconclusive.call("qa_result", { tests_run: undefined, failures: undefined, failure_names: undefined, error: "timeout" });
+  assertToolSucceeded(inconclusiveResult);
+  const inconclusiveRow = (inconclusive.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(inconclusive.runId);
+  assert.deepEqual(JSON.parse(inconclusiveRow!.qa_result), { class: "inconclusive", reason: "timeout" });
+});
+
+test("F6: qa_result refuses a non-qa role", async t => {
+  for (const role of ["merge-queue", "reviewer"] as const) {
+    const f = await qaResultFixture(t, { role, runId: `f6-qa-role-${role}` }); t.after(() => f.close());
+    const result = await f.call("qa_result", { tests_run: 1, failures: 0, failure_names: [], error: undefined });
+    assertToolFailed(result);
+    assert.equal((f.p.store as unknown as { readRunQaResult?(runId: string): unknown }).readRunQaResult?.(f.runId), undefined);
+  }
+  const p = makeProject();
+  const server = createWorkerServer({ store: p.store, token: "not-a-real-token", now: () => 1, runsDir: p.runsDir, askWaitMs: 1 });
+  const [client, transport] = InMemoryTransport.createLinkedPair();
+  await server.connect(transport);
+  await client.start();
+  let id = 0;
+  const pending = new Map<number, (result: any) => void>();
+  client.onmessage = (message: any) => { if ("id" in message) pending.get(Number(message.id))?.(message); };
+  const request = (method: string, params: unknown): Promise<any> => new Promise(resolve => {
+    const next = ++id; pending.set(next, resolve); void client.send({ jsonrpc: "2.0", id: next, method, params });
+  });
+  await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "f6-test", version: "0" } });
+  await client.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  try {
+    const invalidTokenResult = await request("tools/call", { name: "qa_result", arguments: { tests_run: 1, failures: 0, failure_names: [], error: undefined } });
+    assertToolFailed(invalidTokenResult);
+  } finally { await client.close(); p.store.close(); }
+});
+
+test("F6: qa_result refuses an invalid payload", async t => {
+  // The strict object is the same shape `merge_queue_update` already uses for `qa`
+  // (src/mcp/worker.ts: `z.object({tests_run, failures, failure_names, error}).strict()`, every
+  // key `.optional()`), per the plan and controller fix-round-2 decision C. So every key is
+  // individually optional — `{}`, a missing key, or a wrong-typed value for a present key are
+  // all valid calls that `classifyQa` turns into some class (inconclusive, when the totals don't
+  // make sense). The only payload shapes this strict object actually refuses are an unknown key,
+  // or something that is not an object at all.
+  const f = await qaResultFixture(t); t.after(() => f.close());
+  for (const bad of [
+    { tests_run: 1, failures: 0, failure_names: [], error: undefined, extra: "nope" },
+    "not-an-object",
+    [1, 2, 3],
+    null,
+  ]) {
+    const result = await f.call("qa_result", bad);
+    assertToolFailed(result);
+  }
+  assert.equal((f.p.store as unknown as { readRunQaResult?(runId: string): unknown }).readRunQaResult?.(f.runId), undefined);
+});
+
+test("F6: qa_result accepts any subset of the optional keys, classifying what it is given", async t => {
+  // {} and a type-mismatched field are NOT payload-shape refusals under the shared strict
+  // schema: they are valid calls that classifyQa turns into "inconclusive" (missing_totals /
+  // invalid_totals). This is the other half of decision C, split out from S44 above so each
+  // test asserts one thing: S44 asserts refusal, this asserts the permissive-schema acceptance.
+  const empty = await qaResultFixture(t, { runId: "f6-qa-empty" }); t.after(() => empty.close());
+  const emptyResult = await empty.call("qa_result", {});
+  assertToolSucceeded(emptyResult);
+  const emptyReadRunQaResult = (empty.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult;
+  assert.equal(typeof emptyReadRunQaResult, "function", "F6 Store.readRunQaResult is not implemented");
+  assert.deepEqual(JSON.parse(emptyReadRunQaResult(empty.runId)!.qa_result), { class: "inconclusive", reason: "missing_totals" });
+
+  const wrongType = await qaResultFixture(t, { runId: "f6-qa-wrong-type" }); t.after(() => wrongType.close());
+  const wrongTypeResult = await wrongType.call("qa_result", { tests_run: "1", failures: 0, failure_names: [], error: undefined });
+  assertToolSucceeded(wrongTypeResult);
+  const wrongTypeRow = (wrongType.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(wrongType.runId);
+  assert.deepEqual(JSON.parse(wrongTypeRow!.qa_result), { class: "inconclusive", reason: "invalid_totals" });
+
+  const missingKeys = await qaResultFixture(t, { runId: "f6-qa-missing-keys" }); t.after(() => missingKeys.close());
+  const missingKeysResult = await missingKeys.call("qa_result", { tests_run: 1, failures: 0 });
+  assertToolSucceeded(missingKeysResult);
+  const missingKeysRow = (missingKeys.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(missingKeys.runId);
+  assert.deepEqual(JSON.parse(missingKeysRow!.qa_result), { class: "green", tests_run: 1, failures: 0, failure_names: [] });
+});
+
+test("F6: an identical qa_result is a no-op", async t => {
+  // Controller fix-round-2 decision C: use the byte-identical valid payload twice, plus a
+  // reordered-keys copy of it (still the same value — key order is not part of the payload's
+  // identity), rather than two different-shaped payloads that happen to classify alike.
+  const f = await qaResultFixture(t); t.after(() => f.close());
+  const readRunQaResult = (f.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string; recorded_at: number } | undefined }).readRunQaResult;
+  assert.equal(typeof readRunQaResult, "function", "F6 Store.readRunQaResult is not implemented");
+  const payload = { tests_run: 10, failures: 0, failure_names: [], error: undefined };
+  const first = await f.call("qa_result", payload);
+  assertToolSucceeded(first);
+  const firstRow = readRunQaResult(f.runId);
+  const second = await f.call("qa_result", payload);
+  assertToolSucceeded(second);
+  const secondRow = readRunQaResult(f.runId);
+  assert.deepEqual(secondRow, firstRow, "an identical classified result must leave recorded_at unchanged");
+
+  const reordered = { error: undefined, failure_names: [], failures: 0, tests_run: 10 };
+  const third = await f.call("qa_result", reordered);
+  assertToolSucceeded(third);
+  const thirdRow = readRunQaResult(f.runId);
+  assert.deepEqual(thirdRow, firstRow, "a reordered-keys copy of the same payload is still the same value");
+});
+
+test("F6: a conflicting qa_result is refused", async t => {
+  const f = await qaResultFixture(t); t.after(() => f.close());
+  const readRunQaResult = (f.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string; recorded_at: number } | undefined }).readRunQaResult;
+  assert.equal(typeof readRunQaResult, "function", "F6 Store.readRunQaResult is not implemented");
+  const first = await f.call("qa_result", { tests_run: 10, failures: 0, failure_names: [], error: undefined });
+  assertToolSucceeded(first);
+  const firstRow = readRunQaResult(f.runId);
+  const conflicting = await f.call("qa_result", { tests_run: 10, failures: 1, failure_names: ["unit-linux"], error: undefined });
+  assertToolFailed(conflicting);
+  assert.deepEqual(readRunQaResult(f.runId), firstRow, "a conflicting result must leave the stored row and recorded_at unchanged");
+});
+
+test("F6: a qa worker without queue scope sees qa_result", async t => {
+  const f = await qaResultFixture(t, { scopes: [] }); t.after(() => f.close());
+  const list = await f.list();
+  const names = list.result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(names.includes("qa_result"), "qa_result must be registered beside the queue tools, not inside registerQueueTools");
+  assert.ok(!names.includes("merge_queue_next"), "this fixture intentionally has no queue scope");
+});

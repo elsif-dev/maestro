@@ -3,9 +3,9 @@ import { posix } from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
-import { PortConflictError } from "./store.ts";
+import { canonicalQaResult, PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, BatchQa, BatchQaInsert, BatchQaOutcome, BatchQaPhase, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, RunQaResult, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { isFeatureAudit } from "../feature/gate-audit-events.ts";
 import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 import { createPaneRegistry } from "./panes.ts";
@@ -76,6 +76,9 @@ const QUEUE_LOCK_COLS = ["session", "workspace", "heartbeat_at", "generation", "
 const QUEUE_LOCK_JSON = new Set(["pane_ref", "run_allowlist"]);
 const QUEUE_NON_TERMINAL = "state NOT IN ('merged', 'failed', 'dequeued')";
 const BATCH_MEMBER_TERMINAL = ["merged", "failed"];
+// Every state with no queue work left. A batch whose members are all settled can never progress.
+const BATCH_MEMBER_SETTLED = ["merged", "failed", "bounced", "dequeued"];
+const QA_PHASES = new Set<BatchQaPhase>(["classify", "confirm"]);
 
 function enc(v: unknown, json: boolean): Cell {
   if (v === undefined || v === null) return null;
@@ -439,6 +442,45 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     return Number(db.prepare(sql).run(...args).changes) > 0;
   }
 
+  function isQaAttempt(attempt: number): attempt is 1 | 2 {
+    return attempt === 1 || attempt === 2;
+  }
+
+  function isUniqueConstraint(error: unknown): boolean {
+    return /UNIQUE constraint failed/.test((error as { message?: string }).message ?? "");
+  }
+
+  function failureNamesJson(names: readonly string[] | undefined): string | null {
+    if (names === undefined) return null;
+    if (!names.every(name => typeof name === "string")) throw new Error("merge queue: failure_names must be strings");
+    return JSON.stringify(names);
+  }
+
+  function batchQaFromRow(row: Row): BatchQa {
+    const qa: BatchQa = {
+      id: Number(row.id),
+      batchId: Number(row.batch_id),
+      memberKey: row.member_key as string,
+      baseTree: row.base_tree as string,
+      phase: row.phase as BatchQaPhase,
+      attempt: Number(row.attempt) as 1 | 2,
+      state: row.state as BatchQa["state"],
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+    if (row.class != null) qa.class = row.class as BatchQa["class"];
+    if (row.tested_tree != null) qa.testedTree = row.tested_tree as string;
+    if (row.qa_run_id != null) qa.qaRunId = row.qa_run_id as string;
+    if (row.failure_count != null) qa.failureCount = Number(row.failure_count);
+    if (row.failure_names != null) qa.failureNames = JSON.parse(row.failure_names as string) as string[];
+    if (row.inconclusive_reason != null) qa.inconclusiveReason = row.inconclusive_reason as string;
+    return qa;
+  }
+
+  function runQaRow(row: { run_id: string; qa_result: string; recorded_at: number | bigint }): RunQaResult {
+    return { run_id: row.run_id, qa_result: row.qa_result, recorded_at: Number(row.recorded_at) };
+  }
+
   const store: Store = {
     tx,
     gateEvents: {
@@ -648,6 +690,19 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
     getRun(id) {
       const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
       return row ? runFromRow(row) : undefined;
+    },
+    recordRunQaResult(runId, qa, at) {
+      return tx(() => {
+        const canonical = canonicalQaResult(qa);
+        const existing = db.prepare("SELECT run_id, qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { run_id: string; qa_result: string; recorded_at: number | bigint } | undefined;
+        if (existing) return runQaRow(existing);
+        db.prepare("INSERT INTO run_qa_results (run_id, qa_result, recorded_at) VALUES (?, ?, ?)").run(runId, canonical, at);
+        return { run_id: runId, qa_result: canonical, recorded_at: at };
+      });
+    },
+    readRunQaResult(runId) {
+      const row = db.prepare("SELECT run_id, qa_result, recorded_at FROM run_qa_results WHERE run_id = ?").get(runId) as { run_id: string; qa_result: string; recorded_at: number | bigint } | undefined;
+      return row ? runQaRow(row) : undefined;
     },
     listRuns(f) {
       const conds: string[] = [];
@@ -861,7 +916,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               const row = db.prepare(`SELECT 1 FROM merge_queue_batch_members m JOIN merge_queue_batches b ON b.id = m.batch_id WHERE m.entry_id = ? AND m.removed_at IS NULL AND b.state = 'open'`).get(entryId);
               if (row) throw new Error("merge queue: entry has active membership");
             }
-            db.prepare("INSERT INTO merge_queue_batches (state, base_tree, stack_worktree, inconclusive_retries, claimed_at, updated_at) VALUES ('open', ?, ?, 0, ?, ?)").run(base, input.stack_worktree ?? null, input.at, input.at);
+            db.prepare("INSERT INTO merge_queue_batches (state, base_tree, stack_worktree, inconclusive_retries, claimed_at, updated_at, original_base_tree) VALUES ('open', ?, ?, 0, ?, ?, ?)").run(base, input.stack_worktree ?? null, input.at, input.at, base);
             const id = Number((db.prepare("SELECT last_insert_rowid() AS id").get() as { id: number | bigint }).id);
             const ins = db.prepare("INSERT INTO merge_queue_batch_members (batch_id, entry_id, position) VALUES (?, ?, ?)");
             for (let i = 0; i < input.entry_ids.length; i++) ins.run(id, input.entry_ids[i]!, i);
@@ -1014,8 +1069,26 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               const entry = store.mergeQueue.get(m.entry_id);
               if (!entry || !BATCH_MEMBER_TERMINAL.includes(entry.state)) return false;
             }
+            // Clear an F6 bisect cursor on the same row that closes. Leave every other cursor,
+            // including `uncertain_merge:`, untouched.
             return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
-              duration_ms = ? - claimed_at, updated_at = ? WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+              duration_ms = ? - claimed_at, updated_at = ?,
+              resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
+              WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
+          });
+        },
+        closeSettled(id, at) {
+          return tx(() => {
+            const batch = store.mergeQueue.batches.readOpen({ id });
+            if (!batch) return false;
+            for (const m of batch.members) {
+              const entry = store.mergeQueue.get(m.entry_id);
+              if (!entry || !BATCH_MEMBER_SETTLED.includes(entry.state)) return false;
+            }
+            return Number(db.prepare(`UPDATE merge_queue_batches SET state = 'closed', closed_at = ?,
+              duration_ms = ? - claimed_at, updated_at = ?,
+              resolve_cursor = CASE WHEN resolve_cursor LIKE 'bisect:%' THEN NULL ELSE resolve_cursor END
+              WHERE id = ? AND state = 'open'`).run(at, at, at, id).changes) > 0;
           });
         },
         recordIncident(input) {
@@ -1083,6 +1156,113 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const row = db.prepare("SELECT batch_id FROM merge_queue_batch_members WHERE entry_id = ? ORDER BY batch_id DESC LIMIT 1")
             .get(entryId) as { batch_id: number } | undefined;
           return row?.batch_id;
+        },
+        recordOriginalBaseIfAbsent(id, tree, at) {
+          if (!tree.trim()) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batches SET original_base_tree = ?, updated_at = ?
+            WHERE id = ? AND state = 'open' AND original_base_tree IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM merge_queue_batch_members m
+                JOIN merge_queue q ON q.id = m.entry_id
+                WHERE m.batch_id = merge_queue_batches.id AND q.state = 'merged'
+              )`).run(tree, at, id).changes) > 0;
+        },
+        abortOpen(at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET aborted_at = ?, updated_at = ?
+            WHERE state = 'open' AND aborted_at IS NULL`).run(at, at).changes);
+        },
+        clearAborted(at) {
+          return Number(db.prepare(`UPDATE merge_queue_batches SET aborted_at = NULL, updated_at = ?
+            WHERE state = 'open' AND aborted_at IS NOT NULL`).run(at).changes);
+        },
+        clearHeads(id, entryIds, at) {
+          return tx(() => {
+            if (entryIds.length === 0) return false;
+            const seen = new Set<number>();
+            for (const entryId of entryIds) {
+              if (seen.has(entryId)) return false;
+              seen.add(entryId);
+            }
+            const open = db.prepare("SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open'").get(id);
+            if (!open) return false;
+            const live = new Set((db.prepare("SELECT entry_id FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL").all(id) as { entry_id: number }[]).map(member => member.entry_id));
+            for (const entryId of entryIds) if (!live.has(entryId)) return false;
+            const update = db.prepare("UPDATE merge_queue_batch_members SET head_sha = NULL, pushed_sha = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            for (const entryId of entryIds) update.run(id, entryId);
+            db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return true;
+          });
+        },
+        advanceBase(batchId, fromBase, toBase, at) {
+          if (!toBase.trim()) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batches SET base_tree = ?, updated_at = ?
+            WHERE id = ? AND state = 'open' AND base_tree = ?`).run(toBase, at, batchId, fromBase).changes) > 0;
+        },
+        insertQa(row: BatchQaInsert) {
+          if (!QA_PHASES.has(row.phase) || !isQaAttempt(row.attempt)) return false;
+          if (row.class !== undefined && row.class !== "green" && row.class !== "real_red" && row.class !== "inconclusive") return false;
+          if (row.class === "inconclusive" && (typeof row.inconclusiveReason !== "string" || row.inconclusiveReason.length === 0)) return false;
+          const classified = row.class !== undefined;
+          let failureNames: string | null;
+          try { failureNames = classified ? failureNamesJson(row.failureNames) : null; }
+          catch { return false; }
+          try {
+            db.prepare(`INSERT INTO merge_queue_batch_qa
+              (batch_id, member_key, base_tree, phase, attempt, state, class, tested_tree, qa_run_id, failure_count, failure_names, inconclusive_reason, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+              .run(row.batchId, row.memberKey, row.baseTree, row.phase, row.attempt,
+                classified ? "classified" : "dispatched",
+                row.class ?? null,
+                classified ? (row.testedTree ?? null) : null,
+                row.qaRunId ?? null,
+                classified ? (row.failureCount ?? null) : null,
+                failureNames,
+                row.class === "inconclusive" ? row.inconclusiveReason ?? null : null,
+                row.at, row.at);
+            return true;
+          } catch (error) {
+            if (isUniqueConstraint(error)) return false;
+            throw error;
+          }
+        },
+        attachQaMemoRun(batchId, memberKey, baseTree, phase, attempt, runId, at) {
+          if (!runId.trim()) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batch_qa SET qa_run_id = ?, updated_at = ?
+            WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ? AND attempt = ?
+              AND state = 'dispatched' AND qa_run_id IS NULL`).run(runId, at, batchId, memberKey, baseTree, phase, attempt).changes) > 0;
+        },
+        qaFor(batchId, memberKey, baseTree, phase) {
+          return (db.prepare(`SELECT * FROM merge_queue_batch_qa
+            WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
+            ORDER BY attempt`).all(batchId, memberKey, baseTree, phase) as Row[]).map(batchQaFromRow);
+        },
+        hasClassifyRow(batchId, memberKey, qaRunId) {
+          return db.prepare(`SELECT 1 FROM merge_queue_batch_qa
+            WHERE batch_id = ? AND member_key = ? AND phase = 'classify' AND qa_run_id IS ? LIMIT 1`)
+            .get(batchId, memberKey, qaRunId ?? null) !== undefined;
+        },
+        classifyQa(batchId, memberKey, baseTree, phase, attempt, outcome: BatchQaOutcome, at) {
+          if (!QA_PHASES.has(phase) || !isQaAttempt(attempt)) return false;
+          if (outcome.class !== "green" && outcome.class !== "real_red" && outcome.class !== "inconclusive") return false;
+          if (outcome.class === "inconclusive" && (typeof outcome.inconclusiveReason !== "string" || outcome.inconclusiveReason.length === 0)) return false;
+          let failureNames: string | null;
+          try { failureNames = failureNamesJson(outcome.failureNames); }
+          catch { return false; }
+          return Number(db.prepare(`UPDATE merge_queue_batch_qa SET
+            state = 'classified', class = ?, tested_tree = ?, qa_run_id = COALESCE(?, qa_run_id),
+            failure_count = ?, failure_names = ?, inconclusive_reason = ?, updated_at = ?
+            WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ? AND attempt = ? AND state = 'dispatched'`)
+            .run(outcome.class, outcome.testedTree ?? null, outcome.qaRunId ?? null,
+              outcome.failureCount ?? null, failureNames,
+              outcome.class === "inconclusive" ? outcome.inconclusiveReason ?? null : null,
+              at, batchId, memberKey, baseTree, phase, attempt).changes) > 0;
+        },
+        vanishQa(batchId, memberKey, baseTree, phase, attempt, at) {
+          if (!QA_PHASES.has(phase) || !isQaAttempt(attempt)) return false;
+          return Number(db.prepare(`UPDATE merge_queue_batch_qa SET
+            state = 'vanished', class = 'inconclusive', inconclusive_reason = 'timeout', updated_at = ?
+            WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ? AND attempt = ? AND state = 'dispatched'`)
+            .run(at, batchId, memberKey, baseTree, phase, attempt).changes) > 0;
         },
         recentDurations(cap) {
           if (typeof cap !== "number" || !Number.isInteger(cap) || cap < 1) throw new Error("merge queue: cap must be a positive integer");

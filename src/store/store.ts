@@ -6,7 +6,7 @@ import type { BudgetSnapshot } from "../budget/source.ts";
 import type { FinalStatus } from "../dispatch/report.ts";
 import type { LoadVerdict } from "../lease/load-verdict.ts";
 import type { Cohort, CommandSampleKind, ThroughputWindow } from "../lease/throughput-types.ts";
-import type { QaClass } from "../queue/boundaries.ts";
+import type { ClassifiedQa, QaClass } from "../queue/boundaries.ts";
 import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 
 export type { Cohort, CommandSampleKind };
@@ -124,12 +124,63 @@ export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
 export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string; pushed_sha?: string };
-export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
+export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; original_base_tree?: string; aborted_at?: number; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
 export type BatchIncidentState = "pending_comparison" | "confirmed_mismatch";
 export type BatchIncident = {
   id: number; batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string;
   actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; detectedAt: number;
 };
+export type BatchQaPhase = "classify" | "confirm";
+export type BatchQaState = "dispatched" | "classified" | "vanished";
+export type BatchQa = {
+  id: number;
+  batchId: number;
+  memberKey: string;
+  baseTree: string;
+  phase: BatchQaPhase;
+  attempt: 1 | 2;
+  state: BatchQaState;
+  class?: QaClass;
+  testedTree?: string;
+  qaRunId?: string;
+  failureCount?: number;
+  failureNames?: string[];
+  inconclusiveReason?: string;
+  createdAt: number;
+  updatedAt: number;
+};
+/** A new memo row. Omit `class` to insert `dispatched`; set `class` to insert `classified` (an F4 copy). */
+export type BatchQaInsert = {
+  batchId: number;
+  memberKey: string;
+  baseTree: string;
+  phase: BatchQaPhase;
+  attempt: 1 | 2;
+  at: number;
+  qaRunId?: string;
+  class?: QaClass;
+  testedTree?: string;
+  failureCount?: number;
+  failureNames?: string[];
+  inconclusiveReason?: string;
+};
+/** Fields copied onto a `dispatched` memo when it becomes `classified`. */
+export type BatchQaOutcome = {
+  class: QaClass;
+  testedTree?: string;
+  qaRunId?: string;
+  failureCount?: number;
+  failureNames?: string[];
+  inconclusiveReason?: string;
+};
+/** One `run_qa_results` row. `qa_result` is the canonical JSON string. */
+export type RunQaResult = { run_id: string; qa_result: string; recorded_at: number };
+
+/** Canonical `run_qa_results.qa_result` JSON. Key order is part of the conflict check. */
+export function canonicalQaResult(qa: ClassifiedQa): string {
+  if (qa.class === "inconclusive") return JSON.stringify({ class: qa.class, reason: qa.reason });
+  return JSON.stringify({ class: qa.class, tests_run: qa.tests_run, failures: qa.failures, failure_names: qa.failure_names });
+}
 export type QueueLock = { session?: string; workspace?: string; heartbeat_at: number; generation?: number; state?: "legacy" | "launching" | "running"; driver_id?: string; driver_pid?: number; driver_start?: string; run_id?: string; pane_ref?: unknown; launch_at?: number; run_allowlist?: string[]; empty_seen_at?: number; stalled_reason?: string; stalled_at?: number };
 export type SessionState = "kicked_off" | "finalizing" | "partial" | "finalized";
 export type SessionMarker = { id: number; mainSha: string; startedAt: number; finishedAt?: number; state: SessionState; prepareSeq: number };
@@ -236,6 +287,9 @@ export interface Store {
   gateEvents: GateEvents;
   insertRun(r: Run): void;
   getRun(id: string): Run | undefined;
+  /** Inserts the canonical JSON, or returns the stored row when one already exists. A different JSON is left in place. */
+  recordRunQaResult(runId: string, qa: ClassifiedQa, at: number): RunQaResult;
+  readRunQaResult(runId: string): RunQaResult | undefined;
   listRuns(f: { active?: boolean; since?: number; tags?: Record<string, string> }): Run[];
   insertAttempt(a: Attempt): void;
   getAttempt(run: string, n: number): Attempt | undefined;
@@ -328,6 +382,8 @@ export interface Store {
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
       replaceBaseAndExpectedTrees(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
       closeTerminal(id: number, at: number): boolean;
+      /** Closes an open batch whose unremoved members are all merged, failed, bounced or dequeued. Clears a `bisect:` cursor. */
+      closeSettled(id: number, at: number): boolean;
       recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
       latestUnresolvedIncident(): BatchIncident | undefined;
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
@@ -337,6 +393,26 @@ export interface Store {
       recordSourceSha(id: number, entryId: number, sourceSha: string, at: number): boolean;
       sourceShaOf(id: number, entryId: number): string | undefined;
       forEntry(entryId: number): number | undefined;
+      /** Sets `original_base_tree` on an open batch whose column is null, when `tree` is non-empty and no member is `merged`. */
+      recordOriginalBaseIfAbsent(id: number, tree: string, at: number): boolean;
+      /** Sets `aborted_at` on every open batch that does not already have it. Returns how many rows changed. */
+      abortOpen(at: number): number;
+      /** Clears `aborted_at` on every open batch (an operator resume). Returns how many rows changed. */
+      clearAborted(at: number): number;
+      /** Nulls `head_sha` and `pushed_sha` for an unremoved subset. An empty list, a duplicate, an unknown id, or a removed member writes nothing. */
+      clearHeads(id: number, entryIds: readonly number[], at: number): boolean;
+      /** Compare-and-set `base_tree` on an open batch. Updates only `base_tree` and `updated_at`. */
+      advanceBase(batchId: number, fromBase: string, toBase: string, at: number): boolean;
+      /** Inserts one memo row. Returns false when the unique key is already stored. */
+      insertQa(row: BatchQaInsert): boolean;
+      attachQaMemoRun(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, runId: string, at: number): boolean;
+      qaFor(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase): BatchQa[];
+      /** True when a classify memo for this member list carries this F4 run id, on any base. */
+      hasClassifyRow(batchId: number, memberKey: string, qaRunId: string | null | undefined): boolean;
+      /** Moves one `dispatched` row to `classified`. A second call returns false and writes nothing. */
+      classifyQa(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, outcome: BatchQaOutcome, at: number): boolean;
+      /** Moves one `dispatched` row to `vanished` with class `inconclusive` and reason `timeout`. */
+      vanishQa(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, at: number): boolean;
       /** Newest closed classed `duration_ms` values, length at most `cap`. Does not prune. */
       recentDurations(cap: number): number[];
     };

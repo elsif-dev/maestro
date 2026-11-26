@@ -2,6 +2,7 @@ export type ProbeSnapshot = {
   load1: number | null;
   freeMemBytes: number | null;
   cpuPressure?: number | null;
+  cpuBusy?: number | null;
   cores?: number | null;
 };
 
@@ -10,6 +11,7 @@ type HostProbe = {
   freeMemBytes: () => number | null;
   cores: () => number;
   cpuPressure?: () => number | null;
+  cpuBusy?: () => number | null;
 };
 
 export const PSI_LOW_THRESHOLD = 20;
@@ -25,10 +27,9 @@ function hasCpuHeadroom(
 ): boolean {
   let cpuBusy = snapshot.load1 ?? 0;
   const pressure = snapshot.cpuPressure;
-  if (pressure != null && snapshot.cores != null) {
-    if (pressure >= PSI_VETO_THRESHOLD) return false;
-    if (pressure <= PSI_LOW_THRESHOLD) cpuBusy = (pressure / 100) * snapshot.cores;
-  }
+  if (pressure != null && pressure >= PSI_VETO_THRESHOLD) return false;
+  if (snapshot.cpuBusy != null) cpuBusy = snapshot.cpuBusy;
+  else if (pressure != null && snapshot.cores != null && pressure <= PSI_LOW_THRESHOLD) cpuBusy = (pressure / 100) * snapshot.cores;
   const reservedWidth = granted.reduce((total, lease) => total + lease.width, 0);
   return Math.max(cpuBusy, reservedWidth) + request.width <= threshold;
 }
@@ -82,6 +83,16 @@ export function readSnapshot(probe: HostProbe): ProbeSnapshot & { cores: number 
       // A failed probe reading is unknown; the other readings remain usable.
     }
     snapshot.cpuPressure = cpuPressure;
+  }
+  if (typeof probe.cpuBusy === "function") {
+    let cpuBusy: number | null = null;
+    try {
+      const value = probe.cpuBusy();
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) cpuBusy = value;
+    } catch {
+      // A failed probe reading is unknown; the other readings remain usable.
+    }
+    snapshot.cpuBusy = cpuBusy;
   }
   return snapshot;
 }

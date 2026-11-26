@@ -53,6 +53,7 @@ export function enqueueEntry(
       })) {
         throw new QueueError(`merge queue: pr ${e.pr} changed state concurrently`, "illegal_transition");
       }
+      if (existing.state === "bounced") dropSoloBatchOf(store, now, existing.id);
     }
     const entry = store.mergeQueue.get(existing.id)!;
     return { entry, created: false, position: position(store, e.pr) };
@@ -141,12 +142,57 @@ export function dequeueEntry(store: Store, now: number, pr: number): QueueEntry 
 
 export function resetActive(store: Store, now: number): QueueEntry[] {
   return store.tx(() => {
-    const active = store.mergeQueue.list({}).filter((e) => isActive(e.state));
+    // A claimed multi-member batch is owned by F6's bisect loop across run boundaries. Its
+    // members keep their in-flight states; a one-entry batch still goes back to `queued`.
+    const claimed = new Set<number>();
+    for (const batch of store.mergeQueue.batches.listOpen()) {
+      if (store.mergeQueue.batches.claimedMemberCount(batch.id) < 2) continue;
+      for (const member of batch.members) claimed.add(member.entry_id);
+    }
+    const active = store.mergeQueue.list({}).filter((e) => isActive(e.state) && !claimed.has(e.id));
     for (const entry of active) {
       if (!store.mergeQueue.cas(entry.id, { state: entry.state }, { state: "queued", updated_at: now })) {
         throw new QueueError(`merge queue: pr ${entry.pr} changed state concurrently`, "illegal_transition");
       }
+      dropSoloBatchOf(store, now, entry.id);
     }
     return active.map((entry) => store.mergeQueue.get(entry.id)!);
+  });
+}
+
+/**
+ * Close open batches with no queue work left: every unremoved member is merged, failed, bounced
+ * or dequeued. `only` narrows the sweep. Returns the closed batch ids.
+ */
+export function closeSettledBatches(store: Store, now: number, only?: (batch: MergeQueueBatch) => boolean): number[] {
+  return store.tx(() => {
+    const closed: number[] = [];
+    for (const batch of store.mergeQueue.batches.listOpen()) {
+      if (only && !only(batch)) continue;
+      if (store.mergeQueue.batches.closeSettled(batch.id, now)) closed.push(batch.id);
+    }
+    return closed;
+  });
+}
+
+/**
+ * A requeued entry starts over, so the one-entry qa batch its last verdict opened is spent. Left
+ * open, it holds a consumed verdict the next attempt collides with and blocks every later claim.
+ */
+export function dropSoloBatchOf(store: Store, now: number, entryId: number): void {
+  store.tx(() => {
+    const batch = store.mergeQueue.batches.readOpen({ entry_id: entryId });
+    if (batch && store.mergeQueue.batches.claimedMemberCount(batch.id) === 1
+      && store.mergeQueue.batches.removeMember(batch.id, entryId, now)) {
+      store.mergeQueue.batches.closeEmpty(batch.id, now);
+    }
+  });
+}
+
+/** Close the one-entry batch an entry's qa verdict opened, once that entry has settled. */
+export function closeSoloBatchOf(store: Store, now: number, entryId: number): void {
+  store.tx(() => {
+    const batch = store.mergeQueue.batches.readOpen({ entry_id: entryId });
+    if (batch && store.mergeQueue.batches.claimedMemberCount(batch.id) === 1) store.mergeQueue.batches.closeSettled(batch.id, now);
   });
 }
