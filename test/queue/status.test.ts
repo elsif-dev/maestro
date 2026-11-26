@@ -9,6 +9,35 @@ import { createF6QaMap, type F6QaPhase } from "../helpers/f6-qa-map.ts";
 import { createF6StackBoundary, f6DerivedTree, type F6MergeOutcome } from "../helpers/f6-stack.ts";
 import { transition } from "../../src/queue/queue.ts";
 
+test("S24: removal reuses the F5 status projection without new keys", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const topLevel = await queueStatus(p.ctx());
+  assert.equal(Object.hasOwn(topLevel as object, "needs_retest"), false);
+
+  const dequeued = p.store.mergeQueue.insert({ pr: 491, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "dequeued", updated_at: 1 });
+  const survivor = p.store.mergeQueue.insert({ pr: 492, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [dequeued.id, survivor.id], at: 3 });
+  assert.equal(p.store.mergeQueue.batches.removeMember(batch.id, dequeued.id, 4), true);
+  const reason = `restacked after PR #${dequeued.pr} removal; new QA required`;
+  assert.equal(p.store.mergeQueue.cas(survivor.id, { state: "testing" }, { state: "testing", reason, updated_at: 4 }), true);
+
+  const result = await queueStatus(p.ctx());
+  for (const row of result.entries) assert.equal(Object.hasOwn(row as object, "needs_retest"), false);
+  const dequeuedRow = result.entries.find(e => e.id === dequeued.id);
+  const survivorRow = result.entries.find(e => e.id === survivor.id) as (typeof survivor & { batch_id?: string; batch_activity?: string }) | undefined;
+  assert.equal((dequeuedRow as typeof dequeued & { batch_id?: string } | undefined)?.batch_id, `batch-${batch.id}`, "forEntry still supplies batch_id on a dequeued row");
+  assert.equal(survivorRow?.batch_activity, reason, "the removal reason projects through the existing batch_activity rule");
+
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${survivor.id}@base`, 5), true);
+  const withCursor = await queueStatus(p.ctx());
+  const withCursorRow = withCursor.entries.find(e => e.id === survivor.id) as typeof survivorRow;
+  assert.match(withCursorRow?.batch_activity ?? "", /^bisect PRs /, "a live bisect cursor projects its own line");
+  assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, null, 6), true);
+  const afterClear = await queueStatus(p.ctx());
+  const afterClearRow = afterClear.entries.find(e => e.id === survivor.id) as typeof survivorRow;
+  assert.equal(afterClearRow?.batch_activity, reason, "clearing the bisect cursor must stop the bisect line and fall back to the removal reason");
+});
+
 const sha = "1b2c3d4e5f60718293a4b5c6d7e8f90123456789";
 const expected = "8a3f9c20d14b672e9f0c31a86bd47210c5e83f61";
 const actual = "5c71e8a204df9361b0c72f48a9e31d605f2a7c19";

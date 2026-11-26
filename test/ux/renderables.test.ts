@@ -67,3 +67,13 @@ test('F10 S12 index refs through a symlinked mockups root are unsafe', async () 
     ]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('#297 a missing mockups root hashes as zero renderables', async () => {
+  const { hashRenderables } = await import('../../src/ux/renderables.ts');
+  const root = tempDir('maestro-renderables-missing-');
+  const empty = join(root, 'empty');
+  mkdirSync(empty);
+  const missing = hashRenderables(join(root, 'mockups'));
+  assert.deepEqual(missing.files, []);
+  assert.equal(missing.digest, hashRenderables(empty).digest);
+});

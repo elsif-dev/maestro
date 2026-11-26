@@ -31,8 +31,10 @@ import { canonicalPath } from "../queue/stack.ts";
 import { createHeadManifest } from "../queue/head-manifest.ts";
 import { createMergeBoundary } from "../queue/merge-boundary.ts";
 import { mergeBatch } from "../queue/batch-merge.ts";
+import { gitMergedDiff } from "../queue/merged-diff.ts";
 import { restackSurvivors } from "../queue/batch-restack.ts";
 import { classifyQa, type WorkerBatchSeams } from "../queue/boundaries.ts";
+import { batchQaDispatchOptions, batchReviewerDispatchOptions } from "../queue/retest-dispatch.ts";
 import { createStackGitBoundary } from "../queue/stack-git.ts";
 import { git as worktreeGit } from "../worktree/worktree.ts";
 import { prClient } from "../pr/github-pr.ts";
@@ -54,6 +56,7 @@ import { readReadiness, readinessFor } from "../feature/signoff.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { probeReadiness } from "../feature/readiness-probe.ts";
 import { createExplicitLeaseService, type OwnerIdentity } from "../lease/explicit.ts";
+import { liveWorkerAttempt } from "../dispatch/live.ts";
 import type { HistoryReader } from "../lease/size.ts";
 import type { LeaseDeps } from "../lease/db.ts";
 import { registerLeaseTools } from "./tools.ts";
@@ -277,7 +280,7 @@ export function createWorkerServer(d: Deps): McpServer {
       const attempt = d.store.attempts(runId).at(-1);
       const caller = d.resolveCaller?.();
       const owner = { ownerKey: `run:${runId}`, checkout: caller?.checkout ?? run?.checkout ?? "", runId, attemptN: attempt?.n ?? null, priority: runLeasePriority(run) };
-      if (!run || run.status !== "running" || !attempt || attempt.exit_code !== undefined || attempt.pid === undefined || attempt.pid_start === undefined) {
+      if (!liveWorkerAttempt(run, attempt)) {
         if (requireHolder) throw new InboxError("worker run has no live attempt");
         return owner;
       }
@@ -597,11 +600,8 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       const { stack, tip } = preparedBatchStack(ctx, d, runId, batch);
       const fingerprint = createHash("sha256").update(JSON.stringify([batch.id, batch.base_tree, trees])).digest("hex");
       const tags = { ...a.tags, queue_batch_id: String(batch.id), queue_attempt: fingerprint };
-      const opts: Parameters<typeof dispatch>[1] = {
-        role: a.role, brief: a.brief, cwd, detach: true, worktree: false,
-        tags, queueChildOf: runId,
-      };
-      if (a.label !== undefined) opts.label = a.label;
+      const base = { brief: a.brief, cwd, generationRunId: runId, label: a.label, tags };
+      let opts: Parameters<typeof dispatch>[1];
       let key: string;
       let reviewerEntryId: number | undefined;
       if (a.role === "qa") {
@@ -613,9 +613,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
           paths = (d.combinedDiffPaths ?? combinedDiffPaths)(batch.base_tree, tip, stack);
           if (!Array.isArray(paths) || !paths.every(p => typeof p === "string")) throw new QueueDenied("combined diff paths are invalid");
         } catch (error) { throw new QueueDenied(error instanceof Error ? error.message : String(error)); }
-        opts.test = true;
-        opts.setup = batchSetupNeeded(paths);
-        opts.leasePriority = MERGE_QUEUE_LEASE_PRIORITY;
+        opts = batchQaDispatchOptions({ ...base, setup: batchSetupNeeded(paths) });
         key = `qa:${batch.id}:${fingerprint}`;
         if (launched.has(key)) throw new QueueDenied("batch child launch already attempted");
         const survivors = batch.members.filter(m => !m.removed_at)
@@ -653,6 +651,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
           !ctx.store.mergeQueue.batches.headOf(batch.id, member.entry_id)) {
           throw new QueueDenied("batch member has no recorded stacked head");
         }
+        opts = batchReviewerDispatchOptions(base);
         reviewerEntryId = member.entry_id;
         key = `reviewer:${batch.id}:${member.entry_id}:${fingerprint}`;
       }
@@ -817,7 +816,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       });
       const boundaries = d.mergeBoundaries?.(batch) ?? {
         ...createMergeBoundary({ repo, mainRef, env: ctx.env, prMerge: member => prMerge(ctx, { cwd: member.worktree }) }),
-        store: ctx.store, clock, stack: stackBoundary, checkoutRoot: repo,
+        store: ctx.store, clock, stack: stackBoundary, diff: gitMergedDiff(repo, ctx.env), checkoutRoot: repo,
         lockIdentity: { run_id: runId, generation: lock.generation }, headManifest: manifest,
         approvalOf: (entry: QueueEntry) => {
           const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(m => m.entry_id === entry.id)?.review_run_id;

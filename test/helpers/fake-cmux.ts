@@ -15,6 +15,13 @@ export type FakeCmuxState = {
   notifications: Array<{ id: string; title: string; body: string; level: string; created_at_ms: number }>;
 };
 
+/**
+ * argv for a fake worker that stays running for as long as the test process lives, then exits.
+ * A fixed timer is a race: under full-suite load a multi-host test can outlast it, the fake prunes
+ * the dead worker's pane, and capacity checks see one pane fewer (#288).
+ */
+export const LIVE_WORKER_ARGV = [process.execPath, "-e", `setInterval(()=>{try{process.kill(${process.pid},0)}catch{process.exit(0)}},200)`];
+
 function lock<T>(path: string, fn: () => T): T {
   const wait = new Int32Array(new SharedArrayBuffer(4));
   while (true) { try { mkdirSync(path); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; Atomics.wait(wait, 0, 0, 10); } }

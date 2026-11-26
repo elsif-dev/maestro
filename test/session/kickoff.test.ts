@@ -54,6 +54,21 @@ test("kickoff resumes the queue only when queued entries exist", async () => {
   assert.ok(calls.includes("resume"));
 });
 
+test("#325: kickoff resumes the queue when a wrap-up stop left an entry in flight", async () => {
+  for (const state of ["integrating", "testing", "reviewing", "merging"]) {
+    const { ctx, deps, calls } = fixture();
+    deps.queueDriver.status = () => ({ entries: [{ state: "merged" }, { state }] });
+    await kickoff(deps, ctx);
+    assert.ok(calls.includes("resume"), `resume with a ${state} entry`);
+  }
+  for (const state of ["merged", "bounced", "failed", "dequeued"]) {
+    const { ctx, deps, calls } = fixture();
+    deps.queueDriver.status = () => ({ entries: [{ state }] });
+    await kickoff(deps, ctx);
+    assert.ok(!calls.includes("resume"), `no resume with only a ${state} entry`);
+  }
+});
+
 test("kickoff acquires and releases the repo session lease around each call, including cursor returns", async () => {
   const { ctx, deps, calls } = fixture();
   const result = await kickoff(deps, ctx);

@@ -39,6 +39,7 @@ import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueUpdate, queueW
 import { renderQueueStatus } from "../queue/render.ts";
 import { ensureQueueDriver, runQueueDriver } from "../queue/driver.ts";
 import type { QueueState } from "../store/store.ts";
+import { liveWorkerAttempt } from "../dispatch/live.ts";
 import { runAttempt } from "../runner/run.ts";
 import { adopt as adoptLease, release as releaseLease, type LeaseDeps } from "../lease/db.ts";
 import { claudeConfigDir, leaseDbPath } from "../config/home.ts";
@@ -353,7 +354,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       const runId = io.env.MAESTRO_RUN_ID;
       const run = runId ? ctx.store.getRun(runId) : undefined;
       const attempt = run ? ctx.store.attempts(run.id).at(-1) : undefined;
-      const associated = run?.status === "running" && attempt && attempt.ended_at === undefined;
+      const associated = liveWorkerAttempt(run, attempt) && attempt.ended_at === undefined;
       const reader = process.platform === "darwin"
         ? createDarwinReader({ run: (args) => {
           try { return { stdout: execFileSync("ps", args, { encoding: "utf8" }), status: 0 }; }
@@ -405,7 +406,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         try {
           const runId = resolveToken(ctx.store, io.env.MAESTRO_RUN_TOKEN).runId;
           const attempt = ctx.store.attempts(runId).at(-1);
-          if (ctx.store.getRun(runId)?.status === "running" && attempt?.exit_code === undefined && attempt?.pid !== undefined && attempt?.pid_start !== undefined) workerLease = lease;
+          if (liveWorkerAttempt(ctx.store.getRun(runId), attempt)) workerLease = lease;
         } catch { /* invalid tokens are handled by each worker tool */ }
         await runWorkerStdio({ store: ctx.store, token: io.env.MAESTRO_RUN_TOKEN, now: ctx.now, env: io.env, ctx, ...(workerLease ? { lease: workerLease } : {}) });
         return OK;
@@ -961,7 +962,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           return OK;
         }
         if (sub === "resume") {
-          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true });
+          const result = await ensureQueueDriver(ctx, undefined, { foreground: v.foreground === true, restartStalled: true, resumeAborted: true });
           if (v.foreground === true && result.status === "started" && result.driver_id) {
             await runQueueDriver(ctx, { driverId: result.driver_id,
               ...(result.recovered > 0 && result.recoveryReason ? { recovery: { count: result.recovered, reason: result.recoveryReason } } : {}) }, { out: line => {

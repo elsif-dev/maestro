@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import { dispatch as launch, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
+import { dispatch as launch, QUEUE_CHILD_TAG, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
 import { stop as stopRuns } from "../dispatch/stop.ts";
 import { wait as waitRun, type WaitResult } from "../dispatch/wait.ts";
 import { prMerge } from "../pr/merge.ts";
@@ -17,10 +17,13 @@ import { mergeBatch as mergeBatchBoundary, mergeStack as mergeStackBoundary } fr
 import { restackSurvivors } from "./batch-restack.ts";
 import { createHeadManifest } from "./head-manifest.ts";
 import { createMergeBoundary } from "./merge-boundary.ts";
-import { resetActive, transition } from "./queue.ts";
+import { closeSettledBatches, resetActive, transition } from "./queue.ts";
 import { queueDriverConclude } from "./ops.ts";
 import { resolve as resolveBatch, type ResolvePorts, type ResolveResult } from "./resolve.ts";
 import { canonicalPath } from "./stack.ts";
+import { dispatchRetest } from "./retest-dispatch.ts";
+import { gitMergedDiff } from "./merged-diff.ts";
+import { removeMemberAndRetest, reviewerRejection, type RemovalOutcome } from "./member-removal.ts";
 import { createStackGitBoundary, StackNotReadyError } from "./stack-git.ts";
 import { realRedReason } from "./verdict.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
@@ -239,11 +242,21 @@ function oneEntryBackstop(ctx: Ctx, batch: MergeQueueBatch): boolean {
   return true;
 }
 
-export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean; restartStalled?: boolean } = {}) {
+/**
+ * `resumeAborted` is an operator resume (`queue resume`, `merge_queue_resume`, session kickoff): it
+ * clears `aborted_at` so an aborted live batch resumes from its own state. Implicit ensures (enqueue,
+ * wait) leave an operator stop in place.
+ */
+export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>, options: { foreground?: boolean; restartStalled?: boolean; resumeAborted?: boolean } = {}) {
   const deps = { ...defaults(ctx), ...injected };
   const role = ctx.cfg.roles["merge-queue"];
   if (!role || !role.grants.queue) return { status: "configuration_error" as const, diagnostic: "merge-queue role is missing or lacks the queue grant" };
-  if (hasAbortedBatch(ctx)) return { status: "aborted" as const, reason: "merge queue was stopped" };
+  // An aborted batch with no work left has nothing to protect; it must not hold the stop forever.
+  closeSettledBatches(ctx.store, ctx.now(), batch => batch.aborted_at !== undefined);
+  if (hasAbortedBatch(ctx)) {
+    if (!options.resumeAborted) return { status: "aborted" as const, reason: "merge queue was stopped" };
+    ctx.store.mergeQueue.batches.clearAborted(ctx.now());
+  }
   const prior = ctx.store.mergeQueue.lock();
   if (prior?.stalled_reason && !options.restartStalled) {
     return { status: "stalled" as const, reason: prior.stalled_reason, stalled_at: prior.stalled_at, next_step: STALLED_NEXT_STEP };
@@ -294,6 +307,8 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
     if (lock?.driver_id !== prior?.driver_id || lock?.generation !== prior?.generation || lock?.state !== prior?.state) return undefined;
     const generation = (lock?.generation ?? 0) + 1;
     const driver_id = randomUUID();
+    // No driver is live here, so no merge path is about to close these itself.
+    closeSettledBatches(ctx.store, ctx.now());
     const recovered = resetActive(ctx.store, ctx.now()).length;
     ctx.store.mergeQueue.clearLock();
     ctx.store.mergeQueue.setLock({ driver_id, generation, state: "launching", heartbeat_at: ctx.now(), launch_at: ctx.now(),
@@ -547,7 +562,8 @@ async function takeOverBisect(
     });
     const mergeDeps: BatchMergeDeps & MergeBoundary = {
       ...boundary,
-      store: ctx.store, clock: { now: ctx.now }, stack, checkoutRoot: ctx.cfg.mainCheckout, lockIdentity: identity, headManifest,
+      store: ctx.store, clock: { now: ctx.now }, stack, diff: gitMergedDiff(ctx.cfg.mainCheckout, ctx.env),
+      checkoutRoot: ctx.cfg.mainCheckout, lockIdentity: identity, headManifest,
       approvalOf: (entry: QueueEntry) => {
         const reviewId = ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.find(member => member.entry_id === entry.id)?.review_run_id;
         const review = reviewId ? ctx.store.getRun(reviewId) : undefined;
@@ -586,6 +602,7 @@ async function takeOverBisect(
     ownerDirty: entry => prepare().stack.ownerDirty(entry),
     apply: (...args) => prepare().stack.apply(...args),
     resetStack: (...args) => prepare().stack.resetStack(...args),
+    checkoutTree: (...args) => prepare().stack.checkoutTree(...args),
     reprepareStack: (...args) => prepare().stack.reprepareStack?.(...args),
     preparedBaseCommit: id => prepare().stack.preparedBaseCommit!(id),
     removeStack: (...args) => prepare().stack.removeStack(...args),
@@ -688,12 +705,190 @@ async function takeOverBisect(
     writeLine(`[BISECT] batch ${batch.id}: ${result.kind}${result.kind === "done" ? "" : ` (${result.reason})`}`);
     if (result.kind === "stop") return { kind: "exit" };
     if (result.kind === "done") return { kind: "continue" };
-    // A handoff that changed durable state (for example a restack cleared the class) leaves the
-    // rest to the role run. Only a dispatched qa memo can make a no-op handoff worth polling.
-    if (progress() !== before) return { kind: "proceed" };
+    // A reviewer removal keeps the `precondition` string but is not F6's empty handoff.
+    // needs_retest and removal_entry_id are not part of the progress snapshot.
+    const settled = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+    const classCleared = Boolean(fresh.qa_class) && !settled?.qa_class;
+    if (removalPending(settled) || (settled?.needs_retest ?? 0) === 1 || classCleared || progress() !== before) {
+      return { kind: "proceed" };
+    }
     if (!hasLiveBisectQa(ctx, batch.id)) return { kind: "precondition" };
     await deps.sleep(BISECT_POLL_MS);
   }
+}
+
+function removalPending(batch: MergeQueueBatch | undefined): boolean {
+  return batch?.removal_entry_id != null;
+}
+
+function pendingOutcome(ctx: Ctx, entryId: number): RemovalOutcome {
+  const entry = ctx.store.mergeQueue.get(entryId);
+  if (entry?.state === "dequeued") return { kind: "dequeued" };
+  return { kind: "bounced", reason: entry?.reason?.trim() || "reviewer verdict is not approve" };
+}
+
+/**
+ * Concluded not-approves whose reviewer run is still attached and tagged as a child of this
+ * generation. A restack clears `review_run_id` when the survivor's own diff changes, so the driver
+ * must remember a rejection it has already observed: the next pass would otherwise miss it and
+ * let that PR into the retest stack.
+ */
+function generationRejections(ctx: Ctx, batch: MergeQueueBatch, generationRunId: string): { entryId: number; reason: string }[] {
+  const children = new Set(ctx.store.listRuns({ tags: { [QUEUE_CHILD_TAG]: generationRunId } })
+    .filter(run => run.role === "reviewer" && run.concluded_at !== undefined)
+    .map(run => run.id));
+  const found: { entryId: number; reason: string }[] = [];
+  for (const member of batch.members) {
+    if (!member.review_run_id || !children.has(member.review_run_id)) continue;
+    const entry = ctx.store.mergeQueue.get(member.entry_id);
+    if (!entry || settledStates.includes(entry.state)) continue;
+    const reason = reviewerRejection(ctx.store, batch, entry);
+    if (reason) found.push({ entryId: entry.id, reason });
+  }
+  return found;
+}
+
+function retestReady(ctx: Ctx, batch: MergeQueueBatch): boolean {
+  const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+  if (!current || current.aborted_at !== undefined || current.qa_run_id) return false;
+  if ((current.needs_retest ?? 0) !== 1 || removalPending(current)) return false;
+  return current.members.length > 0 && current.members.every(member => Boolean(member.expected_tree?.trim()));
+}
+
+type RemovalDrain = "none" | "retested" | "pending";
+
+/**
+ * Finish a checkout left pending by transaction 1, then bounce concluded not-approves one at a
+ * time. The retest qa is dispatched only after a pass finds none left. A second git failure
+ * returns `pending` and leaves `removal_entry_id` for the next run.
+ */
+async function drainReviewerRemovals(
+  ctx: Ctx,
+  deps: DriverDeps,
+  o: {
+    driverId: string;
+    generation: number;
+    paths: readonly string[];
+    generationRunId?: string;
+    includeRejections: boolean;
+    writeLine: (line: string) => void;
+  },
+): Promise<RemovalDrain> {
+  let stoppedRole = false;
+  const stopRole = async (): Promise<void> => {
+    if (stoppedRole || !o.generationRunId) return;
+    stoppedRole = true;
+    await deps.stop([o.generationRunId], "reviewer rejected a batch member");
+  };
+  const removalDeps = (batch: MergeQueueBatch) => {
+    const runId = o.generationRunId ?? o.driverId;
+    const stack = createStackGitBoundary({
+      repo: ctx.cfg.mainCheckout, mainRef: `origin/${batchMainRef(ctx, o.paths, batch)}`,
+      currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env,
+    });
+    const path = batch.stack_worktree ?? canonicalPath(batch.id, ctx.cfg.mainCheckout);
+    // A fresh boundary's prepared map is empty. reprepareStack adopts the worktree the role
+    // (or an earlier generation) already built; it does not fetch and it does not recreate it.
+    try { stack.reprepareStack?.(batch.id, path, batch.base_tree); }
+    catch { /* An unprepared stack fails closed inside checkout and the removal stays pending. */ }
+    return {
+      store: ctx.store, clock: { now: ctx.now }, stack, diff: gitMergedDiff(ctx.cfg.mainCheckout, ctx.env),
+      lockIdentity: { run_id: runId, generation: o.generation }, checkoutRoot: ctx.cfg.mainCheckout,
+      stop: (ids: readonly string[]) => { void deps.stop(ids).catch(() => undefined); },
+    };
+  };
+  const dispatchReadyRetest = async (batch: MergeQueueBatch): Promise<boolean> => {
+    const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+    if (!current || !retestReady(ctx, current)) return false;
+    const path = current.stack_worktree ?? canonicalPath(current.id, ctx.cfg.mainCheckout);
+    let setup = false;
+    try { setup = batchSetupNeeded(combinedDiffPaths(current.base_tree, stackTipTree(path), path)); }
+    catch { /* A classifiable diff still runs qa without dependency setup. */ }
+    await dispatchRetest(current, {
+      store: ctx.store, clock: { now: ctx.now }, stackCwd: path, setup,
+      generationRunId: o.generationRunId ?? o.driverId,
+      qaBrief: `Retest the batch stack after a member was removed.\n${QA_RESULT_BRIEF}`,
+      reviewerBrief: entryId => {
+        const entry = ctx.store.mergeQueue.get(entryId);
+        return `Review PR #${entry?.pr ?? entryId} after the batch was restacked.`;
+      },
+      dispatch: req => deps.dispatch(ctx, {
+        role: req.role, brief: req.brief, cwd: req.cwd, detach: true, worktree: false,
+        queueChildOf: req.queueChildOf,
+        ...(req.test !== undefined ? { test: req.test } : {}),
+        ...(req.setup !== undefined ? { setup: req.setup } : {}),
+        ...(req.leasePriority !== undefined ? { leasePriority: req.leasePriority } : {}),
+        ...(req.label !== undefined ? { label: req.label } : {}),
+        ...(req.tags !== undefined ? { tags: req.tags } : {}),
+      }),
+    });
+    const attached = ctx.store.mergeQueue.batches.readOpen({ id: current.id });
+    return Boolean(attached?.qa_run_id) || attached === undefined;
+  };
+
+  let retested = false;
+  // Keyed by batch and entry. Holds a rejection observed while its review run was still attached,
+  // including after a sibling removal's restack has cleared that id.
+  const knownRejections: { batchId: number; entryId: number; reason: string }[] = [];
+  const knownKeys = new Set<string>();
+  const rememberRejections = (batch: MergeQueueBatch): void => {
+    if (!o.includeRejections || !o.generationRunId) return;
+    for (const rejection of generationRejections(ctx, batch, o.generationRunId)) {
+      const key = `${batch.id}:${rejection.entryId}`;
+      if (knownKeys.has(key)) continue;
+      knownKeys.add(key);
+      knownRejections.push({ batchId: batch.id, entryId: rejection.entryId, reason: rejection.reason });
+    }
+  };
+  const nextKnownRejection = (): { batch: MergeQueueBatch; entryId: number; reason: string } | undefined => {
+    for (const rejection of knownRejections) {
+      const batch = ctx.store.mergeQueue.batches.readOpen({ id: rejection.batchId });
+      if (!batch || removalPending(batch)) continue;
+      if (!batch.members.some(member => member.entry_id === rejection.entryId)) continue;
+      const entry = ctx.store.mergeQueue.get(rejection.entryId);
+      if (!entry || settledStates.includes(entry.state)) continue;
+      return { batch, entryId: rejection.entryId, reason: rejection.reason };
+    }
+    return undefined;
+  };
+  for (let guard = 0; guard < 32; guard++) {
+    const batches = ctx.store.mergeQueue.batches.listOpen().sort((a, b) => a.id - b.id);
+    let acted = false;
+    for (const batch of batches) {
+      const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+      if (!current) continue;
+      // Record attached not-approves before finishing a checkout. That restack can clear their
+      // review runs, and the next rejection must still start once this checkout returns.
+      rememberRejections(current);
+      if (removalPending(current)) {
+        const pendingId = current.removal_entry_id!;
+        const result = await removeMemberAndRetest(current, pendingId, pendingOutcome(ctx, pendingId), removalDeps(current));
+        o.writeLine(`[REMOVAL] batch ${current.id}: finish pending (${result.kind})`);
+        if (o.includeRejections) await stopRole();
+        if (result.kind === "pending" || result.kind === "refused") return "pending";
+        acted = true;
+        break;
+      }
+    }
+    if (!acted) {
+      const rejection = nextKnownRejection();
+      if (rejection) {
+        const result = await removeMemberAndRetest(rejection.batch, rejection.entryId, { kind: "bounced", reason: rejection.reason }, removalDeps(rejection.batch));
+        o.writeLine(`[REMOVAL] batch ${rejection.batch.id}: PR rejection (${result.kind})`);
+        await stopRole();
+        if (result.kind === "pending" || result.kind === "refused") return "pending";
+        acted = true;
+      }
+    }
+    if (acted) continue;
+    if (hasAbortedBatch(ctx)) return retested ? "retested" : "none";
+    for (const batch of batches) {
+      if (!retestReady(ctx, batch)) continue;
+      if (await dispatchReadyRetest(batch)) retested = true;
+    }
+    return retested ? "retested" : "none";
+  }
+  return "pending";
 }
 
 export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; recovery?: { count: number; reason: string } }, injected?: Partial<DriverDeps>): Promise<void> {
@@ -748,6 +943,16 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       return true;
     });
     if (!claimed) return;
+    // Finish a checkout left pending (a live driver made queueDequeue commit only transaction
+    // 1) and dispatch a retest that is already due, before bisect and before the role.
+    const early = await drainReviewerRemovals(ctx, deps, {
+      driverId: o.driverId, generation, paths, includeRejections: false, writeLine,
+    });
+    if (early === "pending") return;
+    if (early === "retested") {
+      continueGeneration(ctx, o.driverId, generation);
+      continue driverLoop;
+    }
     if (hasAbortedBatch(ctx)) return;
     const readyBatch = ctx.store.mergeQueue.batches.listOpen()
       .sort((a, b) => a.id - b.id)
@@ -866,10 +1071,16 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     for (;;) {
       emitStates();
       tailAttempt();
+      // While this generation's role is still polling, drain concluded not-approves one at a
+      // time and stop that role. Dispatch the retest only after none remain, and do not resolve.
+      const drained = await drainReviewerRemovals(ctx, deps, {
+        driverId: o.driverId, generation, paths, generationRunId: run_id, includeRejections: true, writeLine,
+      });
+      if (drained === "pending") return;
       // A batch can become bisect-ready while this role run is still live (its QA produced the
       // real_red class). Take over here rather than waiting for the role run to drain on its own —
       // except while the live run is the stack-preparation role itself.
-      const readyNow = ctx.store.mergeQueue.batches.listOpen()
+      const readyNow = drained === "retested" ? undefined : ctx.store.mergeQueue.batches.listOpen()
         .sort((a, b) => a.id - b.id)
         .find(batch => bisectReady(ctx, batch));
       const currentLock = ctx.store.mergeQueue.lock() ?? lock;

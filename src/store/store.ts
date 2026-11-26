@@ -123,8 +123,8 @@ export type TokenRow = { hash: string; run_id: string; scopes: string[]; issued_
 export type PortRow = { branch: string; service: string; port: number };
 export type QueueState = "queued" | "integrating" | "testing" | "reviewing" | "merging" | "merged" | "bounced" | "failed" | "dequeued";
 export type QueueEntry = { id: number; pr: number; branch: string; worktree: string; report_to: string; enqueued_at: number; state: QueueState; tested_tree?: string; reason?: string; merge_sha?: string; updated_at: number };
-export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string; pushed_sha?: string };
-export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; original_base_tree?: string; aborted_at?: number; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
+export type MergeQueueBatchMember = { entry_id: number; position: number; expected_tree?: string; review_run_id?: string; removed_at?: number; head_sha?: string; source_sha?: string; pushed_sha?: string; merged_diff_id?: string };
+export type MergeQueueBatch = { id: number; state: string; base_tree: string; stack_worktree?: string; qa_class?: QaClass; tested_tree?: string; qa_run_id?: string; inconclusive_retries: number; resolve_cursor?: string; original_base_tree?: string; aborted_at?: number; removal_entry_id?: number; needs_retest?: number; claimed_at: number; closed_at?: number; duration_ms?: number; updated_at: number; members: MergeQueueBatchMember[] };
 export type BatchIncidentState = "pending_comparison" | "confirmed_mismatch";
 export type BatchIncident = {
   id: number; batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string;
@@ -382,6 +382,20 @@ export interface Store {
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;
       replaceBaseAndExpectedTrees(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
       closeTerminal(id: number, at: number): boolean;
+      /** Deletes this batch's `merge_queue_batch_qa` rows only. */
+      deleteQaMemos(batchId: number): void;
+      /** Open batch only. Clears qa state, sets `removal_entry_id`, sets `needs_retest` to 0. Returns false with no write when the batch is not open. */
+      invalidateRemovedStack(id: number, entryId: number, at: number): boolean;
+      /** Sets `merged_diff_id` only when the open batch's unremoved member has that column null and `diffId` is non-empty. */
+      recordMergedDiffIfAbsent(id: number, entryId: number, diffId: string, at: number): boolean;
+      /** Sets `review_run_id` to null only when it still equals `expectedRunId`. */
+      clearReviewRun(id: number, entryId: number, expectedRunId: string, at: number): boolean;
+      /** The post-restack commit: new base, survivor trees and diff ids, clears voided review runs, and sets or leaves `needs_retest`/`removal_entry_id` per `needsRetest`. */
+      commitRestack(id: number, previousBase: string, newBase: string, survivors: readonly { entry_id: number; expected_tree: string; merged_diff_id: string }[], clearReviewEntryIds: readonly number[], at: number, needsRetest: boolean): boolean;
+      /** The post-apply close: same checks as `closeTerminal`, plus clears `removal_entry_id` and `needs_retest`. */
+      closeAfterRemoval(id: number, at: number): boolean;
+      /** Closes an open batch whose unremoved members are all merged, failed, bounced or dequeued. Clears a `bisect:` cursor, `removal_entry_id` and `needs_retest`. */
+      closeSettled(id: number, at: number): boolean;
       recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
       latestUnresolvedIncident(): BatchIncident | undefined;
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
@@ -395,6 +409,8 @@ export interface Store {
       recordOriginalBaseIfAbsent(id: number, tree: string, at: number): boolean;
       /** Sets `aborted_at` on every open batch that does not already have it. Returns how many rows changed. */
       abortOpen(at: number): number;
+      /** Clears `aborted_at` on every open batch (an operator resume). Returns how many rows changed. */
+      clearAborted(at: number): number;
       /** Nulls `head_sha` and `pushed_sha` for an unremoved subset. An empty list, a duplicate, an unknown id, or a removed member writes nothing. */
       clearHeads(id: number, entryIds: readonly number[], at: number): boolean;
       /** Compare-and-set `base_tree` on an open batch. Updates only `base_tree` and `updated_at`. */

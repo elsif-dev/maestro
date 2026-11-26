@@ -290,7 +290,7 @@ Maestro processes that resolve to the same database path share one lease databas
 
 #### Admission threshold
 
-Maestro grants a lease only when `max(load1, Σ granted widths) + request width ≤ threshold`, and free memory covers the request's estimated memory. `load1` is the 1-minute load average. The threshold defaults to `0.9 × cores`. Because `load1` lags real load, a new grant counts at full width at once through the granted widths, while a released command's CPU use takes about a minute to leave `load1`. Several grants made at almost the same moment can therefore overshoot briefly. If the core count cannot be read, requests queue rather than being granted. If free memory cannot be read, a request is granted only when no other lease is held.
+Maestro grants a lease only when `max(measured busy cores, Σ granted widths) + request width ≤ threshold`, and free memory covers the request's estimated memory. PSI CPU pressure at or above 50% vetoes grants. Otherwise, the broker uses measured CPU utilisation from `/proc/stat` when available, then falls back to the PSI estimate when pressure is at most 20%, and to the 1-minute `load1` average otherwise. The threshold defaults to `0.9 × cores`. Several grants made at almost the same moment can overshoot briefly because the new grants count at full width immediately while measured CPU use reflects the host's sampling window. If the core count cannot be read, requests queue rather than being granted. If free memory cannot be read, a request is granted only when no other lease is held.
 
 To override the threshold, set `MAESTRO_LEASE_CAPACITY` to a positive integer, which replaces `0.9 × cores`:
 
