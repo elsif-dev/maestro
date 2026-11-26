@@ -178,3 +178,21 @@ test("S3 two distinct file-argument invocations of the same configured command b
   if (!result.matched) return;
   assert.deepEqual(result.commands.map((c) => c.raw), ["mix test test/a_test.exs", "mix test test/b_test.exs"]);
 });
+
+// #335: the `&` inside a `2>&1` / `&>` redirection is not a background terminator.
+test("#335 an & inside a redirection (2>&1, >&2, &>, &>>) does not background the list", () => {
+  for (const command of [
+    "npm run test:quiet && echo ok 2>&1 | tail -60",
+    "npm run test:quiet && echo ok >&2",
+    "npm run test:quiet && echo ok &> out.log",
+    "npm run test:quiet && echo ok &>> out.log",
+    "npm run test:quiet && cat <&3",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, false, command);
+  }
+  const bg = matchHeavyCommand("npm run test:quiet && echo ok 2>&1 &", configured);
+  assert.equal(bg.matched, true);
+  if (bg.matched) assert.equal(bg.background, true);
+});
