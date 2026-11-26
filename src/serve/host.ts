@@ -76,7 +76,6 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   const token = readFileSync(tokenPath, 'utf8').trim();
   const entries = new Map<string, Active>(), errors = new Map<string, string>();
   const failed = new Map<string, unknown>();
-  let replaying = false;
   const stores = new Map<string, { store: unknown; refs: number }>();
   let pending: Promise<unknown> = Promise.resolve();
   const ordered = <T>(fn: () => Promise<T>) => {
@@ -158,7 +157,8 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
       throw error;
     }
   };
-  const register: ServeHost['register'] = (value) => ordered(async () => {
+  // Unordered body of register. Replay calls this inside its own ordered step; calling register there would deadlock.
+  const applyRegistration = async (value: ServeHostRegistration, write: boolean) => {
     check(value);
     const previous = entries.get(value.root);
     if (previous && JSON.stringify(previous.value) === JSON.stringify(value))
@@ -172,16 +172,19 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
       throw error;
     }
     entries.set(value.root, entry); errors.delete(value.root); failed.delete(value.root);
-    try { if (!replaying) persist(); }
-    catch (error) {
-      entries.delete(value.root);
-      await stop(entry);
-      if (previous) try { entries.set(value.root, await bind(previous.value)); } catch (restoreError) { errors.set(value.root, String(restoreError)); }
-      throw error;
+    if (write) {
+      try { persist(); }
+      catch (error) {
+        entries.delete(value.root);
+        await stop(entry);
+        if (previous) try { entries.set(value.root, await bind(previous.value)); } catch (restoreError) { errors.set(value.root, String(restoreError)); }
+        throw error;
+      }
     }
     return { url: 'http://127.0.0.1:' + value.docsPort, port: value.docsPort, pid: process.pid, started: true,
       ...(value.proxy ? { target: value.proxy.target } : {}) };
-  });
+  };
+  const register: ServeHost['register'] = (value) => ordered(() => applyRegistration(value, true));
   const unregister: ServeHost['unregister'] = (root) => ordered(async () => {
     const entry = entries.get(root);
     if (!entry) {
@@ -251,17 +254,18 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   });
   await listen(server, port);
   try {
-    const saved = options.readRegistry ? await options.readRegistry() : readServeHostRegistry(stateDir);
-    if (!Array.isArray(saved)) throw new Error('invalid registry');
-    replaying = true;
-    for (const item of saved) {
-      try { await register(item as ServeHostRegistration); }
-      catch (error) {
-        const root = typeof (item as ServeHostRegistration)?.root === 'string' ? (item as ServeHostRegistration).root : '<invalid>';
-        errors.set(root, String(error)); failed.set(root, item);
+    // Queued in the same microtask that resumes after listen, so no control request can reach ordered first.
+    await ordered(async () => {
+      const saved = options.readRegistry ? await options.readRegistry() : readServeHostRegistry(stateDir);
+      if (!Array.isArray(saved)) throw new Error('invalid registry');
+      for (const item of saved) {
+        try { await applyRegistration(item as ServeHostRegistration, false); }
+        catch (error) {
+          const root = typeof (item as ServeHostRegistration)?.root === 'string' ? (item as ServeHostRegistration).root : '<invalid>';
+          errors.set(root, String(error)); failed.set(root, item);
+        }
       }
-    }
-    replaying = false;
+    });
   } catch (error) { await close(server); throw error; }
   let closed = false;
   return { register, unregister, registrations, control, close: async () => {

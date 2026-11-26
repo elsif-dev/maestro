@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import diagnosticsChannel from 'node:diagnostics_channel';
+import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -463,4 +465,110 @@ test('S12 lost register response is safely retried and the project store closes 
   assert.equal(first.port, retry.port);
   await host.unregister(item.root);
   assert.deepEqual(closed, [item.main]);
+});
+
+/** Queue one control call and resolve once the server has accepted it, before its response. */
+async function enqueueControl(
+  port: number, token: string, method: 'GET' | 'PUT' | 'DELETE', body?: unknown,
+): Promise<{ response: Promise<{ status: number; body: unknown }> }> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  let onStart: (message: unknown) => void = () => undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const accepted = new Promise<void>((resolve, reject) => {
+    onStart = (message: unknown) => {
+      const localPort = (message as { socket?: { localPort?: number } }).socket?.localPort;
+      if (localPort !== port) return;
+      diagnosticsChannel.unsubscribe('http.server.request.start', onStart);
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    diagnosticsChannel.subscribe('http.server.request.start', onStart);
+    timer = setTimeout(() => reject(new Error(`control ${method} was not accepted during replay`)), 2000);
+  });
+  const response = new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+    const req = httpRequest({
+      host: '127.0.0.1', port, method, path: '/__maestro/registrations',
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(payload === undefined
+          ? { 'content-length': '0' }
+          : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) }),
+      },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let parsed: unknown = text;
+        try { parsed = JSON.parse(text); } catch { /* control errors are plain text */ }
+        resolve({ status: res.statusCode ?? 0, body: parsed });
+      });
+    });
+    req.on('error', reject);
+    req.end(payload ?? '');
+  });
+  try {
+    await accepted;
+    // Request `end` queues the ordered control call before the next check-phase turn.
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    if (timer) clearTimeout(timer);
+    diagnosticsChannel.unsubscribe('http.server.request.start', onStart);
+  }
+  return { response };
+}
+
+test('startup replay applies the saved registry before control reads or mutations', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-replay-race-');
+  const port = await freePort();
+  const one = realProject('replay-race-one');
+  const two = realProject('replay-race-two');
+  t.after(() => { one.store.close(); two.store.close(); });
+  const regOne = await registration(one.root, { proxyTarget: 'http://127.0.0.1:9', slug: 'one' });
+  const regTwo = await registration(two.root);
+  const putReg = await registration(tempDir('maestro-serve-host-replay-put-'));
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 1, registrations: [regOne, regTwo] }));
+  let releaseFirst = () => {};
+  const firstItem = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let markStarted = () => {};
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let stalled = false;
+  const creating = createServeHost({
+    ...baseOptions(stateDir, port),
+    openProjectStore: async (main) => {
+      if (!stalled && main === one.root) {
+        stalled = true;
+        markStarted();
+        await firstItem;
+      }
+      return { main };
+    },
+    closeProjectStore: async () => undefined,
+  });
+  t.after(() => {
+    releaseFirst();
+    return creating.then((host) => host.close()).catch(() => undefined);
+  });
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      started,
+      new Promise((_, reject) => { startupTimer = setTimeout(() => reject(new Error('replay did not reach the first registration')), 2000); }),
+    ]);
+  } finally { if (startupTimer) clearTimeout(startupTimer); }
+  const token = readFileSync(join(stateDir, 'serve-host.token'), 'utf8').trim();
+  const listed = await enqueueControl(port, token, 'GET');
+  const removed = await enqueueControl(port, token, 'DELETE', { root: regTwo.root });
+  const added = await enqueueControl(port, token, 'PUT', putReg);
+  releaseFirst();
+  const host = await creating;
+  const [get, deleted, put] = await Promise.all([listed.response, removed.response, added.response]);
+  assert.equal(get.status, 200, String(get.body));
+  assert.deepEqual((get.body as { registrations: ServeHostRegistration[] }).registrations.map((item) => item.root), [regOne.root, regTwo.root]);
+  assert.equal(deleted.status, 200, String(deleted.body));
+  assert.deepEqual(deleted.body, { stopped: true, proxyStopped: false });
+  assert.equal(put.status, 200, String(put.body));
+  const persisted = JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')) as { registrations: ServeHostRegistration[] };
+  assert.deepEqual(persisted.registrations.map((item) => item.root), [regOne.root, putReg.root]);
+  assert.deepEqual((await host.registrations()).map((item) => item.root), [regOne.root, putReg.root]);
 });
