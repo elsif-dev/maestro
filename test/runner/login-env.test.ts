@@ -6,20 +6,20 @@ import { resolveLoginEnv } from "../../src/runner/login-env.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
 /**
- * A fake login shell that acts like a per-directory toolchain manager (mise, asdf, direnv):
- * with `-i -l -c CMD` it prints profile noise, then puts `<cwd>/tools/<.tool-versions>/bin`
+ * A fake interactive shell that acts like a per-directory toolchain manager (mise, asdf, direnv):
+ * with `-i -c CMD` it prints profile noise, then puts `<cwd>/tools/<.tool-versions>/bin`
  * first on PATH, as profile activation would, and runs CMD.
  */
 function fakeShell(dir: string, extra = ""): string {
   const path = join(dir, "fake-login-shell");
   writeFileSync(path, `#!/bin/sh
-[ "$1" = "-i" ] && [ "$2" = "-l" ] && [ "$3" = "-c" ] || exit 64
+[ "$1" = "-i" ] && [ "$2" = "-c" ] && [ $# -eq 3 ] || exit 64
 echo "welcome from the profile"
 ${extra}
 if [ -f .tool-versions ]; then PATH="$PWD/tools/$(cat .tool-versions)/bin:$PATH"; export PATH; fi
 MAESTRO_RUN_TOKEN=from-profile; export MAESTRO_RUN_TOKEN
 PROFILE_ONLY=1; export PROFILE_ONLY
-exec /bin/sh -c "$4"
+exec /bin/sh -c "$3"
 `);
   chmodSync(path, 0o755);
   return path;

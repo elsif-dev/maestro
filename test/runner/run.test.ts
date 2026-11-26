@@ -843,9 +843,9 @@ test("#327: prepare and the worker resolve tools through the login shell in the 
   writeFileSync(join(s.dir, ".tool-versions"), "1.20.4");
   const shell = join(s.dir, "login-shell");
   writeFileSync(shell, `#!/bin/sh
-[ "$1" = "-i" ] && [ "$2" = "-l" ] && [ "$3" = "-c" ] || exit 64
+[ "$1" = "-i" ] && [ "$2" = "-c" ] && [ $# -eq 3 ] || exit 64
 PATH="$PWD/tools/$(cat .tool-versions)/bin:$PATH"; export PATH
-exec /bin/sh -c "$4"
+exec /bin/sh -c "$3"
 `);
   chmodSync(shell, 0o755);
   const prepared = join(s.dir, "prepare.path");

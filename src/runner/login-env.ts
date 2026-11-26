@@ -5,13 +5,14 @@ const MARK = "__MAESTRO_LOGIN_ENV__";
 const KEEP = new Set(["HOME", "USER", "SHELL", "TERM", "PWD", "OLDPWD", "SHLVL", "_"]);
 
 /**
- * `env` with its values re-resolved by the user's interactive login shell started in `cwd` (#327).
+ * `env` with its values re-resolved by the user's interactive shell started in `cwd` (#327).
  *
  * The attempt env is a snapshot of the dispatcher's own env, so its PATH carries whatever
  * per-directory toolchain (mise, asdf, direnv, nix…) the dispatcher's profile activated for
- * the dispatcher's cwd. Worker runtimes snapshot the user's interactive login shell in the
- * run's cwd, which activates the worktree's own toolchain (activation hooks usually live in
- * the interactive rc); host-side prepare must match it. Only vars already
+ * the dispatcher's cwd. Worker runtimes snapshot the user's interactive shell config in the
+ * run's cwd, and its rc (~/.bashrc, ~/.zshrc, config.fish) is where activation hooks live, so
+ * the worktree's own toolchain wins; host-side prepare must match it. Not a login shell: bash
+ * would read its profile instead of ~/.bashrc, and macOS's path_helper would reorder PATH. Only vars already
  * in `env` change (Maestro's own and identity vars never do), so the allowlist still holds.
  * Without SHELL, or when the shell fails, hangs or prints no env, `env` comes back unchanged.
  */
@@ -31,7 +32,7 @@ export function resolveLoginEnv(
       cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], detached: true,
       timeout: o.timeoutMs ?? 5_000, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024,
     } as SpawnSyncOptionsWithStringEncoding;
-    const r = spawnSync(shell, ["-i", "-l", "-c", print], options);
+    const r = spawnSync(shell, ["-i", "-c", print], options);
     if (r.status !== 0 || typeof r.stdout !== "string") return env;
     const at = r.stdout.lastIndexOf(MARK);
     if (at < 0) return env;

@@ -298,7 +298,7 @@ export async function runAttempt(o: RunOpts): Promise<number> {
   };
 
   // Prepare and the worker resolve tools for the worktree they run in, as the worker's
-  // own login shell does, not with the dispatcher's toolchain PATH (#327).
+  // own interactive shell does, not with the dispatcher's toolchain PATH (#327).
   Object.assign(spawnEnv, resolveLoginEnv(spawnEnv, run.cwd, { node: process.execPath }));
   let child: ChildProcess;
   try {
