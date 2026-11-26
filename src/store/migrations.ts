@@ -667,6 +667,16 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    // merge-queue-batching F7 (#246): reviewer-bounce and dequeue member removal,
+    // the per-survivor own-diff id, and the pending-retest flag.
+    id: "2026-11-19-merge-queue-member-removal",
+    sql: `
+      ALTER TABLE merge_queue_batch_members ADD COLUMN merged_diff_id TEXT;
+      ALTER TABLE merge_queue_batches ADD COLUMN removal_entry_id INTEGER;
+      ALTER TABLE merge_queue_batches ADD COLUMN needs_retest INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 /**

@@ -169,6 +169,23 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
       git(path, "reset", "--hard", saved.baseCommit);
       if (requiredTree(path) !== saved.baseTree) throw new Error("stack reset to unexpected tree");
     },
+    checkoutTree(batchId, path, tree) {
+      const saved = stack(batchId, path);
+      if (tree === saved.baseTree) {
+        git(path, "reset", "--hard", saved.baseCommit);
+        if (requiredTree(path) !== saved.baseTree) throw new Error("stack reset to unexpected tree");
+        return;
+      }
+      const env = options.env ?? {};
+      const commits = worktreeGit(path, env, "rev-list", "--first-parent", "HEAD").split("\n").filter(Boolean);
+      for (const commit of commits) {
+        if (worktreeGit(path, env, "rev-parse", "--verify", `${commit}^{tree}`) === tree) {
+          worktreeGit(path, env, "reset", "--hard", commit);
+          return;
+        }
+      }
+      throw new Error(`no commit in stack for batch ${batchId} has tree ${tree}`);
+    },
     removeStack(batchId, path) {
       const saved = stack(batchId, path);
       if (lstatSync(path).isSymbolicLink() || realpathSync(path) !== saved.path) {

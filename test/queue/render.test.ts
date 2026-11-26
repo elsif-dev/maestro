@@ -1,4 +1,20 @@
 import assert from "node:assert/strict";
+
+test("S4: a dequeued removal does not print the bounced-only footer", () => {
+  const text = renderQueueStatus({ entries: [
+    { pr: 1, state: "dequeued", batch_id: "b1" },
+    { pr: 2, state: "testing", batch_id: "b1", batch_activity: "restacked after PR #1 removal; new QA required" },
+  ], queue: [], lock: null, driver: { state: "running" }, incident: null });
+  assert.doesNotMatch(text, /Only PR #/);
+});
+test("S24: the removal reason renders without a dequeue footer", () => {
+  const text = renderQueueStatus({ entries: [
+    { pr: 1, state: "dequeued", batch_id: "b1", reason: "dequeued" },
+    { pr: 2, state: "testing", batch_id: "b1", batch_activity: "restacked after PR #1 removal; new QA required" },
+  ], queue: [], lock: null, driver: { state: "running" }, incident: null });
+  assert.match(text, /restacked after PR #1 removal; new QA required/);
+  assert.doesNotMatch(text, /dequeued PR|Only PR #/);
+});
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createQueueEventRenderer, renderQueueStatus, renderQueueTranscript } from "../../src/queue/render.ts";

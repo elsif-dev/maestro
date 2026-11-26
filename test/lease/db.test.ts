@@ -525,6 +525,40 @@ test("F1 S10 busy retry retries the whole operation through its five-second budg
   assert.equal(readPrefixRow(dbPath, deps, "busy", 1), undefined);
 });
 
+// #277: every lease operation opens and closes its own connection, and the last connection
+// to close removes the -wal and -shm sidecars. Another process's prepare() must tolerate a
+// sidecar that vanishes while it checks the file modes, or its operation (a runner's adopt)
+// dies with ENOENT and the lease is never adopted.
+test("#277 lease operations survive another process removing the WAL sidecars mid-open", async () => {
+  const { dbPath, deps } = setup();
+  openLease(dbPath, deps);
+  const dbModule = new URL("../../src/lease/db.ts", import.meta.url).href;
+  const peer = `
+    const { readPrefixRow } = await import(${JSON.stringify(dbModule)});
+    const deps = { env: {}, homedir: () => "", now: Date.now, procStart: () => null, bootId: () => "boot-a",
+      readMounts: () => ${JSON.stringify(mounts)}, hostProbe: { load1: () => 0, freeMemBytes: () => 0, cores: () => 1 } };
+    const end = Date.now() + 1500;
+    while (Date.now() < end) readPrefixRow(${JSON.stringify(dbPath)}, deps, "peer", 1);
+  `;
+  const { spawn } = await import("node:child_process");
+  const peers = [0, 1].map(() => spawn(process.execPath, ["--input-type=module", "-e", peer], { stdio: ["ignore", "ignore", "pipe"] }));
+  const exits = peers.map((child) => new Promise<string>((resolve) => {
+    let stderr = "";
+    child.stderr!.on("data", (chunk) => { stderr += chunk; });
+    child.on("exit", (code) => resolve(code === 0 ? "" : stderr));
+  }));
+  const errors: string[] = [];
+  const live = { ...deps, now: Date.now };
+  const end = Date.now() + 1500;
+  while (Date.now() < end) {
+    try { readPrefixRow(dbPath, live, "local", 1); }
+    catch (error) { errors.push(String(error)); break; }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  const peerErrors = (await Promise.all(exits)).filter(Boolean);
+  assert.deepEqual([...errors, ...peerErrors], []);
+});
+
 // T296 S10: packing around a non-fitting head is capped at MAX_HEAD_BYPASS cycles; once the cap
 // is reached the queue waits for the head, and the head is granted as soon as headroom admits it.
 test("S10 packing stops at MAX_HEAD_BYPASS and never starves the queued head", () => {
