@@ -232,7 +232,8 @@ export async function queueUpdate(
       if (!o.state) throw new QueueError("illegal_transition: merge queue: state required", "illegal_transition");
       const updated = transition(ctx.store, now, o.pr, o.state, { tested_tree: o.tested_tree, reason: o.reason, merge_sha: o.merge_sha });
       // The role's own qa verdict opened this entry's one-entry batch; nothing else will close it.
-      // A verdict's own bounce or failure keeps it open for a replay; the next claim sweeps it.
+      // An explicit bounce, and a bounce or failure set by a qa verdict, keep it open for a verdict
+      // replay; the next claim sweeps it.
       if (updated.state === "merged" || updated.state === "failed") closeSoloBatchOf(ctx.store, now, updated.id);
       ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now });
       return updated;
