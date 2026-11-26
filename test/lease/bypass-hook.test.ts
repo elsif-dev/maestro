@@ -570,3 +570,12 @@ test("#335 a granted compound lease does not cover a heavy command it does not c
   assert.equal(result.exitCode, 0);
   assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
+
+test("#335 review: a heavy command redirected with &> is denied when uncovered and attached when covered", () => {
+  const command = "npm run test:quiet &> out.log";
+  const denied = decide({ payload: basePayload(command), env: coveredEnv, ancestors: coveredAncestors });
+  assert.equal(denied.kind, "deny");
+  const covered = decide({ payload: basePayload(command), env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant, leaseId: 5 }] });
+  assert.equal(covered.kind, "rewrite");
+  if (covered.kind === "rewrite") assert.ok(covered.json.includes("--attach"), covered.json);
+});

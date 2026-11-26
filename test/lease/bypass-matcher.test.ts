@@ -196,3 +196,15 @@ test("#335 an & inside a redirection (2>&1, >&2, &>, &>>) does not background th
   assert.equal(bg.matched, true);
   if (bg.matched) assert.equal(bg.background, true);
 });
+
+// #335 review: `&>` / `&>>` start a redirection, so the heavy command before them still matches,
+// foreground, with its own raw.
+test("#335 a heavy command redirected with &> or &>> still matches, foreground, as itself", () => {
+  for (const command of ["npm run test:quiet &> out.log", "npm run test:quiet &>> out.log", "npm run test:quiet&>/tmp/out"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.equal(result.background, false, command);
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+});
