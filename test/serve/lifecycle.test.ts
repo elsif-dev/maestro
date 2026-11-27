@@ -55,6 +55,19 @@ test('serve registers once, reuses the route, and stop unregisters it', async (t
   assert.deepEqual(await ctx.serveHost.registrations(), []);
 });
 
+test('stop of an unregistered worktree leaves other registrations to the host and never starts it (#342)', async (t) => {
+  const f = fixture('feat/serve-unregistered');
+  t.after(() => f.project.store.close());
+  const home = tempDir('maestro-stop-unregistered-');
+  const env = { ...f.ctx.env, HOME: home, MAESTRO_SERVE_HOST_PORT: 'disabled' };
+  delete (env as Record<string, string | undefined>).XDG_STATE_HOME;
+  const stateDir = serveHostDefaults(env).stateDir;
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 1,
+    registrations: [{ root: '/elsewhere/other-worktree', main: '/elsewhere', branch: 'feat/other', docsPort: 1 }] }));
+  assert.deepEqual(await stopServe({ ...f.ctx, env, serveHost: undefined }, { cwd: f.root }), { stopped: false, proxyStopped: false });
+});
+
 test('concurrent serve calls converge on one registration', async (t) => {
   const f = fixture('feat/serve-race');
   const ctx = await hosted(t, f);
