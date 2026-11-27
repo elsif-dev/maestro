@@ -1,5 +1,5 @@
 # QA Plan: Resume a batch across runs
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Resume a batch across runs (#247)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 
