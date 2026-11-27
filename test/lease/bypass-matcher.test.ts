@@ -40,7 +40,6 @@ test("F10 S1 rejects lookalikes that are not exact shell words of the configured
     "npm test",
     "npm run test:quiet extra",
     "npm run test:quiet -- --grep x",
-    "npm run test:quiet > out",
     '"npm run test:quiet"',
     "time npm run test:quiet",
     "bash -lc 'npm run test:quiet'",
@@ -206,5 +205,47 @@ test("#335 a heavy command redirected with &> or &>> still matches, foreground, 
     if (!result.matched) continue;
     assert.equal(result.background, false, command);
     assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+});
+
+// #341: a heavy segment that carries its own redirection still matches, as itself without the redirection.
+test("#341 a heavy command with its own redirection still matches, foreground, as itself", () => {
+  for (const command of [
+    "npm run test:quiet > out.log",
+    "npm run test:quiet >out.log",
+    "npm run test:quiet >> out.log",
+    "npm run test:quiet 2>&1",
+    "npm run test:quiet 2> err.log",
+    "npm run test:quiet 2>err.log 1>&2",
+    "npm run test:quiet > out.log 2>&1",
+    "npm run test:quiet </dev/null",
+    "npm run test:quiet >| out.log",
+    "> out.log npm run test:quiet",
+    "npm run test:quiet 2>&1 | tail -60",
+    "cd x && npm run test:quiet > out.log 2>&1",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.equal(result.background, false, command);
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  const bg = matchHeavyCommand("npm run test:quiet > out.log 2>&1 &", configured);
+  assert.equal(bg.matched, true);
+  if (bg.matched) assert.equal(bg.background, true);
+});
+
+test("#341 a file-scoped heavy command with its own redirection still matches as itself", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  for (const command of ["mix test test/foo_test.exs 2>&1", "mix test test/foo_test.exs > out.log 2>&1 | tail -5"]) {
+    const result = matchHeavyCommand(command, mix);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["mix test test/foo_test.exs"], command);
+  }
+});
+
+test("#341 a quoted > is an argument, not a redirection", () => {
+  for (const command of ['npm run test:quiet ">" out.log', "npm run test:quiet '2>&1'"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
   }
 });
