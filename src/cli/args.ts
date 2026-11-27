@@ -5,7 +5,7 @@ import type { MuxName } from "../mux/mux.ts";
 export const USAGE = `usage: maestro <command> [options]
   start [<branch>] [--issue REF] [--prompt TEXT | --prompt-file F | --prompt -] [--base REF] [--mux none|cmux|herdr] [--service NAME]... [--report-to NAME] [--reopen]
   ports [<service>...] [--branch B] [--env]
-  serve [--stop] [--json] | [--proxy [<service|url>] --slug <slug> [--json]] | --foreground [<root>]
+  serve [--stop | --restart-host] [--json] | [--proxy [<service|url>] --slug <slug> [--json]] | --foreground [<root>] (deprecated: register and exit)
   open <path|url> | --kind KIND [--ref REF] [--file F] [--version V] | --app-service NAME|--app-port N [--app-path P] [--app-slug S]
   feature start REF [--report-to NAME] | ux-start [REF] | resolve REF | stage [REF] | check DOC|REF | new TYPE [REF] | gate DOC [--author-run RUN_ID] [--json] | gate-ask DOC [--json] | gate-verdict DOC --verdict approve|changes-requested --reason TEXT [--json] | approve DOC | signoff [REF] [--set S<n>=<verdict>]... [--by qa|user] [--note T] | signoff-sheet [REF] | signoff-open [REF] | finish [REF]
 
@@ -69,7 +69,7 @@ type Spec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
 const SPECS: Record<string, Spec> = {
   start: { prompt: { type: "string" }, "prompt-file": { type: "string" }, issue: { type: "string" }, base: { type: "string" }, mux: { type: "string" }, service: { type: "string", multiple: true }, "report-to": { type: "string" }, reopen: { type: "boolean" } },
   ports: { branch: { type: "string" }, env: { type: "boolean" } },
-  serve: { stop: { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" }, foreground: { type: "boolean" } },
+  serve: { stop: { type: "boolean" }, "restart-host": { type: "boolean" }, proxy: { type: "boolean" }, slug: { type: "string" }, json: { type: "boolean" }, foreground: { type: "boolean" } },
   open: { ref: { type: "string" }, kind: { type: "string" }, file: { type: "string" }, version: { type: "string" }, "app-service": { type: "string" }, "app-port": { type: "string" }, "app-path": { type: "string" }, "app-slug": { type: "string" } },
   feature: { set: { type: "string", multiple: true }, by: { type: "string" }, note: { type: "string" }, readiness: { type: "string" }, "report-to": { type: "string" }, "author-run": { type: "string" }, verdict: { type: "string" }, reason: { type: "string" }, json: { type: "boolean" } },
   dispatch: {
@@ -152,6 +152,7 @@ const SPECS: Record<string, Spec> = {
   "_lease-wait": {},
   "_queue-drive": { id: { type: "string" } },
   _serve: {},
+  "_serve-host": {},
   "_mcp-daemon": {},
   _proxy: {},
   "_agent-event": { detail: { type: "string" }, "detail-from-stdin": { type: "boolean" } },

@@ -55,6 +55,12 @@ test("allow rules mirror claude's allowed MCP tools", () => {
   assert.ok(!core.some((x) => /issue_|tasks|claim|update_task|add_task/.test(x)));
 });
 
+test("#329 a qa run allows qa_result under dontAsk", () => {
+  const inbox = { node: "/bin/node", main: "/w/main.js" };
+  assert.equal(rules(argv({ inbox }), "--allow").includes("MCPTool(maestro__qa_result)"), false);
+  assert.ok(rules(argv({ inbox, qaResult: true }), "--allow").includes("MCPTool(maestro__qa_result)"));
+});
+
 test("resumed tree session carries the task preamble like codex", () => {
   const spec = { resumeSession: "session-1", task: { tree: "tt", id: "t" } };
   assert.equal(flag(argv(spec), "-r"), "session-1");
