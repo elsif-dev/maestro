@@ -90,7 +90,7 @@ function tokenize(input: string): Segment[] {
     }
     // Redirections (`> f`, `2>&1`, `>>f`, `<f`, `>| f`) are not command words; neither is their target (#341).
     // The `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the operator, not a terminator (#335).
-    if ((c === ">" || c === "<" || c === "$") && input[i + 1] === "(" || c === "$" && input[i + 1] === "{") {
+    if (((c === ">" || c === "<" || c === "$") && input[i + 1] === "(") || (c === "$" && input[i + 1] === "{")) {
       const end = input[i + 1] === "{" ? balancedEnd(i, "{", "}") : balancedEnd(i);
       word += input.slice(i, end + 1); started = true; i = end; continue;
     }
