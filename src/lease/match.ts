@@ -56,9 +56,11 @@ function tokenize(input: string): Segment[] {
       const ch = input[j]!;
       if (ch === "\\") { j++; continue; }
       if (ch === "'" || ch === '"') {
-        const close = input.indexOf(ch, j + 1);
-        if (close === -1) return input.length - 1;
-        j = close; continue;
+        // A single-quoted span ends at the next `'`; a double-quoted one skips `\"` and other escapes.
+        let k = j + 1;
+        while (k < input.length && input[k] !== ch) k += ch === '"' && input[k] === "\\" ? 2 : 1;
+        if (k >= input.length) return input.length - 1;
+        j = k; continue;
       }
       if (ch === "(") depth++;
       else if (ch === ")" && --depth === 0) return j;

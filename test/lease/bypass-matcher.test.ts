@@ -278,3 +278,10 @@ test("#341 review: >>& is not a descriptor duplication, so its & is a terminator
   assert.equal(result.matched, true);
   if (result.matched) assert.equal(result.background, true);
 });
+
+test("#341 review: an escaped quote inside a process substitution does not end it early", () => {
+  assert.equal(matchHeavyCommand('npm run test:quiet > >(echo "a\\"b") extra', configured).matched, false);
+  const result = matchHeavyCommand('npm run test:quiet > >(echo "a\\"b)")', configured);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"]);
+});
