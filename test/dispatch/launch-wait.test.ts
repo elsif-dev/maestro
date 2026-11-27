@@ -1762,6 +1762,17 @@ test("#133: worker hook commands use the bin beside ctx.self's entry, not the lo
   for (const c of bins) assert.ok(c.includes(join(entryDir, "bin.ts")), c);
 });
 
+test("#329 buildAttempt pre-allows qa_result only for a qa run", () => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const tier = ctx.cfg.tiers.find((t) => t.runtime === "claude")!;
+  const runFor = (role: string) => ({ id: `${role}-329`, role, requested_tier: tier.name, label: "", tags: {}, brief_path: "b", checkout: p.root, cwd: p.root, timeout_s: 60, deadline_at: Date.now() + 60_000, created_at: Date.now(), status: "running" as const });
+  const writer = buildAttempt(ctx, runFor("ts-writer"), 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "brief");
+  const qa = buildAttempt(ctx, runFor("qa"), 1, { tier, model: tier.models[0]! }, ctx.cfg.roles["ts-writer"]!, "brief");
+  assert.equal(writer.argv.includes("mcp__maestro__qa_result"), false);
+  assert.ok(qa.argv.includes("mcp__maestro__qa_result"));
+});
+
 test("F10 S12 buildAttempt installs _lease-hook only for Claude and from ctx.self bin", () => {
   const p = makeProject();
   const entryDir = join(p.root, "stable", "src", "cli");

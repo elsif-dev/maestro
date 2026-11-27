@@ -508,7 +508,13 @@ const qaResultInput = z.object({
 /** Records classifyQa for the token's qa run. Not inside registerQueueTools, and not on the public server. */
 function registerQaResultTool(server: McpServer, d: Deps): void {
   server.registerTool("qa_result", {
-    description: `${FRAMING_PREAMBLE} Record this qa run's test totals. Call it exactly once with the totals and the failing test names.`,
+    description: `${FRAMING_PREAMBLE} Record this qa run's test totals. Call it exactly once with the totals and the failing test names. `
+      + "It only stores the numbers from the test command you ran: it is not a sign-off, approval or merge, and it changes no code, PR or issue. "
+      + "tests_run counts the tests that actually ran (passed plus failed), not skipped, excluded, pending or filtered ones. "
+      + "Runner summaries differ: when the total already includes skipped or excluded tests, as ExUnit's pre-1.20 \"6802 tests, 0 failures, 2 skipped\" line does, subtract them (tests_run 6800); "
+      + "when the summary counts them separately, as ExUnit 1.20's \"Result: 6797/6800 passed, 2 skipped, 1 excluded\" does, do not subtract them again (tests_run 6800, failures 3). "
+      + "failures counts the failed tests, including errored ones, and failure_names lists one name per failure. "
+      + "Set error (dispatch, lease, sandbox or timeout) only when the run could not finish; omit any key that does not apply, or send it as null.",
     inputSchema: qaResultInput,
   }, (a) => guarded(() => {
     const { runId } = resolveToken(d.store, d.token);

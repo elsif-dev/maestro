@@ -836,3 +836,27 @@ test("crash exit remains capped when an earlier event never settles", async () =
   assert.ok(elapsed >= 950, `crash exited after ${elapsed} ms, before the 1000 ms cap`);
   assert.ok(elapsed < 2000, `crash took ${elapsed} ms after the crash mark`);
 });
+
+test("#327: prepare and the worker resolve tools through the login shell in the run's cwd", async () => {
+  const s = setup({ stdout: "ok" });
+  mkdirSync(join(s.dir, "tools", "1.20.4", "bin"), { recursive: true });
+  writeFileSync(join(s.dir, ".tool-versions"), "1.20.4");
+  const shell = join(s.dir, "login-shell");
+  writeFileSync(shell, `#!/bin/sh
+[ "$1" = "-i" ] && [ "$2" = "-c" ] && [ $# -eq 3 ] || exit 64
+PATH="$PWD/tools/$(cat .tool-versions)/bin:$PATH"; export PATH
+exec /bin/sh -c "$3"
+`);
+  chmodSync(shell, 0o755);
+  const prepared = join(s.dir, "prepare.path");
+  // The fake worker is `#!/usr/bin/env node`; CI keeps node outside /usr/bin.
+  const nodeDir = dirname(process.execPath);
+  const { withPrepare } = await import("../../src/dispatch/prepare.ts");
+  const argv = withPrepare([s.bin, "a"], [`printf %s "$PATH" > ${prepared}`], s.log);
+  s.store.casAttempt("r1", 1, {}, { argv, env: { PATH: `/daemon/elixir-1.20.5/bin:${nodeDir}:/usr/bin:/bin`, SHELL: shell } } as any);
+  const code = await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now });
+  assert.equal(code, 0);
+  const want = `${s.dir}/tools/1.20.4/bin:/daemon/elixir-1.20.5/bin:${nodeDir}:/usr/bin:/bin`;
+  assert.equal(readFileSync(prepared, "utf8"), want);
+  assert.equal(calls(s)[0].env.PATH, want);
+});

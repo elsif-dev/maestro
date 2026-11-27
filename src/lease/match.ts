@@ -45,6 +45,10 @@ function tokenize(input: string): Segment[] {
       if (c === "\n") finishSegment("end");
       continue;
     }
+    // `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the word, not a terminator (#335).
+    if (c === "&" && (input[i - 1] === ">" || input[i - 1] === "<")) { word += c; started = true; continue; }
+    // `&>` / `&>>` redirect both streams: end the command words in the foreground; the target is not a command.
+    if (c === "&" && input[i + 1] === ">") { finishSegment("continue"); continue; }
     if (c === "&" || c === "|") {
       const pair = input.slice(i, i + 2);
       if (pair === "&&" || pair === "||" || pair === "|&") {
