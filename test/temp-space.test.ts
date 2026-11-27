@@ -263,3 +263,15 @@ test("sweepStaleRunDirs removes only old maestro-test-run-* dirs owned by curren
     rmSync(isolatedTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("serve host and MCP daemon state resolve inside the test run, not the user's ~/.local/state (#342)", async () => {
+  const { serveHostDefaults } = await import("../src/serve/host-lifecycle.ts");
+  const { daemonHostDefaults } = await import("../src/mcp/daemon-lifecycle.ts");
+  const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const runDir = process.env.MAESTRO_HOME;
+  assert.ok(runDir);
+  for (const stateDir of [serveHostDefaults(env).stateDir, daemonHostDefaults(env).stateDir]) {
+    assert.ok(stateDir.startsWith(runDir + sep), `${stateDir} is outside the test run ${runDir}`);
+    assert.ok(!stateDir.startsWith(join(homedir(), ".local", "state")), `${stateDir} is the user's real state dir`);
+  }
+});
