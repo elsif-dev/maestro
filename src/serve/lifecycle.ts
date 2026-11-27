@@ -140,10 +140,15 @@ export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Pro
 
 export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string }): Promise<{ stopped: boolean; proxyStopped: boolean }> {
   const main = realpathSync(ctx.cfg.mainCheckout);
-  const hasHostState = !!(ctx as HostCtx).serveHost || readServeHostRegistry(hostOptions(ctx).stateDir).length > 0;
+  // The host persists its registry before acknowledging a change, so without an injected client the
+  // file says which roots it serves. Stopping a root it does not list is a no-op: never start the host
+  // just to unregister nothing (#342).
+  const client = (ctx as HostCtx).serveHost;
+  const persisted = client ? undefined : readServeHostRegistry(hostOptions(ctx).stateDir);
+  const listed = async () => client ? client.registrations() : persisted!;
   let root: string;
   if ('branch' in o) {
-    const item = hasHostState ? (await registrations(ctx as HostCtx)).find((entry) => entry.main === main && entry.branch === o.branch) : undefined;
+    const item = (await listed()).find((entry) => entry.main === main && entry.branch === o.branch);
     const legacyPath = recordPath(main, o.branch);
     const legacyProxyPath = proxyRecordPath(main, o.branch);
     let legacyRoot: string | undefined;
@@ -160,7 +165,8 @@ export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string 
     catch { root = resolve(o.cwd); }
   }
   const legacy = await retire(ctx, main, root);
-  const result = hasHostState ? await unregister(ctx as HostCtx, root) : { stopped: false, proxyStopped: false };
+  const registered = client !== undefined || persisted!.some((entry) => entry.root === root);
+  const result = registered ? await unregister(ctx as HostCtx, root) : { stopped: false, proxyStopped: false };
   return { stopped: result.stopped || legacy.stopped, proxyStopped: result.proxyStopped || legacy.proxyStopped };
 }
 
