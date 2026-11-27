@@ -164,7 +164,9 @@ test("#346: each entry's brief uses only that entry's worktree and tool results"
 });
 
 test("#346: a sandbox limit is not a finding; a second inconclusive review bounces as reviewer inconclusive", () => {
-  assert.match(step5(), /tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite, and an inability to run tests in its sandbox is not a finding/i);
+  assert.match(step5(), /When qa was dispatched, tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite/);
+  assert.match(step5(), /Always tell the reviewer that an inability to run tests in its sandbox is not a finding/);
+  assert.match(step6(), /second run is also inconclusive[^\n]*`alive`[^\n]*do not reset[^\n]*reset --hard/);
   const wait = step6();
   assert.match(wait, /not-approve rests only on being unable to run tests or on another sandbox\/environment limit \(e\.g\. `listen EPERM`\) rather than a code finding, treat it as inconclusive, not changes/);
   assert.match(wait, /re-dispatch the reviewer once with that note/);
