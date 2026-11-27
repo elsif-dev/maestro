@@ -95,6 +95,19 @@ export function decideLeaseHook(input: {
   return { kind: "rewrite", json: hookJson("allow", undefined, { ...fields.input, command: shellQuoteArgv(wrapperArgs) }) };
 }
 
+/**
+ * True when an explicit grant stored under `commandKey` covers the matched heavy command `command`.
+ * `lease_acquire` stores the whole requested line (normalized whitespace), which may be a compound
+ * such as `mix deps.get && mix test <file>`, while the hook checks each heavy segment of the Bash line
+ * on its own (#335). A grant covers a segment when its key is that segment, or when the key's own
+ * heavy segments include it.
+ */
+export function grantCoversCommand(commandKey: string, command: string, configured: ConfiguredCommand[]): boolean {
+  if (commandKey === command) return true;
+  const match = matchHeavyCommand(commandKey, configured);
+  return match.matched && match.commands.some(c => c.raw === command);
+}
+
 export function ancestors(pid: number, startFor: (pid: number) => string | null): Array<{ pid: number; start: string }> {
   const out: Array<{ pid: number; start: string }> = [];
   let child = pid;
@@ -170,9 +183,9 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       if (!existsSync(leasePath)) return [];
       const db = new DatabaseSync(leasePath, { readOnly: true, timeout: 0 });
       try {
-        const rows = db.prepare("SELECT id, owner_key, run_id, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND state='granted' AND checkout=? AND command_key=?").all(pathCheckout, command) as Array<Record<string, unknown>>;
+        const rows = db.prepare("SELECT id, owner_key, run_id, command_key, holder_pid, holder_start, boot_id FROM lease WHERE kind='explicit' AND state='granted' AND checkout=?").all(pathCheckout) as Array<Record<string, unknown>>;
         if ((options.now ?? Date.now)() - started > (options.deadlineMs ?? 500)) throw new Error("snapshot deadline exceeded");
-        return rows.filter(row => row.boot_id === currentBoot && proc(Number(row.holder_pid)) === String(row.holder_start)).map(row => ({ ownerKey: String(row.owner_key), runId: row.run_id == null ? null : String(row.run_id), holderPid: Number(row.holder_pid), holderStart: String(row.holder_start), bootId: String(row.boot_id), leaseId: Number(row.id) }));
+        return rows.filter(row => grantCoversCommand(String(row.command_key), command, configured) && row.boot_id === currentBoot && proc(Number(row.holder_pid)) === String(row.holder_start)).map(row => ({ ownerKey: String(row.owner_key), runId: row.run_id == null ? null : String(row.run_id), holderPid: Number(row.holder_pid), holderStart: String(row.holder_start), bootId: String(row.boot_id), leaseId: Number(row.id) }));
       } finally { db.close(); }
     });
     const scriptPath = options.scriptPath ?? process.argv[1];
