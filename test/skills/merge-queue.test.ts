@@ -131,3 +131,42 @@ test("#202: the drain never resets the worktree under a run that stop could not 
   const step6 = skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
   assert.match(step6, /`alive`[^\n]*do not reset/i);
 });
+
+const step5 = (): string => skill.slice(skill.indexOf("5. Reviewer brief"), skill.indexOf("6. Wait for both"));
+const step6 = (): string => skill.slice(skill.indexOf("6. Wait for both"), skill.indexOf("7. `pr_watch"));
+
+test("#346: the brief names issues from the step-2 pr_merge dry_run, never the branch name", () => {
+  const step = step5();
+  assert.match(step, /name the issues from `pr_merge \{cwd: <wt>, dry_run: true\}`'s `issues` \(the step-2 recheck result\)/);
+  assert.match(step, /never infer an issue from the branch name/);
+  assert.match(step, /when `issues` is empty, say the PR links no issue and review against the PR title\/diff/i);
+});
+
+test("#346: the brief's changed files are origin/main...HEAD after integration, not step 4's list", () => {
+  const step = step5();
+  assert.match(step, /changed-file list for the brief from `git -C <wt> diff --name-only origin\/main\.\.\.HEAD` \(run after integration, at the current head\)/);
+  assert.match(step, /never from step 4's integration list or from an earlier entry/);
+});
+
+test("#346: the review target is the post-integration commit, and tested_tree is only for the queue update", () => {
+  const step = step5();
+  assert.match(step, /name the review target as the commit from `git -C <wt> rev-parse HEAD` after integration/i);
+  assert.match(step, /`tested_tree` is a tree for `merge_queue_update` only, never a review target/);
+});
+
+test("#346: each entry's brief uses only that entry's worktree and tool results", () => {
+  const step = step5();
+  assert.match(step, /build each entry's brief only from that entry's own `<wt>` and its own tool results; never reuse files, SHAs, issues or review runs from an earlier entry/i);
+  assert.match(step, /owner's review run in this same `<wt>` \(a reviewer run whose cwd is that worktree\)/);
+  assert.match(step, /`reviews:` tag only steers runtime routing \(src\/dispatch\/launch\.ts\), so it does not leak content/);
+  assert.match(step, /when unsure, omit the tag/);
+  assert.match(prompt, /Build each entry's brief only from that entry's own `<wt>` and its own tool results; never reuse files, SHAs, issues or review runs from an earlier entry\./);
+});
+
+test("#346: a sandbox limit is not a finding; a second inconclusive review bounces as reviewer inconclusive", () => {
+  assert.match(step5(), /tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite, and an inability to run tests in its sandbox is not a finding/i);
+  const wait = step6();
+  assert.match(wait, /not-approve rests only on being unable to run tests or on another sandbox\/environment limit \(e\.g\. `listen EPERM`\) rather than a code finding, treat it as inconclusive, not changes/);
+  assert.match(wait, /re-dispatch the reviewer once with that note/);
+  assert.match(wait, /second run is also inconclusive[^\n]*bounce with a reason that starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
+});
