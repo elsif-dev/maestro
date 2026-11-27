@@ -114,6 +114,8 @@ export async function globalSetup(): Promise<void> {
   process.env.MAESTRO_HOME = runDir;
   process.env.MAESTRO_PORTS_RANGE = portSlot.range;
   process.env.MAESTRO_SERVE_HOST_PORT = "disabled";
+  // Serve host and MCP daemon state default to ~/.local/state; keep tests off the user's live hosts (#342).
+  process.env.XDG_STATE_HOME = join(runDir, "state");
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {
