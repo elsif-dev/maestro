@@ -285,3 +285,22 @@ test("#341 review: an escaped quote inside a process substitution does not end i
   assert.equal(result.matched, true);
   if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"]);
 });
+
+// #341 queue review: a command or parameter substitution is one word, spaces and all.
+test("#341 a $(...) or ${...} redirect target is dropped whole; a trailing comment is not a word", () => {
+  for (const command of [
+    "npm run test:quiet > $(date +%s).log",
+    "npm run test:quiet >$(echo /tmp/out.log)",
+    "npm run test:quiet > ${LOG_DIR:-/tmp/x y}/out.log 2>&1",
+    "npm run test:quiet > $(echo \"a ) b\").log",
+    "npm run test:quiet > out.log # note",
+    "npm run test:quiet # note",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  for (const command of ["echo $(npm run test:quiet)", "npm run test:quiet $(echo a b)", "npm run test:quiet a#b"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
+  }
+});

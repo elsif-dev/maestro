@@ -49,8 +49,8 @@ function tokenize(input: string): Segment[] {
     redirectTarget = true;
     return end - 1;
   };
-  // `<(…)` / `>(…)` is a process substitution: one word, spaces and nested parentheses included.
-  const processSubstitutionEnd = (at: number): number => {
+  // `<(…)`, `>(…)`, `$(…)` and `${…}` are one word, spaces, quotes and nesting included.
+  const balancedEnd = (at: number, open = "(", close = ")"): number => {
     let depth = 0;
     for (let j = at + 1; j < input.length; j++) {
       const ch = input[j]!;
@@ -62,8 +62,8 @@ function tokenize(input: string): Segment[] {
         if (k >= input.length) return input.length - 1;
         j = k; continue;
       }
-      if (ch === "(") depth++;
-      else if (ch === ")" && --depth === 0) return j;
+      if (ch === open) depth++;
+      else if (ch === close && --depth === 0) return j;
     }
     return input.length - 1;
   };
@@ -90,9 +90,15 @@ function tokenize(input: string): Segment[] {
     }
     // Redirections (`> f`, `2>&1`, `>>f`, `<f`, `>| f`) are not command words; neither is their target (#341).
     // The `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the operator, not a terminator (#335).
-    if ((c === ">" || c === "<") && input[i + 1] === "(") {
-      const end = processSubstitutionEnd(i);
+    if ((c === ">" || c === "<" || c === "$") && input[i + 1] === "(" || c === "$" && input[i + 1] === "{") {
+      const end = input[i + 1] === "{" ? balancedEnd(i, "{", "}") : balancedEnd(i);
       word += input.slice(i, end + 1); started = true; i = end; continue;
+    }
+    // An unquoted `#` that starts a word comments out the rest of the line.
+    if (c === "#" && !started) {
+      const newline = input.indexOf("\n", i);
+      i = newline === -1 ? input.length - 1 : newline - 1;
+      continue;
     }
     if (c === ">" || c === "<") { i = startRedirection(i); continue; }
     // `&>` / `&>>` redirect both streams in the foreground (#335).
