@@ -40,7 +40,10 @@ function sandboxSettings(spec: CommandSpec): string {
         : spec.access === "docs"
           ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
           : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
-  const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
+  // Claude Code 2.1.33x no longer auto-allows sandboxed Bash unless this is explicit, and
+  // --permission-prompts none then denies every command that asks, e.g. npm and node -e (#323).
+  // allowUnsandboxedCommands: false keeps every auto-allowed command inside the sandbox.
+  const sandbox: Json = { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem };
   // allowLocalBinding reaches host localhost on macOS only; on Linux a sandboxed
   // command's localhost is private, so host_commands run outside the sandbox
   // (code.claude.com/docs/en/sandboxing, "A command fails to reach a server on localhost").
