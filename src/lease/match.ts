@@ -24,9 +24,52 @@ function tokenize(input: string): Segment[] {
   let word = "";
   let started = false;
   let quote = "";
-  const finishWord = () => { if (started) words.push(word); word = ""; started = false; };
+  // After a redirection operator, the next word is its target, not a command word (#341).
+  let redirectTarget = false;
+  let quotedWord = false;
+  const finishWord = () => {
+    if (started) { if (redirectTarget) redirectTarget = false; else words.push(word); }
+    word = ""; started = false; quotedWord = false;
+  };
+  const startRedirection = (at: number): number => {
+    // A bare digit word (`2>`) or `{name}` word (`{fd}>`) right before the operator is its descriptor, not a command word.
+    if (started && !quotedWord && /^(\d+|\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(word)) { word = ""; started = false; }
+    else finishWord();
+    let end = at + 1;
+    const op = input[at]!;
+    if (op === ">" && (input[end] === ">" || input[end] === "|")) end++;
+    else if (op === "<" && input[end] === "<") {
+      end++;
+      if (input[end] === "<") end++;
+      else if (input[end] === "-") end++; // `<<-` strips leading tabs from a here-doc; the delimiter follows.
+    }
+    else if (op === "<" && input[end] === ">") end++;
+    // Only `>&` and `<&` duplicate a descriptor; after `>>` and the rest a `&` is a terminator.
+    else if (input[end] === "&") end++;
+    redirectTarget = true;
+    return end - 1;
+  };
+  // `<(…)`, `>(…)`, `$(…)` and `${…}` are one word, spaces, quotes and nesting included.
+  const balancedEnd = (at: number, open = "(", close = ")"): number => {
+    let depth = 0;
+    for (let j = at + 1; j < input.length; j++) {
+      const ch = input[j]!;
+      if (ch === "\\") { j++; continue; }
+      if (ch === "'" || ch === '"') {
+        // A single-quoted span ends at the next `'`; a double-quoted one skips `\"` and other escapes.
+        let k = j + 1;
+        while (k < input.length && input[k] !== ch) k += ch === '"' && input[k] === "\\" ? 2 : 1;
+        if (k >= input.length) return input.length - 1;
+        j = k; continue;
+      }
+      if (ch === open) depth++;
+      else if (ch === close && --depth === 0) return j;
+    }
+    return input.length - 1;
+  };
   const finishSegment = (end: Segment["end"]) => {
     finishWord();
+    redirectTarget = false;
     segments.push({ words, end });
     words = [];
   };
@@ -38,17 +81,28 @@ function tokenize(input: string): Segment[] {
       else { word += c; started = true; }
       continue;
     }
-    if (c === "\\" && i + 1 < input.length) { word += input[++i]!; started = true; continue; }
-    if (c === "'" || c === '"' || c === "`") { quote = c; started = true; continue; }
+    if (c === "\\" && i + 1 < input.length) { word += input[++i]!; started = true; quotedWord = true; continue; }
+    if (c === "'" || c === '"' || c === "`") { quote = c; started = true; quotedWord = true; continue; }
     if (/\s/.test(c)) {
       finishWord();
       if (c === "\n") finishSegment("end");
       continue;
     }
-    // `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the word, not a terminator (#335).
-    if (c === "&" && (input[i - 1] === ">" || input[i - 1] === "<")) { word += c; started = true; continue; }
-    // `&>` / `&>>` redirect both streams: end the command words in the foreground; the target is not a command.
-    if (c === "&" && input[i + 1] === ">") { finishSegment("continue"); continue; }
+    // Redirections (`> f`, `2>&1`, `>>f`, `<f`, `>| f`) are not command words; neither is their target (#341).
+    // The `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the operator, not a terminator (#335).
+    if (((c === ">" || c === "<" || c === "$") && input[i + 1] === "(") || (c === "$" && input[i + 1] === "{")) {
+      const end = input[i + 1] === "{" ? balancedEnd(i, "{", "}") : balancedEnd(i);
+      word += input.slice(i, end + 1); started = true; i = end; continue;
+    }
+    // An unquoted `#` that starts a word comments out the rest of the line.
+    if (c === "#" && !started) {
+      const newline = input.indexOf("\n", i);
+      i = newline === -1 ? input.length - 1 : newline - 1;
+      continue;
+    }
+    if (c === ">" || c === "<") { i = startRedirection(i); continue; }
+    // `&>` / `&>>` redirect both streams in the foreground (#335).
+    if (c === "&" && input[i + 1] === ">") { finishWord(); i = startRedirection(i + 1); continue; }
     if (c === "&" || c === "|") {
       const pair = input.slice(i, i + 2);
       if (pair === "&&" || pair === "||" || pair === "|&") {
