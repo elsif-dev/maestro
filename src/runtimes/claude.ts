@@ -116,6 +116,8 @@ export const claude: RuntimeAdapter = {
         ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
         // The Bash lease hook denies covered commands without a lease, so a gated worker needs the lease tools (#314).
         ...(spec.leaseHook ? ["acquire", "poll", "cancel", "release"].map((name) => `mcp__maestro__lease_${name}`) : []),
+        // Pre-allowed, or auto mode's classifier judges the totals record as a sign-off (#329).
+        ...(spec.qaResult ? ["mcp__maestro__qa_result"] : []),
         ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
         ...(spec.grants.queue
           ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "stop", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)

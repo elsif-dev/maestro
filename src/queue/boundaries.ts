@@ -27,7 +27,12 @@ export type ClassifiedQa =
 const qaErrors: QaErrorKind[] = ["dispatch", "lease", "sandbox", "timeout"];
 const isTotal = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
 
-export function classifyQa(input: QaInput): ClassifiedQa {
+/** Workers on strict tool schemas send `null` for keys that do not apply; `null` means absent (#329). */
+const absentNulls = (input: QaInput): QaInput =>
+  Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null && value !== undefined)) as QaInput;
+
+export function classifyQa(raw: QaInput): ClassifiedQa {
+  const input = absentNulls(raw);
   if (qaErrors.includes(input.error as QaErrorKind)) return { class: "inconclusive", reason: input.error as QaErrorKind };
   if (input.error !== undefined) return { class: "inconclusive", reason: "invalid_totals" };
   if (input.tests_run === undefined || input.failures === undefined) return { class: "inconclusive", reason: "missing_totals" };
