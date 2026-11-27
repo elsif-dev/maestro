@@ -113,7 +113,7 @@ test("fresh write run: exact argv, brief on stdin", () => {
   assert.deepEqual(c.argv, [
     "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
     "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
-    "--settings", JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    "--settings", JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       filesystem: { allowWrite: ["/w/repo"] } } }),
     "--permission-mode", "acceptEdits",
   ]);
@@ -321,7 +321,7 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
     access === "write" ? { allowWrite: [base.checkout] }
       : access === "docs" ? { allowWrite: ["docs"], denyWrite: [base.checkout] }
         : { allowWrite: [], denyWrite: [base.checkout] };
-  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem } });
+  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem } });
   const accessFlags =
     access === "read" ? ["--tools", "Read,Grep,Glob,Bash"]
       : access === "docs" ? ["--tools", "Read,Grep,Glob,Bash,Edit,Write", "--allowedTools", "Edit(docs),Write(docs)"]
@@ -404,7 +404,7 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "${MAESTRO_MCP_URL}" } });
   const prompt = `You are a writer.\n\n${ROLE_PREAMBLE}`;
   const settings = JSON.stringify({
-    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
+    sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
   });
   const mcpConfig = JSON.stringify({
     mcpServers: {
@@ -532,4 +532,13 @@ test("#314 a worker gated by the lease hook is allowed the four lease tools", ()
   for (const name of lease) assert.ok(queue[queue.indexOf("--allowedTools") + 1]!.split(",").includes(name), `${name} missing from the queue allowlist`);
   const ungated = claude.command({ ...base, inbox }).argv;
   assert.ok(!ungated.some(arg => arg.startsWith("mcp__maestro__lease_")), "no lease hook, no lease tools");
+});
+
+test("#323 every access level auto-allows sandboxed Bash, since --permission-prompts none denies anything that asks", () => {
+  const queue = { ...base.grants, queue: true };
+  for (const spec of [base, { ...base, access: "read" as const }, { ...base, access: "docs" as const }, { ...base, grants: queue, queueWorktrees: ["/w/owner"] }]) {
+    const s = settingsOf(claude.command(spec).argv);
+    assert.equal(s.sandbox.autoAllowBashIfSandboxed, true, spec.access);
+    assert.equal(s.sandbox.allowUnsandboxedCommands, false, spec.access);
+  }
 });
