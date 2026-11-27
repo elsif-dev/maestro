@@ -23,7 +23,8 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
-test("production daemon entry starts, reuses, restarts, and accepts a controller session", { timeout: 30_000 }, async t => {
+// The budget covers the product's 20s cold-start wait plus the two 15s CLI calls below (#336).
+test("production daemon entry starts, reuses, restarts, and accepts a controller session", { timeout: 60_000 }, async t => {
   const project = makeProject();
   const home = tempDir("maestro-mcp-e2e-home-");
   const stateDir = tempDir("maestro-mcp-e2e-state-");
@@ -40,7 +41,9 @@ test("production daemon entry starts, reuses, restarts, and accepts a controller
   const spawned = new Set<number>();
   const defaults = daemonHostDefaults(env);
   const firstOptions = {
-    env, ...defaults, startupWaitMs: 3_000,
+    // No startupWaitMs override: a cold daemon imports the whole CLI graph, which took over 3s on CI's
+    // two-vCPU runner under four concurrent test files. Use the product's own startup budget (#336).
+    env, ...defaults,
     spawn: (argv: string[], logPath: string) => {
       const child = defaults.spawn(argv, logPath);
       spawned.add(child.pid);
