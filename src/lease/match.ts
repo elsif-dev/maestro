@@ -32,17 +32,38 @@ function tokenize(input: string): Segment[] {
     word = ""; started = false; quotedWord = false;
   };
   const startRedirection = (at: number): number => {
-    // A word of only digits right before the operator is its file descriptor (`2>`), not a command word.
-    if (started && !quotedWord && /^\d+$/.test(word)) { word = ""; started = false; }
+    // A bare digit word (`2>`) or `{name}` word (`{fd}>`) right before the operator is its descriptor, not a command word.
+    if (started && !quotedWord && /^(\d+|\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(word)) { word = ""; started = false; }
     else finishWord();
     let end = at + 1;
     const op = input[at]!;
     if (op === ">" && (input[end] === ">" || input[end] === "|")) end++;
-    else if (op === "<" && input[end] === "<") { end++; if (input[end] === "<") end++; }
+    else if (op === "<" && input[end] === "<") {
+      end++;
+      if (input[end] === "<") end++;
+      else if (input[end] === "-") end++; // `<<-` strips leading tabs from a here-doc; the delimiter follows.
+    }
     else if (op === "<" && input[end] === ">") end++;
-    if (input[end] === "&") end++;
+    // Only `>&` and `<&` duplicate a descriptor; after `>>` and the rest a `&` is a terminator.
+    else if (input[end] === "&") end++;
     redirectTarget = true;
     return end - 1;
+  };
+  // `<(…)` / `>(…)` is a process substitution: one word, spaces and nested parentheses included.
+  const processSubstitutionEnd = (at: number): number => {
+    let depth = 0;
+    for (let j = at + 1; j < input.length; j++) {
+      const ch = input[j]!;
+      if (ch === "\\") { j++; continue; }
+      if (ch === "'" || ch === '"') {
+        const close = input.indexOf(ch, j + 1);
+        if (close === -1) return input.length - 1;
+        j = close; continue;
+      }
+      if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0) return j;
+    }
+    return input.length - 1;
   };
   const finishSegment = (end: Segment["end"]) => {
     finishWord();
@@ -67,6 +88,10 @@ function tokenize(input: string): Segment[] {
     }
     // Redirections (`> f`, `2>&1`, `>>f`, `<f`, `>| f`) are not command words; neither is their target (#341).
     // The `&` in a descriptor redirection (`2>&1`, `>&2`, `<&3`) is part of the operator, not a terminator (#335).
+    if ((c === ">" || c === "<") && input[i + 1] === "(") {
+      const end = processSubstitutionEnd(i);
+      word += input.slice(i, end + 1); started = true; i = end; continue;
+    }
     if (c === ">" || c === "<") { i = startRedirection(i); continue; }
     // `&>` / `&>>` redirect both streams in the foreground (#335).
     if (c === "&" && input[i + 1] === ">") { finishWord(); i = startRedirection(i + 1); continue; }

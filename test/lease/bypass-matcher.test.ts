@@ -249,3 +249,32 @@ test("#341 a quoted > is an argument, not a redirection", () => {
     assert.equal(matchHeavyCommand(command, configured).matched, false, command);
   }
 });
+
+// #341 review: here-doc strip form, process-substitution targets and {var} descriptors.
+test("#341 <<-, a spaced process-substitution target and {fd}> still match as the command itself", () => {
+  for (const command of [
+    "npm run test:quiet <<- EOF\nbody\nEOF",
+    "npm run test:quiet <<- 'EOF'",
+    "npm run test:quiet << EOF",
+    "npm run test:quiet <<< 'input'",
+    "npm run test:quiet <> /dev/tty",
+    "npm run test:quiet > >(tee out.log)",
+    "npm run test:quiet > >(cat test/foo_test.exs)",
+    "npm run test:quiet 2> >(grep -v 'a (b)' >&2)",
+    "npm run test:quiet {fd}>/tmp/out",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  for (const command of ['npm run test:quiet "2">out.log', '"2">out.log npm run test:quiet', "npm run test:quiet \\> out.log", "npm run test:quiet <(echo x)"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
+  }
+});
+
+test("#341 review: >>& is not a descriptor duplication, so its & is a terminator", () => {
+  const result = matchHeavyCommand("npm run test:quiet >>&1", configured);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.equal(result.background, true);
+});
