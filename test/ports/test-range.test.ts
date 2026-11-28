@@ -4,7 +4,7 @@ import { createServer, type AddressInfo, type Server } from "node:net";
 import { test } from "node:test";
 import { DEFAULT_PORT_RANGE } from "../../src/config/schema.ts";
 import { makeProject } from "../helpers/project.ts";
-import { claimPortSlot, PORT_SLOTS, type PortSlot, releasePortSlot, TEST_PORT_RANGE } from "../global-setup.ts";
+import { claimPortSlot, PORT_SLOTS, type PortSlot, releasePortSlot, TEST_FIXTURE_PORT_RANGE, TEST_PORT_RANGE } from "../global-setup.ts";
 
 // Live worktree servers (`maestro serve` from start_work, service ports) take ports from the
 // default range, and a test's temporary store cannot see them, so a test that shared that range
@@ -51,6 +51,12 @@ test("concurrent test runs claim disjoint port slots inside the test range", asy
       assert.equal((hi! - lo! + 1) % 10, 0);
     }
     assert.ok(aHi < bLo || bHi < aLo, `${a.range} overlaps ${b.range}`);
+    const [fixtureLo, fixtureHi] = bounds(TEST_FIXTURE_PORT_RANGE);
+    const [afLo, afHi] = bounds(a.fixtures);
+    const [bfLo, bfHi] = bounds(b.fixtures);
+    for (const [lo, hi] of [[afLo, afHi], [bfLo, bfHi]])
+      assert.ok(lo! >= fixtureLo && hi! <= fixtureHi, `${lo}-${hi} is outside ${TEST_FIXTURE_PORT_RANGE}`);
+    assert.ok(afHi < bfLo || bfHi < afLo, `${a.fixtures} overlaps ${b.fixtures}`);
 
     const first = a.range < b.range ? a : b;
     releasePortSlot(first);
@@ -79,5 +85,26 @@ test("this run's fixtures use one claimed slot of the test range", () => {
   const [lo, hi] = bounds(process.env.MAESTRO_PORTS_RANGE ?? "");
   const [poolLo, poolHi] = bounds(TEST_PORT_RANGE);
   assert.ok(lo >= poolLo && hi <= poolHi, `${lo}-${hi} is outside ${TEST_PORT_RANGE}`);
+  assert.equal(hi - lo + 1, (poolHi - poolLo + 1) / PORT_SLOTS);
+});
+
+// Fixture ports a test picks itself (`reservePort`) must not come from the kernel's ephemeral
+// range, where a concurrent `listen(0)` or outgoing connection can take a released port before
+// the test binds it again (#340), nor overlap the store-assigned test range or the live default.
+test("fixture ports come from a pool outside the ephemeral, test and default ranges", () => {
+  const [lo, hi] = bounds(TEST_FIXTURE_PORT_RANGE);
+  const [testLo, testHi] = bounds(TEST_PORT_RANGE);
+  const [defaultLo, defaultHi] = DEFAULT_PORT_RANGE;
+  assert.ok(hi < 32768, `${TEST_FIXTURE_PORT_RANGE} reaches the Linux ephemeral range`);
+  assert.ok(lo > 1024, `${TEST_FIXTURE_PORT_RANGE} uses privileged ports`);
+  assert.ok(hi < testLo || lo > testHi, `${TEST_FIXTURE_PORT_RANGE} overlaps ${TEST_PORT_RANGE}`);
+  assert.ok(hi < defaultLo || lo > defaultHi, `${TEST_FIXTURE_PORT_RANGE} overlaps the default ${defaultLo}-${defaultHi}`);
+  assert.equal((hi - lo + 1) % PORT_SLOTS, 0);
+});
+
+test("this run's fixture ports are one slot of the fixture pool", () => {
+  const [lo, hi] = bounds(process.env.MAESTRO_TEST_FIXTURE_PORTS ?? "");
+  const [poolLo, poolHi] = bounds(TEST_FIXTURE_PORT_RANGE);
+  assert.ok(lo >= poolLo && hi <= poolHi, `${lo}-${hi} is outside ${TEST_FIXTURE_PORT_RANGE}`);
   assert.equal(hi - lo + 1, (poolHi - poolLo + 1) / PORT_SLOTS);
 });
