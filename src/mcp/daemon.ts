@@ -317,6 +317,10 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
       if (await oversized(req)) return new Response("Request body too large", { status: 413 });
       if (draining) return Response.json({ error: "daemon is draining" }, { status: 503 });
+      // Claude loads the plugin in worker sessions too, but a worker's lease and inbox hooks are the
+      // command hooks its adapter installs. Judged here, a worker without controller credentials would
+      // be treated as a controller and denied the lease it holds (#351), so leave the decision to them.
+      if ((req.headers.get("x-maestro-run-id")?.trim() ?? "") !== "") return new Response("", { status: 200 });
       const authorization = (req.headers.get("authorization") ?? "").trim();
       const hasCredentials = (authorization !== "" && !/^Bearer$/i.test(authorization)) ||
         (req.headers.get("x-maestro-checkout")?.trim() ?? "") !== "";

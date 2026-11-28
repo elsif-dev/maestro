@@ -5,11 +5,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { realProbe } from "../../src/routing/probe.ts";
+import { reservePort } from "../helpers/ports.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
-async function serve(handler: Parameters<typeof createServer>[1]) {
+async function serve(handler: Parameters<typeof createServer>[1], port = 0) {
   const server = createServer(handler);
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r, fail) => { server.once("error", fail); server.listen(port, "127.0.0.1", r); });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/models`;
   return { url, close: () => (server.closeAllConnections(), new Promise<void>((r) => server.close(() => r()))) };
 }
@@ -37,7 +38,9 @@ test("S14: a tier without a health URL is reachable only when its binary is on P
 });
 
 test("healthy: 200 true, 500 false, refused false", async () => {
-  const ok = await serve((_q, s) => s.end("{}"));
+  // ok's port is probed again after close, so it must not be a released listen(0) port that a
+  // concurrent listen(0) could take and answer on (#347).
+  const ok = await serve((_q, s) => s.end("{}"), await reservePort());
   const bad = await serve((_q, s) => ((s.statusCode = 500), s.end("no")));
   const p = realProbe({});
   assert.equal(await p.healthy(ok.url, 2000), true);

@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createProxyServer, type LocalHandler } from '../../src/serve/proxy.ts';
 import { createUpstream, listen, close } from '../helpers/upstream.ts';
+import { reservePort } from '../helpers/ports.ts';
 
 const noopLocal: LocalHandler = (_req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('local'); };
 
@@ -271,9 +272,9 @@ test('wrong Host header gets 403', async (t) => {
 });
 
 test('upstream down gets a 502 HTML page naming the target and containing the overlay script tag', async (t) => {
-  const upstream = createUpstream((_req, res) => { res.writeHead(200).end(); });
-  const upstreamPort = await listen(upstream);
-  await close(upstream);
+  // A reserved port nothing binds: a released listen(0) port could be taken by a concurrent
+  // listen(0) before the proxy dials it, and the proxy would get an answer, not a 502 (#347).
+  const upstreamPort = await reservePort();
   const proxy = createProxyServer({ target: new URL(`http://127.0.0.1:${upstreamPort}/`), slug: 'demo', local: noopLocal });
   const proxyPort = await listen(proxy);
   t.after(async () => { await close(proxy); });

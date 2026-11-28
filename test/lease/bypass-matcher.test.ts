@@ -304,3 +304,61 @@ test("#341 a $(...) or ${...} redirect target is dropped whole; a trailing comme
     assert.equal(matchHeavyCommand(command, configured).matched, false, command);
   }
 });
+
+// #348: a here-document body is input, not commands; the line after its delimiter is a command again.
+test("#348 here-doc body lines are not tokenized as commands", () => {
+  for (const command of [
+    "npm run test:quiet <<EOF\nnpm run test:quiet &\nEOF",
+    "npm run test:quiet <<'EOF'\nnpm run test:quiet &\nEOF",
+    'npm run test:quiet <<"E O"\nnpm run test:quiet &\nE O',
+    "npm run test:quiet <<-EOF\n\tnpm run test:quiet &\n\tEOF",
+    "npm run test:quiet <<A <<B\nnpm run test:quiet &\nA\nnpm run test:quiet &\nB",
+    "npm run test:quiet <<EOF\r\nnpm run test:quiet &\r\nEOF\r\n",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, false, command);
+  }
+  // A body line that merely contains the delimiter, or is the delimiter with leading tabs under plain <<, does not end it.
+  const unterminated = matchHeavyCommand("npm run test:quiet <<EOF\n EOF\n\tEOF\nnpm run test:quiet &\nEOF", configured);
+  assert.equal(unterminated.matched, true);
+  if (unterminated.matched) assert.equal(unterminated.background, false);
+  // Only a body made of a heavy command does not match on its own.
+  assert.equal(matchHeavyCommand("cat <<EOF\nnpm run test:quiet\nEOF", configured).matched, false);
+});
+
+test("#348 the here-doc's own line and the line after its delimiter still count", () => {
+  const own = matchHeavyCommand("npm run test:quiet <<EOF &\nbody\nEOF", configured);
+  assert.equal(own.matched, true);
+  if (own.matched) assert.equal(own.background, true);
+  const after = matchHeavyCommand("cat <<EOF\nbody\nEOF\nnpm run test:quiet &", configured);
+  assert.equal(after.matched, true);
+  if (after.matched) assert.equal(after.background, true);
+  const piped = matchHeavyCommand("cat <<EOF | npm run test:quiet\nbody\nEOF", configured);
+  assert.equal(piped.matched, true);
+  // <<< is a one-word here-string, so the next line is a command.
+  const herestring = matchHeavyCommand("cat <<< EOF\nnpm run test:quiet &", configured);
+  assert.equal(herestring.matched, true);
+  if (herestring.matched) assert.equal(herestring.background, true);
+});
+
+// #348 review: a here-doc whose terminator the matcher cannot find must not hide the rest of the script.
+test("#348 an unterminated or unrecognized here-doc fails closed", () => {
+  for (const command of [
+    "cat << \\\nEOF\nbody\nEOF\nnpm run test:quiet &\n",
+    "cat <<EOF\r\nbody\r\nEOF\r\nnpm run test:quiet &\r\n",
+    "cat <<EOF\nbody\nnpm run test:quiet &\n",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.equal(result.background, true, JSON.stringify(command));
+  }
+});
+
+test("#348 review: an unquoted or double-quoted backslash-newline is a line continuation", () => {
+  for (const command of ["npm \\\nrun test:quiet", "npm run \"test:\\\nquiet\""]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], JSON.stringify(command));
+  }
+});
