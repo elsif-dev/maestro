@@ -10,6 +10,7 @@ import { openStore } from "../../src/store/sqlite.ts";
 import { bootId, procStart } from "../../src/runner/procs.ts";
 import type { Store } from "../../src/store/store.ts";
 import type { Run } from "../../src/store/store.ts";
+import { reservePort } from "../helpers/ports.ts";
 import { CONFIG, makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
 
@@ -17,18 +18,13 @@ const initParams = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo
 const recordPath = (stateDir: string) => join(stateDir, "maestro", "mcp-daemon.json");
 
 /**
- * A port nothing listens on right now. The fixture's spawn is fake, so ensureMcpDaemon only probes
- * this port; a fixed port (once 47991, inside the ephemeral range) fails whenever another process
- * on the machine happens to hold it (#322).
+ * A port nothing listens on. The fixture's spawn is fake, so ensureMcpDaemon only probes this port.
+ * A fixed port (once 47991, inside the ephemeral range) failed whenever another process held it
+ * (#322); a released listen(0) port failed whenever a concurrent listen(0) or outgoing connection
+ * took it before the probe (#347). Nothing in this file binds it, so its tests share one reservation.
  */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  return address.port;
-}
+let reserved: Promise<number> | undefined;
+const freePort = () => reserved ??= reservePort();
 
 async function lifecycle() {
   const home = tempDir("maestro-mcp-home-");
