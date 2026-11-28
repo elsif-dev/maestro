@@ -341,12 +341,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       killTimer = setTimeout(() => signal("SIGKILL"), KILL_AFTER_MS);
     };
 
+    let endsSession: ((event: unknown) => boolean) | undefined;
+    try { endsSession = runtimeFor(attempt.runtime).sessionEnd?.(); } catch { /* unknown runtime: never ends early */ }
     onEvent = (event) => {
-      if (resultTimer) return;
-      let endsSession: boolean;
-      try { endsSession = runtimeFor(attempt.runtime).endsSession?.(event) ?? false; }
+      if (resultTimer || !endsSession) return;
+      let ends: boolean;
+      try { ends = endsSession(event); }
       catch { return; }
-      if (!endsSession) return;
+      if (!ends) return;
       resultTimer = setTimeout(() => {
         if (finished) return;
         if (store.getAttempt(runId, n)?.stop_requested_at === undefined) endedAfterResult = true;

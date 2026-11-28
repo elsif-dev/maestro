@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createServer, type AddressInfo, type Server } from "node:net";
 import { test } from "node:test";
 import { DEFAULT_PORT_RANGE } from "../../src/config/schema.ts";
+import { reservePort } from "../helpers/ports.ts";
 import { makeProject } from "../helpers/project.ts";
 import { claimPortSlot, PORT_SLOTS, type PortSlot, releasePortSlot, TEST_FIXTURE_PORT_RANGE, TEST_PORT_RANGE } from "../global-setup.ts";
 
@@ -20,15 +20,15 @@ test("tests take ports from a range disjoint from the default range live servers
   } finally { p.store.close(); }
 });
 
-/** `count` ports that were free a moment ago, as stand-in lock ports so these tests never hold a real run's slot. */
-async function freePorts(count: number): Promise<number[]> {
-  const servers = await Promise.all(Array.from({ length: count }, () => new Promise<Server>((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => resolve(server));
-  })));
-  const ports = servers.map((server) => (server.address() as AddressInfo).port);
-  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-  return ports;
+/**
+ * `count` stand-in lock ports, so these tests never hold a real run's slot. claimPortSlot binds
+ * them, so they are reserved rather than released listen(0) ports, which a concurrent listen(0) or
+ * outgoing connection could take first (#347). Each test releases its slots, so tests share them.
+ */
+let lockPorts: Promise<number[]> | undefined;
+function freePorts(count: number): Promise<number[]> {
+  lockPorts ??= Promise.all(Array.from({ length: count }, () => reservePort()));
+  return lockPorts;
 }
 
 function bounds(range: string): [number, number] {
