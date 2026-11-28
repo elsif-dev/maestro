@@ -116,6 +116,14 @@ export function askStatus(store: Store, who: Who, id: string, now: number): AskS
   });
 }
 
+/** Throws unless `id` names a question this caller may resume; an unknown id is a mistake, not an expiry (#353). */
+export function requireQuestion(store: Store, who: Who, id: string): void {
+  const msg = store.getMessage(id);
+  if (!msg || msg.kind !== "question" || (who.kind === "worker" && msg.run_scope !== who.runId)) {
+    throw new InboxError(`ask: no question with id ${id}; open a new question with body, and resume with the id ask returns.`);
+  }
+}
+
 export function waitAnswer(
   store: Store, who: Who, id: string, now: () => number, maxMs = MAX_WAIT_MS, pollMs = POLL_MS, signal?: AbortSignal,
 ): Promise<AskStatus> {
