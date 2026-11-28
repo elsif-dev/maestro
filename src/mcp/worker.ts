@@ -142,11 +142,11 @@ function attemptAlive(store: Store, runId: string): boolean {
   return pgid !== undefined && a?.pid_start !== undefined && procStart(pgid) === String(a.pid_start);
 }
 
-/** Refuses any id this queue run did not dispatch. */
+/** Refuses an id unless this queue run dispatched it or an open multi-member batch records it. */
 function ownedChildren(ctx: Ctx, d: Deps, ids: string[], tool: string): void {
   const { runId } = whoFor(d, "queue");
   const owned = new Set(ctx.store.listRuns({}).filter((r) => r.tags[QUEUE_CHILD_TAG] === runId).map((r) => r.id));
-  const foreign = [...new Set(ids)].filter((id) => !owned.has(id));
+  const foreign = [...new Set(ids)].filter((id) => !owned.has(id) && !ctx.store.mergeQueue.batches.childRecorded(id));
   if (foreign.length) throw new QueueDenied(`${tool}: not dispatched by this queue run: ${foreign.join(", ")}`);
 }
 
