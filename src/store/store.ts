@@ -373,6 +373,8 @@ export interface Store {
       readOpen(selector: { id: number } | { entry_id: number }): MergeQueueBatch | undefined;
       listOpen(): MergeQueueBatch[];
       claimedMemberCount(id: number): number;
+      /** True when an open batch of at least two members stores `runId` as its qa, a member review (removed members included), or a memo qa. A depth-1 batch, a closed batch, and an unknown id are false. No write. */
+      childRecorded(runId: string): boolean;
       setStack(id: number, set: { stack_worktree: string; base_tree: string; updated_at: number }): boolean;
       setExpectedTrees(id: number, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
       attachQaRun(id: number, trees: readonly { entry_id: number; expected_tree: string }[], runId: string, at: number): boolean;
@@ -398,6 +400,12 @@ export interface Store {
       closeSettled(id: number, at: number): boolean;
       recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
       latestUnresolvedIncident(): BatchIncident | undefined;
+      /**
+       * Settles this batch's `pending_comparison` row inside the reentrant batch transaction.
+       * `matched` deletes it. `mismatched` sets `confirmed_mismatch` and `actual_tree` in one update.
+       * An empty `actualTree`, a confirmed row, or a missing row returns false and writes nothing. `at` is not stored; `detected_at` stays.
+       */
+      settlePendingComparison(batchId: number, action: { kind: "matched"; at: number } | { kind: "mismatched"; actualTree: string; at: number }): boolean;
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
       recordHead(id: number, entryId: number, headSha: string, at: number): boolean;
       headOf(id: number, entryId: number): string | undefined;
@@ -419,6 +427,8 @@ export interface Store {
       insertQa(row: BatchQaInsert): boolean;
       attachQaMemoRun(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase, attempt: 1 | 2, runId: string, at: number): boolean;
       qaFor(batchId: number, memberKey: string, baseTree: string, phase: BatchQaPhase): BatchQa[];
+      /** Every memo row for this batch, open or closed, ordered by id. No state filter. */
+      listQa(batchId: number): BatchQa[];
       /** True when a classify memo for this member list carries this F4 run id, on any base. */
       hasClassifyRow(batchId: number, memberKey: string, qaRunId: string | null | undefined): boolean;
       /** Moves one `dispatched` row to `classified`. A second call returns false and writes nothing. */

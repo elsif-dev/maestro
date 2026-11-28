@@ -963,6 +963,18 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const row = db.prepare("SELECT COUNT(*) AS count FROM merge_queue_batch_members WHERE batch_id = ?").get(id) as { count: number };
           return row.count;
         },
+        childRecorded(runId) {
+          const row = db.prepare(`SELECT 1 AS found FROM merge_queue_batches b
+            WHERE b.state = 'open'
+              AND (SELECT COUNT(*) FROM merge_queue_batch_members WHERE batch_id = b.id) >= 2
+              AND (
+                b.qa_run_id = ?
+                OR EXISTS (SELECT 1 FROM merge_queue_batch_members m WHERE m.batch_id = b.id AND m.review_run_id = ?)
+                OR EXISTS (SELECT 1 FROM merge_queue_batch_qa q WHERE q.batch_id = b.id AND q.qa_run_id = ?)
+              )
+            LIMIT 1`).get(runId, runId, runId);
+          return row !== undefined;
+        },
         setStack(id, set) {
           if (!set.stack_worktree.trim() || !set.base_tree.trim()) return false;
           return Number(db.prepare(`UPDATE merge_queue_batches SET stack_worktree = ?, updated_at = ?
@@ -1186,6 +1198,19 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             drain: row.drain as "stopped", nextStep: row.next_step as string, detectedAt: row.detected_at as number,
           };
         },
+        settlePendingComparison(batchId, action) {
+          return tx(() => {
+            if (action.kind === "mismatched") {
+              if (!action.actualTree.trim()) return false;
+              // One assignment keeps the confirmed_mismatch CHECK (actual_tree IS NOT NULL) true. `at` is not stored.
+              return Number(db.prepare(`UPDATE merge_queue_batch_incidents
+                SET state = 'confirmed_mismatch', actual_tree = ?
+                WHERE batch_id = ? AND state = 'pending_comparison'`).run(action.actualTree, batchId).changes) > 0;
+            }
+            return Number(db.prepare(`DELETE FROM merge_queue_batch_incidents
+              WHERE batch_id = ? AND state = 'pending_comparison'`).run(batchId).changes) > 0;
+          });
+        },
         setResolveCursor(id, cursor, at) {
           return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
             WHERE id = ? AND state = 'open'`).run(cursor, at, id).changes) > 0;
@@ -1308,6 +1333,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           return (db.prepare(`SELECT * FROM merge_queue_batch_qa
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
             ORDER BY attempt`).all(batchId, memberKey, baseTree, phase) as Row[]).map(batchQaFromRow);
+        },
+        listQa(batchId) {
+          return (db.prepare("SELECT * FROM merge_queue_batch_qa WHERE batch_id = ? ORDER BY id").all(batchId) as Row[]).map(batchQaFromRow);
         },
         hasClassifyRow(batchId, memberKey, qaRunId) {
           return db.prepare(`SELECT 1 FROM merge_queue_batch_qa
