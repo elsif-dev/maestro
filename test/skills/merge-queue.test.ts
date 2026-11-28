@@ -139,7 +139,7 @@ test("#346: the brief names issues from the step-2 pr_merge dry_run, never the b
   const step = step5();
   assert.match(step, /name the issues from `pr_merge \{cwd: <wt>, dry_run: true\}`'s `issues` \(the step-2 recheck result\)/);
   assert.match(step, /never infer an issue from the branch name/);
-  assert.match(step, /when `issues` is empty, say the PR links no issue and review against the PR title\/diff/i);
+  assert.match(step, /when `issues` is empty, say the PR links no issue and review the `origin\/main\.\.\.HEAD` diff on its own merits/i);
 });
 
 test("#346: the brief's changed files are origin/main...HEAD after integration, not step 4's list", () => {
@@ -166,9 +166,11 @@ test("#346: each entry's brief uses only that entry's worktree and tool results"
 test("#346: a sandbox limit is not a finding; a second inconclusive review bounces as reviewer inconclusive", () => {
   assert.match(step5(), /When qa was dispatched, tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite/);
   assert.match(step5(), /Always tell the reviewer that an inability to run tests in its sandbox is not a finding/);
-  assert.match(step6(), /second run is also inconclusive[^\n]*`alive`[^\n]*do not reset[^\n]*reset --hard/);
+  // The alive branch must not reset; only the otherwise branch resets (#346 review).
+  assert.match(step6(), /second run is also inconclusive[^\n]*If `stop` lists qa under `alive`, do not reset: bounce with that reason[^\n]*Otherwise `git -C <wt> reset --hard`[^\n]*bounce with that reason/);
+  assert.doesNotMatch(step6(), /do not reset\), then `git -C <wt> reset --hard`/);
   const wait = step6();
   assert.match(wait, /not-approve rests only on being unable to run tests or on another sandbox\/environment limit \(e\.g\. `listen EPERM`\) rather than a code finding, treat it as inconclusive, not changes/);
   assert.match(wait, /re-dispatch the reviewer once with that note/);
-  assert.match(wait, /second run is also inconclusive[^\n]*bounce with a reason that starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
+  assert.match(wait, /second run is also inconclusive[^\n]*The bounce reason starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
 });
