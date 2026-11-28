@@ -201,7 +201,7 @@ exec '${systemGit}' "$@"
 test("F5: ordinary solo merge result retains its JSON keys and gate sequence", async t => {
   const f = fixture(t);
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
-  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), ["mergeable", "merged", "kind", "pr", "url", "head", "gates"]);
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), ["mergeable", "merged", "kind", "pr", "url", "head", "gates", "issues"]);
   assert.deepEqual(result.gates.map(g => g.name), ["pr-open", "mergeable", "checks", "review-threads", "blocking-issues", "docs-approved", "qa", "reviewer"]);
   assert.equal(result.gates.some(g => "error" in g), false);
 });
@@ -257,4 +257,24 @@ test("#309: a PR with no description (null body) falls back to the saved issue",
   const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
   assert.equal(result.gates.find(g => g.name === "pr-open")?.ok, true, JSON.stringify(result.gates));
   assert.equal(result.gates.find(g => g.name === "blocking-issues")?.detail, "#11 blocks #10 and is open");
+});
+
+test("#346: dry run reports the issues it judged, the PR's closing refs first", async t => {
+  const f = blockedFixture(t, "Split task.\n\nCloses #12");
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.deepEqual(result.issues, ["#12"]);
+});
+
+test("#346: dry run falls back to the relinked worktree issue, never the branch name", async t => {
+  const f = blockedFixture(t, "No closing line here, see #12.");
+  f.p.store.muxState.set("worktree", f.p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#11" }));
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.deepEqual(result.issues, ["#11"]);
+});
+
+test("#346: dry run reports no issues when the PR closes nothing and none is linked", async t => {
+  const f = blockedFixture(t, "No closing line.");
+  f.p.store.muxState.delete("worktree", f.p.root);
+  const result = await prMerge(f.ctx, { cwd: f.p.root, dryRun: true, bin: f.fake.bin });
+  assert.deepEqual(result.issues, []);
 });
