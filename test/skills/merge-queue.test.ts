@@ -166,11 +166,14 @@ test("#346: each entry's brief uses only that entry's worktree and tool results"
 test("#346: a sandbox limit is not a finding; a second inconclusive review bounces as reviewer inconclusive", () => {
   assert.match(step5(), /When qa was dispatched, tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite/);
   assert.match(step5(), /Always tell the reviewer that an inability to run tests in its sandbox is not a finding/);
-  // The alive branch must not reset; only the otherwise branch resets (#346 review).
-  assert.match(step6(), /second run is also inconclusive[^\n]*If `stop` lists qa under `alive`, do not reset: bounce with that reason[^\n]*Otherwise `git -C <wt> reset --hard`[^\n]*bounce with that reason/);
-  assert.doesNotMatch(step6(), /do not reset\), then `git -C <wt> reset --hard`/);
+  // One alive rule, stated before every reset in step 6, covers the qa-red, inconclusive and code-finding bounces (#346 review).
+  const step = step6();
+  const rule = step.search(/Every reset below runs only after `stop` has ended the other run: if `stop` lists that run under `alive`[^\n]*do not reset/);
+  assert.ok(rule >= 0, "step 6 states the alive rule");
+  assert.ok(rule < step.indexOf("reset --hard"), "the alive rule comes before the first reset");
+  assert.equal((step.match(/under `alive`/g) ?? []).length, 1, "one alive rule, not a per-branch afterthought");
   const wait = step6();
   assert.match(wait, /not-approve rests only on being unable to run tests or on another sandbox\/environment limit \(e\.g\. `listen EPERM`\) rather than a code finding, treat it as inconclusive, not changes/);
   assert.match(wait, /re-dispatch the reviewer once with that note/);
-  assert.match(wait, /second run is also inconclusive[^\n]*The bounce reason starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
+  assert.match(wait, /second run is also inconclusive[^\n]*bounce with a reason that starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
 });
