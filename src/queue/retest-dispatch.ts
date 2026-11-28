@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { MERGE_QUEUE_LEASE_PRIORITY } from "../dispatch/launch.ts";
 import type { DispatchRequest, DispatchReturn } from "./boundaries.ts";
 import type { MergeQueueBatch, Store } from "../store/store.ts";
@@ -54,6 +55,12 @@ export type RetestDeps = {
 
 const terminalStates = new Set(["merged", "failed", "bounced", "dequeued"]);
 
+/** Same bytes the batch dispatch tool stamps as `queue_attempt`: id, base tree, then members. */
+export function batchAttemptFingerprint(batch: MergeQueueBatch): string {
+  const trees = batch.members.map(member => ({ entry_id: member.entry_id, expected_tree: member.expected_tree ?? "" }));
+  return createHash("sha256").update(JSON.stringify([batch.id, batch.base_tree, trees])).digest("hex");
+}
+
 /**
  * The removal restack's qa and its missing reviewers use F4's batch child path.
  * The caller's snapshot is not trusted: the gate is re-read from the store.
@@ -67,6 +74,7 @@ export async function dispatchRetest(batch: MergeQueueBatch, deps: RetestDeps): 
   if (!members.every(member => !!member.expected_tree?.trim())) return;
 
   const trees = members.map(member => ({ entry_id: member.entry_id, expected_tree: member.expected_tree! }));
+  const tags = { queue_batch_id: String(current.id), queue_attempt: batchAttemptFingerprint(current) };
   const reviewers = members.filter(member => !member.review_run_id).flatMap(member => {
     const entry = deps.store.mergeQueue.get(member.entry_id);
     if (!entry?.worktree || terminalStates.has(entry.state)) return [];
@@ -74,14 +82,14 @@ export async function dispatchRetest(batch: MergeQueueBatch, deps: RetestDeps): 
   });
   for (const reviewer of reviewers) {
     const result = await deps.dispatch(batchReviewerDispatchOptions({
-      brief: deps.reviewerBrief(reviewer.entryId), cwd: reviewer.cwd, generationRunId: deps.generationRunId,
+      brief: deps.reviewerBrief(reviewer.entryId), cwd: reviewer.cwd, generationRunId: deps.generationRunId, tags,
     }));
     if (!deps.store.mergeQueue.batches.attachReviewRun(current.id, reviewer.entryId, result.run_id, deps.clock.now())) {
       throw new Error(`retest: reviewer run was not attached for entry ${reviewer.entryId}`);
     }
   }
   const qa = await deps.dispatch(batchQaDispatchOptions({
-    brief: deps.qaBrief, cwd: deps.stackCwd, generationRunId: deps.generationRunId, setup: deps.setup,
+    brief: deps.qaBrief, cwd: deps.stackCwd, generationRunId: deps.generationRunId, setup: deps.setup, tags,
   }));
   if (!deps.store.mergeQueue.batches.attachQaRun(current.id, trees, qa.run_id, deps.clock.now())) {
     throw new Error("retest: qa run was not attached to the batch");

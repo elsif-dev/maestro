@@ -731,6 +731,8 @@ test("reviewer orphan requires current fingerprint, owner cwd and empty reviewer
         store: f.store, clock: { now: () => 10 }, dispatch: req => f.dispatch(req),
         stackCwd: "/stack", generationRunId: "gen-1", setup: false, qaBrief: "qa", reviewerBrief: () => "rev",
       };
+      f.scriptReviewer("approve");
+      f.scriptReviewer("approve");
       await dispatchRetest(batch, deps);
       assert.ok(f.launchAttempts.length >= 2);
       for (const attempt of f.launchAttempts) {
