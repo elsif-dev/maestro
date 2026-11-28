@@ -158,6 +158,23 @@ test("a user stop during Claude's result grace keeps the stop outcome", async ()
   assert.equal(other.getAttempt("r1", 1)!.stop_reason, "user");
 });
 
+test("#352 a Claude result with background tasks pending does not end the session", async () => {
+  const lines = [
+    { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash" }] },
+    { type: "result", is_error: false, num_turns: 9, result: "I'll wait for the background task notification." },
+  ].map((e) => JSON.stringify(e) + "\n").join("");
+  const s = setup({ stdout: lines, sleep: 2600, status: 7 }, { run: { deadline_at: Date.now() + 8_000 } });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.stop_reason, undefined);
+});
+
+test("#352 a resumed Claude session's zero-turn replay result does not end the session", async () => {
+  const line = JSON.stringify({ type: "result", is_error: false, num_turns: 0, duration_api_ms: 0, result: "" }) + "\n";
+  const s = setup({ stdout: line, sleep: 2600, status: 7 }, { run: { deadline_at: Date.now() + 8_000 } });
+  assert.equal(await runAttempt({ store: s.store, runId: "r1", n: 1, now: Date.now }), 7);
+  assert.equal(s.store.getAttempt("r1", 1)!.stop_reason, undefined);
+});
+
 test("other runtimes do not end on a result-shaped line", async () => {
   const s = setup({ stdout: JSON.stringify({ type: "result", result: "ok" }) + "\n", sleep: 2600, status: 7 },
     { attempt: { runtime: "codex" }, run: { deadline_at: Date.now() + 8_000 } });
