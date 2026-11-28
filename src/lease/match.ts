@@ -27,9 +27,34 @@ function tokenize(input: string): Segment[] {
   // After a redirection operator, the next word is its target, not a command word (#341).
   let redirectTarget = false;
   let quotedWord = false;
+  // A `<<` / `<<-` target is a here-doc delimiter; its body starts at the next newline and is input, not commands (#348).
+  let heredocNext: "" | "plain" | "strip" = "";
+  const heredocs: Array<{ delimiter: string; strip: boolean }> = [];
   const finishWord = () => {
-    if (started) { if (redirectTarget) redirectTarget = false; else words.push(word); }
+    if (started) {
+      if (redirectTarget) {
+        if (heredocNext) heredocs.push({ delimiter: word, strip: heredocNext === "strip" });
+        redirectTarget = false; heredocNext = "";
+      } else words.push(word);
+    }
     word = ""; started = false; quotedWord = false;
+  };
+  // Skips each pending here-doc body after the newline at `at`; returns the index of the last newline consumed.
+  const skipHeredocs = (at: number): number => {
+    let lineStart = at + 1;
+    for (const { delimiter, strip } of heredocs) {
+      for (;;) {
+        if (lineStart >= input.length) { heredocs.length = 0; return input.length - 1; }
+        const newline = input.indexOf("\n", lineStart);
+        const lineEnd = newline === -1 ? input.length : newline;
+        let line = input.slice(lineStart, lineEnd);
+        if (strip) line = line.replace(/^\t+/, "");
+        lineStart = lineEnd + 1;
+        if (line === delimiter) break;
+      }
+    }
+    heredocs.length = 0;
+    return Math.min(lineStart, input.length) - 1;
   };
   const startRedirection = (at: number): number => {
     // A bare digit word (`2>`) or `{name}` word (`{fd}>`) right before the operator is its descriptor, not a command word.
@@ -40,8 +65,9 @@ function tokenize(input: string): Segment[] {
     if (op === ">" && (input[end] === ">" || input[end] === "|")) end++;
     else if (op === "<" && input[end] === "<") {
       end++;
-      if (input[end] === "<") end++;
-      else if (input[end] === "-") end++; // `<<-` strips leading tabs from a here-doc; the delimiter follows.
+      if (input[end] === "<") end++; // `<<<` is a here-string: one word, no body.
+      else if (input[end] === "-") { end++; heredocNext = "strip"; } // `<<-` strips leading tabs from a here-doc.
+      else heredocNext = "plain";
     }
     else if (op === "<" && input[end] === ">") end++;
     // Only `>&` and `<&` duplicate a descriptor; after `>>` and the rest a `&` is a terminator.
@@ -69,7 +95,7 @@ function tokenize(input: string): Segment[] {
   };
   const finishSegment = (end: Segment["end"]) => {
     finishWord();
-    redirectTarget = false;
+    redirectTarget = false; heredocNext = "";
     segments.push({ words, end });
     words = [];
   };
@@ -85,7 +111,7 @@ function tokenize(input: string): Segment[] {
     if (c === "'" || c === '"' || c === "`") { quote = c; started = true; quotedWord = true; continue; }
     if (/\s/.test(c)) {
       finishWord();
-      if (c === "\n") finishSegment("end");
+      if (c === "\n") { finishSegment("end"); if (heredocs.length) i = skipHeredocs(i); }
       continue;
     }
     // Redirections (`> f`, `2>&1`, `>>f`, `<f`, `>| f`) are not command words; neither is their target (#341).
