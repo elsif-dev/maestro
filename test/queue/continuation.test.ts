@@ -30,6 +30,8 @@ type ContinueFn = (ctx: Ctx, deps: {
   now(): number;
   removalDeps(batch: MergeQueueBatch): RemovalDeps;
   restackSurvivors: typeof restackSurvivors;
+  /** Branch without `origin/`. Omitted asks continuation to resolve it, and to skip restack when it cannot. */
+  mainRef?: string;
 }) => Promise<ContinuationResult>;
 type Drain = ReturnType<typeof createFakeDrain>;
 
@@ -141,6 +143,7 @@ function continueDeps(f: Drain, over: Partial<Parameters<ContinueFn>[1]> = {}): 
     now: () => 10,
     removalDeps: batch => recordingRemoval(f.store),
     restackSurvivors: recordingRestack([]),
+    mainRef: "main",
     ...over,
   };
 }
@@ -583,6 +586,11 @@ test("reopened continuation adopts recorded qa and worker wait/stop ownership", 
       p.store.insertRun(runRow("qa-recorded", {
         cwd: p.root, checkout: p.root, tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id) },
       }));
+      // Same order as dispatch: the attempt row exists before attachQaRun. launched_at keeps wait from hosting it.
+      p.store.insertAttempt({
+        run_id: "qa-recorded", n: 1, tier: "free-cloud", runtime: "fake", model: "m",
+        argv: [], env: {}, mux: "none", log_path: join(p.runsDir, "qa-recorded.1.jsonl"), launched_at: Date.now(),
+      });
       p.store.insertRun(runRow("foreign-run", { cwd: p.root, checkout: p.root }));
       assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-recorded", 4), true);
       p.store.mergeQueue.setLock({ driver_id: "s5", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: 10 } as never);
@@ -947,6 +955,42 @@ test("mismatched landed merge confirms immutable incident and stops survivors", 
       assert.equal(f.store.mergeQueue.batches.latestUnresolvedIncident()?.actualTree, "tree-actual");
     } finally { f.close(); p.store.close(); }
   });
+
+  await part(t, "a newer incident on another batch does not hide confirmed_mismatch", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    try {
+      const olderA = f.store.mergeQueue.insert(queueRow(981, "testing", "/wt/a", 1));
+      const olderB = f.store.mergeQueue.insert(queueRow(982, "testing", "/wt/b", 2));
+      const older = f.store.mergeQueue.batches.open({ base_tree: "base-old", entry_ids: [olderA.id, olderB.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.recordIncident({
+        batchId: older.id, entryId: olderA.id, landedPr: olderA.pr, mergeSha: "sha-old", expectedTree: "tree-old",
+        actualTree: "tree-actual", state: "confirmed_mismatch", drain: "stopped", nextStep: "inspect", at: 4,
+      }), true);
+      const newerA = f.store.mergeQueue.insert(queueRow(983, "merging", "/wt/c", 5));
+      const newerB = f.store.mergeQueue.insert(queueRow(984, "testing", "/wt/d", 6));
+      const newer = f.store.mergeQueue.batches.open({ base_tree: "base-new", entry_ids: [newerA.id, newerB.id], at: 7 });
+      assert.equal(f.store.mergeQueue.batches.recordIncident({
+        batchId: newer.id, entryId: newerA.id, landedPr: newerA.pr, mergeSha: "sha-new", expectedTree: "tree-new",
+        actualTree: null, state: "pending_comparison", drain: "stopped", nextStep: "inspect", at: 8,
+      }), true);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, { mainTree: () => "base-old" }));
+      assert.deepEqual(result, { kind: "hold", reason: "confirmed_mismatch" });
+      const incidents = {
+        older: f.store.mergeQueue.batches.incidentFor(older.id),
+        newer: f.store.mergeQueue.batches.incidentFor(newer.id),
+      };
+      assert.equal(incidents.older?.state, "confirmed_mismatch");
+      assert.equal(incidents.older?.actualTree, "tree-actual");
+      assert.equal(incidents.older?.detectedAt, 4);
+      assert.equal(incidents.newer?.state, "pending_comparison");
+      assert.equal(incidents.newer?.actualTree, null);
+      assert.equal(f.store.mergeQueue.get(olderA.id)?.state, "testing");
+      assert.equal(f.store.mergeQueue.get(newerA.id)?.state, "merging");
+      assert.deepEqual(f.merges, []);
+    } finally { f.close(); p.store.close(); }
+  });
 });
 
 test("not-merged reconciliation retries one merge while unavailable reads hold", async t => {
@@ -1171,6 +1215,63 @@ test("external main move restacks survivors without bounce or pre-qa merge", asy
       assert.equal(status.incident, null);
     } finally { f.close(); p.store.close(); }
   });
+
+  await part(t, "a live recorded qa does not restack when main moves", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const restackCalls: number[] = [];
+    const waited: string[] = [];
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(987, "testing", "/wt/a", 1));
+      const b = f.store.mergeQueue.insert(queueRow(988, "testing", "/wt/b", 2));
+      const opened = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      const trees = [{ entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" }];
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(opened.id, trees, 4), true);
+      f.store.insertRun(runRow("qa-live", { status: "running" }));
+      assert.equal(f.store.mergeQueue.batches.attachQaRun(opened.id, trees, "qa-live", 5), true);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "moved-main",
+        mainRef: "main",
+        restackSurvivors: recordingRestack(restackCalls),
+        wait: async runId => { waited.push(runId); return "live"; },
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      assert.deepEqual(restackCalls, [], "a live recorded qa stops this batch before the external restack");
+      assert.deepEqual(waited, ["qa-live"]);
+      const open = f.store.mergeQueue.batches.readOpen({ id: opened.id });
+      assert.equal(open?.base_tree, "base");
+      assert.equal(open?.qa_run_id, "qa-live");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing");
+      assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "a missing main ref skips the external restack", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const restackCalls: number[] = [];
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(989, "testing", "/wt/a", 1));
+      const b = f.store.mergeQueue.insert(queueRow(990, "testing", "/wt/b", 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" },
+      ], 4), true);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "moved-main",
+        mainRef: undefined,
+        restackSurvivors: recordingRestack(restackCalls),
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      assert.deepEqual(restackCalls, [], "no guessed branch, so restack is skipped");
+      assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.base_tree, "base");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing");
+      assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
+      assert.deepEqual(f.merges, []);
+    } finally { f.close(); p.store.close(); }
+  });
 });
 
 test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, async t => {
@@ -1346,6 +1447,32 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
       } as never);
       assert.equal(f.store.mergeQueue.get(live.id)?.state, "integrating");
       assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.removal_entry_id, undefined);
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "needs_retest stays set when a current-fingerprint orphan exists", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(985, "testing", "/wt/a", 1));
+      const b = f.store.mergeQueue.insert(queueRow(986, "testing", "/wt/b", 2));
+      const opened = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(opened.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      setBatchColumn(f, opened.id, "needs_retest", 1);
+      const batch = f.store.mergeQueue.batches.readOpen({ id: opened.id })!;
+      assert.equal(batch.needs_retest, 1);
+      f.store.insertRun(runRow("orphan-retest", {
+        tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: fingerprintOf(batch) },
+      }));
+      f.store.mergeQueue.setLock({ driver_id: "s16-orphan", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, { mainTree: () => batch.base_tree }));
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id });
+      assert.deepEqual(result, { kind: "resume" });
+      assert.equal(open?.needs_retest, 1);
+      assert.equal(open?.qa_run_id, undefined);
     } finally { f.close(); p.store.close(); }
   });
 });

@@ -400,6 +400,8 @@ export interface Store {
       closeSettled(id: number, at: number): boolean;
       recordIncident(input: { batchId: number; entryId: number; landedPr: number; mergeSha: string; expectedTree: string; actualTree: string | null; state: BatchIncidentState; drain: "stopped"; nextStep: string; at: number }): boolean;
       latestUnresolvedIncident(): BatchIncident | undefined;
+      /** Newest incident row for this batch. No state filter, same as `latestUnresolvedIncident`. Undefined when this batch has none. */
+      incidentFor(batchId: number): BatchIncident | undefined;
       /**
        * Settles this batch's `pending_comparison` row inside the reentrant batch transaction.
        * `matched` deletes it. `mismatched` sets `confirmed_mismatch` and `actual_tree` in one update.
