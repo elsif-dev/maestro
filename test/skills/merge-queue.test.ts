@@ -166,6 +166,10 @@ test("#346: each entry's brief uses only that entry's worktree and tool results"
 test("#346: a sandbox limit is not a finding; a second inconclusive review bounces as reviewer inconclusive", () => {
   assert.match(step5(), /When qa was dispatched, tell the reviewer that queue QA runs the full suite on the host, so it must not run the full suite/);
   assert.match(step5(), /Always tell the reviewer that an inability to run tests in its sandbox is not a finding/);
+  // The inconclusive reset is scoped to the second-inconclusive branch: one sentence, no free-standing "Then" (#350 queue review).
+  const inconclusive = /if the second run is also inconclusive, [^.]*`git -C <wt> reset --hard` to the pre-merge head \(nothing was pushed\) and bounce with a reason that starts `reviewer inconclusive:`/;
+  assert.match(step6(), inconclusive);
+  assert.match(step6(), /an approving second run continues as an approve, and a code finding bounces with its findings/);
   // One alive rule, stated before every reset in step 6, covers the qa-red, inconclusive and code-finding bounces (#346 review).
   const step = step6();
   const rule = step.search(/Every reset below runs only after `stop` has ended the other run: if `stop` lists that run under `alive`[^\n]*do not reset/);
