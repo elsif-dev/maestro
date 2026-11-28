@@ -53,8 +53,10 @@ test("S28 plugin config uses the shared HTTP MCP daemon and HTTP hooks", () => {
     assert.deepEqual(hook.headers, {
       Authorization: "Bearer ${MAESTRO_MCP_CALLER}",
       "X-Maestro-Checkout": "${MAESTRO_MCP_CHECKOUT}",
+      // Worker sessions load the plugin too; the run id tells the daemon to leave them to the worker's own hooks (#351).
+      "X-Maestro-Run-Id": "${MAESTRO_RUN_ID}",
     });
-    assert.deepEqual(hook.allowedEnvVars, ["MAESTRO_MCP_CALLER", "MAESTRO_MCP_CHECKOUT"]);
+    assert.deepEqual(hook.allowedEnvVars, ["MAESTRO_MCP_CALLER", "MAESTRO_MCP_CHECKOUT", "MAESTRO_RUN_ID"]);
     assert.equal(hook.timeout, timeout);
     assert.equal(hook.onFailure, "continue");
   }

@@ -283,3 +283,24 @@ test("empty plugin credentials use local hook trust, while partial credentials f
     assert.equal(mcp.status, 401);
   } finally { await f.daemon.close(); }
 });
+
+test("#351: plugin hooks from a worker session leave the decision to the worker's own hooks", { skip: process.platform !== "linux" }, async () => {
+  const f = fixture();
+  try {
+    f.note(f.a, "worker-note");
+    const before = f.a.store.deliveries({ recipient: controllerRecipient(f.a.root) });
+    const worker = { authorization: "Bearer ", "x-maestro-checkout": "", "x-maestro-run-id": "20261127T234720-dev-38ba6a" };
+    const lease = await f.post("/hooks/lease", { cwd: f.a.root, tool_name: "Bash", tool_input: { command: "npm test" } }, worker);
+    assert.equal(lease.status, 200);
+    assert.equal(await lease.text(), "", "a worker's granted lease is judged by its command hook, never denied as a controller");
+    const inbox = await f.post("/hooks/inbox-pending?event=PostToolUse", { cwd: f.a.root }, worker);
+    assert.equal(inbox.status, 200);
+    assert.equal(await inbox.text(), "", "a worker must not get the controller's inbox reminders");
+    assert.deepEqual(f.a.store.deliveries({ recipient: controllerRecipient(f.a.root) }), before);
+
+    const controller = { authorization: "Bearer ", "x-maestro-checkout": "", "x-maestro-run-id": "" };
+    const denied = await f.post("/hooks/lease", { cwd: f.a.root, tool_name: "Bash", tool_input: { command: "npm test" } }, controller);
+    assert.equal((await denied.json() as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny",
+      "an empty run id is a controller session and keeps the lease guard");
+  } finally { await f.daemon.close(); }
+});
