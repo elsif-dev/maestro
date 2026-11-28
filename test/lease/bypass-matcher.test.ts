@@ -313,7 +313,7 @@ test("#348 here-doc body lines are not tokenized as commands", () => {
     'npm run test:quiet <<"E O"\nnpm run test:quiet &\nE O',
     "npm run test:quiet <<-EOF\n\tnpm run test:quiet &\n\tEOF",
     "npm run test:quiet <<A <<B\nnpm run test:quiet &\nA\nnpm run test:quiet &\nB",
-    "npm run test:quiet <<EOF\nnpm run test:quiet &\n",
+    "npm run test:quiet <<EOF\r\nnpm run test:quiet &\r\nEOF\r\n",
   ]) {
     const result = matchHeavyCommand(command, configured);
     assert.equal(result.matched, true, command);
@@ -340,4 +340,25 @@ test("#348 the here-doc's own line and the line after its delimiter still count"
   const herestring = matchHeavyCommand("cat <<< EOF\nnpm run test:quiet &", configured);
   assert.equal(herestring.matched, true);
   if (herestring.matched) assert.equal(herestring.background, true);
+});
+
+// #348 review: a here-doc whose terminator the matcher cannot find must not hide the rest of the script.
+test("#348 an unterminated or unrecognized here-doc fails closed", () => {
+  for (const command of [
+    "cat << \\\nEOF\nbody\nEOF\nnpm run test:quiet &\n",
+    "cat <<EOF\r\nbody\r\nEOF\r\nnpm run test:quiet &\r\n",
+    "cat <<EOF\nbody\nnpm run test:quiet &\n",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.equal(result.background, true, JSON.stringify(command));
+  }
+});
+
+test("#348 review: an unquoted or double-quoted backslash-newline is a line continuation", () => {
+  for (const command of ["npm \\\nrun test:quiet", "npm run \"test:\\\nquiet\""]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], JSON.stringify(command));
+  }
 });

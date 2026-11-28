@@ -40,14 +40,16 @@ function tokenize(input: string): Segment[] {
     word = ""; started = false; quotedWord = false;
   };
   // Skips each pending here-doc body after the newline at `at`; returns the index of the last newline consumed.
+  // A body whose terminator line is missing is not skipped at all, so a misread delimiter fails closed.
   const skipHeredocs = (at: number): number => {
     let lineStart = at + 1;
     for (const { delimiter, strip } of heredocs) {
       for (;;) {
-        if (lineStart >= input.length) { heredocs.length = 0; return input.length - 1; }
+        if (lineStart >= input.length) { heredocs.length = 0; return at; }
         const newline = input.indexOf("\n", lineStart);
         const lineEnd = newline === -1 ? input.length : newline;
-        let line = input.slice(lineStart, lineEnd);
+        // The tokenizer drops a delimiter's trailing `\r` as whitespace, so a CRLF line compares without it.
+        let line = input.slice(lineStart, lineEnd).replace(/\r$/, "");
         if (strip) line = line.replace(/^\t+/, "");
         lineStart = lineEnd + 1;
         if (line === delimiter) break;
@@ -103,10 +105,12 @@ function tokenize(input: string): Segment[] {
     const c = input[i]!;
     if (quote) {
       if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && input[i + 1] === "\n") i++; // A backslash-newline is a line continuation.
       else if (c === "\\" && quote !== "'" && i + 1 < input.length) { word += input[++i]!; started = true; }
       else { word += c; started = true; }
       continue;
     }
+    if (c === "\\" && input[i + 1] === "\n") { i++; continue; } // A backslash-newline is a line continuation.
     if (c === "\\" && i + 1 < input.length) { word += input[++i]!; started = true; quotedWord = true; continue; }
     if (c === "'" || c === '"' || c === "`") { quote = c; started = true; quotedWord = true; continue; }
     if (/\s/.test(c)) {
