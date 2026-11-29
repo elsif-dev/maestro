@@ -295,15 +295,23 @@ function landMerged(store: Store, entry: QueueEntry, mergeSha: string, now: numb
   transition(store, now, current.pr, "merged", { merge_sha: mergeSha });
 }
 
+/**
+ * A `queue_child_of` tag names a predecessor only when that parent run id actually has a run
+ * row. A tag naming a not-yet-dispatched id (this generation's own role, chosen ahead of its own
+ * dispatch by a caller) is not a predecessor: the in-loop `generationRejections` path still owns
+ * it once that role is live, exactly as before continuation existed.
+ */
+function isPredecessorRun(store: Store, parentId: string | undefined, currentRunId: string | undefined): boolean {
+  if (!parentId || parentId === currentRunId) return false;
+  return store.getRun(parentId) !== undefined;
+}
+
 function attachOrphans(store: Store, deps: ContinuationDeps, batch: MergeQueueBatch): ContinuationResult {
   const fresh = store.mergeQueue.batches.readOpen({ id: batch.id }) ?? batch;
   const fingerprint = batchAttemptFingerprint(fresh);
   const lockRunId = store.mergeQueue.lock()?.run_id;
   const runs = store.listRuns({ tags: { queue_batch_id: String(fresh.id) } })
-    .filter(run => {
-      const parent = run.tags.queue_child_of;
-      return Boolean(parent) && parent !== lockRunId && run.tags.queue_attempt === fingerprint;
-    });
+    .filter(run => isPredecessorRun(store, run.tags.queue_child_of, lockRunId) && run.tags.queue_attempt === fingerprint);
   if (!fresh.qa_run_id) {
     const qa = runs.filter(run => run.role === "qa");
     if (qa.length > 1) return hold("orphan_ambiguous");
@@ -331,9 +339,13 @@ function sameRealpath(left: string, right: string): boolean {
 }
 
 function predecessorRejection(store: Store, batch: MergeQueueBatch): { entryId: number; reason: string } | undefined {
+  const lockRunId = store.mergeQueue.lock()?.run_id;
   for (const member of batch.members) {
     const entry = store.mergeQueue.get(member.entry_id);
     if (!entry || TERMINAL.has(entry.state)) continue;
+    if (!member.review_run_id) continue;
+    const parent = store.getRun(member.review_run_id)?.tags.queue_child_of;
+    if (!isPredecessorRun(store, parent, lockRunId)) continue;
     const reason = reviewerRejection(store, batch, entry);
     if (reason) return { entryId: entry.id, reason };
   }
@@ -343,7 +355,7 @@ function predecessorRejection(store: Store, batch: MergeQueueBatch): { entryId: 
 async function adoptRecordedQa(store: Store, deps: ContinuationDeps, batch: MergeQueueBatch): Promise<"live" | "done"> {
   const runId = batch.qa_run_id;
   if (!runId) return "done";
-  const status = await qaDisposition(store, deps, runId);
+  const status = await qaDisposition(deps, runId);
   if (status === "live") return "live";
   const parsed = parsedClass(deps.readRunQaResult(runId)?.qa_result);
   if (parsed || batch.qa_class) {
@@ -354,10 +366,10 @@ async function adoptRecordedQa(store: Store, deps: ContinuationDeps, batch: Merg
   return "done";
 }
 
-async function qaDisposition(store: Store, deps: ContinuationDeps, runId: string): Promise<WaitStatus> {
-  const run = store.getRun(runId);
-  if (!run) return "gone";
-  if (run.concluded_at !== undefined) return "concluded";
+/** The injected `wait` port is the liveness authority (the same host-side wait F6's resolve and
+ *  the driver's `qaWaitStatus` wrapper use), not `store.getRun`: a dispatched run's row may not
+ *  exist in a test's store even though the run itself is live. */
+async function qaDisposition(deps: ContinuationDeps, runId: string): Promise<WaitStatus> {
   return deps.wait(runId);
 }
 

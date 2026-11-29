@@ -62,17 +62,31 @@ async function loadDispatchRetest(): Promise<(...args: unknown[]) => unknown> {
 function boundedDriverSeams(liveRunId: string, dispatchedRoles: string[], stopCalls: string[][]) {
   let dispatchCalls = 0;
   let waitCalls = 0;
+  // A qa run this fixture dispatches (the F7 retest) is never classified: production only
+  // concludes a run once something records its result, so `wait` must keep reporting it live
+  // rather than "done" with no stored class, or continuation would vanish it as one inconclusive
+  // attempt and make F6's bisectReady spuriously true for the rest of the run.
+  const unclassifiedQaRunIds = new Set<string>();
   return {
     dispatch: async (_inner: unknown, options: { role: string }) => {
       dispatchedRoles.push(options.role);
       dispatchCalls++;
       if (dispatchCalls === 1) return { run_id: liveRunId };
-      if (dispatchCalls <= 8) return { run_id: `bounded-run-${dispatchCalls}` };
+      if (dispatchCalls <= 8) {
+        const run_id = `bounded-run-${dispatchCalls}`;
+        if (options.role === "qa") unclassifiedQaRunIds.add(run_id);
+        return { run_id };
+      }
       throw new Error("F7 test stub: bounded dispatch — only the live role run and its retest dispatch(es) are modeled");
     },
     wait: async (_ctx: unknown, ids: readonly string[]) => {
       waitCalls++;
-      if (waitCalls > 20) return { reports: ids.map(id => ({ run_id: id, status: "done" })), pending: [] } as never;
+      if (waitCalls > 20) {
+        return {
+          reports: ids.filter(id => !unclassifiedQaRunIds.has(id)).map(id => ({ run_id: id, status: "done" })),
+          pending: ids.filter(id => unclassifiedQaRunIds.has(id)),
+        } as never;
+      }
       return { reports: [], pending: [...ids] } as never;
     },
     stop: async (ids: readonly string[], reason?: string) => { stopCalls.push([...ids]); void reason; return { stopped: [...ids], unknown: [], already_ended: [], alive: [] }; },

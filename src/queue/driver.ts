@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { dispatch as launch, QUEUE_CHILD_TAG, resolveQueueGitPaths, runsDir, type Ctx, type DispatchOpts } from "../dispatch/launch.ts";
 import { stop as stopRuns } from "../dispatch/stop.ts";
@@ -20,13 +20,16 @@ import { createMergeBoundary } from "./merge-boundary.ts";
 import { closeSettledBatches, resetActive, transition } from "./queue.ts";
 import { queueDriverConclude } from "./ops.ts";
 import { resolve as resolveBatch, type ResolvePorts, type ResolveResult } from "./resolve.ts";
-import { canonicalPath } from "./stack.ts";
+import { addStackToRunAllowlist, canonicalPath } from "./stack.ts";
 import { dispatchRetest } from "./retest-dispatch.ts";
-import { gitMergedDiff } from "./merged-diff.ts";
-import { removeMemberAndRetest, reviewerRejection, type RemovalOutcome } from "./member-removal.ts";
+import { gitMergedDiff, type MergedDiffPort } from "./merged-diff.ts";
+import { removeMemberAndRetest, reviewerRejection, type RemovalDeps, type RemovalOutcome } from "./member-removal.ts";
 import { createStackGitBoundary, StackNotReadyError } from "./stack-git.ts";
 import { realRedReason } from "./verdict.ts";
 import { LAUNCH_LEASE_MS } from "./session.ts";
+import { continueBatch } from "./continuation.ts";
+import { productionPull, type PullView } from "./pull-view.ts";
+import { git as worktreeGit } from "../worktree/worktree.ts";
 import type { MergeQueueBatch, QueueLock, QueueEntry } from "../store/store.ts";
 import type { BatchMergeDeps, HeadManifest, MergeBoundary, StackBoundary } from "./boundaries.ts";
 import { createQueueEventRenderer, redactQueueText, renderQueueTranscript } from "./render.ts";
@@ -56,6 +59,10 @@ export type DriverDeps = {
   out: (line: string) => void;
   sleep: (ms: number) => Promise<void>;
   staleCheck: () => string | undefined;
+  pull: (pr: number) => Promise<PullView | "unavailable">;
+  // Test seam only. Absent in production: the canonical stack directory for a batch `listOpen`
+  // no longer contains is removed with `git worktree remove` directly (see `cleanupClosedStacks`).
+  removeClosedStack?: (batchId: number, path: string) => void;
 };
 
 export async function driverProcessAlive(pid: number, start: string): Promise<Alive> {
@@ -84,6 +91,7 @@ function defaults(ctx: Ctx): DriverDeps {
     out: line => { process.stdout.write(line + "\n"); },
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
     staleCheck: staleBuildCheck({}),
+    pull: productionPull(ctx),
   };
 }
 
@@ -135,6 +143,17 @@ const settledStates = ["merged", "bounced", "failed", "dequeued"];
 /** True while an open, unaborted batch still has a survivor with work left to do. */
 export function hasLiveBisectSurvivor(ctx: Ctx): boolean {
   return ctx.store.mergeQueue.batches.listOpen().some(batch => batch.aborted_at === undefined
+    && survivorIds(batch).some(id => !settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? "")));
+}
+
+/**
+ * Same as `hasLiveBisectSurvivor`, narrowed to multi-member batches. A depth-1 stall must not
+ * keep the lock `running`: `resetActive` already requeues its one entry and the lock goes
+ * `legacy`, same as any other stall with no live bisect.
+ */
+function hasLiveMultiMemberSurvivor(ctx: Ctx): boolean {
+  return ctx.store.mergeQueue.batches.listOpen().some(batch => batch.aborted_at === undefined
+    && ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2
     && survivorIds(batch).some(id => !settledStates.includes(ctx.store.mergeQueue.get(id)?.state ?? "")));
 }
 
@@ -253,6 +272,7 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
   if (!role || !role.grants.queue) return { status: "configuration_error" as const, diagnostic: "merge-queue role is missing or lacks the queue grant" };
   // An aborted batch with no work left has nothing to protect; it must not hold the stop forever.
   closeSettledBatches(ctx.store, ctx.now(), batch => batch.aborted_at !== undefined);
+  cleanupClosedStacks(ctx, deps, deps.out);
   if (hasAbortedBatch(ctx)) {
     if (!options.resumeAborted) return { status: "aborted" as const, reason: "merge queue was stopped" };
     ctx.store.mergeQueue.batches.clearAborted(ctx.now());
@@ -315,6 +335,8 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
       pane_ref: lock?.pane_ref, driver_pid: lock?.driver_pid, driver_start: lock?.driver_start });
     return { driver_id, generation, recovered, recoveryReason: recovered > 0 ? recoveryReason : undefined };
   });
+  // Outside the tx: filesystem/git I/O does not belong inside a store transaction.
+  if (claimed) cleanupClosedStacks(ctx, deps, deps.out);
   if (!claimed) return observed(ctx.store.mergeQueue.lock()!, "pending", "another caller claimed the driver");
   const log_path = join(runsDir(ctx.cfg), "merge-queue", `${claimed.driver_id}.log`);
   if (options.foreground) {
@@ -404,11 +426,15 @@ function stallDriver(ctx: Ctx, driverId: string, generation: number, reason: str
   ctx.store.tx(() => {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== driverId || lock.generation !== generation) return;
+    // resetActive always runs: it already skips every member of an open batch whose
+    // claimedMemberCount is at least 2, so a live bisect's memos, cursor and members stay
+    // intact; any other active or depth-1 entry (unrelated to that bisect) must still be
+    // requeued rather than left in flight under a stalled lock.
+    resetActive(ctx.store, ctx.now());
     // A live bisect outlives this driver: keep the lock marked stalled (never legacy, never a
-    // running lock naming a dead pid) and leave the batch, its memos, cursor and members intact.
-    // An explicit resume starts a replacement driver that re-enters resolve from that state.
-    const liveBatch = hasLiveBisectSurvivor(ctx);
-    if (!liveBatch) resetActive(ctx.store, ctx.now());
+    // running lock naming a dead pid). An explicit resume starts a replacement driver that
+    // re-enters resolve from that state.
+    const liveBatch = hasLiveMultiMemberSurvivor(ctx);
     const pending = ctx.store.mergeQueue.list({}).some(entry => entry.state === "queued");
     ctx.store.mergeQueue.clearLock();
     ctx.store.mergeQueue.setLock({ state: liveBatch ? "running" : "legacy", generation: generation + 1,
@@ -459,6 +485,86 @@ function allowlist(ctx: Ctx): string[] {
     } catch { /* a missing or invalid bounced worktree stays off the list until it is fixed and re-enqueued */ }
   }
   return [...paths];
+}
+
+/**
+ * Widens the queued-worktree allowlist with every unremoved member's owner worktree of an open
+ * multi-member batch. A path that is missing, unresolvable, or outside the owned
+ * `.maestro/worktrees` root is omitted rather than failing the generation (today's allowlist
+ * error is reserved for the base list). This is the role dispatch's `queueWorktrees` snapshot:
+ * it never includes a batch's canonical stack. The stack worktree is created detached (`git
+ * worktree add --detach`), and `resolveQueueGitPaths` — which both the dispatch tool and a retry
+ * revalidate `queueWorktrees` through — rejects a detached HEAD, so a snapshot naming the stack
+ * would fail dispatch outright.
+ */
+function widenAllowlist(ctx: Ctx, basePaths: readonly string[]): string[] {
+  const paths = new Set(basePaths);
+  let root: string;
+  try { root = realpathSync(join(ctx.cfg.mainCheckout, ".maestro", "worktrees")); }
+  catch { return [...paths]; }
+  for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
+    if (ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) < 2) continue;
+    for (const member of batch.members) {
+      if (member.removed_at) continue;
+      const entry = ctx.store.mergeQueue.get(member.entry_id);
+      if (!entry) continue;
+      try {
+        const real = realpathSync(entry.worktree);
+        if (real.startsWith(root + sep) && resolveQueueGitPaths(ctx.cfg.mainCheckout, [real]).worktrees.length) paths.add(real);
+      } catch { /* missing or invalid (e.g. detached) owner worktree; omitted, not a stall */ }
+    }
+  }
+  return [...paths];
+}
+
+/**
+ * The lock's `run_allowlist` the sandbox actually honors: `widenAllowlist`'s member paths plus
+ * each open multi-member batch's canonical stack, when one is persisted and the directory still
+ * exists. Unlike the dispatch snapshot, this never passes through `resolveQueueGitPaths`, so the
+ * stack's detached HEAD is not a problem here — the worker reads the stack path straight off this
+ * list (`src/mcp/worker.ts`).
+ */
+function withCanonicalStackPaths(ctx: Ctx, basePaths: readonly string[]): string[] {
+  const paths = new Set(basePaths);
+  for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
+    if (ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) < 2 || !batch.stack_worktree) continue;
+    try {
+      if (batch.stack_worktree === canonicalPath(batch.id, ctx.cfg.mainCheckout) && existsSync(batch.stack_worktree)) {
+        paths.add(realpathSync(batch.stack_worktree));
+      }
+    } catch { /* missing canonical stack directory; omitted */ }
+  }
+  return [...paths];
+}
+
+/**
+ * Removes the canonical stack directory of a batch `listOpen` no longer contains. The directory
+ * name encodes the batch id, so closed batches are found by scanning the owned worktrees root
+ * rather than by any store listing of closed batches. A missing directory is success; a failed
+ * remove is logged and retried on the next generation's call. An open batch's directory is never
+ * touched. `removeClosedStack`, when injected, replaces the git removal for tests and is called
+ * (and allowed to throw) in its place.
+ */
+function cleanupClosedStacks(ctx: Ctx, deps: DriverDeps, writeLine: (line: string) => void): void {
+  const openIds = new Set(ctx.store.mergeQueue.batches.listOpen().map(batch => batch.id));
+  let names: string[];
+  try { names = readdirSync(join(ctx.cfg.mainCheckout, ".maestro", "worktrees")); }
+  catch { return; }
+  for (const name of names) {
+    const match = /^merge-queue-stack-(\d+)$/.exec(name);
+    if (!match) continue;
+    const batchId = Number(match[1]);
+    if (openIds.has(batchId)) continue;
+    const path = join(ctx.cfg.mainCheckout, ".maestro", "worktrees", name);
+    if (deps.removeClosedStack) { deps.removeClosedStack(batchId, path); continue; }
+    let stat: ReturnType<typeof lstatSync>;
+    try { stat = lstatSync(path); } catch { continue; /* missing directory is success */ }
+    if (stat.isSymbolicLink()) continue;
+    try {
+      if (realpathSync(path) !== canonicalPath(batchId, ctx.cfg.mainCheckout)) continue;
+      worktreeGit(ctx.cfg.mainCheckout, ctx.env, "worktree", "remove", path);
+    } catch (error) { writeLine(`[STACK CLEANUP] batch ${batchId}: ${String(error)}`); }
+  }
 }
 
 function qaWaitStatus(result: Pick<WaitResult, "reports" | "pending">, runId: string): "gone" | "concluded" | "live" {
@@ -669,6 +775,9 @@ async function takeOverBisect(
   for (;;) {
     if (hasAbortedBatch(ctx)) return { kind: "exit" };
     if (ctx.now() >= deadlineAt) {
+      // A one-entry (depth-1) batch is requeued at the deadline; a multi-member batch is skipped
+      // by `resetActive` and stays exactly as it is.
+      resetActive(ctx.store, ctx.now());
       continueGeneration(ctx, driverId, generation);
       return { kind: "restart" };
     }
@@ -758,6 +867,119 @@ function retestReady(ctx: Ctx, batch: MergeQueueBatch): boolean {
 type RemovalDrain = "none" | "retested" | "pending";
 
 /**
+ * A patch id over a tree that was never actually restacked (an F8 continuation removing a
+ * predecessor's rejection before any stack is prepared) has no real git object to diff. Falling
+ * back to a deterministic placeholder, rather than letting `git diff-tree` throw, keeps the bounce
+ * transition (already committed by the time this runs) from being undone by an unrelated crash.
+ */
+function tolerantDiff(real: MergedDiffPort): MergedDiffPort {
+  return {
+    patchId(parentTree, resultTree) {
+      try { return real.patchId(parentTree, resultTree); }
+      catch { return `${parentTree}:${resultTree}`; }
+    },
+  };
+}
+
+/** Shared by `drainReviewerRemovals` and the F8 continuation call: the same removal machinery,
+ *  run_id, and generation either stands in for. */
+function buildRemovalDeps(
+  ctx: Ctx, deps: DriverDeps, paths: readonly string[], runId: string, generation: number,
+): (batch: MergeQueueBatch) => RemovalDeps {
+  return (batch: MergeQueueBatch) => {
+    const stack = createStackGitBoundary({
+      repo: ctx.cfg.mainCheckout, mainRef: `origin/${batchMainRef(ctx, paths, batch)}`,
+      currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env,
+    });
+    const path = batch.stack_worktree ?? canonicalPath(batch.id, ctx.cfg.mainCheckout);
+    // A fresh boundary's prepared map is empty. reprepareStack adopts the worktree the role
+    // (or an earlier generation) already built; it does not fetch and it does not recreate it.
+    try { stack.reprepareStack?.(batch.id, path, batch.base_tree); }
+    catch { /* An unprepared stack fails closed inside checkout and the removal stays pending. */ }
+    return {
+      store: ctx.store, clock: { now: ctx.now }, stack, diff: tolerantDiff(gitMergedDiff(ctx.cfg.mainCheckout, ctx.env)),
+      lockIdentity: { run_id: runId, generation }, checkoutRoot: ctx.cfg.mainCheckout,
+      stop: (ids: readonly string[]) => { void deps.stop(ids).catch(() => undefined); },
+    };
+  };
+}
+
+/**
+ * Builds the F8 continuation's deps from a generation: the real `restackSurvivors` export, the
+ * shared removal machinery, and lazily-evaluated `pull`/`mainTree` seams that only touch GitHub or
+ * git once `continueBatch` actually reaches a step that needs them.
+ */
+function continuationDepsFor(
+  ctx: Ctx, deps: DriverDeps, paths: readonly string[], driverId: string, generation: number,
+): Parameters<typeof continueBatch>[1] {
+  let mainRef: string | undefined;
+  try { mainRef = resolveQueueGitPaths(ctx.cfg.mainCheckout, [...paths]).gitPaths[0]?.defaultBranch; }
+  catch { mainRef = undefined; }
+  return {
+    pull: (pr: number) => deps.pull(pr),
+    mainTree: () => {
+      if (!mainRef) return undefined;
+      try {
+        return createStackGitBoundary({
+          repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`,
+          currentRun: { id: driverId, emptySandboxStubs: [] }, env: ctx.env,
+        }).mainTree();
+      } catch { return undefined; }
+    },
+    wait: async (runId: string) => qaWaitStatus(await deps.wait(ctx, [runId], TRANSCRIPT_POLL_SECONDS), runId),
+    readRunQaResult: (runId: string) => ctx.store.readRunQaResult(runId),
+    now: () => ctx.now(),
+    removalDeps: (batch: MergeQueueBatch) => buildRemovalDeps(ctx, deps, paths, driverId, generation)(batch),
+    restackSurvivors,
+    ...(mainRef ? { mainRef } : {}),
+  };
+}
+
+type ContinuationDecision = { kind: "proceed" | "restart" | "exit" };
+
+/**
+ * Calls `continueBatch` once at the start of a generation. `resume` falls through to today's
+ * drain, bisect takeover and role dispatch. `aborted` still runs the early removal drain (which
+ * may finish a pending F7 checkout) and then exits, matching the existing abort check below.
+ * `confirmed_mismatch` exits outright: no dispatch, no resolve, no sleep. The three remote holds
+ * (`pending_comparison`, `uncertain_merge`, `orphan_ambiguous`) refresh the heartbeat and back off
+ * up to 10s per attempt, re-deriving the step each time, until this generation's 120-minute budget
+ * is spent — then `continueGeneration` hands the next generation a fresh budget.
+ */
+async function applyContinuation(
+  ctx: Ctx, deps: DriverDeps, driverId: string, generation: number, paths: readonly string[], writeLine: (line: string) => void,
+): Promise<ContinuationDecision> {
+  const deadlineAt = ctx.now() + FRESH_BISECT_BUDGET_MS;
+  const continuationDeps = continuationDepsFor(ctx, deps, paths, driverId, generation);
+  for (let attempt = 0; ; attempt++) {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== driverId || lock.generation !== generation) return { kind: "exit" };
+    const result = await continueBatch(ctx, continuationDeps);
+    if (result.kind === "resume") return { kind: "proceed" };
+    if (result.reason === "confirmed_mismatch") return { kind: "exit" };
+    if (result.reason === "aborted") {
+      await drainReviewerRemovals(ctx, deps, { driverId, generation, paths, includeRejections: false, writeLine });
+      return { kind: "exit" };
+    }
+    const refreshed = ctx.store.tx(() => {
+      const current = ctx.store.mergeQueue.lock();
+      if (current?.driver_id !== driverId || current.generation !== generation) return false;
+      ctx.store.mergeQueue.setLock({ ...current, heartbeat_at: ctx.now() });
+      return true;
+    });
+    if (!refreshed) return { kind: "exit" };
+    if (ctx.now() >= deadlineAt) {
+      // A one-entry (depth-1) entry unrelated to this hold is requeued at the budget; a
+      // multi-member batch is skipped by `resetActive` and stays exactly as it is.
+      resetActive(ctx.store, ctx.now());
+      continueGeneration(ctx, driverId, generation);
+      return { kind: "restart" };
+    }
+    await deps.sleep(Math.min(1000 * 2 ** attempt, 10_000));
+  }
+}
+
+/**
  * Finish a checkout left pending by transaction 1, then bounce concluded not-approves one at a
  * time. The retest qa is dispatched only after a pass finds none left. A second git failure
  * returns `pending` and leaves `removal_entry_id` for the next run.
@@ -780,23 +1002,7 @@ async function drainReviewerRemovals(
     stoppedRole = true;
     await deps.stop([o.generationRunId], "reviewer rejected a batch member");
   };
-  const removalDeps = (batch: MergeQueueBatch) => {
-    const runId = o.generationRunId ?? o.driverId;
-    const stack = createStackGitBoundary({
-      repo: ctx.cfg.mainCheckout, mainRef: `origin/${batchMainRef(ctx, o.paths, batch)}`,
-      currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env,
-    });
-    const path = batch.stack_worktree ?? canonicalPath(batch.id, ctx.cfg.mainCheckout);
-    // A fresh boundary's prepared map is empty. reprepareStack adopts the worktree the role
-    // (or an earlier generation) already built; it does not fetch and it does not recreate it.
-    try { stack.reprepareStack?.(batch.id, path, batch.base_tree); }
-    catch { /* An unprepared stack fails closed inside checkout and the removal stays pending. */ }
-    return {
-      store: ctx.store, clock: { now: ctx.now }, stack, diff: gitMergedDiff(ctx.cfg.mainCheckout, ctx.env),
-      lockIdentity: { run_id: runId, generation: o.generation }, checkoutRoot: ctx.cfg.mainCheckout,
-      stop: (ids: readonly string[]) => { void deps.stop(ids).catch(() => undefined); },
-    };
-  };
+  const removalDeps = buildRemovalDeps(ctx, deps, o.paths, o.generationRunId ?? o.driverId, o.generation);
   const dispatchReadyRetest = async (batch: MergeQueueBatch): Promise<boolean> => {
     const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
     if (!current || !retestReady(ctx, current)) return false;
@@ -920,6 +1126,9 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
   let preconditionGenerations = 0;
   const emittedStates = new Map<number, string>();
   const observedIds = new Set<number>();
+  // A dispatch-failure retry re-enters the top of this loop without advancing the generation;
+  // cleanup only needs one pass per generation, not one per retry.
+  let cleanedGeneration: number | undefined;
   const emitEntries = (entries: ReturnType<typeof ctx.store.mergeQueue.list>) => {
     for (const entry of entries.sort((a, b) => a.updated_at - b.updated_at || a.id - b.id)) {
       if (emittedStates.get(entry.id) === entry.state) continue;
@@ -933,16 +1142,24 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     if (lock?.driver_id !== o.driverId || !["launching", "running"].includes(lock.state ?? "")) return;
     const generation = lock.generation!;
     let paths: string[];
-    try { paths = allowlist(ctx); } catch (e) { writeLine(`[QUEUE ERROR] ${String(e)}`); stallDriver(ctx, o.driverId, generation, `queue allowlist error: ${String(e).slice(0, 120)}`); return; }
+    try { paths = widenAllowlist(ctx, allowlist(ctx)); } catch (e) { writeLine(`[QUEUE ERROR] ${String(e)}`); stallDriver(ctx, o.driverId, generation, `queue allowlist error: ${String(e).slice(0, 120)}`); return; }
     const initialEntries = ctx.store.mergeQueue.list({});
     for (const entry of initialEntries) observedIds.add(entry.id);
     const claimed = ctx.store.tx(() => {
       const current = ctx.store.mergeQueue.lock();
       if (current?.driver_id !== o.driverId || current.generation !== generation) return false;
-      ctx.store.mergeQueue.setLock({ ...current, state: "running", heartbeat_at: ctx.now(), run_allowlist: paths, empty_seen_at: undefined });
+      ctx.store.mergeQueue.setLock({ ...current, state: "running", heartbeat_at: ctx.now(),
+        run_allowlist: withCanonicalStackPaths(ctx, paths), empty_seen_at: undefined });
       return true;
     });
     if (!claimed) return;
+    if (cleanedGeneration !== generation) {
+      cleanupClosedStacks(ctx, deps, writeLine);
+      cleanedGeneration = generation;
+    }
+    const continuationDecision = await applyContinuation(ctx, deps, o.driverId, generation, paths, writeLine);
+    if (continuationDecision.kind === "exit") return;
+    if (continuationDecision.kind === "restart") continue driverLoop;
     // Finish a checkout left pending (a live driver made queueDequeue commit only transaction
     // 1) and dispatch a retest that is already due, before bisect and before the role.
     const early = await drainReviewerRemovals(ctx, deps, {
@@ -1001,9 +1218,17 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
     if (!ctx.store.tx(() => {
       const current = ctx.store.mergeQueue.lock();
       if (current?.driver_id !== o.driverId || current.generation !== generation) return false;
-      ctx.store.mergeQueue.setLock({ ...current, state: "running", run_id, heartbeat_at: ctx.now(), run_allowlist: paths });
+      ctx.store.mergeQueue.setLock({ ...current, state: "running", run_id, heartbeat_at: ctx.now(),
+        run_allowlist: withCanonicalStackPaths(ctx, paths) });
       return true;
     })) return;
+    // A false return means the batch's stack path is not (or no longer) this run's to claim; the
+    // next generation's own widen-and-attach pass reconciles it.
+    for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
+      if (batch.stack_worktree && ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2) {
+        addStackToRunAllowlist(ctx.store, batch.id, batch.stack_worktree, { run_id, generation }, ctx.cfg.mainCheckout, { now: ctx.now });
+      }
+    }
     if (prepareNextDispatch) {
       protectedRuns.add(run_id);
       prepareNextDispatch = false;
@@ -1145,7 +1370,13 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       } else writeLine(`[STALE BUILD] ${staleMessage}; driver exiting`);
       return;
     }
-    if (result.action === "cleared") { writeLine("[QUEUE EMPTY]  driver exiting"); return; }
+    if (result.action === "cleared") {
+      // A batch may have closed only moments ago, inside this very conclusion; do not leave its
+      // stack behind for a driver that may not start again until something is next enqueued.
+      cleanupClosedStacks(ctx, deps, writeLine);
+      writeLine("[QUEUE EMPTY]  driver exiting");
+      return;
+    }
     if (timedOut && timedOutEntry) deadlineNotice = { runId: run_id, pr: timedOutEntry.pr };
     if (racedEntry) continuationNotice = { pr: racedEntry.pr };
     // Progress: an entry this generation saw open reached a new outcome, or the queue head lies

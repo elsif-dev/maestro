@@ -16,6 +16,7 @@ import { dispatchRetest, type RetestDeps } from "../../src/queue/retest-dispatch
 import { restackSurvivors } from "../../src/queue/batch-restack.ts";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
 import type { RemovalDeps } from "../../src/queue/member-removal.ts";
 import type { MergeQueueBatch, QueueEntry, QueueState, Run, Store } from "../../src/store/store.ts";
@@ -552,6 +553,35 @@ test("multi-member stall remains running without a driver and abort stays distin
   } finally { aborted.close(); abortedProject.store.close(); }
 });
 
+test("a stall with a live multi-member batch still requeues an unrelated depth-1 entry", async () => {
+  const p = makeProject();
+  const f = createFakeDrain();
+  const now = 1_700_000_000_000;
+  const ctx = bind(p, f, () => now);
+  try {
+    const a = f.store.mergeQueue.insert(queueRow(837, "testing", "/wt/a", 1));
+    const b = f.store.mergeQueue.insert(queueRow(838, "reviewing", "/wt/b", 2));
+    const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const solo = f.store.mergeQueue.insert(queueRow(839, "testing", p.root, 4));
+    arm(f, "s-mixed-stall", now);
+    await runQueueDriver(ctx, { driverId: "s-mixed-stall" }, {
+      dispatch: async () => { throw new Error("dispatch failure"); },
+      wait: async () => ({ reports: [], pending: [] }),
+      sleep: async () => {},
+      out: () => {},
+    } as never);
+    assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "the live multi-member survivor a is untouched");
+    assert.equal(f.store.mergeQueue.get(b.id)?.state, "reviewing", "the live multi-member survivor b is untouched");
+    assert.equal(f.store.mergeQueue.get(solo.id)?.state, "queued", "the unrelated depth-1 entry is requeued");
+    assert.ok(f.store.mergeQueue.batches.readOpen({ id: batch.id }), "the multi-member batch stays open");
+    const lock = f.store.mergeQueue.lock();
+    assert.equal(lock?.state, "running", "a live multi-member batch keeps the lock running, not legacy");
+    assert.equal(lock?.driver_id, undefined);
+    assert.ok(lock?.stalled_reason);
+    assert.equal(lock?.generation, 2);
+  } finally { f.close(); p.store.close(); }
+});
+
 test("reopened continuation adopts recorded qa and worker wait/stop ownership", { timeout: 30_000 }, async t => {
   await part(t, "childRecorded accepts the recorded multi-member qa only", async () => {
     const f = createFakeDrain();
@@ -674,6 +704,7 @@ test("attaches one current-fingerprint orphan and holds on ambiguous orphans", a
       ], 4), true);
       const batch = f.store.mergeQueue.batches.readOpen({ id: opened.id })!;
       const attempt = fingerprintOf(batch);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
       f.store.insertRun(runRow("orphan-qa", {
         tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
       }));
@@ -703,6 +734,7 @@ test("attaches one current-fingerprint orphan and holds on ambiguous orphans", a
       ], 4), true);
       const batch = f.store.mergeQueue.batches.readOpen({ id: opened.id })!;
       const attempt = fingerprintOf(batch);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
       for (const id of ["orphan-a", "orphan-b"]) {
         f.store.insertRun(runRow(id, {
           tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
@@ -768,6 +800,7 @@ test("reviewer orphan requires current fingerprint, owner cwd and empty reviewer
       const batch = f.store.mergeQueue.batches.readOpen({ id: opened.id })!;
       const current = fingerprintOf(batch);
       const prior = fingerprintOf(batch, "older-base");
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
       f.store.insertRun(runRow("review-prior", {
         role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5,
         tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: prior },
@@ -1174,6 +1207,42 @@ test("remote hold refreshes heartbeat without spawning a driver", { timeout: 20_
   } finally { f.close(); p.store.close(); }
 });
 
+test("a remote hold that exhausts the budget still requeues an unrelated depth-1 entry", { timeout: 20_000 }, async () => {
+  const p = makeProject();
+  const f = createFakeDrain();
+  const base = 1_700_000_000_000;
+  let now = base;
+  const ctx = bind(p, f, () => now);
+  const sleeps: number[] = [];
+  try {
+    const merging = f.store.mergeQueue.insert(queueRow(971, "merging", p.root, 1));
+    const rest = f.store.mergeQueue.insert(queueRow(972, "testing", p.root, 2));
+    const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [merging.id, rest.id], at: 3 });
+    assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+      { entry_id: merging.id, expected_tree: "tree-a" }, { entry_id: rest.id, expected_tree: "tree-b" },
+    ], 4), true);
+    assert.equal(f.store.mergeQueue.batches.setResolveCursor(batch.id, `uncertain_merge:${merging.id}:4`, 4), true);
+    const solo = f.store.mergeQueue.insert(queueRow(973, "testing", p.root, 5));
+    arm(f, "s14-budget", now);
+    await runQueueDriver(ctx, { driverId: "s14-budget" }, {
+      dispatch: async () => { throw new Error("budget path dispatched a role"); },
+      pull: async () => "unavailable" as const,
+      wait: async () => ({ reports: [], pending: [] }),
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        now += 20 * 60 * 1000;
+        if (sleeps.length > 20) throw new Error("budget loop did not expire");
+      },
+      out: () => {},
+      resolve: async () => ({ kind: "stop" }),
+    } as never);
+    assert.equal(f.store.mergeQueue.get(solo.id)?.state, "queued", "the unrelated depth-1 entry is requeued at the budget");
+    assert.equal(f.store.mergeQueue.get(merging.id)?.state, "merging", "the multi-member survivor a is untouched");
+    assert.equal(f.store.mergeQueue.get(rest.id)?.state, "testing", "the multi-member survivor b is untouched");
+    assert.ok(f.store.mergeQueue.batches.readOpen({ id: batch.id }), "the multi-member batch stays open");
+  } finally { f.close(); p.store.close(); }
+});
+
 test("external main move restacks survivors without bounce or pre-qa merge", async t => {
   await part(t, "continueBatch restacks when main moves", async () => {
     const p = makeProject();
@@ -1287,6 +1356,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
       assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
         { entry_id: rejected.id, expected_tree: "tree-a" }, { entry_id: live.id, expected_tree: "tree-b" },
       ], 4), true);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 3 }));
       f.store.insertRun(runRow("rev-rejected", {
         role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5, report: { result: "changes requested" },
         tags: { queue_child_of: "predecessor-run" },
@@ -1306,6 +1376,38 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
       assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.removal_entry_id, rejected.id);
       assert.equal(f.store.mergeQueue.get(live.id)?.state, "testing");
       assert.ok(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.some(member => member.entry_id === live.id));
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "a not-approve tagged to an undispatched parent is not removed", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-undispatched-")));
+    const ownerB = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-undispatched-b-")));
+    try {
+      const rejected = f.store.mergeQueue.insert(queueRow(951, "testing", ownerA, 1));
+      const live = f.store.mergeQueue.insert(queueRow(952, "testing", ownerB, 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [rejected.id, live.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: rejected.id, expected_tree: "tree-a" }, { entry_id: live.id, expected_tree: "tree-b" },
+      ], 4), true);
+      // "not-dispatched-yet" has no run row: it names a run this generation has not dispatched
+      // yet, not a predecessor, so this rejection is left for the in-loop `generationRejections`
+      // drain exactly as it was before continuation existed.
+      f.store.insertRun(runRow("rev-not-yet", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5, report: { result: "changes requested" },
+        tags: { queue_child_of: "not-dispatched-yet" },
+      }));
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, rejected.id, "rev-not-yet", 5), true);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        removalDeps: () => recordingRemoval(f.store, p.root),
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      assert.equal(f.store.mergeQueue.get(rejected.id)?.state, "testing", "an undispatched parent is not a predecessor");
+      assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.removal_entry_id, undefined);
+      assert.ok(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.members.some(member => member.entry_id === rejected.id));
     } finally { f.close(); p.store.close(); }
   });
 
@@ -1405,6 +1507,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
         { entry_id: rejected.id, expected_tree: "ta" }, { entry_id: kept.id, expected_tree: "tb" },
       ], 4), true);
       f.store.insertRun(runRow("gen-run", { role: "merge-queue" }));
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 3 }));
       f.store.insertRun(runRow("rev-pred", {
         role: "reviewer", cwd: owner, status: "done", concluded_at: 5, report: { result: "changes requested" },
         tags: { queue_child_of: "predecessor-run" },
@@ -1554,14 +1657,16 @@ test("four-member red continues from bisect cursor after 120-minute deadline", {
   });
 });
 
-test("continuation widens allowlist before dispatch and includes canonical stack", { timeout: 30_000 }, async t => {
-  await part(t, "dispatch receives the widened member and stack paths", async () => {
+test("continuation widens allowlist before dispatch and keeps the stack in the lock allowlist", { timeout: 30_000 }, async t => {
+  await part(t, "dispatch receives only member paths; the lock allowlist also gets the stack", async () => {
     const p = makeProject();
     commitInit(p.root);
     mkdirSync(join(p.root, ".maestro", "worktrees"), { recursive: true });
     const addOwned = (name: string) => {
       const path = join(p.root, ".maestro", "worktrees", name);
-      gitAt(p.root, "worktree", "add", "--detach", path, "HEAD");
+      // A real owner worktree sits on its own feature branch, never detached and never on the
+      // default branch (`resolveQueueGitPaths` rejects both).
+      gitAt(p.root, "worktree", "add", "-b", `feature-${name}`, path, "HEAD");
       return realpathSync(path);
     };
     const ownedA = addOwned("member-a");
@@ -1573,13 +1678,19 @@ test("continuation widens allowlist before dispatch and includes canonical stack
       const missing = p.store.mergeQueue.insert(queueRow(983, "testing", join(p.root, ".maestro", "worktrees", "gone-member"), 3));
       const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id, missing.id], at: 4 });
       stackPath = canonicalPath(batch.id, p.root);
-      mkdirSync(stackPath, { recursive: true });
+      // The stack worktree is always detached, same as `createStackGitBoundary.prepareStack`
+      // (`git worktree add --detach`): a snapshot naming it would fail `resolveQueueGitPaths`.
+      gitAt(p.root, "worktree", "add", "--detach", stackPath, "HEAD");
       assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: "base", updated_at: 5 }), true);
       p.store.mergeQueue.setLock({ driver_id: "s18", generation: 1, state: "launching", heartbeat_at: 10 } as never);
       let snapshotPaths: string[] | undefined;
+      let lockAllowlistAtDispatch: readonly string[] | undefined;
       await runQueueDriver(p.ctx(), { driverId: "s18" }, {
         dispatch: async (_inner: unknown, options: { role: string; queueWorktrees?: string[] }) => {
-          snapshotPaths = options.queueWorktrees;
+          if (snapshotPaths === undefined) {
+            snapshotPaths = options.queueWorktrees;
+            lockAllowlistAtDispatch = p.store.mergeQueue.lock()?.run_allowlist;
+          }
           const lock = p.store.mergeQueue.lock();
           assert.equal(addStackToRunAllowlist(p.store, batch.id, stackPath!, { run_id: "not-attached", generation: lock?.generation ?? 0 }, p.root, { now: () => 10 }), false);
           throw new Error("stop after allowlist snapshot");
@@ -1588,12 +1699,106 @@ test("continuation widens allowlist before dispatch and includes canonical stack
         sleep: async () => {},
         out: () => {},
       } as never);
-      const expected = [ownedA, ownedB, realpathSync(stackPath)].sort();
-      assert.deepEqual([...(snapshotPaths ?? [])].sort(), expected);
+      const expectedSnapshot = [ownedA, ownedB].sort();
+      assert.deepEqual([...(snapshotPaths ?? [])].sort(), expectedSnapshot, "dispatch never sees the detached stack");
       assert.equal((snapshotPaths ?? []).includes(join(p.root, ".maestro", "worktrees", "gone-member")), false);
+      const expectedLockAllowlist = [ownedA, ownedB, realpathSync(stackPath)].sort();
+      assert.deepEqual([...(lockAllowlistAtDispatch ?? [])].sort(), expectedLockAllowlist,
+        "the lock allowlist (what the worker reads the stack from) still has the stack");
     } finally {
       for (const path of [ownedA, ownedB, stackPath]) {
         try { if (path && existsSync(path)) gitAt(p.root, "worktree", "remove", "--force", path); } catch { /* temp cleanup */ }
+      }
+      p.store.close();
+    }
+  });
+
+  await part(t, "a real detached stack worktree does not fail the dispatch snapshot's own git revalidation", async () => {
+    const p = makeProject();
+    commitInit(p.root);
+    mkdirSync(join(p.root, ".maestro", "worktrees"), { recursive: true });
+    const addOwned = (name: string) => {
+      const path = join(p.root, ".maestro", "worktrees", name);
+      // A real owner worktree sits on its own feature branch, never detached and never on the
+      // default branch (`resolveQueueGitPaths` rejects both).
+      gitAt(p.root, "worktree", "add", "-b", `feature-${name}`, path, "HEAD");
+      return realpathSync(path);
+    };
+    const ownedA = addOwned("member-real-a");
+    const ownedB = addOwned("member-real-b");
+    let stackPath: string | undefined;
+    try {
+      const a = p.store.mergeQueue.insert(queueRow(999, "testing", ownedA, 1));
+      const b = p.store.mergeQueue.insert(queueRow(998, "testing", ownedB, 2));
+      const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      stackPath = canonicalPath(batch.id, p.root);
+      gitAt(p.root, "worktree", "add", "--detach", stackPath, "HEAD");
+      assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: "base", updated_at: 4 }), true);
+      p.store.mergeQueue.setLock({ driver_id: "s18-real", generation: 1, state: "launching", heartbeat_at: 10 } as never);
+      let snapshotPaths: string[] | undefined;
+      await runQueueDriver(p.ctx(), { driverId: "s18-real" }, {
+        dispatch: async (_inner: unknown, options: { role: string; queueWorktrees?: string[] }) => {
+          snapshotPaths = options.queueWorktrees;
+          // The real validator the dispatch tool and a retry revalidate `queueWorktrees` through
+          // (src/dispatch/launch.ts). It rejects a detached HEAD, so this only succeeds if the
+          // snapshot excludes the stack.
+          resolveQueueGitPaths(p.root, snapshotPaths ?? []);
+          throw new Error("stop after real resolveQueueGitPaths validation");
+        },
+        wait: async () => ({ reports: [], pending: [] }),
+        sleep: async () => {},
+        out: () => {},
+      } as never);
+      assert.deepEqual([...(snapshotPaths ?? [])].sort(), [ownedA, ownedB].sort());
+    } finally {
+      for (const path of [ownedA, ownedB, stackPath]) {
+        try { if (path && existsSync(path)) gitAt(p.root, "worktree", "remove", "--force", path); } catch { /* temp cleanup */ }
+      }
+      p.store.close();
+    }
+  });
+
+  await part(t, "a detached member worktree is omitted from the dispatch snapshot, not a stall", async () => {
+    const p = makeProject();
+    commitInit(p.root);
+    mkdirSync(join(p.root, ".maestro", "worktrees"), { recursive: true });
+    const addBranchOwned = (name: string) => {
+      const path = join(p.root, ".maestro", "worktrees", name);
+      gitAt(p.root, "worktree", "add", "-b", `feature-${name}`, path, "HEAD");
+      return realpathSync(path);
+    };
+    const addDetachedOwned = (name: string) => {
+      const path = join(p.root, ".maestro", "worktrees", name);
+      gitAt(p.root, "worktree", "add", "--detach", path, "HEAD");
+      return realpathSync(path);
+    };
+    const ownedA = addBranchOwned("member-valid");
+    const ownedDetached = addDetachedOwned("member-detached");
+    try {
+      const a = p.store.mergeQueue.insert(queueRow(985, "testing", ownedA, 1));
+      const detached = p.store.mergeQueue.insert(queueRow(986, "testing", ownedDetached, 2));
+      p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, detached.id], at: 3 });
+      p.store.mergeQueue.setLock({ driver_id: "s18-detached", generation: 1, state: "launching", heartbeat_at: 10 } as never);
+      let snapshotPaths: string[] | undefined;
+      let dispatched = false;
+      await runQueueDriver(p.ctx(), { driverId: "s18-detached" }, {
+        dispatch: async (_inner: unknown, options: { role: string; queueWorktrees?: string[] }) => {
+          snapshotPaths = options.queueWorktrees;
+          dispatched = true;
+          // The real validator the dispatch tool revalidates `queueWorktrees` through; a
+          // detached member in the snapshot would make this throw instead of the driver omitting it.
+          resolveQueueGitPaths(p.root, snapshotPaths ?? []);
+          throw new Error("stop after real resolveQueueGitPaths validation");
+        },
+        wait: async () => ({ reports: [], pending: [] }),
+        sleep: async () => {},
+        out: () => {},
+      } as never);
+      assert.ok(dispatched, "the detached member does not stall the generation before dispatch");
+      assert.deepEqual([...(snapshotPaths ?? [])].sort(), [ownedA], "the detached member is omitted, not included");
+    } finally {
+      for (const path of [ownedA, ownedDetached]) {
+        try { if (existsSync(path)) gitAt(p.root, "worktree", "remove", "--force", path); } catch { /* temp cleanup */ }
       }
       p.store.close();
     }
@@ -1653,6 +1858,39 @@ test("stack cleanup follows closed batch state and retries failed removal", { ti
     await drive("s19-b");
     const removed = f.stackCalls.filter(call => call.op === "remove-closed").map(call => call.batchId);
     assert.deepEqual(removed, [closedBatch.id, closedBatch.id], "a thrown remove is retried and an open batch is never removed");
+  } finally { f.close(); p.store.close(); }
+});
+
+test("stack cleanup also runs on the path where the driver exits because the queue drained", async () => {
+  const p = makeProject();
+  const f = createFakeDrain();
+  const now = 1_700_000_000_000;
+  try {
+    const a = f.store.mergeQueue.insert(queueRow(995, "testing", p.root, 1));
+    const b = f.store.mergeQueue.insert(queueRow(996, "testing", p.root, 2));
+    const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+    const stackPath = canonicalPath(batch.id, p.root);
+    mkdirSync(stackPath, { recursive: true });
+    assert.equal(f.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: "base", updated_at: 4 }), true);
+    f.store.mergeQueue.setLock({ driver_id: "s19-exit", generation: 1, state: "launching", heartbeat_at: now } as never);
+    await runQueueDriver(bind(p, f, () => now), { driverId: "s19-exit" }, {
+      dispatch: async () => ({ run_id: "gen-run" }),
+      wait: async () => {
+        // The batch closes only once the role's own work concludes — well after this generation's
+        // start-of-generation cleanup pass already ran and found it still open.
+        transition(f.store, now, a.pr, "failed", { reason: "settled" });
+        transition(f.store, now, b.pr, "failed", { reason: "settled" });
+        assert.equal(f.store.mergeQueue.batches.closeSettled(batch.id, now), true);
+        return { reports: [{ run_id: "gen-run", status: "done" }], pending: [] };
+      },
+      sleep: async () => {},
+      out: () => {},
+      removeClosedStack: (batchId: number, path: string) => f.removeClosedStack(batchId, path),
+    } as never);
+    assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the batch is closed");
+    assert.equal(f.store.mergeQueue.lock()?.state, "legacy", "the queue drained and the driver exited");
+    const removed = f.stackCalls.filter(call => call.op === "remove-closed").map(call => call.batchId);
+    assert.deepEqual(removed, [batch.id], "the stack is removed on the queue-drained exit path, not left for a driver that may not restart");
   } finally { f.close(); p.store.close(); }
 });
 
