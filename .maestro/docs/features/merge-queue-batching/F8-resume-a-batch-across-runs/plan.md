@@ -1,6 +1,6 @@
 # Resume a batch across runs build plan
 
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Resume a batch across runs (#247)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **Architecture:** .maestro/docs/features/merge-queue-batching/F8-resume-a-batch-across-runs/architecture.md@24de7098e8e3164a6c3c3897be686d31bc9679ca
