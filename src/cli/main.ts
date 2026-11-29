@@ -65,7 +65,7 @@ import { runtimeFor } from "../runtimes/index.ts";
 import { isDirty } from "../worktree/worktree.ts";
 import { relinkWorktree, startWork } from "../worktree/manage.ts";
 import { serve, serveForeground, serveProxy, stopServe, runServe, runProxy } from "../serve/lifecycle.ts";
-import { createServeHost, type ServeHostClient } from "../serve/host.ts";
+import { closeServeHostWithin, createServeHost, SERVE_HOST_SHUTDOWN_MS, type ServeHostClient } from "../serve/host.ts";
 import { ensureServeHost, serveHostDefaults } from "../serve/host-lifecycle.ts";
 import { openPage, type OpenTarget } from "../serve/open.ts";
 import { hasDisplay, systemOpener } from "../serve/opener.ts";
@@ -684,7 +684,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
         const host = await createServeHost({ stateDir, port, env: io.env, build: readBuildStamp(),
           clock: { now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)) },
         });
-        const shutdown = () => { void host.close().finally(() => process.exit(0)); };
+        const shutdown = () => { void closeServeHostWithin(host, SERVE_HOST_SHUTDOWN_MS, (code) => process.exit(code)); };
         process.once('SIGTERM', shutdown); process.once('SIGINT', shutdown);
         return await new Promise<number>(() => {});
       }
