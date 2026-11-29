@@ -12,7 +12,6 @@ import { claimNext, enqueueEntry, transition } from "../../src/queue/queue.ts";
 import { BATCH_ENABLED } from "../../src/queue/window.ts";
 import { addStackToRunAllowlist, canonicalPath } from "../../src/queue/stack.ts";
 import { dispatchRetest, type RetestDeps } from "../../src/queue/retest-dispatch.ts";
-import { restackSurvivors } from "../../src/queue/batch-restack.ts";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import { tempDir } from "../helpers/tmp.ts";
@@ -30,9 +29,6 @@ type ContinueFn = (ctx: Ctx, deps: {
   readRunQaResult(runId: string): { qa_result: string } | undefined;
   now(): number;
   removalDeps(batch: MergeQueueBatch): RemovalDeps;
-  restackSurvivors: typeof restackSurvivors;
-  /** Branch without `origin/`. Omitted asks continuation to resolve it, and to skip restack when it cannot. */
-  mainRef?: string;
 }) => Promise<ContinuationResult>;
 type Drain = ReturnType<typeof createFakeDrain>;
 
@@ -127,13 +123,6 @@ function recordingRemoval(store: Store, checkoutRoot = "/checkout"): RemovalDeps
   };
 }
 
-function recordingRestack(calls: number[]): typeof restackSurvivors {
-  return () => {
-    calls.push(1);
-    return { expectedTrees: [] };
-  };
-}
-
 function continueDeps(f: Drain, over: Partial<Parameters<ContinueFn>[1]> = {}): Parameters<ContinueFn>[1] {
   const waits: string[] = [];
   return {
@@ -143,8 +132,6 @@ function continueDeps(f: Drain, over: Partial<Parameters<ContinueFn>[1]> = {}): 
     readRunQaResult: runId => f.store.readRunQaResult(runId),
     now: () => 10,
     removalDeps: batch => recordingRemoval(f.store),
-    restackSurvivors: recordingRestack([]),
-    mainRef: "main",
     ...over,
   };
 }
@@ -822,6 +809,46 @@ test("reviewer orphan requires current fingerprint, owner cwd and empty reviewer
       assert.equal(open.members.find(member => member.entry_id === b.id)?.review_run_id, "review-kept");
     } finally { f.close(); p.store.close(); }
   });
+
+  await part(t, "two current-fingerprint reviewer orphans for one member hold the whole batch", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(tempDir("f8-ambiguous-a-"));
+    const ownerB = realpathSync(tempDir("f8-ambiguous-b-"));
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(865, "testing", ownerA, 1));
+      const b = f.store.mergeQueue.insert(queueRow(866, "testing", ownerB, 2));
+      const opened = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(opened.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      const batch = f.store.mergeQueue.batches.readOpen({ id: opened.id })!;
+      const attempt = fingerprintOf(batch);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
+      // Two current-fingerprint reviewer runs for a's empty slot; one unambiguous reviewer for b.
+      f.store.insertRun(runRow("review-amb-1", {
+        role: "reviewer", cwd: ownerA, status: "running",
+        tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
+      }));
+      f.store.insertRun(runRow("review-amb-2", {
+        role: "reviewer", cwd: ownerA, status: "running",
+        tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
+      }));
+      f.store.insertRun(runRow("review-b", {
+        role: "reviewer", cwd: ownerB, status: "running",
+        tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
+      }));
+      f.store.mergeQueue.setLock({ driver_id: "s7-amb", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, { mainTree: () => batch.base_tree }));
+      assert.deepEqual(result, { kind: "hold", reason: "orphan_ambiguous" });
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.equal(open.members.find(member => member.entry_id === a.id)?.review_run_id, undefined,
+        "the ambiguous member's slot stays empty");
+      assert.equal(open.members.find(member => member.entry_id === b.id)?.review_run_id, undefined,
+        "an unrelated member's unambiguous match is not attached either; the whole batch holds");
+    } finally { f.close(); p.store.close(); }
+  });
 });
 
 test("vanished qa is one inconclusive attempt and later continuation adds no attempt", async t => {
@@ -875,6 +902,74 @@ test("vanished qa is one inconclusive attempt and later continuation adds no att
       assert.notEqual(rows[0]?.class, "real_red");
       assert.equal(rows.some(row => row.attempt === 2), false);
       assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.qa_class, undefined);
+    } finally { f.close(); p.store.close(); }
+  });
+});
+
+test("attempt-2 liveness is decided by the injected wait port, not the store row", async t => {
+  await part(t, "wait says gone while the store row still looks active: vanished", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(994, "testing", "/wt/a", 1));
+      const b = f.store.mergeQueue.insert(queueRow(995, "testing", "/wt/b", 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+      const key = `${a.id},${b.id}`;
+      assert.equal(f.store.mergeQueue.batches.insertQa({
+        batchId: batch.id, memberKey: key, baseTree: "base", phase: "classify", attempt: 1, at: 5,
+        qaRunId: "qa-outer", class: "real_red", failureCount: 1, failureNames: ["unit"],
+      }), true);
+      assert.equal(f.store.mergeQueue.batches.insertQa({
+        batchId: batch.id, memberKey: key, baseTree: "base", phase: "classify", attempt: 2, at: 6, qaRunId: "qa-attempt2",
+      }), true);
+      assert.equal(f.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-outer", 7), true);
+      // The attempt-2 run's store row still looks active (status running, no concluded_at); only
+      // the injected wait port says gone.
+      f.store.insertRun(runRow("qa-attempt2", { status: "running" }));
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        wait: async () => "gone",
+        readRunQaResult: () => undefined,
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      const listQa = storeMethod(f.store, "listQa") as (batchId: number) => { attempt: number; state: string }[];
+      const attempt2 = listQa(batch.id).find(row => row.attempt === 2);
+      assert.equal(attempt2?.state, "vanished", "wait says gone, so attempt 2 vanishes despite the store row looking active");
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "wait says live while the store row is absent: not vanished", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(996, "testing", "/wt/a", 1));
+      const b = f.store.mergeQueue.insert(queueRow(997, "testing", "/wt/b", 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+      const key = `${a.id},${b.id}`;
+      assert.equal(f.store.mergeQueue.batches.insertQa({
+        batchId: batch.id, memberKey: key, baseTree: "base", phase: "classify", attempt: 1, at: 5,
+        qaRunId: "qa-outer", class: "real_red", failureCount: 1, failureNames: ["unit"],
+      }), true);
+      assert.equal(f.store.mergeQueue.batches.insertQa({
+        batchId: batch.id, memberKey: key, baseTree: "base", phase: "classify", attempt: 2, at: 6, qaRunId: "qa-attempt2-absent",
+      }), true);
+      assert.equal(f.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-outer", 7), true);
+      // No Run row at all for the attempt-2 id; only the injected wait port says live.
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        wait: async runId => (runId === "qa-attempt2-absent" ? "live" : "gone"),
+        readRunQaResult: () => undefined,
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      const listQa = storeMethod(f.store, "listQa") as (batchId: number) => { attempt: number; state: string }[];
+      const attempt2 = listQa(batch.id).find(row => row.attempt === 2);
+      assert.equal(attempt2?.state, "dispatched", "wait says live, so attempt 2 is not vanished despite the absent store row");
     } finally { f.close(); p.store.close(); }
   });
 });
@@ -955,7 +1050,6 @@ test("mismatched landed merge confirms immutable incident and stops survivors", 
   await part(t, "continueBatch confirms the mismatch and does not merge again", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const restackCalls: number[] = [];
     try {
       const landed = f.store.mergeQueue.insert(queueRow(892, "merging", "/wt/a", 1));
       const survivor = f.store.mergeQueue.insert(queueRow(893, "testing", "/wt/b", 2));
@@ -966,7 +1060,7 @@ test("mismatched landed merge confirms immutable incident and stops survivors", 
       assert.equal(f.store.mergeQueue.cas(landed.id, { state: "merging" }, { merge_sha: "sha-landed", updated_at: 4 }), true);
       f.scriptPull(landed.pr, { merged: true, state: "closed", mergeSha: "sha-landed" });
       const continueBatch = await loadContinueBatch();
-      const deps = continueDeps(f, { pull: pr => f.pull(pr), mainTree: () => "tree-actual", restackSurvivors: recordingRestack(restackCalls) });
+      const deps = continueDeps(f, { pull: pr => f.pull(pr), mainTree: () => "tree-actual" });
       const result = await continueBatch(bind(p, f, () => 10), deps);
       assert.deepEqual(result, { kind: "hold", reason: "confirmed_mismatch" });
       assert.equal(f.store.mergeQueue.get(landed.id)?.state, "merged");
@@ -976,7 +1070,6 @@ test("mismatched landed merge confirms immutable incident and stops survivors", 
       const incident = f.store.mergeQueue.batches.latestUnresolvedIncident();
       assert.equal(incident?.state, "confirmed_mismatch");
       assert.equal(incident?.actualTree, "tree-actual");
-      assert.deepEqual(restackCalls, []);
       assert.deepEqual(f.merges, []);
       const detectedAt = incident?.detectedAt;
       f.reopen();
@@ -1244,10 +1337,9 @@ test("a remote hold that exhausts the budget still requeues an unrelated depth-1
 });
 
 test("external main move restacks survivors without bounce or pre-qa merge", async t => {
-  await part(t, "continueBatch restacks when main moves", async () => {
+  await part(t, "continueBatch does not restack when main moves; the batch stays eligible for the role", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const restackCalls: number[] = [];
     try {
       const a = f.store.mergeQueue.insert(queueRow(931, "testing", "/wt/a", 1));
       const b = f.store.mergeQueue.insert(queueRow(932, "testing", "/wt/b", 2));
@@ -1256,15 +1348,18 @@ test("external main move restacks survivors without bounce or pre-qa merge", asy
         { entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" },
       ], 4), true);
       const continueBatch = await loadContinueBatch();
+      // Continuation runs before the generation's role run id is attached, so a real restack here
+      // would fail `addStackToRunAllowlist` and throw. F5's `mergeBatch` restacks under a valid
+      // identity once the driver dispatches the role; continuation only resumes.
       const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
         mainTree: () => "moved-main",
-        restackSurvivors: recordingRestack(restackCalls),
       }));
-      assert.deepEqual(result, { kind: "resume" });
-      assert.equal(restackCalls.length, 1, "restackSurvivors runs for the external main move");
-      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing");
+      assert.deepEqual(result, { kind: "resume" }, "continuation leaves the moved main for the driver to dispatch the role under");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "no member is bounced because main moved");
       assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
-      assert.deepEqual(f.merges, []);
+      assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.base_tree, "base", "continuation does not advance the base itself");
+      assert.ok(f.store.mergeQueue.batches.readOpen({ id: batch.id }), "the batch stays open and eligible for the role");
+      assert.deepEqual(f.merges, [], "no merge runs before the replacement stack qa");
     } finally { f.close(); p.store.close(); }
   });
 
@@ -1285,10 +1380,9 @@ test("external main move restacks survivors without bounce or pre-qa merge", asy
     } finally { f.close(); p.store.close(); }
   });
 
-  await part(t, "a live recorded qa does not restack when main moves", async () => {
+  await part(t, "a live recorded qa holds the batch before the external-move check runs", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const restackCalls: number[] = [];
     const waited: string[] = [];
     try {
       const a = f.store.mergeQueue.insert(queueRow(987, "testing", "/wt/a", 1));
@@ -1301,44 +1395,15 @@ test("external main move restacks survivors without bounce or pre-qa merge", asy
       const continueBatch = await loadContinueBatch();
       const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
         mainTree: () => "moved-main",
-        mainRef: "main",
-        restackSurvivors: recordingRestack(restackCalls),
         wait: async runId => { waited.push(runId); return "live"; },
       }));
       assert.deepEqual(result, { kind: "resume" });
-      assert.deepEqual(restackCalls, [], "a live recorded qa stops this batch before the external restack");
       assert.deepEqual(waited, ["qa-live"]);
       const open = f.store.mergeQueue.batches.readOpen({ id: opened.id });
-      assert.equal(open?.base_tree, "base");
+      assert.equal(open?.base_tree, "base", "a live recorded qa stops this batch before the external-move check runs");
       assert.equal(open?.qa_run_id, "qa-live");
       assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing");
       assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
-    } finally { f.close(); p.store.close(); }
-  });
-
-  await part(t, "a missing main ref skips the external restack", async () => {
-    const p = makeProject();
-    const f = createFakeDrain();
-    const restackCalls: number[] = [];
-    try {
-      const a = f.store.mergeQueue.insert(queueRow(989, "testing", "/wt/a", 1));
-      const b = f.store.mergeQueue.insert(queueRow(990, "testing", "/wt/b", 2));
-      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
-      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
-        { entry_id: a.id, expected_tree: "tree-a" }, { entry_id: b.id, expected_tree: "tree-b" },
-      ], 4), true);
-      const continueBatch = await loadContinueBatch();
-      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
-        mainTree: () => "moved-main",
-        mainRef: undefined,
-        restackSurvivors: recordingRestack(restackCalls),
-      }));
-      assert.deepEqual(result, { kind: "resume" });
-      assert.deepEqual(restackCalls, [], "no guessed branch, so restack is skipped");
-      assert.equal(f.store.mergeQueue.batches.readOpen({ id: batch.id })?.base_tree, "base");
-      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing");
-      assert.equal(f.store.mergeQueue.get(b.id)?.state, "testing");
-      assert.deepEqual(f.merges, []);
     } finally { f.close(); p.store.close(); }
   });
 });

@@ -905,9 +905,11 @@ function buildRemovalDeps(
 }
 
 /**
- * Builds the F8 continuation's deps from a generation: the real `restackSurvivors` export, the
- * shared removal machinery, and lazily-evaluated `pull`/`mainTree` seams that only touch GitHub or
- * git once `continueBatch` actually reaches a step that needs them.
+ * Builds the F8 continuation's deps from a generation: the shared removal machinery, and
+ * lazily-evaluated `pull`/`mainTree` seams that only touch GitHub or git once `continueBatch`
+ * actually reaches a step that needs them. Continuation never restacks (see
+ * `applyExternalMove`'s doc comment), so no `restackSurvivors` or stack-boundary identity is
+ * built here; `mainRef` is only resolved to let `mainTree` read main's tip tree.
  */
 function continuationDepsFor(
   ctx: Ctx, deps: DriverDeps, paths: readonly string[], driverId: string, generation: number,
@@ -930,8 +932,6 @@ function continuationDepsFor(
     readRunQaResult: (runId: string) => ctx.store.readRunQaResult(runId),
     now: () => ctx.now(),
     removalDeps: (batch: MergeQueueBatch) => buildRemovalDeps(ctx, deps, paths, driverId, generation)(batch),
-    restackSurvivors,
-    ...(mainRef ? { mainRef } : {}),
   };
 }
 

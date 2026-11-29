@@ -1,13 +1,11 @@
 import { realpathSync } from "node:fs";
-import { resolveQueueGitPaths, type Ctx } from "../dispatch/launch.ts";
+import type { Ctx } from "../dispatch/launch.ts";
 import type { QaClass } from "./boundaries.ts";
-import { restackSurvivors } from "./batch-restack.ts";
 import { removeMemberAndRetest, reviewerRejection, type RemovalDeps } from "./member-removal.ts";
 import type { PullView } from "./pull-view.ts";
 import { transition } from "./queue.ts";
 import { batchAttemptFingerprint } from "./retest-dispatch.ts";
-import { createStackGitBoundary } from "./stack-git.ts";
-import type { BatchIncident, BatchQaPhase, MergeQueueBatch, MergeQueueBatchMember, QueueEntry, Store } from "../store/store.ts";
+import type { BatchIncident, BatchQaPhase, MergeQueueBatch, MergeQueueBatchMember, QueueEntry, Run, Store } from "../store/store.ts";
 
 export type ContinuationHold =
   | "aborted"
@@ -25,9 +23,6 @@ type ContinuationDeps = {
   readRunQaResult(runId: string): { qa_result: string } | undefined;
   now(): number;
   removalDeps(batch: MergeQueueBatch): RemovalDeps;
-  restackSurvivors: typeof restackSurvivors;
-  /** Branch name without `origin/`. When omitted, resolve it; skip restack if that fails. */
-  mainRef?: string;
 };
 
 type WaitStatus = "live" | "concluded" | "gone";
@@ -306,29 +301,39 @@ function isPredecessorRun(store: Store, parentId: string | undefined, currentRun
   return store.getRun(parentId) !== undefined;
 }
 
+/**
+ * Candidates are gathered for every member before any attach: an ambiguous match anywhere (more
+ * than one current-fingerprint qa, or more than one current-fingerprint reviewer for a member
+ * with an empty slot) holds the whole batch rather than silently attaching nothing for that one
+ * member while others still attach.
+ */
 function attachOrphans(store: Store, deps: ContinuationDeps, batch: MergeQueueBatch): ContinuationResult {
   const fresh = store.mergeQueue.batches.readOpen({ id: batch.id }) ?? batch;
   const fingerprint = batchAttemptFingerprint(fresh);
   const lockRunId = store.mergeQueue.lock()?.run_id;
   const runs = store.listRuns({ tags: { queue_batch_id: String(fresh.id) } })
     .filter(run => isPredecessorRun(store, run.tags.queue_child_of, lockRunId) && run.tags.queue_attempt === fingerprint);
-  if (!fresh.qa_run_id) {
-    const qa = runs.filter(run => run.role === "qa");
-    if (qa.length > 1) return hold("orphan_ambiguous");
-    const orphan = qa[0];
-    if (orphan) {
-      const trees = fresh.members.map(member => ({ entry_id: member.entry_id, expected_tree: member.expected_tree ?? "" }));
-      store.mergeQueue.batches.attachQaRun(fresh.id, trees, orphan.id, deps.now());
-    }
-  }
-  const current = store.mergeQueue.batches.readOpen({ id: fresh.id }) ?? fresh;
-  for (const member of current.members) {
+
+  const qa = fresh.qa_run_id ? [] : runs.filter(run => run.role === "qa");
+  if (qa.length > 1) return hold("orphan_ambiguous");
+
+  const reviewerMatches: { entryId: number; reviewer: Run }[] = [];
+  for (const member of fresh.members) {
     if (member.review_run_id) continue;
     const entry = store.mergeQueue.get(member.entry_id);
     if (!entry) continue;
     const reviewers = runs.filter(run => run.role === "reviewer" && sameRealpath(run.cwd, entry.worktree));
-    const reviewer = reviewers.length === 1 ? reviewers[0] : undefined;
-    if (reviewer) store.mergeQueue.batches.attachReviewRun(current.id, member.entry_id, reviewer.id, deps.now());
+    if (reviewers.length > 1) return hold("orphan_ambiguous");
+    if (reviewers.length === 1) reviewerMatches.push({ entryId: member.entry_id, reviewer: reviewers[0]! });
+  }
+
+  const orphan = qa[0];
+  if (orphan) {
+    const trees = fresh.members.map(member => ({ entry_id: member.entry_id, expected_tree: member.expected_tree ?? "" }));
+    store.mergeQueue.batches.attachQaRun(fresh.id, trees, orphan.id, deps.now());
+  }
+  for (const { entryId, reviewer } of reviewerMatches) {
+    store.mergeQueue.batches.attachReviewRun(fresh.id, entryId, reviewer.id, deps.now());
   }
   return resume;
 }
@@ -362,7 +367,7 @@ async function adoptRecordedQa(store: Store, deps: ContinuationDeps, batch: Merg
     if (status === "concluded" && parsed && !batch.qa_class) recordStoredClass(store, batch, runId, parsed, deps.now());
     return "done";
   }
-  vanishLostQa(store, deps, batch, runId, deps.now());
+  await vanishLostQa(store, deps, batch, runId, deps.now());
   return "done";
 }
 
@@ -406,7 +411,7 @@ function openPhase(store: Store, batchId: number, key: string, base: string): Ba
   return "classify";
 }
 
-function vanishLostQa(store: Store, deps: ContinuationDeps, batch: MergeQueueBatch, runId: string, now: number): void {
+async function vanishLostQa(store: Store, deps: ContinuationDeps, batch: MergeQueueBatch, runId: string, now: number): Promise<void> {
   const { key, base } = openPair(batch);
   const phase = openPhase(store, batch.id, key, base);
   const rows = store.mergeQueue.batches.qaFor(batch.id, key, base, phase);
@@ -420,7 +425,7 @@ function vanishLostQa(store: Store, deps: ContinuationDeps, batch: MergeQueueBat
     return;
   }
   if (attempt1.state === "vanished" || attempt1.state === "classified") {
-    if (attempt2?.state === "dispatched" && lostWithoutClass(store, deps, attempt2.qaRunId)) {
+    if (attempt2?.state === "dispatched" && await lostWithoutClass(deps, attempt2.qaRunId)) {
       batches.vanishQa(batch.id, key, base, phase, 2, now);
     }
     return;
@@ -429,12 +434,12 @@ function vanishLostQa(store: Store, deps: ContinuationDeps, batch: MergeQueueBat
   batches.vanishQa(batch.id, key, base, phase, 1, now);
 }
 
-function lostWithoutClass(store: Store, deps: ContinuationDeps, runId: string | undefined): boolean {
+/** The injected `wait` port is the liveness authority here too (see `qaDisposition`): a run that
+ *  is live is never "lost" even if its store row is absent or already shows concluded. */
+async function lostWithoutClass(deps: ContinuationDeps, runId: string | undefined): Promise<boolean> {
   if (!runId) return false;
   if (parsedClass(deps.readRunQaResult(runId)?.qa_result)) return false;
-  const run = store.getRun(runId);
-  if (!run) return true;
-  return run.concluded_at !== undefined;
+  return (await deps.wait(runId)) !== "live";
 }
 
 function advanceUnstackedBase(store: Store, batch: MergeQueueBatch, main: string | undefined, now: number): MergeQueueBatch | undefined {
@@ -446,32 +451,21 @@ function advanceUnstackedBase(store: Store, batch: MergeQueueBatch, main: string
   return store.mergeQueue.batches.readOpen({ id: batch.id }) ?? batch;
 }
 
+/**
+ * An external main move is F5's to restack, not continuation's: continuation runs before the
+ * generation's role run id is attached, so a real `restackSurvivors` call here would fail
+ * `addStackToRunAllowlist` (no valid run identity yet) and throw. The only write continuation
+ * makes for a moved main is `advanceVerifiedMerge` — a member already merged onto exactly that
+ * tree is a base advance, not a restack. Otherwise this returns without writing, so the driver
+ * dispatches the role and `mergeBatch` restacks there under a real identity.
+ */
 function applyExternalMove(ctx: Ctx, deps: ContinuationDeps, batch: MergeQueueBatch, main: string | undefined): void {
   if (!main || main === batch.base_tree) return;
   if (incidentFor(ctx.store, batch.id)) return;
   const fresh = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
   if (!fresh || fresh.resolve_cursor?.startsWith("uncertain_merge:")) return;
   if (!survivorsReady(ctx.store, fresh)) return;
-  if (advanceVerifiedMerge(ctx.store, fresh, main, deps.now())) return;
-  const mainRef = restackBranch(ctx, deps, fresh);
-  if (!mainRef) return;
-  const lock = ctx.store.mergeQueue.lock();
-  const runId = lock?.run_id ?? "";
-  deps.restackSurvivors(
-    ctx.store,
-    fresh.id,
-    main,
-    createStackGitBoundary({
-      repo: ctx.cfg.mainCheckout,
-      mainRef: `origin/${mainRef}`,
-      currentRun: { id: runId, emptySandboxStubs: [] },
-      env: ctx.env,
-    }),
-    { run_id: runId, generation: lock?.generation ?? 0 },
-    ctx.cfg.mainCheckout,
-    { now: deps.now },
-    { repo: ctx.cfg.mainCheckout, mainRef, env: ctx.env },
-  );
+  advanceVerifiedMerge(ctx.store, fresh, main, deps.now());
 }
 
 function survivorsReady(store: Store, batch: MergeQueueBatch): boolean {
@@ -497,16 +491,3 @@ function advanceVerifiedMerge(store: Store, batch: MergeQueueBatch, main: string
   return true;
 }
 
-function restackBranch(ctx: Ctx, deps: ContinuationDeps, batch: MergeQueueBatch): string | undefined {
-  const given = deps.mainRef?.trim();
-  if (given) return given;
-  for (const member of batch.members) {
-    const worktree = ctx.store.mergeQueue.get(member.entry_id)?.worktree;
-    if (!worktree) continue;
-    try {
-      const ref = resolveQueueGitPaths(ctx.cfg.mainCheckout, [worktree]).gitPaths[0]?.defaultBranch;
-      if (ref) return ref;
-    } catch { /* not an owned worktree; keep looking */ }
-  }
-  return undefined;
-}
