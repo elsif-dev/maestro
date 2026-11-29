@@ -2,8 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -16,6 +15,7 @@ import { dispatchRetest, type RetestDeps } from "../../src/queue/retest-dispatch
 import { restackSurvivors } from "../../src/queue/batch-restack.ts";
 import { commitInit, makeProject, type Project } from "../helpers/project.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import { resolveQueueGitPaths } from "../../src/dispatch/launch.ts";
 import type { Ctx } from "../../src/dispatch/launch.ts";
 import type { RemovalDeps } from "../../src/queue/member-removal.ts";
@@ -787,8 +787,8 @@ test("reviewer orphan requires current fingerprint, owner cwd and empty reviewer
   await part(t, "continueBatch attaches only the current empty-slot reviewer orphan", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const ownerA = realpathSync(mkdtempSync(join(tmpdir(), "f8-owner-a-")));
-    const ownerB = realpathSync(mkdtempSync(join(tmpdir(), "f8-owner-b-")));
+    const ownerA = realpathSync(tempDir("f8-owner-a-"));
+    const ownerB = realpathSync(tempDir("f8-owner-b-"));
     try {
       const a = f.store.mergeQueue.insert(queueRow(863, "testing", ownerA, 1));
       const b = f.store.mergeQueue.insert(queueRow(864, "testing", ownerB, 2));
@@ -1347,8 +1347,8 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
   await part(t, "continueBatch removes one predecessor not-approve", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const ownerA = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-a-")));
-    const ownerB = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-b-")));
+    const ownerA = realpathSync(tempDir("f8-rev-a-"));
+    const ownerB = realpathSync(tempDir("f8-rev-b-"));
     try {
       const rejected = f.store.mergeQueue.insert(queueRow(941, "testing", ownerA, 1));
       const live = f.store.mergeQueue.insert(queueRow(942, "testing", ownerB, 2));
@@ -1382,8 +1382,8 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
   await part(t, "a not-approve tagged to an undispatched parent is not removed", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const ownerA = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-undispatched-")));
-    const ownerB = realpathSync(mkdtempSync(join(tmpdir(), "f8-rev-undispatched-b-")));
+    const ownerA = realpathSync(tempDir("f8-rev-undispatched-"));
+    const ownerB = realpathSync(tempDir("f8-rev-undispatched-b-"));
     try {
       const rejected = f.store.mergeQueue.insert(queueRow(951, "testing", ownerA, 1));
       const live = f.store.mergeQueue.insert(queueRow(952, "testing", ownerB, 2));
@@ -1498,7 +1498,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
   await part(t, "a predecessor not-approve is removed before the driver drain", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const owner = realpathSync(mkdtempSync(join(tmpdir(), "f8-pred-")));
+    const owner = realpathSync(tempDir("f8-pred-"));
     try {
       const rejected = f.store.mergeQueue.insert(queueRow(947, "integrating", owner, 1));
       const kept = f.store.mergeQueue.insert(queueRow(948, "integrating", owner, 2));
@@ -1529,7 +1529,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
   await part(t, "a live reviewer is not removed", async () => {
     const p = makeProject();
     const f = createFakeDrain();
-    const owner = realpathSync(mkdtempSync(join(tmpdir(), "f8-live-")));
+    const owner = realpathSync(tempDir("f8-live-"));
     try {
       const live = f.store.mergeQueue.insert(queueRow(949, "integrating", owner, 1));
       const other = f.store.mergeQueue.insert(queueRow(950, "integrating", owner, 2));
