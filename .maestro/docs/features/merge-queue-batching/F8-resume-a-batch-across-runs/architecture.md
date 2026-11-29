@@ -1,5 +1,5 @@
 # Resume a batch across runs
-**Status:** Draft
+**Status:** Approved
 **Feature:** F8 Resume a batch across runs (#247)
 **PRD:** .maestro/docs/prd/2026-11-13-merge-queue-batching.md@01b857789c5965551eed7485433c57142c8504a4
 **User-visible:** no — recovery is internal. `BATCH_ENABLED` stays false, so the live drain still claims one entry. This slice adds no status key, wait field, terminal state, or operator sentence. `merge_queue_status` and pending `merge_queue_wait` keep the shapes F5, F6, and F9 already publish. No UX document and no sign-off seed.
