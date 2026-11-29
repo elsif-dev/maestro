@@ -23,10 +23,18 @@ export const TEST_PORT_RANGE = "10000-19999";
  */
 export const PORT_SLOTS = 10;
 
+/**
+ * Ports a fixture picks itself (`reservePort` in test/helpers/ports.ts), split into the same
+ * PORT_SLOTS slots. It sits below the Linux ephemeral range (32768+) so no `listen(0)` or outgoing
+ * connection can take a reserved port while a test has it unbound (#340), and apart from
+ * TEST_PORT_RANGE so it never meets a port the store assigns.
+ */
+export const TEST_FIXTURE_PORT_RANGE = "30000-32759";
+
 /** Slot n is held by listening on 127.0.0.1:(PORT_SLOT_LOCK_BASE + n), just below TEST_PORT_RANGE. */
 export const PORT_SLOT_LOCK_BASE = 9990;
 
-export type PortSlot = { range: string; lock: Server };
+export type PortSlot = { range: string; fixtures: string; lock: Server };
 
 /**
  * Claims the first free port slot by listening on its lock port. The kernel lets one socket listen
@@ -44,7 +52,10 @@ export async function claimPortSlot(lockPort: (n: number) => number = (n) => POR
     });
     if (!held) continue;
     lock.unref();
-    return { range: `${lo + n * size}-${lo + (n + 1) * size - 1}`, lock };
+    const [fixtureLo, fixtureHi] = TEST_FIXTURE_PORT_RANGE.split("-").map(Number) as [number, number];
+    const fixtureSize = (fixtureHi - fixtureLo + 1) / PORT_SLOTS;
+    return { range: `${lo + n * size}-${lo + (n + 1) * size - 1}`,
+      fixtures: `${fixtureLo + n * fixtureSize}-${fixtureLo + (n + 1) * fixtureSize - 1}`, lock };
   }
   throw new Error(`all ${PORT_SLOTS} test port slots in ${TEST_PORT_RANGE} are held by live test runs (lock ports ${lockPort(0)}-${lockPort(PORT_SLOTS - 1)})`);
 }
@@ -113,6 +124,10 @@ export async function globalSetup(): Promise<void> {
   process.env.TMPDIR = runDir;
   process.env.MAESTRO_HOME = runDir;
   process.env.MAESTRO_PORTS_RANGE = portSlot.range;
+  process.env.MAESTRO_TEST_FIXTURE_PORTS = portSlot.fixtures;
+  process.env.MAESTRO_SERVE_HOST_PORT = "disabled";
+  // Serve host and MCP daemon state default to ~/.local/state; keep tests off the user's live hosts (#342).
+  process.env.XDG_STATE_HOME = join(runDir, "state");
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.once(signal, () => {
       if (runDir) for (const pid of runServeChildren(runDir)) {

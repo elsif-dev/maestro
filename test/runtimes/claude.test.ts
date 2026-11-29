@@ -31,6 +31,12 @@ test("issue tools are allowed only with the issues grant", () => {
   }
 });
 
+test("#329 a qa run pre-allows qa_result so auto mode never judges it", () => {
+  const inbox = { node: "/usr/bin/node", main: "/maestro/main.ts" };
+  assert.equal(claude.command({ ...base, inbox }).argv.includes("mcp__maestro__qa_result"), false);
+  assert.ok(claude.command({ ...base, inbox, qaResult: true }).argv.includes("mcp__maestro__qa_result"));
+});
+
 test("bound task adds the task preamble and task tools after inbox tools", () => {
   const inbox = { node: "/usr/bin/node", main: "/w/main.js" };
   const plain = claude.command({ ...base, inbox });
@@ -107,12 +113,12 @@ test("fresh write run: exact argv, brief on stdin", () => {
   assert.deepEqual(c.argv, [
     "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
     "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
-    "--settings", JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    "--settings", JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       filesystem: { allowWrite: ["/w/repo"] } } }),
-    "--permission-mode", "acceptEdits",
+    "--permission-mode", "acceptEdits", "--disallowedTools", "Monitor",
   ]);
   assert.equal(c.stdin, "Fix the bug.");
-  assert.deepEqual(c.env, {});
+  assert.deepEqual(c.env, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
 });
 
 test("resume adds --resume", () => {
@@ -304,7 +310,7 @@ test("brief file runs directory is denied for filesystem and Edit/Write tools at
     const filesystem = settingsOf(argv).sandbox.filesystem;
     assert.ok(filesystem.denyWrite.includes("/r"), `${access} denyWrite includes runs directory`);
     assert.ok(argv.includes("--disallowedTools"), `${access} has tool deny rules`);
-    assert.deepEqual(argv.slice(argv.indexOf("--disallowedTools") + 1, argv.indexOf("--disallowedTools") + 3),
+    assert.deepEqual(argv.slice(argv.lastIndexOf("--disallowedTools") + 1, argv.lastIndexOf("--disallowedTools") + 3),
       ["Edit(//r/**)", "Write(//r/**)"]);
   }
 });
@@ -315,7 +321,7 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
     access === "write" ? { allowWrite: [base.checkout] }
       : access === "docs" ? { allowWrite: ["docs"], denyWrite: [base.checkout] }
         : { allowWrite: [], denyWrite: [base.checkout] };
-  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem } });
+  const settings = JSON.stringify({ sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem } });
   const accessFlags =
     access === "read" ? ["--tools", "Read,Grep,Glob,Bash"]
       : access === "docs" ? ["--tools", "Read,Grep,Glob,Bash,Edit,Write", "--allowedTools", "Edit(docs),Write(docs)"]
@@ -323,7 +329,7 @@ function expectedArgv(access: "read" | "docs" | "write", resumeSession: string |
   return [
     "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
     "--append-system-prompt", "You are a writer.", "--permission-prompts", "none",
-    "--settings", settings, ...accessFlags, ...(resumeSession ? ["--resume", resumeSession] : []),
+    "--settings", settings, ...accessFlags, "--disallowedTools", "Monitor", ...(resumeSession ? ["--resume", resumeSession] : []),
   ];
 }
 
@@ -398,7 +404,7 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
   const c = claude.command({ ...base, inbox: { node: "/usr/bin/node", main: "/w/main.js", url: "${MAESTRO_MCP_URL}" } });
   const prompt = `You are a writer.\n\n${ROLE_PREAMBLE}`;
   const settings = JSON.stringify({
-    sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
+    sandbox: { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem: { allowWrite: ["/w/repo"] } },
   });
   const mcpConfig = JSON.stringify({
     mcpServers: {
@@ -413,11 +419,11 @@ test("Fix round 1 Minor: inbox-enabled command is the complete argv and env, not
     "claude", "-p", "--model", "claude-sonnet-5", "--output-format", "stream-json", "--verbose",
     "--append-system-prompt", prompt, "--permission-prompts", "none",
     "--settings", settings,
-    "--permission-mode", "acceptEdits",
+    "--permission-mode", "acceptEdits", "--disallowedTools", "Monitor",
     "--mcp-config", mcpConfig, "--strict-mcp-config",
     "--allowedTools", "mcp__maestro__ask", "mcp__maestro__inbox", "mcp__maestro__send",
   ]);
-  assert.deepEqual(c.env, {});
+  assert.deepEqual(c.env, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
   assert.equal(c.stdin, "Fix the bug.");
 });
 
@@ -509,11 +515,56 @@ test("runtimeFor throws on unknown", () => {
   assert.throws(() => runtimeFor("nope"), /Unknown runtime: nope/);
 });
 
-test("endsSession is true only for a result event", () => {
-  assert.equal(claude.endsSession?.({ type: "result", is_error: false, result: "ok" }), true);
+test("sessionEnd is true only for a result event", () => {
+  assert.equal(claude.sessionEnd?.()({ type: "result", is_error: false, result: "ok" }), true);
   for (const ev of [{ type: "assistant" }, { type: "system", subtype: "task_notification" }, null, "result", []]) {
-    assert.equal(claude.endsSession?.(ev), false);
+    assert.equal(claude.sessionEnd?.()(ev), false);
   }
+});
+
+const bgTasks = (ids: string[]) => ({ type: "system", subtype: "background_tasks_changed", tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash" })) });
+
+test("#352 a result while background tasks are pending does not end the session", () => {
+  const ends = claude.sessionEnd!();
+  assert.equal(ends(bgTasks(["b1"])), false);
+  assert.equal(ends({ type: "result", is_error: false, num_turns: 40, result: "I'll wait for the background task notification." }), false);
+  assert.equal(ends(bgTasks([])), false);
+  assert.equal(ends({ type: "result", is_error: false, num_turns: 45, result: "Done, committed." }), true);
+});
+
+test("#352 a resumed session's zero-turn notification replay does not end the session", () => {
+  const ends = claude.sessionEnd!();
+  assert.equal(ends({ type: "result", is_error: false, num_turns: 0, duration_api_ms: 0, result: "" }), false);
+  assert.equal(ends({ type: "result", is_error: false, num_turns: 3, result: "Continued and committed." }), true);
+  assert.equal(claude.sessionEnd!()({ type: "result", is_error: true, num_turns: 0, result: "Prompt is too long" }), true);
+});
+
+test("#352 parse skips a waiting result and a zero-turn replay for the real final result", () => {
+  const log = [
+    { type: "system", subtype: "init", session_id: "s1", model: "claude-sonnet-5" },
+    { type: "result", is_error: false, num_turns: 0, result: "", usage: { input_tokens: 0, output_tokens: 0 } },
+    bgTasks(["b1"]),
+    { type: "result", is_error: false, num_turns: 9, result: "I'll wait for the background `mix test` run.", usage: { input_tokens: 1, output_tokens: 2 } },
+    bgTasks([]),
+    { type: "result", is_error: false, num_turns: 12, result: "All green; committed.", usage: { input_tokens: 3, output_tokens: 4 } },
+  ].map((e) => JSON.stringify(e)).join("\n");
+  const parsed = claude.parse(log);
+  assert.equal(parsed.result, "All green; committed.");
+  assert.equal(parsed.isError, false);
+  assert.deepEqual(parsed.tokens, { input: 4, output: 6, cache_read: 0, cache_write: 0 });
+});
+
+test("#352 a stream with no final result is an error that keeps the first result's text", () => {
+  const log = [bgTasks(["b1"]), { type: "result", is_error: false, num_turns: 9, result: "I'll wait." }].map((e) => JSON.stringify(e)).join("\n");
+  const parsed = claude.parse(log);
+  assert.equal(parsed.result, "I'll wait.");
+  assert.equal(parsed.isError, true);
+});
+
+test("#352 claude workers cannot start background tasks or monitors", () => {
+  const c = claude.command(base);
+  assert.equal(c.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, "1");
+  assert.ok(c.argv.some((arg, i) => arg === "--disallowedTools" && c.argv[i + 1] === "Monitor"));
 });
 
 test("#314 a worker gated by the lease hook is allowed the four lease tools", () => {
@@ -526,4 +577,13 @@ test("#314 a worker gated by the lease hook is allowed the four lease tools", ()
   for (const name of lease) assert.ok(queue[queue.indexOf("--allowedTools") + 1]!.split(",").includes(name), `${name} missing from the queue allowlist`);
   const ungated = claude.command({ ...base, inbox }).argv;
   assert.ok(!ungated.some(arg => arg.startsWith("mcp__maestro__lease_")), "no lease hook, no lease tools");
+});
+
+test("#323 every access level auto-allows sandboxed Bash, since --permission-prompts none denies anything that asks", () => {
+  const queue = { ...base.grants, queue: true };
+  for (const spec of [base, { ...base, access: "read" as const }, { ...base, access: "docs" as const }, { ...base, grants: queue, queueWorktrees: ["/w/owner"] }]) {
+    const s = settingsOf(claude.command(spec).argv);
+    assert.equal(s.sandbox.autoAllowBashIfSandboxed, true, spec.access);
+    assert.equal(s.sandbox.allowUnsandboxedCommands, false, spec.access);
+  }
 });

@@ -40,7 +40,10 @@ function sandboxSettings(spec: CommandSpec): string {
         : spec.access === "docs"
           ? { allowWrite: [...spec.docsPaths], denyWrite: denyWrite([spec.checkout]) }
           : { allowWrite: [], denyWrite: denyWrite([spec.checkout]) };
-  const sandbox: Json = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem };
+  // Claude Code 2.1.33x no longer auto-allows sandboxed Bash unless this is explicit, and
+  // --permission-prompts none then denies every command that asks, e.g. npm and node -e (#323).
+  // allowUnsandboxedCommands: false keeps every auto-allowed command inside the sandbox.
+  const sandbox: Json = { enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, filesystem };
   // allowLocalBinding reaches host localhost on macOS only; on Linux a sandboxed
   // command's localhost is private, so host_commands run outside the sandbox
   // (code.claude.com/docs/en/sandboxing, "A command fails to reach a server on localhost").
@@ -87,6 +90,25 @@ function accessFlags(spec: CommandSpec): string[] {
   }
 }
 
+/**
+ * Tracks whether a result event is the worker's final result (#352). A result is not final
+ * while background tasks are pending: headless Claude stays alive and their notification starts
+ * another turn. Nor is a successful zero-turn result: a resumed session replays a stale task
+ * notification as an empty result before it reads the new prompt.
+ */
+function finalResultTracker(): (event: Json | undefined) => boolean {
+  let pending = 0;
+  return (ev) => {
+    if (ev?.type === "system" && ev.subtype === "background_tasks_changed") {
+      pending = Array.isArray(ev.tasks) ? ev.tasks.length : 0;
+      return false;
+    }
+    if (ev?.type !== "result") return false;
+    if (ev.is_error !== false) return true;
+    return pending === 0 && ev.num_turns !== 0;
+  };
+}
+
 function tokensFrom(usage: Json | undefined): Tokens {
   if (!usage) return { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   return {
@@ -109,6 +131,8 @@ export const claude: RuntimeAdapter = {
       "claude", "-p", "--model", spec.model, "--output-format", "stream-json", "--verbose",
       "--append-system-prompt", prompt, "--permission-prompts", "none",
       "--settings", sandboxSettings(spec), ...accessFlags(spec),
+      // A headless worker that waits on a monitor or background task ends its turn instead (#352).
+      "--disallowedTools", "Monitor",
     ];
     if (spec.inbox) {
       const allowedTools = [
@@ -116,6 +140,8 @@ export const claude: RuntimeAdapter = {
         ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((name) => `mcp__maestro__issue_${name}`) : []),
         // The Bash lease hook denies covered commands without a lease, so a gated worker needs the lease tools (#314).
         ...(spec.leaseHook ? ["acquire", "poll", "cancel", "release"].map((name) => `mcp__maestro__lease_${name}`) : []),
+        // Pre-allowed, or auto mode's classifier judges the totals record as a sign-off (#329).
+        ...(spec.qaResult ? ["mcp__maestro__qa_result"] : []),
         ...(spec.task ? ["mcp__maestro__tasks", "mcp__maestro__claim", "mcp__maestro__update_task", "mcp__maestro__add_task"] : []),
         ...(spec.grants.queue
           ? ["merge_queue_identity", "merge_queue_next", "merge_queue_update", "dispatch", "wait", "stop", "pr_watch", "pr_merge", "pr_fetch", "pr_push", "worktree_status"].map((name) => `mcp__maestro__${name}`)
@@ -160,7 +186,8 @@ export const claude: RuntimeAdapter = {
     }
     if (spec.resumeSession) argv.push("--resume", spec.resumeSession);
     const stdin = spec.briefFile ? `Read your brief from ${spec.briefFile}.` : spec.brief;
-    return { argv, env: {}, stdin };
+    // Claude Code 2.1.33x drops Bash's run_in_background and auto-backgrounding under this (#352).
+    return { argv, env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" }, stdin };
   },
 
   parse(jsonl: string): Parsed {
@@ -169,7 +196,9 @@ export const claude: RuntimeAdapter = {
     let isError = true;
     let result = "";
     let tokens = tokensFrom(undefined);
-    let sawResult = false;
+    let first: Json | undefined;
+    let final: Json | undefined;
+    const isFinal = finalResultTracker();
     for (const line of jsonl.split("\n")) {
       if (!line.trim()) continue;
       let ev: Json | undefined;
@@ -179,16 +208,13 @@ export const claude: RuntimeAdapter = {
         continue; // truncated or corrupt line
       }
       if (!ev) continue;
+      const finalHere = isFinal(ev);
       if (ev.type === "system" && ev.subtype === "init") {
         if (typeof ev.model === "string") model = ev.model;
         if (typeof ev.session_id === "string") sessionId = ev.session_id;
       } else if (ev.type === "result") {
-        if (!sawResult) {
-          sawResult = true;
-          if (typeof ev.session_id === "string") sessionId = ev.session_id;
-          isError = ev.is_error !== false;
-          result = typeof ev.result === "string" ? ev.result : "";
-        }
+        first ??= ev;
+        if (finalHere) final ??= ev;
         const usage = tokensFrom(obj(ev.usage));
         tokens = {
           input: tokens.input + usage.input,
@@ -197,6 +223,14 @@ export const claude: RuntimeAdapter = {
           cache_write: tokens.cache_write + usage.cache_write,
         };
       }
+    }
+    // The first final result is the report; later notification turns cannot replace it (#132).
+    const chosen = final ?? first;
+    if (chosen) {
+      if (typeof chosen.session_id === "string") sessionId = chosen.session_id;
+      // No final result: the worker ended its turn waiting on background work, or was cut off.
+      isError = final === undefined || chosen.is_error !== false;
+      result = typeof chosen.result === "string" ? chosen.result : "";
     }
     let errorKind: ErrorKind | undefined;
     if (isError) {
@@ -211,8 +245,9 @@ export const claude: RuntimeAdapter = {
     return out;
   },
 
-  endsSession(event: unknown): boolean {
-    return obj(event)?.type === "result";
+  sessionEnd() {
+    const isFinal = finalResultTracker();
+    return (event: unknown) => isFinal(obj(event));
   },
 
   view(event: unknown): string[] {

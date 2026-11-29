@@ -40,7 +40,6 @@ test("F10 S1 rejects lookalikes that are not exact shell words of the configured
     "npm test",
     "npm run test:quiet extra",
     "npm run test:quiet -- --grep x",
-    "npm run test:quiet > out",
     '"npm run test:quiet"',
     "time npm run test:quiet",
     "bash -lc 'npm run test:quiet'",
@@ -177,4 +176,189 @@ test("S3 two distinct file-argument invocations of the same configured command b
   assert.equal(result.matched, true);
   if (!result.matched) return;
   assert.deepEqual(result.commands.map((c) => c.raw), ["mix test test/a_test.exs", "mix test test/b_test.exs"]);
+});
+
+// #335: the `&` inside a `2>&1` / `&>` redirection is not a background terminator.
+test("#335 an & inside a redirection (2>&1, >&2, &>, &>>) does not background the list", () => {
+  for (const command of [
+    "npm run test:quiet && echo ok 2>&1 | tail -60",
+    "npm run test:quiet && echo ok >&2",
+    "npm run test:quiet && echo ok &> out.log",
+    "npm run test:quiet && echo ok &>> out.log",
+    "npm run test:quiet && cat <&3",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, false, command);
+  }
+  const bg = matchHeavyCommand("npm run test:quiet && echo ok 2>&1 &", configured);
+  assert.equal(bg.matched, true);
+  if (bg.matched) assert.equal(bg.background, true);
+});
+
+// #335 review: `&>` / `&>>` start a redirection, so the heavy command before them still matches,
+// foreground, with its own raw.
+test("#335 a heavy command redirected with &> or &>> still matches, foreground, as itself", () => {
+  for (const command of ["npm run test:quiet &> out.log", "npm run test:quiet &>> out.log", "npm run test:quiet&>/tmp/out"]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.equal(result.background, false, command);
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+});
+
+// #341: a heavy segment that carries its own redirection still matches, as itself without the redirection.
+test("#341 a heavy command with its own redirection still matches, foreground, as itself", () => {
+  for (const command of [
+    "npm run test:quiet > out.log",
+    "npm run test:quiet >out.log",
+    "npm run test:quiet >> out.log",
+    "npm run test:quiet 2>&1",
+    "npm run test:quiet 2> err.log",
+    "npm run test:quiet 2>err.log 1>&2",
+    "npm run test:quiet > out.log 2>&1",
+    "npm run test:quiet </dev/null",
+    "npm run test:quiet >| out.log",
+    "> out.log npm run test:quiet",
+    "npm run test:quiet 2>&1 | tail -60",
+    "cd x && npm run test:quiet > out.log 2>&1",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.equal(result.background, false, command);
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  const bg = matchHeavyCommand("npm run test:quiet > out.log 2>&1 &", configured);
+  assert.equal(bg.matched, true);
+  if (bg.matched) assert.equal(bg.background, true);
+});
+
+test("#341 a file-scoped heavy command with its own redirection still matches as itself", () => {
+  const mix = [{ kind: "test" as const, command: "mix test" }];
+  for (const command of ["mix test test/foo_test.exs 2>&1", "mix test test/foo_test.exs > out.log 2>&1 | tail -5"]) {
+    const result = matchHeavyCommand(command, mix);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["mix test test/foo_test.exs"], command);
+  }
+});
+
+test("#341 a quoted > is an argument, not a redirection", () => {
+  for (const command of ['npm run test:quiet ">" out.log', "npm run test:quiet '2>&1'"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
+  }
+});
+
+// #341 review: here-doc strip form, process-substitution targets and {var} descriptors.
+test("#341 <<-, a spaced process-substitution target and {fd}> still match as the command itself", () => {
+  for (const command of [
+    "npm run test:quiet <<- EOF\nbody\nEOF",
+    "npm run test:quiet <<- 'EOF'",
+    "npm run test:quiet << EOF",
+    "npm run test:quiet <<< 'input'",
+    "npm run test:quiet <> /dev/tty",
+    "npm run test:quiet > >(tee out.log)",
+    "npm run test:quiet > >(cat test/foo_test.exs)",
+    "npm run test:quiet 2> >(grep -v 'a (b)' >&2)",
+    "npm run test:quiet {fd}>/tmp/out",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (!result.matched) continue;
+    assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  for (const command of ['npm run test:quiet "2">out.log', '"2">out.log npm run test:quiet', "npm run test:quiet \\> out.log", "npm run test:quiet <(echo x)"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
+  }
+});
+
+test("#341 review: >>& is not a descriptor duplication, so its & is a terminator", () => {
+  const result = matchHeavyCommand("npm run test:quiet >>&1", configured);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.equal(result.background, true);
+});
+
+test("#341 review: an escaped quote inside a process substitution does not end it early", () => {
+  assert.equal(matchHeavyCommand('npm run test:quiet > >(echo "a\\"b") extra', configured).matched, false);
+  const result = matchHeavyCommand('npm run test:quiet > >(echo "a\\"b)")', configured);
+  assert.equal(result.matched, true);
+  if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"]);
+});
+
+// #341 queue review: a command or parameter substitution is one word, spaces and all.
+test("#341 a $(...) or ${...} redirect target is dropped whole; a trailing comment is not a word", () => {
+  for (const command of [
+    "npm run test:quiet > $(date +%s).log",
+    "npm run test:quiet >$(echo /tmp/out.log)",
+    "npm run test:quiet > ${LOG_DIR:-/tmp/x y}/out.log 2>&1",
+    "npm run test:quiet > $(echo \"a ) b\").log",
+    "npm run test:quiet > out.log # note",
+    "npm run test:quiet # note",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], command);
+  }
+  for (const command of ["echo $(npm run test:quiet)", "npm run test:quiet $(echo a b)", "npm run test:quiet a#b"]) {
+    assert.equal(matchHeavyCommand(command, configured).matched, false, command);
+  }
+});
+
+// #348: a here-document body is input, not commands; the line after its delimiter is a command again.
+test("#348 here-doc body lines are not tokenized as commands", () => {
+  for (const command of [
+    "npm run test:quiet <<EOF\nnpm run test:quiet &\nEOF",
+    "npm run test:quiet <<'EOF'\nnpm run test:quiet &\nEOF",
+    'npm run test:quiet <<"E O"\nnpm run test:quiet &\nE O',
+    "npm run test:quiet <<-EOF\n\tnpm run test:quiet &\n\tEOF",
+    "npm run test:quiet <<A <<B\nnpm run test:quiet &\nA\nnpm run test:quiet &\nB",
+    "npm run test:quiet <<EOF\r\nnpm run test:quiet &\r\nEOF\r\n",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, command);
+    if (result.matched) assert.equal(result.background, false, command);
+  }
+  // A body line that merely contains the delimiter, or is the delimiter with leading tabs under plain <<, does not end it.
+  const unterminated = matchHeavyCommand("npm run test:quiet <<EOF\n EOF\n\tEOF\nnpm run test:quiet &\nEOF", configured);
+  assert.equal(unterminated.matched, true);
+  if (unterminated.matched) assert.equal(unterminated.background, false);
+  // Only a body made of a heavy command does not match on its own.
+  assert.equal(matchHeavyCommand("cat <<EOF\nnpm run test:quiet\nEOF", configured).matched, false);
+});
+
+test("#348 the here-doc's own line and the line after its delimiter still count", () => {
+  const own = matchHeavyCommand("npm run test:quiet <<EOF &\nbody\nEOF", configured);
+  assert.equal(own.matched, true);
+  if (own.matched) assert.equal(own.background, true);
+  const after = matchHeavyCommand("cat <<EOF\nbody\nEOF\nnpm run test:quiet &", configured);
+  assert.equal(after.matched, true);
+  if (after.matched) assert.equal(after.background, true);
+  const piped = matchHeavyCommand("cat <<EOF | npm run test:quiet\nbody\nEOF", configured);
+  assert.equal(piped.matched, true);
+  // <<< is a one-word here-string, so the next line is a command.
+  const herestring = matchHeavyCommand("cat <<< EOF\nnpm run test:quiet &", configured);
+  assert.equal(herestring.matched, true);
+  if (herestring.matched) assert.equal(herestring.background, true);
+});
+
+// #348 review: a here-doc whose terminator the matcher cannot find must not hide the rest of the script.
+test("#348 an unterminated or unrecognized here-doc fails closed", () => {
+  for (const command of [
+    "cat << \\\nEOF\nbody\nEOF\nnpm run test:quiet &\n",
+    "cat <<EOF\r\nbody\r\nEOF\r\nnpm run test:quiet &\r\n",
+    "cat <<EOF\nbody\nnpm run test:quiet &\n",
+  ]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.equal(result.background, true, JSON.stringify(command));
+  }
+});
+
+test("#348 review: an unquoted or double-quoted backslash-newline is a line continuation", () => {
+  for (const command of ["npm \\\nrun test:quiet", "npm run \"test:\\\nquiet\""]) {
+    const result = matchHeavyCommand(command, configured);
+    assert.equal(result.matched, true, JSON.stringify(command));
+    if (result.matched) assert.deepEqual(result.commands.map(c => c.raw), ["npm run test:quiet"], JSON.stringify(command));
+  }
 });

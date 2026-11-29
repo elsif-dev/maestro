@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { resolveLoginEnv } from "./login-env.ts";
 import { closeSync, existsSync, openSync, readFileSync, readSync, fstatSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -296,6 +297,9 @@ export async function runAttempt(o: RunOpts): Promise<number> {
     try { release(leaseDbPath(env, homedir), leaseDeps, leaseProof); } catch { /* cleanup is best effort */ }
   };
 
+  // Prepare and the worker resolve tools for the worktree they run in, as the worker's
+  // own interactive shell does, not with the dispatcher's toolchain PATH (#327).
+  Object.assign(spawnEnv, resolveLoginEnv(spawnEnv, run.cwd, { node: process.execPath }));
   let child: ChildProcess;
   try {
     child = spawn(attempt.argv[0]!, attempt.argv.slice(1), {
@@ -337,12 +341,14 @@ export async function runAttempt(o: RunOpts): Promise<number> {
       killTimer = setTimeout(() => signal("SIGKILL"), KILL_AFTER_MS);
     };
 
+    let endsSession: ((event: unknown) => boolean) | undefined;
+    try { endsSession = runtimeFor(attempt.runtime).sessionEnd?.(); } catch { /* unknown runtime: never ends early */ }
     onEvent = (event) => {
-      if (resultTimer) return;
-      let endsSession: boolean;
-      try { endsSession = runtimeFor(attempt.runtime).endsSession?.(event) ?? false; }
+      if (resultTimer || !endsSession) return;
+      let ends: boolean;
+      try { ends = endsSession(event); }
       catch { return; }
-      if (!endsSession) return;
+      if (!ends) return;
       resultTimer = setTimeout(() => {
         if (finished) return;
         if (store.getAttempt(runId, n)?.stop_requested_at === undefined) endedAfterResult = true;

@@ -61,6 +61,7 @@ export const grok: RuntimeAdapter = {
     if (disallowed.length) argv.push("--disallowed-tools", disallowed.join(","));
     if (spec.inbox) {
       const names = ["ask", "inbox", "send", ...(spec.grants.issues ? ["search", "get", "create", "update", "link", "unlink", "comment", "relations"].map((n) => `issue_${n}`) : []),
+        ...(spec.qaResult ? ["qa_result"] : []),
         ...(spec.task ? ["tasks", "claim", "update_task", "add_task"] : [])];
       for (const name of names) argv.push("--allow", `MCPTool(maestro__${name})`);
     }

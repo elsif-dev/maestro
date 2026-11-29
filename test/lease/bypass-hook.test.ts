@@ -531,3 +531,51 @@ test("S2 runLeaseHook records the passed event even when the covered result is a
   assert.ok(result.stdout.includes(shellQuoteArgv(["--attach", "77"])), result.stdout);
   assert.deepEqual(events.map(({ outcome, command }) => ({ outcome, command })), [{ outcome: "passed", command: "npm run test:quiet" }]);
 });
+
+// #335: a worker acquired one lease for a whole compound line (`mix deps.get && mix test <file>`),
+// then ran that line with a pipe appended. The hook looked grants up by each matched heavy segment's
+// exact command_key (`mix deps.get`), found none, and denied a command lease_acquire had just granted.
+test("#335 a granted compound lease covers each heavy segment of the Bash line that runs it", () => {
+  const p = makeProject();
+  const root = realpathSync(p.root);
+  const home = tempDir("maestro-home-");
+  const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
+  p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
+  const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
+  const leaseId = grantExplicit(home, env, "run:r1", root, "npm test && echo  ok", "r1", holder);
+  const command = "npm test && echo ok 2>&1 | tail -60";
+  const result = runLeaseHook({
+    payload: JSON.stringify(basePayload(command)),
+    cwd: root, env, ancestors: [{ pid: holder.pid, start: holder.start }],
+    procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assertAttachRewrite(result.stdout, leaseId, command);
+});
+
+test("#335 a granted compound lease does not cover a heavy command it does not contain", () => {
+  const p = makeProject();
+  const root = realpathSync(p.root);
+  const home = tempDir("maestro-home-");
+  const env = { MAESTRO_HOME: home, MAESTRO_RUN_ID: "r1" };
+  p.store.insertRun({ id: "r1", role: "ts-writer", requested_tier: "sonnet", label: "", tags: {}, brief_path: "b", checkout: root, cwd: root, timeout_s: 60, created_at: Date.now(), status: "running" });
+  const holder = { pid: process.pid, start: realProcStart(process.pid)!, bootId: realBootId()! };
+  grantExplicit(home, env, "run:r1", root, "echo ok && echo npm test", "r1", holder);
+  const result = runLeaseHook({
+    payload: JSON.stringify(basePayload("npm test")),
+    cwd: root, env, ancestors: [{ pid: holder.pid, start: holder.start }],
+    procStart: realProcStart, bootId: holder.bootId, execPath, scriptPath,
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("#335 review: a heavy command redirected with &> is denied when uncovered and attached when covered", () => {
+  const command = "npm run test:quiet &> out.log";
+  const denied = decide({ payload: basePayload(command), env: coveredEnv, ancestors: coveredAncestors });
+  assert.equal(denied.kind, "deny");
+  const covered = decide({ payload: basePayload(command), env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant, leaseId: 5 }] });
+  assert.equal(covered.kind, "rewrite");
+  if (covered.kind === "rewrite") assert.ok(covered.json.includes("--attach"), covered.json);
+});

@@ -697,6 +697,38 @@ test("Minor: ask {id} on an expired question returns expired at the tool boundar
   }
 });
 
+test("#353: ask {question, id} with a made-up id is rejected, not reported expired, and opens no question", async () => {
+  // Evidence: sagaly-ex run 20261127T234720-dev-38ba6a sent {question, id: "task6-infra-blocker"} twice.
+  // The unknown `question` key was stripped, the call became a resume-wait on an id that never existed,
+  // and it came back {"status":"expired"} at once. No question ever reached the controller.
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const result = await c.call("ask", { question: "Blocked on Task 6: which DB?", id: "task6-infra-blocker" });
+    assert.equal(result.result?.isError, true, JSON.stringify(result));
+    assert.match(result.result.content[0].text, /question/);
+    assert.match(result.result.content[0].text, /body/);
+    assert.equal(openQuestions(p.store, ["r1"], Date.now()).length, 0);
+  } finally { await c.close(); }
+});
+
+test("#353: ask {id} naming no question of this run is an error, not expired", async () => {
+  const p = makeProject();
+  p.store.insertRun(run("r1"));
+  const token = mintToken(p.store, "r1", Date.now());
+  const c = workerEntryClient(p, token);
+  await c.init();
+  try {
+    const result = await c.call("ask", { id: "task6-infra-blocker" });
+    assert.equal(result.result?.isError, true, JSON.stringify(result));
+    assert.equal(result.result.content[0].text,
+      "ask: no question with id task6-infra-blocker; open a new question with body, and resume with the id ask returns.");
+  } finally { await c.close(); }
+});
+
 const ASK_BODY_ERROR =
   "ask: body must be a real question for the controller; ask is not a way to wait or sleep. To wait for a long command, run it in the foreground with a long timeout instead of in the background.";
 const ASK_DEADLINE_ERROR =
@@ -1611,6 +1643,25 @@ test("F6: qa_result accepts any subset of the optional keys, classifying what it
   assertToolSucceeded(missingKeysResult);
   const missingKeysRow = (missingKeys.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(missingKeys.runId);
   assert.deepEqual(JSON.parse(missingKeysRow!.qa_result), { class: "green", tests_run: 1, failures: 0, failure_names: [] });
+});
+
+test("#329 qa_result records a green run whose worker sent null for the keys that do not apply", async t => {
+  const f = await qaResultFixture(t, { runId: "qa-329-null" }); t.after(() => f.close());
+  assertToolSucceeded(await f.call("qa_result", { tests_run: 3359, failures: 0, failure_names: null, error: null }));
+  const row = (f.p.store as unknown as { readRunQaResult(runId: string): { qa_result: string } | undefined }).readRunQaResult(f.runId);
+  assert.deepEqual(JSON.parse(row!.qa_result), { class: "green", tests_run: 3359, failures: 0, failure_names: [] });
+});
+
+test("#329 qa_result's description says it only records totals and how to count skipped tests", async t => {
+  const f = await qaResultFixture(t, { runId: "qa-329-desc" }); t.after(() => f.close());
+  const tool = ((await f.list()).result.tools as { name: string; description: string }[]).find(tool => tool.name === "qa_result");
+  assert.ok(tool, "qa_result missing");
+  assert.match(tool.description, /not a sign-off/i);
+  assert.match(tool.description, /skipped/i);
+  assert.match(tool.description, /excluded/i);
+  assert.match(tool.description, /passed plus failed/);
+  assert.match(tool.description, /do not subtract them again/);
+  assert.match(tool.description, /null/);
 });
 
 test("F6: an identical qa_result is a no-op", async t => {

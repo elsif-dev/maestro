@@ -36,6 +36,8 @@ export type CommandSpec = {
   /** Set when the worker inbox MCP server should be injected; `url` points it at the shared daemon instead of a stdio server. */
   inbox?: { node: string; main: string; url?: string };
   task?: { tree: string; id?: string };
+  /** qa role only: the worker records its totals with qa_result, so the tool is pre-allowed. */
+  qaResult?: boolean;
   /** Fixed argv prefix for this attempt's `_agent-event` command. */
   agentEvent?: string[];
   /** Fixed argv prefix for this attempt's `_inbox-pending` command. */
@@ -71,8 +73,8 @@ export interface RuntimeAdapter {
   /** Tolerant of a truncated last line. */
   parse(jsonl: string): Parsed;
   view(event: unknown): string[];
-  /** True when this stream event is the worker's final result; the runner ends the session shortly after. */
-  endsSession?(event: unknown): boolean;
+  /** A per-attempt tracker, fed every stream event in order; true when the event is the worker's final result, which ends the session shortly after. */
+  sessionEnd?(): (event: unknown) => boolean;
   canProvide(access: Access, grants: Grants): boolean;
   promptCountsTowardContext: boolean;
   /** Warning text for config check / report, or null when confinement is full. */

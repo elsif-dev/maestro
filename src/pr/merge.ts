@@ -10,7 +10,8 @@ import { prClient } from "./github-pr.ts";
 import { resolveRepo } from "./repo.ts";
 import { readPr, worktreeOf } from "./state.ts";
 
-export type MergeResult = { mergeable: boolean; merged: boolean; kind: Kind; pr: number; url: string; head: string; gates: Gate[]; merge_sha?: string };
+/** `issues` are the refs the gates judged: the PR's closing refs, else the worktree's (relinked) issue; never the branch name. */
+export type MergeResult = { mergeable: boolean; merged: boolean; kind: Kind; pr: number; url: string; head: string; gates: Gate[]; issues: string[]; merge_sha?: string };
 
 const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split(/\r?\n/, 1)[0] ?? "error";
 
@@ -30,7 +31,8 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
   let kind: Kind = "backend";
   let head = "";
   let gates: Gate[] = [];
-  const result = (): MergeResult => ({ mergeable: gates.every(g => g.ok), merged: false, kind, pr: state.number, url: state.url, head, gates });
+  let issues: string[] = [];
+  const result = (): MergeResult => ({ mergeable: gates.every(g => g.ok), merged: false, kind, pr: state.number, url: state.url, head, gates, issues });
   try {
     const client = prClient({ repo: resolveRepo(ctx.cfg, worktree, ctx.env), env: ctx.env, bin: o.bin });
     let pull: Awaited<ReturnType<typeof client.get>>;
@@ -54,6 +56,7 @@ export async function prMerge(ctx: Ctx, o: { cwd: string; dryRun?: boolean; bin?
     // The PR's own closing references win: a split-off task closes a different issue than the worktree was started on.
     const closing = closingRefs(pull.body);
     const issueRefs = closing.length ? closing : issue ? [issue] : [];
+    issues = issueRefs;
     let changedPaths: string[] = [];
     let diffError: unknown;
     try { changedPaths = git(worktree, ctx.env, "diff", "--name-only", `${state.base}...HEAD`).split("\n").filter(Boolean); }

@@ -14,7 +14,7 @@ import { stop } from "../dispatch/stop.ts";
 import { procStart } from "../runner/procs.ts";
 import { wait } from "../dispatch/wait.ts";
 import {
-  InboxError, askQuestion, fillerQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
+  InboxError, askQuestion, fillerQuestion, requireQuestion, readInbox, send as sendMessage, waitAnswer, type AskStatus,
 } from "../inbox/inbox.ts";
 import { frame } from "../inbox/framing.ts";
 import { attemptMux, notifyQuestion } from "../mux/agent-notify.ts";
@@ -56,6 +56,7 @@ import { readReadiness, readinessFor } from "../feature/signoff.ts";
 import { expandEnvFile } from "../serve/expand.ts";
 import { probeReadiness } from "../feature/readiness-probe.ts";
 import { createExplicitLeaseService, type OwnerIdentity } from "../lease/explicit.ts";
+import { liveWorkerAttempt } from "../dispatch/live.ts";
 import type { HistoryReader } from "../lease/size.ts";
 import type { LeaseDeps } from "../lease/db.ts";
 import { registerLeaseTools } from "./tools.ts";
@@ -71,6 +72,8 @@ const ASK_BODY_ERROR =
   "ask: body must be a real question for the controller; ask is not a way to wait or sleep. To wait for a long command, run it in the foreground with a long timeout instead of in the background.";
 const ASK_DEADLINE_ERROR =
   `ask: deadline_s must be at least ${MIN_ASK_DEADLINE_S} s so the controller has time to answer; ask is not a timer.`;
+const ASK_KEYS_ERROR = (keys: readonly PropertyKey[]): string =>
+  `ask: unknown argument ${keys.map((k) => JSON.stringify(String(k))).join(", ")}; ask takes body (the question text) to open a new question, or id to resume one ask returned, plus optional deadline_s.`;
 
 /** A queue child call refused because it is outside this run's lock, entry, or worktree allowlist. */
 class QueueDenied extends Error {}
@@ -279,7 +282,7 @@ export function createWorkerServer(d: Deps): McpServer {
       const attempt = d.store.attempts(runId).at(-1);
       const caller = d.resolveCaller?.();
       const owner = { ownerKey: `run:${runId}`, checkout: caller?.checkout ?? run?.checkout ?? "", runId, attemptN: attempt?.n ?? null, priority: runLeasePriority(run) };
-      if (!run || run.status !== "running" || !attempt || attempt.exit_code !== undefined || attempt.pid === undefined || attempt.pid_start === undefined) {
+      if (!liveWorkerAttempt(run, attempt)) {
         if (requireHolder) throw new InboxError("worker run has no live attempt");
         return owner;
       }
@@ -301,19 +304,21 @@ export function createWorkerServer(d: Deps): McpServer {
       "`body` (to open a new question) or `id` (to resume waiting on an open one). " +
       `deadline_s must be at least ${MIN_ASK_DEADLINE_S} s (default 1800, capped at the run's own deadline). ` +
       "Either way, blocks for up to 50 s for an answer; call again with the same `id` if it comes back pending.",
-    inputSchema: z.object({
+    // Strict: an unknown key such as `question` must fail loudly, not be stripped into an id-only resume (#353).
+    inputSchema: z.strictObject({
       body: z.string().optional().describe("The question text; give this to open a new question"),
       deadline_s: z.number().positive().optional().describe(
         `Seconds until the question expires; minimum ${MIN_ASK_DEADLINE_S}, default 1800, capped at the run's own deadline. ask is for real questions only, not for waiting on background work`,
       ),
       id: z.string().optional().describe("An open question's id; give this to resume waiting on it"),
-    }).refine((a) => (a.body !== undefined) !== (a.id !== undefined), { message: "give exactly one of body or id" }),
+    }, { error: (iss) => iss.code === "unrecognized_keys" ? ASK_KEYS_ERROR(iss.keys) : undefined }).refine((a) => (a.body !== undefined) !== (a.id !== undefined), { message: "give exactly one of body or id" }),
   }, (a) => guarded(async () => {
     const who = whoFor(d, "ask");
     if (a.body !== undefined) {
       if (fillerQuestion(a.body)) throw new InboxError(ASK_BODY_ERROR);
       if (a.deadline_s !== undefined && a.deadline_s < MIN_ASK_DEADLINE_S) throw new InboxError(ASK_DEADLINE_ERROR);
     }
+    if (a.id !== undefined) requireQuestion(d.store, who, a.id);
     const id = a.body !== undefined ? askQuestion(d.store, who, a.body, a.deadline_s, d.now(), d.runsDir).id : a.id!;
     if (a.body !== undefined && d.cfg) {
       try {
@@ -507,7 +512,13 @@ const qaResultInput = z.object({
 /** Records classifyQa for the token's qa run. Not inside registerQueueTools, and not on the public server. */
 function registerQaResultTool(server: McpServer, d: Deps): void {
   server.registerTool("qa_result", {
-    description: `${FRAMING_PREAMBLE} Record this qa run's test totals. Call it exactly once with the totals and the failing test names.`,
+    description: `${FRAMING_PREAMBLE} Record this qa run's test totals. Call it exactly once with the totals and the failing test names. `
+      + "It only stores the numbers from the test command you ran: it is not a sign-off, approval or merge, and it changes no code, PR or issue. "
+      + "tests_run counts the tests that actually ran (passed plus failed), not skipped, excluded, pending or filtered ones. "
+      + "Runner summaries differ: when the total already includes skipped or excluded tests, as ExUnit's pre-1.20 \"6802 tests, 0 failures, 2 skipped\" line does, subtract them (tests_run 6800); "
+      + "when the summary counts them separately, as ExUnit 1.20's \"Result: 6797/6800 passed, 2 skipped, 1 excluded\" does, do not subtract them again (tests_run 6800, failures 3). "
+      + "failures counts the failed tests, including errored ones, and failure_names lists one name per failure. "
+      + "Set error (dispatch, lease, sandbox or timeout) only when the run could not finish; omit any key that does not apply, or send it as null.",
     inputSchema: qaResultInput,
   }, (a) => guarded(() => {
     const { runId } = resolveToken(d.store, d.token);

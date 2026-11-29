@@ -169,6 +169,7 @@ export function createLocalHandler(o: {
         return;
       }
       void readBody(req, res).then((body) => {
+        if (closed) { if (!res.writableEnded) json(res, 503, { error: "proxy listener is closed" }); return; }
         if (!body || res.writableEnded) return;
         let raw: unknown;
         try { raw = JSON.parse(body.toString("utf8")); }
@@ -201,6 +202,7 @@ export function createLocalHandler(o: {
         return;
       }
       void readBody(req, res).then((body) => {
+        if (closed) { if (!res.writableEnded) json(res, 503, { error: "proxy listener is closed" }); return; }
         if (!body || res.writableEnded) return;
         let raw: unknown;
         try { raw = JSON.parse(body.toString("utf8")); }
@@ -246,6 +248,7 @@ export function createLocalHandler(o: {
       }
       const id = doneMatch[1]!;
       void readBody(req, res).then((body) => {
+        if (closed) { if (!res.writableEnded) json(res, 503, { error: "proxy listener is closed" }); return; }
         if (!body || res.writableEnded) return;
         let raw: unknown;
         try { raw = JSON.parse(body.toString("utf8")); }
@@ -290,6 +293,7 @@ export function createLocalHandler(o: {
 
   const handler: LocalHandler & { close(): void; pendingEmittedCount(): number } = (req, res) => {
     try {
+      if (closed) { json(res, 503, { error: "proxy listener is closed" }); return; }
       route(req, res);
     } catch (error) {
       fail(res, error);
@@ -302,6 +306,7 @@ export function createLocalHandler(o: {
     stopPolling();
     lastEmitted.clear();
     for (const settle of navigateWaiters.values()) settle(false);
+    navigateWaiters.clear();
     for (const client of clients) client.end();
     clients.clear();
   };

@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderMarkdown } from '../../src/serve/markdown.ts';
 
+test('rejects oversized Markdown before parsing', () => {
+  assert.throws(() => renderMarkdown('x'.repeat(2 * 1024 * 1024 + 1)), /exceeds 2 MiB/);
+});
+
 test('renders headings with slug ids', () => {
   assert.equal(renderMarkdown('# Hello World'), '<h1 id="hello-world">Hello World</h1>');
 });
