@@ -102,7 +102,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   };
   const check = (value: ServeHostRegistration) => {
     if (!value || typeof value.root !== 'string' || typeof value.main !== 'string' ||
-      typeof value.branch !== 'string' || !validPort(value.docsPort)) throw new Error('invalid registration');
+      typeof value.branch !== 'string' || !(value.docsPort === 0 || validPort(value.docsPort))) throw new Error('invalid registration');
     if (realpathSync(value.root) !== value.root || realpathSync(value.main) !== value.main) throw new Error('noncanonical registration path');
     if (value.proxy) {
       if (!validPort(value.proxy.proxyPort) || typeof value.proxy.target !== 'string' || typeof value.proxy.slug !== 'string') throw new Error('invalid proxy');
@@ -110,7 +110,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
       if (target.protocol !== 'http:' || target.username || target.password) throw new Error('invalid proxy target');
       validSlug(value.proxy.slug);
     }
-    const ports = [value.docsPort, value.proxy?.proxyPort].filter((n): n is number => n !== undefined);
+    const ports = [value.docsPort, value.proxy?.proxyPort].filter((n): n is number => n !== undefined && n !== 0);
     if (new Set(ports).size !== ports.length || ports.includes(port)) throw new Error('port conflict');
     for (const [root, entry] of entries) if (root !== value.root &&
       (ports.includes(entry.value.docsPort) || entry.value.proxy && ports.includes(entry.value.proxy.proxyPort))) throw new Error('port conflict');
@@ -129,6 +129,9 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
     let proxy: Server | undefined, local: ReturnType<typeof createLocalHandler> | undefined;
     try {
       await listen(docs, value.docsPort);
+      const bound = docs.address();
+      const registered = value.docsPort === 0 && bound && typeof bound === 'object'
+        ? { ...value, docsPort: bound.port } : value;
       if (value.proxy) {
         const main = value.main;
         let shared = stores.get(main);
@@ -152,7 +155,7 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
           throw error;
         }
       }
-      return { value, docs, ...(proxy ? { proxy } : {}), ...(local ? { local } : {}) };
+      return { value: registered, docs, ...(proxy ? { proxy } : {}), ...(local ? { local } : {}) };
     } catch (error) {
       await close(docs);
       throw error;
@@ -190,8 +193,8 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
         throw error;
       }
     }
-    return { url: 'http://127.0.0.1:' + value.docsPort, port: value.docsPort, pid: process.pid, started: true,
-      ...(value.proxy ? { target: value.proxy.target } : {}) };
+    return { url: 'http://127.0.0.1:' + entry.value.docsPort, port: entry.value.docsPort, pid: process.pid, started: true,
+      ...(entry.value.proxy ? { target: entry.value.proxy.target } : {}) };
   };
   const register: ServeHost['register'] = (value) => ordered(() => applyRegistration(value, true));
   const unregister: ServeHost['unregister'] = (root) => ordered(async () => {
