@@ -11,6 +11,7 @@ type QaScript = QaInput & { pending?: boolean; waiting_lease?: boolean; lease_po
 type RestackDiff = { pr: number; before: string; after: string };
 type MergeLog = { pr: number; merged: boolean; ci_wait_ms?: number; tree?: string };
 type StackScript = { owner?: { dirty: boolean; paths: string[] }; apply?: { class: "clean" | "trivial" | "non_trivial"; paths: string[]; tree?: string }; error?: Error };
+type ScriptedPull = { merged: boolean; state: "open" | "closed"; mergeSha: string | null } | "unavailable";
 export type MergedDiffPort = { patchId(parentTree: string, resultTree: string): string };
 export type MergedDiffPhase = { pr: number; before: { parent: string; result: string }; after: { parent: string; result: string } };
 
@@ -38,6 +39,9 @@ export function createFakeDrain() {
   const remoteHeads = new Map<number, string>();
   let nextId = 1;
   let currentMain: string | null = null;
+  const pullScripts = new Map<number, ScriptedPull>();
+  const pullThrows = new Set<number>();
+  let stackRemoveError: Error | undefined;
   let lastVerifiedTree: string | null = null;
   let postMergeReadPending = false;
 
@@ -62,7 +66,7 @@ export function createFakeDrain() {
     get lastVerifiedTree() { return lastVerifiedTree; },
     get externalMove() { return currentMain !== lastVerifiedTree; },
     get restackDiffs() { return diffRows.map(row => ({ ...row })); },
-    close: () => file.close(),
+    close: () => { pullScripts.clear(); pullThrows.clear(); stackRemoveError = undefined; file.close(); },
     reopen: () => file.reopen(),
     scriptQa(input: QaScript) { qaScripts.push({ ...input, ...(Array.isArray(input.failure_names) ? { failure_names: [...input.failure_names] } : {}) }); },
     scriptReviewer(result: string) { reviewerScripts.push(result); },
@@ -212,6 +216,17 @@ export function createFakeDrain() {
     },
     resetStack(batchId: number, path: string, baseTree: string) { stackCalls.push({ op: "reset", batchId, path, baseTree }); },
     removeStack(batchId: number, path: string) { stackCalls.push({ op: "remove", batchId, path }); },
+    scriptPull(pr: number, result: ScriptedPull) { pullScripts.set(pr, result); },
+    scriptPullThrow(pr: number) { pullThrows.add(pr); },
+    pull(pr: number): Promise<ScriptedPull> {
+      if (pullThrows.has(pr)) { pullThrows.delete(pr); return Promise.reject(new Error("scripted pull")); }
+      return Promise.resolve(pullScripts.get(pr) ?? "unavailable");
+    },
+    scriptStackRemove(error?: Error) { stackRemoveError = error ?? new Error("scripted stack remove"); },
+    removeClosedStack(batchId: number, path: string) {
+      stackCalls.push({ op: "remove-closed", batchId, path });
+      if (stackRemoveError) { const error = stackRemoveError; stackRemoveError = undefined; throw error; }
+    },
   };
 }
 

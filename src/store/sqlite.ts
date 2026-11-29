@@ -5,7 +5,7 @@ import { LEGACY_ORDER, migrations } from "./migrations.ts";
 import type { Migration } from "./migrations.ts";
 import { canonicalQaResult, PortConflictError } from "./store.ts";
 import type { BudgetSnapshot } from "../budget/source.ts";
-import type { Attempt, BatchQa, BatchQaInsert, BatchQaOutcome, BatchQaPhase, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, RunQaResult, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
+import type { Attempt, BatchIncident, BatchQa, BatchQaInsert, BatchQaOutcome, BatchQaPhase, BypassEventFilter, BypassOutcome, Cohort, CohortHistory, CommandSample, CommandSampleInput, Delivery, DeliveryState, GateEvent, Message, MessageKind, PortRow, QueueEntry, QueueLock, Run, RunQaResult, SessionAuditCapture, SessionMarker, SessionPreparedWorktree, SessionStepState, Store, Task, TaskEvent, TaskTree, TokenRow, Tokens, UxAnnotationRow, UxAnnotationState } from "./store.ts";
 import { isFeatureAudit } from "../feature/gate-audit-events.ts";
 import type { FeatureAudit } from "../feature/gate-audit-events.ts";
 import { createPaneRegistry } from "./panes.ts";
@@ -16,6 +16,16 @@ import { GateError } from "../feature/gate-error.ts";
 
 type Row = Record<string, unknown>;
 type Cell = SQLInputValue;
+
+function incidentFromRow(row: Row | undefined): BatchIncident | undefined {
+  if (!row) return undefined;
+  return {
+    id: row.id as number, batchId: row.batch_id as number, entryId: row.entry_id as number,
+    landedPr: row.landed_pr as number, mergeSha: row.merge_sha as string, expectedTree: row.expected_tree as string,
+    actualTree: (row.actual_tree as string | null) ?? null, state: row.state as BatchIncident["state"],
+    drain: row.drain as "stopped", nextStep: row.next_step as string, detectedAt: row.detected_at as number,
+  };
+}
 
 const THROUGHPUT_RUN_COLUMNS = `r.id, r.checkout, COALESCE(r.cohort, 'brokered') AS cohort,
   r.created_at AS createdAt, r.concluded_at AS concludedAt, r.status,
@@ -963,6 +973,18 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           const row = db.prepare("SELECT COUNT(*) AS count FROM merge_queue_batch_members WHERE batch_id = ?").get(id) as { count: number };
           return row.count;
         },
+        childRecorded(runId) {
+          const row = db.prepare(`SELECT 1 AS found FROM merge_queue_batches b
+            WHERE b.state = 'open'
+              AND (SELECT COUNT(*) FROM merge_queue_batch_members WHERE batch_id = b.id) >= 2
+              AND (
+                b.qa_run_id = ?
+                OR EXISTS (SELECT 1 FROM merge_queue_batch_members m WHERE m.batch_id = b.id AND m.review_run_id = ?)
+                OR EXISTS (SELECT 1 FROM merge_queue_batch_qa q WHERE q.batch_id = b.id AND q.qa_run_id = ?)
+              )
+            LIMIT 1`).get(runId, runId, runId);
+          return row !== undefined;
+        },
         setStack(id, set) {
           if (!set.stack_worktree.trim() || !set.base_tree.trim()) return false;
           return Number(db.prepare(`UPDATE merge_queue_batches SET stack_worktree = ?, updated_at = ?
@@ -1177,14 +1199,23 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           });
         },
         latestUnresolvedIncident() {
-          const row = db.prepare("SELECT * FROM merge_queue_batch_incidents ORDER BY id DESC LIMIT 1").get() as Row | undefined;
-          if (!row) return undefined;
-          return {
-            id: row.id as number, batchId: row.batch_id as number, entryId: row.entry_id as number,
-            landedPr: row.landed_pr as number, mergeSha: row.merge_sha as string, expectedTree: row.expected_tree as string,
-            actualTree: (row.actual_tree as string | null) ?? null, state: row.state as "pending_comparison" | "confirmed_mismatch",
-            drain: row.drain as "stopped", nextStep: row.next_step as string, detectedAt: row.detected_at as number,
-          };
+          return incidentFromRow(db.prepare("SELECT * FROM merge_queue_batch_incidents ORDER BY id DESC LIMIT 1").get() as Row | undefined);
+        },
+        incidentFor(batchId) {
+          return incidentFromRow(db.prepare("SELECT * FROM merge_queue_batch_incidents WHERE batch_id = ? ORDER BY id DESC LIMIT 1").get(batchId) as Row | undefined);
+        },
+        settlePendingComparison(batchId, action) {
+          return tx(() => {
+            if (action.kind === "mismatched") {
+              if (!action.actualTree.trim()) return false;
+              // One assignment keeps the confirmed_mismatch CHECK (actual_tree IS NOT NULL) true. `at` is not stored.
+              return Number(db.prepare(`UPDATE merge_queue_batch_incidents
+                SET state = 'confirmed_mismatch', actual_tree = ?
+                WHERE batch_id = ? AND state = 'pending_comparison'`).run(action.actualTree, batchId).changes) > 0;
+            }
+            return Number(db.prepare(`DELETE FROM merge_queue_batch_incidents
+              WHERE batch_id = ? AND state = 'pending_comparison'`).run(batchId).changes) > 0;
+          });
         },
         setResolveCursor(id, cursor, at) {
           return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
@@ -1308,6 +1339,9 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           return (db.prepare(`SELECT * FROM merge_queue_batch_qa
             WHERE batch_id = ? AND member_key = ? AND base_tree = ? AND phase = ?
             ORDER BY attempt`).all(batchId, memberKey, baseTree, phase) as Row[]).map(batchQaFromRow);
+        },
+        listQa(batchId) {
+          return (db.prepare("SELECT * FROM merge_queue_batch_qa WHERE batch_id = ? ORDER BY id").all(batchId) as Row[]).map(batchQaFromRow);
         },
         hasClassifyRow(batchId, memberKey, qaRunId) {
           return db.prepare(`SELECT 1 FROM merge_queue_batch_qa
