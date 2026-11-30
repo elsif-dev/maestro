@@ -5,6 +5,7 @@ import { mintControllerEnv } from "../mcp/headers-helper.ts";
 import { shQuote } from "../mux/herdr.ts";
 import type { MuxName } from "../mux/mux.ts";
 import { assignPorts } from "../ports/assign.ts";
+import { CLAUDE_STUB_PATHS, isEmptyStub, removeEmptyClaudeStubs } from "../runtimes/claude-stubs.ts";
 import { serve, stopServe } from "../serve/lifecycle.ts";
 import { ENV_FILE, envVar } from "../ports/envfile.ts";
 import { claimIssue, issueBranch, issuePrompt, releaseIssue } from "../tracker/claim.ts";
@@ -220,14 +221,19 @@ export async function removeNamedWorktree(
   const links = saved?.links ?? ctx.cfg.worktree_links.filter((p) => lstatSync(join(path, p), { throwIfNoEntry: false }) !== undefined);
   const validLinks = links.filter((p) => isOriginalLink(main, path, p));
   const replacedLinks = links.filter((p) => !validLinks.includes(p));
-  const dirty = git(path, ctx.env, "status", "--porcelain", "--untracked-files=all")
+  const status = git(path, ctx.env, "status", "--porcelain", "--untracked-files=all")
     .split("\n").filter(Boolean)
     .map((line) => ({ code: line.slice(0, 2), entry: line.slice(3) }))
-    .filter(({ entry }) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`))
+    .filter(({ entry }) => entry !== ENV_FILE && !validLinks.some((p) => entry === p || entry === `${p}/`));
+  // Claude's Bash sandbox briefly leaves empty mountpoint stubs in the worktree; they are not changes.
+  const stubs = status
+    .filter(({ code, entry }) => code === "??" && CLAUDE_STUB_PATHS.includes(entry) && isEmptyStub(path, entry))
     .map(({ entry }) => entry);
+  const dirty = status.map(({ entry }) => entry).filter((entry) => !stubs.includes(entry));
   dirty.push(...replacedLinks.filter((p) => !dirty.includes(p)));
   if (dirty.length) throw new UsageError(`worktree has changes: ${dirty.join(", ")}`);
   await stopServe(ctx, { branch: o.branch });
+  removeEmptyClaudeStubs(path, stubs);
   removeWorktree(main, { path, branch: o.branch, base: "", links: validLinks }, ctx.env);
   ctx.store.ports.release(o.branch);
   ctx.store.muxState.delete("worktree", path);
