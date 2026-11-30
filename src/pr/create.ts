@@ -14,7 +14,7 @@ type SavedWorktree = { issue?: string };
 /** Pushes the current branch and opens or reuses its pull request. */
 export async function prCreate(
   ctx: Ctx,
-  o: { cwd: string; title: string; body: string; base?: string; draft?: boolean; bin?: string },
+  o: { cwd: string; title: string; body: string; base?: string; draft?: boolean; bin?: string; replace?: boolean; closes?: boolean },
 ): Promise<{ number: number; url: string; created: boolean; head: string }> {
   const { cfg, env, store } = ctx;
   const worktree = worktreeOf(o.cwd, env);
@@ -56,6 +56,8 @@ export async function prCreate(
   const head = headOf(worktree, env);
   const baseCommit = git(worktree, env, "rev-parse", `origin/${base}`);
 
+  const existing = await client.findOpen(branch);
+
   const raw = store.muxState.get("worktree", worktree);
   const saved: SavedWorktree | undefined = raw === undefined ? undefined : JSON.parse(raw);
   const issueRef = saved?.issue;
@@ -80,18 +82,24 @@ export async function prCreate(
   } catch {
     unknownAudit = true;
     process.stderr.write("maestro: PR gate audit unavailable; preserving supplied body\n");
-    validateAgentGatesMarkers(o.body);
+    validateAgentGatesMarkers(existing && !o.replace ? existing.body : o.body);
   }
 
-  let body = unknownAudit ? o.body : applyAgentGatesSection(o.body, audit);
-  if (issueRef && !new RegExp(`^Closes ${issueRef}$`, "m").test(body)) {
+  const sourceBody = existing && !o.replace ? existing.body : o.body;
+  let body = unknownAudit ? sourceBody : applyAgentGatesSection(sourceBody, audit);
+  const escapedIssueRef = issueRef?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const alreadyCloses = issueRef !== undefined && new RegExp(`^Closes ${escapedIssueRef}$`, "m").test(body);
+  const existingCloses = issueRef !== undefined && existing !== null && new RegExp(`^Closes ${escapedIssueRef}$`, "m").test(existing.body);
+  const partialWork = issueRef !== undefined && new RegExp(`\\b(?:refs|part of)\\s+${escapedIssueRef}(?!\\d)`, "im").test(body);
+  if (issueRef && o.closes !== false && !alreadyCloses && !partialWork && (!existing || existingCloses)) {
     body = `${body}\n\nCloses ${issueRef}`;
   }
 
-  const existing = await client.findOpen(branch);
   const created = existing === null;
   const pull = existing
-    ? await client.update(existing.number, { title: o.title, body })
+    ? !o.replace
+      ? body === existing.body ? existing : await client.update(existing.number, { body })
+      : await client.update(existing.number, { title: o.title, body })
     : await client.create({ head: branch, base, title: o.title, body, ...(o.draft !== undefined ? { draft: o.draft } : {}) });
 
   if (created && issueRef) {

@@ -32,7 +32,7 @@ export const USAGE = `usage: maestro <command> [options]
   issue search TEXT [--kind K] [--state open|closed|all] [--limit N]
   issue update REF [--title T] [--body FILE|- | --body-text T] [--state S] [--kind K]
                [--severity N|none] [--priority N|none] [--add-label L]... [--remove-label L]... [--assignee L]... [--no-assignees]
-  pr create --title T (--body B | --body-file F) [--base B] [--draft]
+  pr create --title T (--body B | --body-file F) [--base B] [--draft] [--replace] [--no-closes]
   pr watch [--interval S] [--appear S] [--timeout MIN]
   pr rerun <check>
   pr merge [--dry-run] [--json]
@@ -122,7 +122,7 @@ const SPECS: Record<string, Spec> = {
   },
   pr: {
     title: { type: "string" }, body: { type: "string" }, "body-file": { type: "string" },
-    base: { type: "string" }, draft: { type: "boolean" }, cwd: { type: "string" },
+    base: { type: "string" }, draft: { type: "boolean" }, replace: { type: "boolean" }, "no-closes": { type: "boolean" }, cwd: { type: "string" },
     interval: { type: "string" }, appear: { type: "string" }, timeout: { type: "string" },
     "dry-run": { type: "boolean" }, json: { type: "boolean" },
   },
