@@ -163,11 +163,12 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
   };
   // Unordered body of register. Replay calls this inside its own ordered step; calling register there would deadlock.
   const applyRegistration = async (value: ServeHostRegistration, write: boolean) => {
-    check(value);
-    const previous = entries.get(value.root);
-    // A docsPort of 0 asks the host to choose, so a root already bound for an otherwise identical
-    // registration keeps its port; rebinding would kill the listener a concurrent caller was just given.
+    const previous = value && typeof value.root === 'string' ? entries.get(value.root) : undefined;
+    // A docsPort of 0 asks the host to choose, so a root already bound keeps its port; rebinding would
+    // kill the listener a concurrent caller was just given. Resolve it before check() so conflicts are
+    // judged against the port that is actually live.
     if (previous && value.docsPort === 0) value = { ...value, docsPort: previous.value.docsPort };
+    check(value);
     if (previous && JSON.stringify(previous.value) === JSON.stringify(value))
       return { url: 'http://127.0.0.1:' + value.docsPort, port: value.docsPort, pid: process.pid, started: false,
         ...(value.proxy ? { target: value.proxy.target } : {}) };

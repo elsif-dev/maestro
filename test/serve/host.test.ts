@@ -152,6 +152,19 @@ test('concurrent docs port zero registrations for one root share the first bound
   assert.equal((await fetch(`${first.url}/docs/welcome.md?raw`)).status, 200);
 });
 
+test('a docs port zero repeat whose proxy port collides with the bound docs port is rejected and keeps the listener', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-ephemeral-collide-');
+  const host = await createServeHost(baseOptions(stateDir, await reservePort()));
+  t.after(() => host.close());
+  const project = realProject('ephemeral-port-collide');
+  t.after(() => project.store.close());
+  const reg = { root: project.root, main: project.root, branch: 'main', docsPort: 0 };
+  const first = await host.register(reg);
+  await assert.rejects(host.register({ ...reg, proxy: { proxyPort: first.port, target: 'http://127.0.0.1:5173', slug: 'demo' } }), /port conflict/);
+  assert.deepEqual((await host.registrations()).map((item) => item.docsPort), [first.port]);
+  assert.equal((await fetch(`${first.url}/docs/welcome.md?raw`)).status, 200);
+});
+
 test('S3 docs and UX requests use each registration root and its project configuration', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s3-');
   const host = await createServeHost(baseOptions(stateDir, await reservePort()));
