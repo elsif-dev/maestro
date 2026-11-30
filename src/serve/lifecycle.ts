@@ -30,6 +30,11 @@ const url = (port: number) => 'http://127.0.0.1:' + port;
 const currentBranch = (root: string, env: Record<string, string>) => git(root, env, 'branch', '--show-current') || git(root, env, 'rev-parse', '--short', 'HEAD');
 type HostCtx = Ctx & { serveHost?: ServeHostClient };
 
+/** The worktree top level for `cwd`. An empty answer from git must not reach realpathSync(''), which is the process cwd (#373). */
+export function worktreeRoot(cwd: string, env: Record<string, string>): string {
+  return realpathSync(git(cwd, env, 'rev-parse', '--show-toplevel') || cwd);
+}
+
 function hostOptions(ctx: Ctx, build?: string) {
   return { ...serveHostDefaults(ctx.env), ...(build === undefined ? {} : { build }) };
 }
@@ -96,7 +101,7 @@ export async function stopStale(record: ServeRecord, deadline: number, matches?:
 }
 
 export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number; build?: string }): Promise<{ url: string; port: number; pid: number; started: boolean }> {
-  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const root = worktreeRoot(o.cwd, ctx.env);
   const main = realpathSync(findMainCheckout(root));
   const branch = currentBranch(root, ctx.env);
   const existing = (await registrations(ctx as HostCtx)).find((item) => item.root === root);
@@ -109,7 +114,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number; build?:
 
 export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; slug: string; waitMs?: number; build?: string }): Promise<{ url: string; port: number; pid: number; started: boolean; target: string }> {
   validSlug(o.slug);
-  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const root = worktreeRoot(o.cwd, ctx.env);
   const main = realpathSync(findMainCheckout(root));
   if (root === main) throw new UsageError('maestro serve runs in a worktree, not the main checkout');
   const branch = currentBranch(root, ctx.env);
@@ -123,7 +128,7 @@ export async function serveProxy(ctx: Ctx, o: { cwd: string; target?: string; sl
 }
 
 export async function findProxy(ctx: Ctx, o: { cwd: string; slug: string }): Promise<{ url: string; port: number } | undefined> {
-  const root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const root = worktreeRoot(o.cwd, ctx.env);
   const item = (await registrations(ctx as HostCtx)).find((entry) => entry.root === root && entry.proxy?.slug === o.slug);
   return item?.proxy ? { url: url(item.proxy.proxyPort), port: item.proxy.proxyPort } : undefined;
 }
@@ -151,7 +156,7 @@ export async function stopServe(ctx: Ctx, o: { cwd: string } | { branch: string 
     if (!item && !legacyRoot) return { stopped: false, proxyStopped: false };
     root = item?.root ?? legacyRoot!;
   } else {
-    try { root = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel')); }
+    try { root = worktreeRoot(o.cwd, ctx.env); }
     catch { root = resolve(o.cwd); }
   }
   const legacy = await retire(ctx, main, root);
@@ -174,7 +179,7 @@ export async function runProxy(root: string, port: number, o: { target: URL; slu
 }
 
 export async function serveForeground(ctx: Ctx, o: { cwd: string; root?: string; out?: { write(chunk: string): unknown } }): Promise<void> {
-  const cwdRoot = realpathSync(git(o.cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+  const cwdRoot = worktreeRoot(o.cwd, ctx.env);
   const root = o.root ? realpathSync(o.root) : cwdRoot;
   if (root !== cwdRoot) throw new UsageError('foreground serve root must be the current worktree');
   if (root === realpathSync(findMainCheckout(root))) throw new UsageError('maestro serve runs in a worktree, not the main checkout');

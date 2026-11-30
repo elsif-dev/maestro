@@ -73,7 +73,7 @@ maestro issue update REF [--title T] [--body FILE|- | --body-text T] [--state S]
 
 All eleven print JSON on stdout, and each has a matching MCP tool: `issue_detect`, `issue_setup`, `issue_create`, `issue_get`, `issue_relations`, `issue_link`, `issue_unlink`, `issue_relink`, `issue_comment`, `issue_search`, `issue_update`.
 
-`issue relink` changes which issue a worktree is linked to (default: the current worktree). `pr_create` writes that issue into the PR's `Closes` line. Use it after you split part of a feature into its own task. It only changes the link: the `status:in-progress` label and assignee stay on the old issue, so move them with `issue update` if you need to. `pr_merge`'s blocking-issues gate checks the issues the PR body closes with any GitHub closing keyword (`close`, `fix` or `resolve` and their forms, followed by `#N`, in any case), and falls back to the linked issue only when the body closes none.
+`issue relink` changes which issue a worktree is linked to (default: the current worktree). `pr_create` writes that issue into the PR's `Closes` line by default; pass `closes: false` to `pr_create` or `--no-closes` to `maestro pr create` when this PR is only part of the linked issue. `Refs #N` and `Part of #N` in the body also suppress the line. Use issue relinking after you split part of a feature into its own task. It only changes the link: the `status:in-progress` label and assignee stay on the old issue, so move them with `issue update` if you need to. `pr_merge`'s blocking-issues gate checks the issues the PR body closes with any GitHub closing keyword (`close`, `fix` or `resolve` and their forms, followed by `#N`, in any case), and falls back to the linked issue only when the body closes none.
 
 ### Reporting Maestro bugs
 
@@ -321,7 +321,7 @@ maestro pr merge --json
 
 The result has `mergeable`, `merged`, `kind`, `pr`, `url`, `head`, `gates` and `issues` fields, plus `merge_sha` after a successful merge. `issues` lists the issues the gates checked: the PR's closing refs (`Closes #N`), or else the worktree's linked issue (as set by `issue_relink`). Each gate has `name`, `ok` and `detail`. Without `--json`, the CLI prints one line per gate and then `merged <sha>` or `not merged`. A PR must have been created from this worktree with `pr_create`; otherwise the command reports that no PR is recorded.
 
-`pr_create` adds or refreshes a marked `## Agent-approved gates` section in the PR body when the worktree's feature has recorded gate audits, and removes it when there is confirmed to be no audit. The section is placed after the caller's prose and before a final `Closes #N` line; that prose and the closing-issue line are kept. Each rerun supplies the full desired PR body, so text edited only on GitHub is lost on the next update unless the caller includes it in the new body.
+`pr_create` adds or refreshes a marked `## Agent-approved gates` section in the PR body when the worktree's feature has recorded gate audits, and removes it when there is confirmed to be no audit. The section is placed after the PR prose and before a final `Closes #N` line; that prose and closing-issue line are kept. When reusing an open PR, `pr_create` keeps its existing title and body and refreshes only the managed gates section. Pass `replace: true` to the MCP tool or `--replace` to the CLI to replace the title and body with the supplied values. A rerun skips GitHub's update when the body is unchanged.
 
 | Gate | Passes when |
 | --- | --- |

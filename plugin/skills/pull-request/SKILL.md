@@ -11,7 +11,9 @@ Maestro tools only.
 ## Create
 
 Write a title and body from the branch's commits and the spec it implements,
-then call `pr_create {title, body, base?, draft?}`. It returns
+then call `pr_create {title, body, base?, draft?, replace?, closes?}`. Reuse
+keeps the PR body; pass `closes: false` for one of several PRs for the same
+issue, or `replace: true` to replace the existing title and body. It returns
 `{number, url, created, head}`.
 For a bug or chore PR touching `pr.user_facing_paths` without feature docs, create and commit `.maestro/signoff/<branch-slug>.md` with its readiness section. Run setup and QA reachability verification, then obtain user sign-off through `maestro:signoff` before merge. Keep credentials only in the gitignored `.maestro/signoff/<branch-slug>.local.json`.
 

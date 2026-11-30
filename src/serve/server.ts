@@ -1,5 +1,5 @@
-import { createServer, type Server } from 'node:http';
-import { existsSync, lstatSync, opendirSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import { createReadStream, existsSync, fstatSync, lstatSync, opendirSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
 import { terminalPage } from './ansi.ts';
@@ -27,20 +27,33 @@ import { listRenderables } from '../ux/renderables.ts';
 export type ServerOpts = { root: string; env: Record<string, string>; signoffUrl?: string; docsPaths?: string[]; navigateAckTimeoutMs?: number; configError?: Error };
 
 const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
+// Only text that is buffered and inlined (markdown, HTML, terminal captures)
+// is capped. Binary assets stream straight from disk, so neither a single
+// image nor a folder full of screenshots counts against these limits (#371).
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
-const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const MAX_WALK_ENTRIES = 1000;
-const MAX_WALK_BYTES = 16 * 1024 * 1024;
+const MAX_WALK_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
 
-class ServeLimitError extends Error {}
+/** A served limit was hit; the response names the limit, its value and the path. */
+class ServeLimitError extends Error {
+  readonly limit: string;
+  readonly value: string;
+  readonly path: string;
+  readonly actual: string;
+  constructor(limit: string, value: string, path: string, actual: string) {
+    super(`${limit} is ${value}; ${path} ${actual}`);
+    this.limit = limit;
+    this.value = value;
+    this.path = path;
+    this.actual = actual;
+  }
+}
 
-function readBounded(path: string, encoding: 'utf8'): string;
-function readBounded(path: string): Buffer;
-function readBounded(path: string, encoding?: 'utf8'): string | Buffer {
-  const limit = encoding ? MAX_DOCUMENT_BYTES : MAX_ASSET_BYTES;
-  if (statSync(path).size > limit) throw new ServeLimitError(`file exceeds ${limit} bytes`);
-  return encoding ? readFileSync(path, encoding) : readFileSync(path);
+function readBounded(path: string): string {
+  const size = statSync(path).size;
+  if (size > MAX_DOCUMENT_BYTES) throw new ServeLimitError('document size limit', `${MAX_DOCUMENT_BYTES} bytes`, path, `is ${size} bytes`);
+  return readFileSync(path, 'utf8');
 }
 
 function boundTree(root: string, budget = { entries: 0, bytes: 0 }): void {
@@ -49,29 +62,52 @@ function boundTree(root: string, budget = { entries: 0, bytes: 0 }): void {
   if (stat.isSymbolicLink()) return;
   if (!stat.isDirectory()) throw new Error(`expected directory: ${root}`);
   const visit = (dir: string, depth: number): void => {
-    if (depth > MAX_WALK_DEPTH) throw new ServeLimitError('directory tree is too deep');
+    if (depth > MAX_WALK_DEPTH) throw new ServeLimitError('directory depth limit', `${MAX_WALK_DEPTH} levels`, dir, 'is nested deeper');
     const handle = opendirSync(dir);
     try {
       for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-        if (++budget.entries > MAX_WALK_ENTRIES) throw new ServeLimitError('directory tree has too many entries');
+        if (++budget.entries > MAX_WALK_ENTRIES) throw new ServeLimitError('directory entry limit', `${MAX_WALK_ENTRIES} entries`, root, 'has more');
         if (entry.isSymbolicLink()) continue;
         const path = join(dir, entry.name);
         if (entry.isDirectory()) { visit(path, depth + 1); continue; }
-        if (!entry.isFile()) continue;
+        // Index pages buffer only markdown and rounds.jsonl metadata; every
+        // other file is streamed or read on its own request, so only those
+        // count toward the walk.
+        if (!entry.isFile() || !(entry.name.endsWith('.md') || entry.name.endsWith('.jsonl'))) continue;
         const size = statSync(path).size;
-        if (size > (entry.name.endsWith('.md') ? MAX_DOCUMENT_BYTES : MAX_ASSET_BYTES)) throw new ServeLimitError('file is too large');
+        if (size > MAX_DOCUMENT_BYTES) throw new ServeLimitError('document size limit', `${MAX_DOCUMENT_BYTES} bytes`, path, `is ${size} bytes`);
         budget.bytes += size;
-        if (budget.bytes > MAX_WALK_BYTES) throw new ServeLimitError('directory tree is too large');
+        if (budget.bytes > MAX_WALK_DOCUMENT_BYTES) throw new ServeLimitError('buffered document total limit', `${MAX_WALK_DOCUMENT_BYTES} bytes`, root, `holds more markdown and metadata than that`);
       }
     } finally { handle.closeSync(); }
   };
   visit(root, 0);
 }
+
+/** Streamed (never buffered) asset types; html, htm, txt and ansi are rendered pages instead. */
 const contentTypes: Record<string, string> = {
-  '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
-  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf',
 };
+const pageExtensions = new Set(['.html', '.htm', '.txt', '.ansi']);
+const servable = (extension: string): boolean => pageExtensions.has(extension) || contentTypes[extension] !== undefined;
+
+function streamAsset(res: ServerResponse, path: string, extension: string): void {
+  const stream = createReadStream(path);
+  stream.once('open', (fd) => {
+    res.writeHead(200, { 'Content-Type': contentTypes[extension]!, 'Content-Length': String(fstatSync(fd).size) });
+    stream.pipe(res);
+  });
+  stream.once('error', (error) => {
+    if (res.headersSent) { res.destroy(error); return; }
+    res.writeHead(isMissingPath(error) ? 404 : 500).end();
+  });
+  res.once('close', () => stream.destroy());
+}
 
 function isMissingPath(error: unknown): boolean {
   return error instanceof Error && 'code' in error &&
@@ -228,7 +264,7 @@ export function signoffData(root: string, featurePath: string) {
     if (!/^[A-Za-z0-9._-]+$/.test(slug) || slug === '..') return null;
     const path = join(root, '.maestro/signoff', `${slug}.md`);
     if (!existsSync(path) || isSymlinkPath(path)) return null;
-    const text = readBounded(path, 'utf8');
+    const text = readBounded(path);
     return { path, text, plan: parseDoc(path, text), rows: readSignoff(text), key: slug, legacyKey: undefined,
       title: `# Sign-off: ${slug}`, headerLine: `**Feature:** ${slug}` };
   }
@@ -239,8 +275,8 @@ export function signoffData(root: string, featurePath: string) {
   if (!qaPath) return null;
   const path = resolveDocsPath(root, `/docs/${folder}/signoff.md`) ?? join(dirname(qaPath), 'signoff.md');
   if (isSymlinkPath(path)) return null;
-  const plan = parseDoc(qaPath, readBounded(qaPath, 'utf8'));
-  const text = existsSync(path) ? readBounded(path, 'utf8') : '';
+  const plan = parseDoc(qaPath, readBounded(qaPath));
+  const text = existsSync(path) ? readBounded(path) : '';
   return { path, text, plan, rows: rebuildSignoff(scenarios(plan), readSignoff(text)), key: featureCredentialsKey(ref), legacyKey: ref.id!, ...signoffHeading(ref) };
 }
 
@@ -307,6 +343,7 @@ function readRequestJson(req: import('node:http').IncomingMessage, res: import('
 type ServedPage =
   | { kind: 'mockup-index'; path: string; feature: string }
   | { kind: 'mockup'; path: string; extension: string }
+  | { kind: 'unsupported'; path: string; extension: string }
   | { kind: 'doc'; path: string }
   | { kind: 'ux-index'; slug: string }
   | { kind: 'ux-file'; path: string; extension: string; slug: string; version: 'current' | `v${number}` | 'reference' }
@@ -320,7 +357,7 @@ export function resolveUxFile(root: string, urlPath: string): ServedPage | null 
   const path = resolveDocsPath(root, urlPath);
   if (!path || !statSync(path).isFile()) return null;
   const extension = extname(path).toLowerCase();
-  if (extension !== '.html' && extension !== '.htm' && extension !== '.txt' && extension !== '.ansi' && !contentTypes[extension]) return null;
+  if (!servable(extension)) return { kind: 'unsupported', path, extension };
   let rest: string[];
   try { rest = decodeURIComponent(match[2]!).split('/'); } catch { return null; }
   const version: 'current' | `v${number}` | 'reference' =
@@ -340,7 +377,7 @@ export function resolveServedPage(root: string, urlPath: string): ServedPage | n
     const path = resolveDocsPath(root, urlPath);
     if (!path || !statSync(path).isFile()) return null;
     const extension = extname(path).toLowerCase();
-    return extension === '.html' || extension === '.htm' || extension === '.txt' || extension === '.ansi' || contentTypes[extension] ? { kind: 'mockup', path, extension } : null;
+    return servable(extension) ? { kind: 'mockup', path, extension } : { kind: 'unsupported', path, extension };
   }
   if (/^\/docs\/.+\.md$/.test(urlPath)) {
     const path = resolveDocsPath(root, urlPath);
@@ -380,6 +417,10 @@ export function resolveRunsPath(main: string, urlPath: string): string | null {
 
 export function createDocsServer(o: ServerOpts): Server {
   const docs = join(o.root, '.maestro', 'docs');
+  const displayPath = (path: string): string => {
+    const rel = relative(o.root, path);
+    return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? path : rel.split(sep).join('/');
+  };
   let stageStore: ReturnType<typeof openStore> | undefined;
   try { stageStore = openStore(join(findMainCheckout(o.root), '.maestro', 'maestro.db')); } catch { /* Status displays unknown if the shared store cannot open. */ }
   const streams = new Set<import('node:http').ServerResponse>();
@@ -586,14 +627,14 @@ export function createDocsServer(o: ServerOpts): Server {
         const relPath = relative(o.root, path).split(sep).join('/');
         if (query.has('raw')) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end(readBounded(path, 'utf8'));
+          res.end(readBounded(path));
           return;
         }
         boundRepoTrees();
         const allRepo = scanRepoDocs(o.root, docsPaths).map((row) => row.relPath);
         const repoRoots = safeRepoDocsRoots(o.root, docsPaths);
         const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
-        const rendered = renderMarkdown(readBounded(path, 'utf8'), {
+        const rendered = renderMarkdown(readBounded(path), {
           resolveLink: (href) => { const resolved = resolveRelativeLink(dir, href, repoRoots); return resolved ? `/docs-repo/${resolved}` : null; },
         });
         const nav = renderDocsNav(breadcrumb('docs-repo', relPath), siblings('docs-repo', allRepo, relPath), `${docUrl('docs-repo', relPath)}?raw`);
@@ -606,7 +647,7 @@ export function createDocsServer(o: ServerOpts): Server {
         try { main = findMainCheckout(o.root); } catch { res.writeHead(404).end(); return; }
         const path = resolveRunsPath(main, urlPath);
         if (!path || !statSync(path).isFile()) { res.writeHead(404).end(); return; }
-        const source = readBounded(path, 'utf8');
+        const source = readBounded(path);
         if (query.has('raw')) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end(source);
@@ -652,7 +693,7 @@ export function createDocsServer(o: ServerOpts): Server {
           resolveServedPage(o.root, `/mockups/${target.feature}/${file.split('/').map(encodeURIComponent).join('/')}`)?.kind === 'mockup');
         let ux = '';
         const uxPath = resolveDocsPath(o.root, `/docs/features/${target.feature}/ux.md`);
-        if (uxPath) ux = readBounded(uxPath, 'utf8');
+        if (uxPath) ux = readBounded(uxPath);
         const labels = mockupTitles(ux);
         const links = files.map((file) => `<li><a href="/mockups/${target.feature.split('/').map(encodeURIComponent).join('/')}/${file.split('/').map(encodeURIComponent).join('/')}">${labels.get(file) ? `${escapeHtml(labels.get(file)!)} ${escapeHtml(file)}` : escapeHtml(file)}</a></li>`).join('');
         const listing = files.length ? `<ul>${links}</ul>` : '<p>No renderables are available. Add a renderable file and rerun the check.</p>';
@@ -662,22 +703,20 @@ export function createDocsServer(o: ServerOpts): Server {
       }
       if (target?.kind === 'mockup') {
         if (target.extension === '.html' || target.extension === '.htm') {
-          const body = overlay(readBounded(target.path, 'utf8'));
+          const body = overlay(readBounded(target.path));
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else if (target.extension === '.txt' || target.extension === '.ansi') {
-          const body = overlay(terminalPage(basename(target.path), readBounded(target.path, 'utf8')));
+          const body = overlay(terminalPage(basename(target.path), readBounded(target.path)));
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else {
-          const body = readBounded(target.path);
-          res.writeHead(200, { 'Content-Type': contentTypes[target.extension]! });
-          res.end(body);
+          streamAsset(res, target.path, target.extension);
         }
         return;
       }
       if (target?.kind === 'doc') {
-        const source = readBounded(target.path, 'utf8');
+        const source = readBounded(target.path);
         if (query.has('raw')) {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end(source);
@@ -699,7 +738,7 @@ export function createDocsServer(o: ServerOpts): Server {
       if (target?.kind === 'ux-index') {
         const paths = uxPaths(o.root, target.slug);
         boundTree(join(docs, 'ux', target.slug));
-        const ux = readBounded(paths.ux, 'utf8');
+        const ux = readBounded(paths.ux);
         const labels = mockupTitles(ux);
         const screens = listRenderables(paths.mockups).map((file) => ({ file, label: labels.get(file) ?? file }));
         // rounds.jsonl is supplementary metadata; a symlinked file is refused
@@ -717,19 +756,22 @@ export function createDocsServer(o: ServerOpts): Server {
         if (target.extension === '.html' || target.extension === '.htm') {
           const paths = uxPaths(o.root, target.slug);
           const versions = existingVersions(paths.versions);
-          const body = overlay(readBounded(target.path, 'utf8'), { ux: { slug: target.slug, version: target.version, versions } });
+          const body = overlay(readBounded(target.path), { ux: { slug: target.slug, version: target.version, versions } });
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else if (target.extension === '.txt' || target.extension === '.ansi') {
           const versions = existingVersions(uxPaths(o.root, target.slug).versions);
-          const body = overlay(terminalPage(basename(target.path), readBounded(target.path, 'utf8')), { ux: { slug: target.slug, version: target.version, versions } });
+          const body = overlay(terminalPage(basename(target.path), readBounded(target.path)), { ux: { slug: target.slug, version: target.version, versions } });
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp });
           res.end(body);
         } else {
-          const body = readBounded(target.path);
-          res.writeHead(200, { 'Content-Type': contentTypes[target.extension]! });
-          res.end(body);
+          streamAsset(res, target.path, target.extension);
         }
+        return;
+      }
+      if (target?.kind === 'unsupported') {
+        res.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(`maestro serve has no content type for "${target.extension}" files, so it cannot serve ${displayPath(target.path)}.\n`);
         return;
       }
       res.writeHead(404).end();
@@ -737,7 +779,12 @@ export function createDocsServer(o: ServerOpts): Server {
       // An invalid sign-off doc (#200) is the user's to fix, so show why instead of a bare 500.
       if (error instanceof UsageError && !res.headersSent) { res.writeHead(422, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(escapeHtml(error.message)); req.resume(); return; }
       if (!isMissingPath(error)) process.stderr.write(`[${o.root}] docs request failed: ${String(error)}\n`);
-      if (!res.headersSent) res.writeHead(error instanceof ServeLimitError ? 413 : isMissingPath(error) ? 404 : 500);
+      if (error instanceof ServeLimitError && !res.headersSent) {
+        res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(`maestro serve refused this request: the ${error.limit} is ${error.value}, and ${displayPath(error.path)} ${error.actual}.\n`);
+        return;
+      }
+      if (!res.headersSent) res.writeHead(isMissingPath(error) ? 404 : 500);
       res.end();
     }
   });

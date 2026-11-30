@@ -123,7 +123,7 @@ export function refToUrlPath(
         : version === 'reference'
         ? `/ux/${encodeURIComponent(slug)}/reference/${extra.file}`
         : `/ux/${encodeURIComponent(slug)}/${version}/${extra.file}`;
-      return resolveUxFile(root, urlPath) ? urlPath : null;
+      return resolveUxFile(root, urlPath)?.kind === 'ux-file' ? urlPath : null;
     }
     if (ref.kind !== 'feature' || !ref.folder) return null;
     const featurePath = ref.folder.replace(/^\.maestro\/docs\/features\//, '');

@@ -905,7 +905,7 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
       case "pr": {
         if (pos.length < 1 || (pos[0] !== "create" && pos[0] !== "watch" && pos[0] !== "rerun" && pos[0] !== "merge") ||
           (pos[0] === "rerun" ? pos.length !== 2 : pos.length !== 1)) {
-          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
+          throw new UsageError("usage: maestro pr create --title T (--body B | --body-file F) [--base B] [--draft] [--replace] [--no-closes]\n       maestro pr watch [--interval S] [--appear S] [--timeout MIN]\n       maestro pr rerun <check>\n       maestro pr merge [--dry-run] [--json]");
         }
         if (pos[0] === "merge") {
           ctx = buildCtx(cwd, io.env);
@@ -941,6 +941,8 @@ async function runCommand(cmd: string, argv: string[], io: IO, commandTail?: str
           cwd, title: v.title, body,
           ...(typeof v.base === "string" ? { base: v.base } : {}),
           ...(v.draft === true ? { draft: true } : {}),
+          ...(v.replace === true ? { replace: true } : {}),
+          ...(v["no-closes"] === true ? { closes: false } : {}),
         }));
         return OK;
       }

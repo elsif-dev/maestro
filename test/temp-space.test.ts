@@ -275,3 +275,20 @@ test("serve host and MCP daemon state resolve inside the test run, not the user'
     assert.ok(!stateDir.startsWith(join(homedir(), ".local", "state")), `${stateDir} is the user's real state dir`);
   }
 });
+
+test("the state guard fails a test that touches the user's real ~/.local/state/maestro (#373)", async () => {
+  const { realStateDir, isRealStatePath } = await import("./state-guard.ts");
+  assert.equal(realStateDir, join(homedir(), ".local", "state", "maestro"));
+  assert.equal(isRealStatePath(join(realStateDir, "serve-host.json.lock")), true);
+  assert.equal(isRealStatePath(new URL(`file://${realStateDir}/serve-host-registry.json`)), true);
+  assert.equal(isRealStatePath(realStateDir + "-other"), false);
+  assert.equal(isRealStatePath(join(process.env.XDG_STATE_HOME!, "maestro", "serve-host.json")), false);
+  const exitCode = process.exitCode;
+  try {
+    assert.throws(() => existsSync(join(realStateDir, "serve-host-registry.json")), /real Maestro state dir.*#373/);
+    assert.throws(() => writeFileSync(join(realStateDir, "serve-host.json.lock"), "1", { flag: "wx" }), /real Maestro state dir/);
+    const { readFile } = await import("node:fs/promises");
+    await assert.rejects(readFile(join(realStateDir, "serve-host.token"), "utf8"), /real Maestro state dir.*promises\.readFile|promises\.readFile.*real Maestro/s);
+    assert.equal(process.exitCode, 1, "a hit must fail the test file even when the caller swallows the error");
+  } finally { process.exitCode = exitCode; }
+});
