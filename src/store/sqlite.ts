@@ -1030,6 +1030,17 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             return changed;
           });
         },
+        replaceReviewRun(id, entryId, fromRunId, toRunId, at) {
+          if (!toRunId.trim()) return false;
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET review_run_id = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND review_run_id = ?
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(toRunId, id, entryId, fromRunId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
         removeMember(id, entryId, at) {
           return tx(() => {
             const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET removed_at = ?

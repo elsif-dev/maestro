@@ -379,6 +379,8 @@ export interface Store {
       setExpectedTrees(id: number, trees: readonly { entry_id: number; expected_tree: string }[], at: number): boolean;
       attachQaRun(id: number, trees: readonly { entry_id: number; expected_tree: string }[], runId: string, at: number): boolean;
       attachReviewRun(id: number, entryId: number, runId: string, at: number): boolean;
+      /** Sets `review_run_id` to `toRunId` only when the batch is open, the member is unremoved, and the current id equals `fromRunId`. */
+      replaceReviewRun(id: number, entryId: number, fromRunId: string, toRunId: string, at: number): boolean;
       removeMember(id: number, entryId: number, at: number): boolean;
       closeEmpty(id: number, at: number): boolean;
       recordQa(id: number, set: { qa_class: QaClass; tested_tree?: string | null; qa_run_id?: string | null; updated_at: number; inconclusive_retries?: number; previousQaRunId?: string }): boolean;

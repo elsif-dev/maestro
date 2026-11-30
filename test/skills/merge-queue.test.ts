@@ -188,11 +188,10 @@ const batchSection = (): string => {
   return start < 0 ? "" : skill.slice(start, skill.indexOf("Headless command rules", start));
 };
 
-test("F11: the depth-1 path keeps today's nine solo steps and this build always takes it", () => {
+test("F11: the depth-1 path keeps today's nine solo steps", () => {
   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) assert.match(skill, new RegExp(`^${n}\\. `, "m"), `solo step ${n}`);
   const head = skill.slice(0, skill.indexOf("1. "));
   assert.match(head, /queue of depth 1[^\n]*`merge-queue:solo`[^\n]*steps 1–9/i);
-  assert.match(head, /This build's `merge_queue_next` claims one entry/);
   assert.ok(skill.indexOf("## Batch of two or more members") > skill.indexOf("9. Record every outcome"), "batch section follows the solo steps");
 });
 
