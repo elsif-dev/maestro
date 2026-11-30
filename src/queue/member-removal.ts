@@ -1,8 +1,10 @@
-import { reviewerVerdict } from "../pr/gates.ts";
+import { classifyReviewerResult, reviewerVerdict } from "../pr/gates.ts";
+import { realpathSync } from "node:fs";
 import type { MergeQueueBatch, QueueEntry, Store } from "../store/store.ts";
 import type { StackBoundary } from "./boundaries.ts";
 import type { MergedDiffPort } from "./merged-diff.ts";
 import { transition } from "./queue.ts";
+import { batchAttemptFingerprint } from "./retest-dispatch.ts";
 import { applySurvivors, canonicalPath, type Clock, type StackLockIdentity } from "./stack.ts";
 
 export type RemovalOutcome = { kind: "bounced"; reason: string } | { kind: "dequeued" };
@@ -144,7 +146,25 @@ export function reviewerRejection(store: Store, batch: MergeQueueBatch, entry: Q
   const report = run.report as { result?: unknown } | undefined;
   const result = typeof report?.result === "string" ? report.result : "";
   if (reviewerVerdict(result)) return undefined;
-  return result.replace(/\s+/g, " ").trim().slice(0, 500) || "reviewer verdict is not approve";
+  const classification = classifyReviewerResult(report?.result);
+  const realpath = (path: string) => {
+    try { return realpathSync(path); }
+    catch { return path; }
+  };
+  const memberPath = realpath(entry.worktree);
+  const attemptTags = {
+    queue_batch_id: String(batch.id),
+    queue_attempt: batchAttemptFingerprint(batch),
+  };
+  const taggedRuns = store.listRuns({ tags: attemptTags });
+  const concludedReviewers = taggedRuns.filter(candidate => candidate.role === "reviewer" && candidate.concluded_at !== undefined && realpath(candidate.cwd) === memberPath);
+  if ((classification === "inconclusive" || classification === "sandbox") && concludedReviewers.length < 2) return undefined;
+
+  const trimmed = result.replace(/\s+/g, " ").trim();
+  if (classification === "inconclusive" || classification === "sandbox") {
+    return (`reviewer inconclusive: ${trimmed || "reviewer verdict is not approve"}`).slice(0, 500);
+  }
+  return trimmed.slice(0, 500) || "reviewer verdict is not approve";
 }
 
 export async function removeMemberAndRetest(

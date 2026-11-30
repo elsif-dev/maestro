@@ -747,7 +747,7 @@ test("S1: mergeBatch removes a concluded not-approve before the pre-loop validMe
   x.f.store.insertRun({
     id: `review-${rejected.id}`, role: "reviewer", requested_tier: "t", label: "", tags: {}, brief_path: "b",
     checkout: rejected.worktree, cwd: rejected.worktree, timeout_s: 60, created_at: 1,
-    status: "done", concluded_at: 7, report: { result: "changes requested" },
+    status: "done", concluded_at: 7, report: { result: "verdict: changes\nchanges requested" },
   });
   assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
   assert.equal(x.f.store.mergeQueue.get(rejected.id)?.state, "bounced");
@@ -1004,9 +1004,35 @@ test("S15: classifyReviewerResult classifies approve, inconclusive, sandbox, and
   assert.equal(classify("verdict: inconclusive"), "inconclusive");
   assert.equal(classify("unable to run tests"), "sandbox");
   assert.equal(classify("sandbox limit hit\nlisten EPERM"), "sandbox");
-  assert.equal(classify("unable to run tests\nverdict: changes"), "changes", "a sandbox line mixed with other content is changes");
+  assert.equal(classify("unable to run tests\nverdict: changes"), "sandbox", "the verdict line is ignored, so a sandbox-only result stays sandbox under verdict: changes");
   assert.equal(classify("verdict: changes\nfix the null check"), "changes");
   assert.equal(classify("verdict: maybe"), "changes", "a leftover verdict word falls to changes, not inconclusive");
+  assert.equal(
+    classify("Sandbox limitation aside, the code has a null dereference"),
+    "changes",
+    "a sandbox phrase mixed with other words on its own line is a finding, not a sandbox miss",
+  );
+  assert.equal(
+    classify("verdict: changes\nunable to run tests: listen EPERM 127.0.0.1:9990"),
+    "sandbox",
+    "verdict: changes plus a sandbox-only line (ids, ports, punctuation stripped) is still sandbox",
+  );
+  assert.equal(
+    classify("verdict: changes\nstill unable to run tests here"),
+    "sandbox",
+    "the sandbox-only remainder is just stopwords",
+  );
+  assert.equal(classify("no verdict line here, found a real bug"), "inconclusive", "no verdict line with a finding stays inconclusive");
+  assert.equal(
+    classify("verdict: changes\nstill here"),
+    "changes",
+    "an all-stopword content line with no sandbox phrase is not sandbox",
+  );
+  assert.equal(
+    classify("tests could not run"),
+    "inconclusive",
+    "an all-stopword content line with no sandbox phrase is not sandbox, even with no verdict line",
+  );
 });
 
 test("S15: a first inconclusive reviewer result does not bounce the member", async t => {
@@ -1049,7 +1075,8 @@ test("S15: a second inconclusive reviewer verdict bounces only that member with 
   const survivor = x.entries[1]!;
   x.approval.delete(entry.id);
   const { batchAttemptFingerprint } = await import("../../src/queue/retest-dispatch.ts");
-  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(x.batch) };
+  const liveBatch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(liveBatch) };
   x.f.store.insertRun({
     id: `review-${entry.id}-1`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
     checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,

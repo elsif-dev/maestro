@@ -1423,7 +1423,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
       ], 4), true);
       f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 3 }));
       f.store.insertRun(runRow("rev-rejected", {
-        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5, report: { result: "changes requested" },
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5, report: { result: "verdict: changes\nchanges requested" },
         tags: { queue_child_of: "predecessor-run" },
       }));
       f.store.insertRun(runRow("rev-live", {
@@ -1574,7 +1574,7 @@ test("F7 removal and retest flags resume before resolve", { timeout: 40_000 }, a
       f.store.insertRun(runRow("gen-run", { role: "merge-queue" }));
       f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 3 }));
       f.store.insertRun(runRow("rev-pred", {
-        role: "reviewer", cwd: owner, status: "done", concluded_at: 5, report: { result: "changes requested" },
+        role: "reviewer", cwd: owner, status: "done", concluded_at: 5, report: { result: "verdict: changes\nchanges requested" },
         tags: { queue_child_of: "predecessor-run" },
       }));
       assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, rejected.id, "rev-pred", 5), true);

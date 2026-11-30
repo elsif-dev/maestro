@@ -165,7 +165,7 @@ test("S1: a rejection during F4 polling stops the role with the dispatch stop he
   p.store.insertRun({
     id: "rr-a", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
     brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
-    concluded_at: 5, report: { result: "changes requested" },
+    concluded_at: 5, report: { result: "verdict: changes\nchanges requested" },
   });
   p.store.mergeQueue.setLock({ driver_id: "f7-s1", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const dispatchedRoles: string[] = [];
@@ -380,7 +380,7 @@ test("S21: one removal at a time before the retest dispatch", async t => {
   for (const [runId, entry] of [["rr-a", a], ["rr-b", b]] as const) {
     p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
       brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
-      concluded_at: 5, report: { result: `changes requested for ${entry.pr}` } });
+      concluded_at: 5, report: { result: `verdict: changes\nchanges requested for ${entry.pr}` } });
   }
   p.store.mergeQueue.setLock({ driver_id: "f7-s21", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const dispatchedRoles: string[] = [];

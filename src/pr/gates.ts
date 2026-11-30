@@ -60,6 +60,57 @@ export function reviewerVerdict(result: unknown): boolean {
   return verdict === "approve";
 }
 
+const SANDBOX_STOPWORDS = new Set([
+  "the", "a", "an", "on", "in", "to", "due", "of", "because", "hit", "error", "limit",
+  "limitation", "here", "still", "tests", "run", "could", "not",
+]);
+
+const SANDBOX_PHRASE = /unable to run tests|could not run tests|sandbox|listen eperm|eperm|environment limit/i;
+
+function stripSandboxPhrases(line: string): string {
+  return line
+    .replace(/unable to run tests/gi, " ")
+    .replace(/could not run tests/gi, " ")
+    .replace(/sandbox/gi, " ")
+    .replace(/listen eperm/gi, " ")
+    .replace(/eperm/gi, " ")
+    .replace(/environment limit/gi, " ");
+}
+
+/** The remainder after stripping sandbox phrases, IPs, host:port tokens, paths, and punctuation. */
+function sandboxRemainderWords(line: string): string[] {
+  const stripped = stripSandboxPhrases(line)
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, " ")
+    .replace(/\b[\w.-]+:\d+\b/g, " ")
+    .replace(/\S*[/\\]\S+/g, " ")
+    .replace(/[^\w\s]/g, " ");
+  return stripped.split(/\s+/).filter(Boolean);
+}
+
+/** A sandbox line's remainder has no alphabetic word outside the stopword list. */
+function isPureSandboxLine(line: string): boolean {
+  return sandboxRemainderWords(line).every(word => !/[a-zA-Z]/.test(word) || SANDBOX_STOPWORDS.has(word.toLowerCase()));
+}
+
+export function classifyReviewerResult(result: unknown): "approve" | "inconclusive" | "sandbox" | "changes" {
+  if (typeof result !== "string" || !result.trim()) return "inconclusive";
+  if (reviewerVerdict(result)) return "approve";
+
+  const lines = result.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const verdictLines = lines.filter(line => /^[\W_]*verdict\s*:/i.test(line));
+  const contentLines = lines.filter(line => !/^[\W_]*verdict\s*:/i.test(line));
+
+  // A sandbox phrase mixed with other words on its own line is a finding, not a sandbox miss.
+  if (contentLines.some(line => SANDBOX_PHRASE.test(line) && !isPureSandboxLine(line))) return "changes";
+  // The verdict line is ignored here: a sandbox-only result stays sandbox even under "verdict: changes".
+  if (contentLines.length && contentLines.every(line => SANDBOX_PHRASE.test(line) && isPureSandboxLine(line))) return "sandbox";
+
+  if (!verdictLines.length || verdictLines.every(line => /^[\W_]*verdict\s*:\s*inconclusive\s*$/i.test(line))) {
+    return "inconclusive";
+  }
+  return "changes";
+}
+
 function reviewed(d: GateDeps, worktree: string, tree: string): Pick<Gate, "ok" | "detail"> {
   const attempts: { run: Run; attempt: Attempt }[] = [];
   for (const run of d.store.listRuns({})) {
