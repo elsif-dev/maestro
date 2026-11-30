@@ -1221,6 +1221,12 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
             WHERE id = ? AND state = 'open'`).run(cursor, at, id).changes) > 0;
         },
+        casResolveCursor(id, from, to, at) {
+          const predicate = from === null ? "resolve_cursor IS NULL" : "resolve_cursor = ?";
+          const args = from === null ? [to, at, id] : [to, at, id, from];
+          return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
+            WHERE id = ? AND state = 'open' AND ${predicate}`).run(...args).changes) > 0;
+        },
         recordHead(id, entryId, headSha, at) {
           return tx(() => {
             const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET head_sha = ?, pushed_sha = ?

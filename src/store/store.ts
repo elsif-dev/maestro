@@ -409,6 +409,8 @@ export interface Store {
        */
       settlePendingComparison(batchId: number, action: { kind: "matched"; at: number } | { kind: "mismatched"; actualTree: string; at: number }): boolean;
       setResolveCursor(id: number, cursor: string | null, at: number): boolean;
+      /** Compare-and-set the open batch resolver cursor, including a null cursor. */
+      casResolveCursor(id: number, from: string | null, to: string | null, at: number): boolean;
       recordHead(id: number, entryId: number, headSha: string, at: number): boolean;
       headOf(id: number, entryId: number): string | undefined;
       pushedShaOf(id: number, entryId: number): string | undefined;

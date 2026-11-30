@@ -983,12 +983,24 @@ test("S1: merge_queue_next returns the batch claim shape through the worker", as
   const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
   t.after(() => p.store.close());
   commitInit(p.root);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  const origin = join(p.root, "origin.git");
+  execFileSync("git", ["init", "--bare", "-q", origin]);
+  execFileSync("git", ["--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  execFileSync("git", ["-C", p.root, "remote", "add", "origin", origin]);
+  execFileSync("git", ["-C", p.root, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+  execFileSync("git", ["-C", p.root, "fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main"]);
   const prs = [3001, 3002, 3003, 3004];
   const gh = fakeGh(join(p.root, "ghbin"), {
     pulls: prs.map(number => ({ number, head: `owner-${number}`, base: "main", title: "t", body: "", state: "open", merged: false, sha: "s", labels: [] })),
   });
   const owners = prs.map(number => join(p.root, ".maestro", "worktrees", `owner-${number}`));
-  for (const owner of owners) mkdirSync(owner, { recursive: true });
+  for (let i = 0; i < owners.length; i++) {
+    const owner = owners[i]!;
+    const branch = `owner-${prs[i]}`;
+    execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", branch, owner, "origin/main"]);
+    execFileSync("git", ["-C", owner, "push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+  }
   const members = prs.map((pr, i) => p.store.mergeQueue.insert({
     pr, branch: `owner-${pr}`, worktree: owners[i]!, report_to: "owner", enqueued_at: i + 1, state: "queued", updated_at: i + 1,
   }));

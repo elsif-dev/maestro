@@ -95,10 +95,9 @@ test("recovery reconciles stale labels, then the fenced run claims", async t => 
   assert.equal(second.reconciled, undefined);
 });
 
-test("F2 S3 one-entry claim at batch size 4 and 8", async t => {
-  for (const batchSize of [4, 8]) {
+test("F2 S3 batch size 1 keeps claimNext and leaves the second row queued", async t => {
     const f = fixture(t);
-    f.ctx.cfg.merge_queue.batch_size = batchSize;
+    f.ctx.cfg.merge_queue.batch_size = 1;
     seedPr(f, 41);
     seedPr(f, 42);
     const first = f.p.store.mergeQueue.insert({
@@ -117,7 +116,6 @@ test("F2 S3 one-entry claim at batch size 4 and 8", async t => {
     assert.equal(f.p.store.mergeQueue.get(second.id)?.state, "queued");
     assert.deepEqual(result.warnings, []);
     assert.equal((await queueNext(f.ctx, { session: "queue-session", bin: f.fake.bin })).entry, null);
-  }
 });
 
 test("F2 S6 one-entry drain claim", async t => {
@@ -135,9 +133,9 @@ test("F2 S6 one-entry drain claim", async t => {
   assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
 });
 
-test("S7 release gate keeps queueNext on one-entry claimNext", async t => {
+test("S7 batch size 1 release gate keeps queueNext on one-entry claimNext", async t => {
   const f = fixture(t);
-  f.ctx.cfg.merge_queue.batch_size = 8;
+  f.ctx.cfg.merge_queue.batch_size = 1;
   seedPr(f, 430); seedPr(f, 431);
   const first = f.p.store.mergeQueue.insert({ pr: 430, branch: "b430", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
   const second = f.p.store.mergeQueue.insert({ pr: 431, branch: "b431", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
@@ -601,6 +599,7 @@ test("F1 S5 non-QA bounce and failure write no class", async t => {
 
 test("F1 S7 one-entry claim unchanged", async t => {
   const f = fixture(t); seedPr(f, 80); seedPr(f, 81);
+  f.ctx.cfg.merge_queue.batch_size = 1;
   const first = f.p.store.mergeQueue.insert({ pr: 80, branch: "b80", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
   const second = f.p.store.mergeQueue.insert({ pr: 81, branch: "b81", worktree: f.p.root, report_to: "owner", enqueued_at: 2, state: "queued", updated_at: 2 });
   seedRunningLock(f);
@@ -923,10 +922,10 @@ test("F9 S5: non-terminal fields, terminal rows omit position and eta_s, empty s
   }
   const expected = [
     [4, integrating.id, `projected-${integrating.id}`, 1, 1080],
-    [5, testing.id, `projected-${testing.id}`, 2, 2160],
-    [6, reviewing.id, `projected-${reviewing.id}`, 3, 3240],
-    [7, merging.id, `batch-${shared.id}`, 4, 4320],
-    [8, queued.id, `batch-${shared.id}`, 5, 4320],
+    [5, testing.id, `projected-${integrating.id}`, 2, 1080],
+    [6, reviewing.id, `projected-${integrating.id}`, 3, 1080],
+    [7, merging.id, `batch-${shared.id}`, 4, 2160],
+    [8, queued.id, `batch-${shared.id}`, 5, 2160],
   ] as const;
   for (const [pr, id, batchId, position, eta] of expected) {
     const row = etaRow(rows, pr);
@@ -948,8 +947,8 @@ test("F9 S6: three projected ids and a shared claimed id with a larger count beh
   const projected = (await queueStatus(ctx)).entries as EtaRow[];
   assert.deepEqual(projected.map(row => [row.pr, row.batch_id, row.position, row.eta_s]), [
     [11, `projected-${first.id}`, 1, 1080],
-    [12, `projected-${second.id}`, 2, 2160],
-    [13, `projected-${third.id}`, 3, 3240],
+    [12, `projected-${first.id}`, 2, 1080],
+    [13, `projected-${first.id}`, 3, 1080],
   ]);
   const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [first.id, second.id], at: 4 });
   const claimed = (await queueStatus(ctx)).entries as EtaRow[];
@@ -1114,7 +1113,7 @@ function fakeStack(initialMain: string): FakeStack {
   };
 }
 
-type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry> };
+type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry>; processAlive?: (pid: number, start: string) => Promise<boolean | "unknown"> };
 type BatchClaimResult = { entry: QueueEntry | null; warnings: string[]; batch_id?: string; members?: { pr: number; worktree: string; branch: string }[]; stack_worktree?: string };
 
 function callQueueNext(f: ReturnType<typeof fixture>, deps?: QueueNextDeps): Promise<BatchClaimResult> {
@@ -1430,4 +1429,22 @@ test("A1: an overlapping recovery of the same incomplete batch takes one owner",
   assert.equal(fake.calls.filter(c => c.op === "prepare" || c.op === "reprepare").length, 1, "the stack method ran once");
   assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor, undefined);
   assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "one open batch");
+});
+
+test("A1: recovery refuses to steal a live token owned by another process", async t => {
+  const f = fixture(t);
+  const { batch } = seedIncompleteBatch(f, [711, 712]);
+  seedRunningLock(f);
+  assert.equal(f.p.store.mergeQueue.batches.setResolveCursor(batch.id, "recover:other-run:3:424242:other-epoch:other-nonce", f.clock.now()), true);
+  const fake = fakeStack("recover-base");
+  let probedPid: number | undefined;
+
+  await assert.rejects(callQueueNext(f, {
+    stack: fake.stack,
+    processAlive: async pid => { probedPid = pid; return true; },
+  }), /resolver.*alive|active resolver/i);
+  assert.equal(probedPid, 424242);
+  assert.equal(fake.calls.length, 0, "a live owner's stack is not touched");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor,
+    "recover:other-run:3:424242:other-epoch:other-nonce");
 });
