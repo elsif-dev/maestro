@@ -12,6 +12,7 @@ import { findProxy, matchesPsServe, proxyRecordPath, recordPath, serve, serveFor
 import { ensureServeHost, retireLegacyServeState, serveHostDefaults } from '../../src/serve/host-lifecycle.ts';
 import { CONFIG, commitInit, makeProject } from '../helpers/project.ts';
 import { tempDir } from '../helpers/tmp.ts';
+import { fakeBin } from '../helpers/fake-bin.ts';
 
 test('fixture-only serve host setting refuses startup before spawning a child', async () => {
   const options = serveHostDefaults({ HOME: tempDir('maestro-no-detached-host-'), MAESTRO_SERVE_HOST_PORT: 'disabled' });
@@ -84,6 +85,20 @@ test('stop of an unregistered worktree leaves other registrations to the host an
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 1,
     registrations: [{ root: '/elsewhere/other-worktree', main: '/elsewhere', branch: 'feat/other', docsPort: 1 }] }));
+  assert.deepEqual(await stopServe({ ...f.ctx, env, serveHost: undefined }, { cwd: f.root }), { stopped: false, proxyStopped: false });
+});
+
+test('stop resolves an empty git toplevel to the given cwd, never the process cwd (#373)', async (t) => {
+  const f = fixture('feat/serve-empty-toplevel');
+  t.after(() => f.project.store.close());
+  const bin = tempDir('maestro-empty-toplevel-bin-');
+  fakeBin(bin, 'git');
+  const stateHome = tempDir('maestro-empty-toplevel-state-');
+  const env = { ...f.ctx.env, PATH: `${bin}:${process.env.PATH ?? ''}`, XDG_STATE_HOME: stateHome, MAESTRO_SERVE_HOST_PORT: 'disabled' };
+  const stateDir = serveHostDefaults(env).stateDir;
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, 'serve-host-registry.json'), JSON.stringify({ version: 1,
+    registrations: [{ root: realpathSync(process.cwd()), main: '/elsewhere', branch: 'feat/live', docsPort: 1 }] }));
   assert.deepEqual(await stopServe({ ...f.ctx, env, serveHost: undefined }, { cwd: f.root }), { stopped: false, proxyStopped: false });
 });
 

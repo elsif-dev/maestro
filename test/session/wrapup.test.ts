@@ -93,6 +93,8 @@ function fixture(options: FixtureOptions = {}) {
   chmodSync(gitBin, 0o755);
   const env = {
     PATH: [fakeBin, process.env.PATH ?? ""].filter(Boolean).join(":"),
+    // Global setup isolates serve host state; a bare env would fall back to the user's ~/.local/state (#373).
+    XDG_STATE_HOME: process.env.XDG_STATE_HOME!, MAESTRO_SERVE_HOST_PORT: "disabled",
     SESSION_EVENT_LOG: eventLog, SESSION_MAIN: mainCheckout,
     SESSION_WORKTREES: JSON.stringify(worktrees),
     SESSION_MERGED_PATHS: JSON.stringify(options.mergedPaths ?? []),
