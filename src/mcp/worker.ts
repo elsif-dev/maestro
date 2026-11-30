@@ -22,7 +22,7 @@ import { noneMux } from "../mux/none.ts";
 import { INVALID_TOKEN, resolveToken } from "../inbox/tokens.ts";
 import { runLeasePriority } from "../lease/priority.ts";
 import { prMerge } from "../pr/merge.ts";
-import { reviewerVerdict } from "../pr/gates.ts";
+import { classifyReviewerResult, reviewerVerdict } from "../pr/gates.ts";
 import { startWatch } from "../pr/watch.ts";
 import { queueNext, queueUpdate } from "../queue/ops.ts";
 import { batchSetupNeeded } from "../queue/batch-qa.ts";
@@ -548,7 +548,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
   }));
 
   server.registerTool("merge_queue_next", {
-    description: `${FRAMING_PREAMBLE} Claim the oldest queued entry allowed by this run's frozen worktree allowlist.`,
+    description: `${FRAMING_PREAMBLE} Claim the oldest batchable FIFO window allowed by this run's frozen worktree allowlist. A window of one returns \`{ entry }\`; a wider window returns \`batch_id\`, \`members\` (\`pr\`, \`worktree\`, \`branch\`), and \`stack_worktree\` with \`entry: null\`. An incomplete open batch is finished instead of claiming a new one.`,
     inputSchema: z.object({ session: z.string() }),
   }, (a) => queueGuarded(async () => {
     const { runId } = whoFor(d, "queue");
@@ -614,6 +614,7 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       let opts: Parameters<typeof dispatch>[1];
       let key: string;
       let reviewerEntryId: number | undefined;
+      let reviewerExtraFromRunId: string | undefined;
       if (a.role === "qa") {
         if (cwd !== stack) throw new QueueDenied("cwd must be the registered, allowlisted batch stack worktree");
         if (batch.qa_run_id) throw new QueueDenied("batch QA run already dispatched");
@@ -656,14 +657,31 @@ function registerQueueTools(server: McpServer, d: Deps): void {
           throw new QueueDenied("cwd must be exactly one unremoved, allowlisted batch member owner worktree");
         }
         const member = matches[0]!;
-        if (member.review_run_id) throw new QueueDenied("batch member reviewer already dispatched");
+        const concludedCount = ctx.store.listRuns({ tags: { queue_batch_id: String(batch.id), queue_attempt: fingerprint } })
+          .filter(run => run.role === "reviewer" && run.concluded_at !== undefined && (() => {
+            try { return realpathSync(run.cwd) === cwd; } catch { return false; }
+          })()).length;
+        if (concludedCount >= 2) throw new QueueDenied("batch member reviewer re-dispatch already used");
+        let extraFromRunId: string | undefined;
+        if (member.review_run_id) {
+          const prior = ctx.store.getRun(member.review_run_id);
+          if (!prior || prior.concluded_at === undefined) throw new QueueDenied("batch member reviewer already dispatched");
+          const classification = classifyReviewerResult((prior.report as { result?: unknown } | undefined)?.result);
+          if (classification === "approve" || classification === "changes") throw new QueueDenied("batch member reviewer re-dispatch refused");
+          extraFromRunId = member.review_run_id;
+        }
         if ((d.headManifest || ctx.store.mergeQueue.batches.sourceShaOf(batch.id, member.entry_id)) &&
           !ctx.store.mergeQueue.batches.headOf(batch.id, member.entry_id)) {
           throw new QueueDenied("batch member has no recorded stacked head");
         }
-        opts = batchReviewerDispatchOptions(base);
+        opts = batchReviewerDispatchOptions(extraFromRunId === undefined ? base : {
+          ...base, tags: { ...tags, queue_review_extra: "1", queue_review_entry: String(member.entry_id) },
+        });
         reviewerEntryId = member.entry_id;
-        key = `reviewer:${batch.id}:${member.entry_id}:${fingerprint}`;
+        key = extraFromRunId === undefined
+          ? `reviewer:${batch.id}:${member.entry_id}:${fingerprint}`
+          : `reviewer:${batch.id}:${member.entry_id}:${fingerprint}:extra`;
+        reviewerExtraFromRunId = extraFromRunId;
       }
       if (launched.has(key)) throw new QueueDenied("batch child launch already attempted");
       launched.add(key);
@@ -674,7 +692,9 @@ function registerQueueTools(server: McpServer, d: Deps): void {
       if (current?.run_id !== runId || current.state !== "running") throw new QueueDenied("stale_queue_run: lock changed during child launch");
       const attached = a.role === "qa"
         ? ctx.store.mergeQueue.batches.attachQaRun(batch.id, trees, result.run_id, d.now())
-        : ctx.store.mergeQueue.batches.attachReviewRun(batch.id, reviewerEntryId!, result.run_id, d.now());
+        : reviewerExtraFromRunId !== undefined
+          ? ctx.store.mergeQueue.batches.replaceReviewRun(batch.id, reviewerEntryId!, reviewerExtraFromRunId, result.run_id, d.now())
+          : ctx.store.mergeQueue.batches.attachReviewRun(batch.id, reviewerEntryId!, result.run_id, d.now());
       if (!attached) throw new QueueDenied("batch changed during child launch; child id was not attached");
       return result;
     }
@@ -836,6 +856,16 @@ function registerQueueTools(server: McpServer, d: Deps): void {
         },
         restackSurvivors: (batchId: number, tree: string) => restackSurvivors(ctx.store, batchId, tree, stackBoundary,
           { run_id: runId, generation: lock.generation! }, repo, clock, { repo, mainRef, env: ctx.env }),
+        memberChecks: async (entry: QueueEntry) => {
+          const client = prClient({ repo: resolveRepo(ctx.cfg, repo, ctx.env), env: ctx.env });
+          const pull = await client.get(entry.pr);
+          return client.checks(pull.head);
+        },
+        checkPoll: {
+          intervalMs: ctx.cfg.pr.interval_s * 1000,
+          appearMs: ctx.cfg.pr.appear_s * 1000,
+          deadlineAt: ctx.store.getRun(runId)?.deadline_at ?? d.now() + 120 * 60 * 1000,
+        },
       };
       const outcome = await mergeBatch(batch, boundaries);
       const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id }) ?? { ...batch, state: "closed" };

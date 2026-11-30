@@ -943,8 +943,8 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             batchRow = rows[0];
           }
           if (!batchRow) return undefined;
-          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha, pushed_sha, merged_diff_id FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
-            const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number };
+          const members = (db.prepare("SELECT entry_id, position, expected_tree, review_run_id, removed_at, head_sha, source_sha, pushed_sha, merged_diff_id, checks_pending_ms FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL ORDER BY position").all(batchRow.id as number) as Row[]).map(r => {
+            const m: Record<string, unknown> = { entry_id: r.entry_id as number, position: r.position as number, checks_pending_ms: Number(r.checks_pending_ms ?? 0) };
             if (r.expected_tree != null) m.expected_tree = r.expected_tree;
             if (r.review_run_id != null) m.review_run_id = r.review_run_id;
             if (r.removed_at != null) m.removed_at = r.removed_at;
@@ -1026,6 +1026,17 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND review_run_id IS NULL
                 AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
               .run(runId, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        replaceReviewRun(id, entryId, fromRunId, toRunId, at) {
+          if (!toRunId.trim()) return false;
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET review_run_id = ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND review_run_id = ?
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(toRunId, id, entryId, fromRunId, id).changes) > 0;
             if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
             return changed;
           });
@@ -1147,7 +1158,7 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
               survivorIds.add(s.entry_id);
             }
             for (const m of nonTerminal) if (!survivorIds.has(m.entry_id)) return false;
-            const update = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = ?, merged_diff_id = ?, head_sha = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            const update = db.prepare("UPDATE merge_queue_batch_members SET expected_tree = ?, merged_diff_id = ?, head_sha = NULL, checks_pending_ms = 0 WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
             for (const s of survivors) update.run(s.expected_tree, s.merged_diff_id, id, s.entry_id);
             const clearReview = db.prepare("UPDATE merge_queue_batch_members SET review_run_id = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
             for (const entryId of clearReviewEntryIds) clearReview.run(id, entryId);
@@ -1221,6 +1232,12 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
           return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
             WHERE id = ? AND state = 'open'`).run(cursor, at, id).changes) > 0;
         },
+        casResolveCursor(id, from, to, at) {
+          const predicate = from === null ? "resolve_cursor IS NULL" : "resolve_cursor = ?";
+          const args = from === null ? [to, at, id] : [to, at, id, from];
+          return Number(db.prepare(`UPDATE merge_queue_batches SET resolve_cursor = ?, updated_at = ?
+            WHERE id = ? AND state = 'open' AND ${predicate}`).run(...args).changes) > 0;
+        },
         recordHead(id, entryId, headSha, at) {
           return tx(() => {
             const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET head_sha = ?, pushed_sha = ?
@@ -1291,10 +1308,31 @@ export function openStore(dbPath: string, opts: OpenOptions = {}): Store {
             if (!open) return false;
             const live = new Set((db.prepare("SELECT entry_id FROM merge_queue_batch_members WHERE batch_id = ? AND removed_at IS NULL").all(id) as { entry_id: number }[]).map(member => member.entry_id));
             for (const entryId of entryIds) if (!live.has(entryId)) return false;
-            const update = db.prepare("UPDATE merge_queue_batch_members SET head_sha = NULL, pushed_sha = NULL WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
+            const update = db.prepare("UPDATE merge_queue_batch_members SET head_sha = NULL, pushed_sha = NULL, checks_pending_ms = 0 WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL");
             for (const entryId of entryIds) update.run(id, entryId);
             db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
             return true;
+          });
+        },
+        addChecksPendingMs(id, entryId, ms, at) {
+          if (!Number.isFinite(ms) || ms <= 0) return false;
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET checks_pending_ms = checks_pending_ms + ?
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(ms, id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
+          });
+        },
+        resetChecksPendingMs(id, entryId, at) {
+          return tx(() => {
+            const changed = Number(db.prepare(`UPDATE merge_queue_batch_members SET checks_pending_ms = 0
+              WHERE batch_id = ? AND entry_id = ? AND removed_at IS NULL AND checks_pending_ms != 0
+                AND EXISTS (SELECT 1 FROM merge_queue_batches WHERE id = ? AND state = 'open')`)
+              .run(id, entryId, id).changes) > 0;
+            if (changed) db.prepare("UPDATE merge_queue_batches SET updated_at = ? WHERE id = ?").run(at, id);
+            return changed;
           });
         },
         advanceBase(batchId, fromBase, toBase, at) {

@@ -412,7 +412,7 @@ test("F9 S11: dead driver text keeps the resume sentence and the ETA suffix", as
 });
 
 test("F9 S12: claimed batch and projected entries match status text and JSON", async t => {
-  const { p, batch, merging, third, fourth } = claimedFixture(t);
+  const { p, batch, merging, third } = claimedFixture(t);
   const shown = await maestro(p, ["queue", "status"]);
   const json = await maestro(p, ["queue", "status", "--json"]);
   assert.equal(shown.code, 0, shown.stderr);
@@ -428,7 +428,7 @@ test("F9 S12: claimed batch and projected entries match status text and JSON", a
   assert.match(shown.stdout, new RegExp(`#482 merging\\s+batch_id=batch-${batch.id}\\s+\\(1 of 2\\)  position=1  eta_s=20 \\(~20s\\)`));
   assert.match(shown.stdout, new RegExp(`#483 queued\\s+batch_id=batch-${batch.id}  position=2  eta_s=20 \\(~20s\\)`));
   assert.match(shown.stdout, new RegExp(`#490 queued\\s+batch_id=projected-${third.id}  position=3  eta_s=40 \\(~40s\\)`));
-  assert.match(shown.stdout, new RegExp(`#491 queued\\s+batch_id=projected-${fourth.id}  position=4  eta_s=60 \\(~1m\\)`));
+  assert.match(shown.stdout, new RegExp(`#491 queued\\s+batch_id=projected-${third.id}  position=4  eta_s=40 \\(~40s\\)`));
   assert.equal(json.json.entries[0].batch_id, `batch-${batch.id}`);
   assert.equal(json.json.entries[0].position, 1);
   assert.equal(json.json.entries[0].eta_s, 20);
@@ -438,9 +438,9 @@ test("F9 S12: claimed batch and projected entries match status text and JSON", a
   assert.equal(json.json.entries[2].batch_id, `projected-${third.id}`);
   assert.equal(json.json.entries[2].position, 3);
   assert.equal(json.json.entries[2].eta_s, 40);
-  assert.equal(json.json.entries[3].batch_id, `projected-${fourth.id}`);
+  assert.equal(json.json.entries[3].batch_id, `projected-${third.id}`);
   assert.equal(json.json.entries[3].position, 4);
-  assert.equal(json.json.entries[3].eta_s, 60);
+  assert.equal(json.json.entries[3].eta_s, 40);
   const mcp = await mcpCall(p, "merge_queue_status");
   assert.deepEqual(comparable(mcp.structuredContent), comparable(json.json));
   const waited = await maestro(p, ["queue", "wait", "--pr", "482", "--for", "0"]);

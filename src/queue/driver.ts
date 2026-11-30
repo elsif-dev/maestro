@@ -678,6 +678,16 @@ async function takeOverBisect(
       },
       restackSurvivors: (batchId, tree) => restackSurvivors(ctx.store, batchId, tree, stack, identity,
         ctx.cfg.mainCheckout, { now: ctx.now }, { repo: ctx.cfg.mainCheckout, mainRef, env: ctx.env }),
+      memberChecks: async entry => {
+        const client = prClient({ repo: resolveRepo(ctx.cfg, ctx.cfg.mainCheckout, ctx.env), env: ctx.env });
+        const pull = await client.get(entry.pr);
+        return client.checks(pull.head);
+      },
+      checkPoll: {
+        deadlineAt,
+        intervalMs: ctx.cfg.pr.interval_s * 1000,
+        appearMs: ctx.cfg.pr.appear_s * 1000,
+      },
     };
     prepared = { stack, headManifest, mergeDeps };
     return prepared;
@@ -814,6 +824,10 @@ async function takeOverBisect(
     writeLine(`[BISECT] batch ${batch.id}: ${result.kind}${result.kind === "done" ? "" : ` (${result.reason})`}`);
     if (result.kind === "stop") return { kind: "exit" };
     if (result.kind === "done") return { kind: "continue" };
+    if (result.kind === "handoff" && result.reason === "checks_pending") {
+      continueGeneration(ctx, driverId, generation);
+      return { kind: "restart" };
+    }
     // A reviewer removal keeps the `precondition` string but is not F6's empty handoff.
     // needs_retest and removal_entry_id are not part of the progress snapshot.
     const settled = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });

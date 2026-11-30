@@ -27,6 +27,11 @@ export function git(checkout: string, env: Record<string, string>, ...args: stri
   }
 }
 
+/** Fetches `mainRef` from `origin` so a later `origin/<mainRef>` read sees its current tip. */
+export function fetchOrigin(checkout: string, env: Record<string, string>, mainRef: string): void {
+  git(checkout, env, "fetch", "origin", mainRef);
+}
+
 export function gitWithInput(checkout: string, env: Record<string, string>, input: string, ...args: string[]): string {
   try {
     return execFileSync("git", ["-C", checkout, ...args], { env, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();

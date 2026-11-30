@@ -188,11 +188,10 @@ const batchSection = (): string => {
   return start < 0 ? "" : skill.slice(start, skill.indexOf("Headless command rules", start));
 };
 
-test("F11: the depth-1 path keeps today's nine solo steps and this build always takes it", () => {
+test("F11: the depth-1 path keeps today's nine solo steps", () => {
   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) assert.match(skill, new RegExp(`^${n}\\. `, "m"), `solo step ${n}`);
   const head = skill.slice(0, skill.indexOf("1. "));
   assert.match(head, /queue of depth 1[^\n]*`merge-queue:solo`[^\n]*steps 1–9/i);
-  assert.match(head, /This build's `merge_queue_next` claims one entry/);
   assert.ok(skill.indexOf("## Batch of two or more members") > skill.indexOf("9. Record every outcome"), "batch section follows the solo steps");
 });
 
@@ -233,6 +232,27 @@ test("F11: the batch section covers the merge and the post-merge tree comparison
   assert.match(batch, /compares `main`'s tree with that member's expected prefix tree/);
   assert.match(batch, /`TREE MISMATCH`/);
   assert.match(batch, /`closed`[\s\S]*`stop`[\s\S]*`handoff`/);
+});
+
+// T363 (#363): the claim shape is now `batch_id`/members/`stack_worktree`, and the batch
+// section gets the same one-extra-reviewer rule as solo step 6.
+test("T363: the intro names the batch claim shape and routes by whether it has members", () => {
+  const head = skill.slice(0, skill.indexOf("1. "));
+  assert.match(head, /`batch_id`/);
+  assert.match(head, /`pr`[^\n]*owner worktree[^\n]*`branch`/i);
+  assert.match(head, /`stack_worktree`/);
+  assert.match(head, /with `members`[^\n]*batch section/i);
+  assert.match(head, /without `members`[^\n]*(?:solo )?steps 1–9/i);
+  assert.doesNotMatch(skill, /This build's `merge_queue_next` claims one entry/);
+});
+
+test("T363: the batch section allows one extra reviewer after an inconclusive or sandbox-only not-approve, refuses a third, and bounces a second through F7", () => {
+  const batch = batchSection();
+  assert.match(batch, /not-approve rests only on being unable to run tests or on (?:another|a) sandbox\/environment limit/i);
+  assert.match(batch, /re-dispatch (?:that member's )?reviewer once/i);
+  assert.match(batch, /a third (?:reviewer )?(?:dispatch|run) (?:is|for that member is) refused/i);
+  assert.match(batch, /second (?:run is also inconclusive|not-approve)[^\n]*bounce[^\n]*(?:restack|F7)/i);
+  assert.doesNotMatch(batch, /step 6's inconclusive-reviewer re-dispatch does not apply/);
 });
 
 test("F11: the batch section covers F6 resolve, F7 removal retest and F8 resume", () => {

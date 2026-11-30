@@ -7,6 +7,7 @@ import { tempDir } from "../helpers/tmp.ts";
 import type { MergeQueueBatch } from "../../src/store/store.ts";
 import type { BatchMergeDeps, MergeBoundary } from "../../src/queue/boundaries.ts";
 import { mergeStack } from "../../src/queue/batch-merge.ts";
+import { batchAttemptFingerprint } from "../../src/queue/retest-dispatch.ts";
 
 type F7Batch = MergeQueueBatch & { needs_retest?: number; removal_entry_id?: number };
 function f7Batch(batch: MergeQueueBatch | undefined): F7Batch {
@@ -517,15 +518,20 @@ test("S21: reviewerRejection findings, default reason and multi-rejection draini
 
   const y = fixture(t, 1, { skipReviewIndex: [0] });
   const yEntry = y.entries[0]!;
+  const yBatch = y.f.store.mergeQueue.batches.readOpen({ id: y.batch.id })!;
+  const yTags = { queue_batch_id: String(yBatch.id), queue_attempt: batchAttemptFingerprint(yBatch) };
   assert.equal(y.f.store.mergeQueue.batches.attachReviewRun(y.batch.id, yEntry.id, "rr-empty", 6), true);
-  insertReviewerRun(y, "rr-empty", yEntry.worktree, "");
-  const defaultReason = await reviewerRejection(y.f.store, y.f.store.mergeQueue.batches.readOpen({ id: y.batch.id })!, y.f.store.mergeQueue.get(yEntry.id)!);
-  assert.equal(defaultReason, "reviewer verdict is not approve");
+  y.f.store.insertRun({ id: "rr-empty", role: "reviewer", requested_tier: "t", label: "", tags: yTags, brief_path: "b",
+    checkout: yEntry.worktree, cwd: yEntry.worktree, timeout_s: 60, created_at: 1, status: "done", concluded_at: 7, report: { result: "" } });
+  y.f.store.insertRun({ id: "rr-empty-2", role: "reviewer", requested_tier: "t", label: "", tags: yTags, brief_path: "b",
+    checkout: yEntry.worktree, cwd: yEntry.worktree, timeout_s: 60, created_at: 2, status: "done", concluded_at: 8, report: { result: "verdict: changes\nsome finding" } });
+  const defaultReason = await reviewerRejection(y.f.store, yBatch, yEntry);
+  assert.equal(defaultReason, "reviewer inconclusive: reviewer verdict is not approve");
 
   const z = fixture(t, 1, { skipReviewIndex: [0] });
   const zEntry = z.entries[0]!;
   assert.equal(z.f.store.mergeQueue.batches.attachReviewRun(z.batch.id, zEntry.id, "rr-multiline", 6), true);
-  insertReviewerRun(z, "rr-multiline", zEntry.worktree, "line one\nline two");
+  insertReviewerRun(z, "rr-multiline", zEntry.worktree, "verdict: changes\nline one\nline two");
   const multiline = await reviewerRejection(z.f.store, z.f.store.mergeQueue.batches.readOpen({ id: z.batch.id })!, z.f.store.mergeQueue.get(zEntry.id)!);
   assert.equal(typeof multiline, "string");
   assert.equal(multiline!.includes("\n"), false);
@@ -535,8 +541,8 @@ test("S21: reviewerRejection findings, default reason and multi-rejection draini
   const first = w.entries[0]!, second = w.entries[1]!;
   assert.equal(w.f.store.mergeQueue.batches.attachReviewRun(w.batch.id, first.id, "rr-first", 6), true);
   assert.equal(w.f.store.mergeQueue.batches.attachReviewRun(w.batch.id, second.id, "rr-second", 6), true);
-  insertReviewerRun(w, "rr-first", first.worktree, "nope-1");
-  insertReviewerRun(w, "rr-second", second.worktree, "nope-2");
+  insertReviewerRun(w, "rr-first", first.worktree, "verdict: changes\nnope-1");
+  insertReviewerRun(w, "rr-second", second.worktree, "verdict: changes\nnope-2");
   const findingsFirst = await reviewerRejection(w.f.store, w.batch, first);
   const findingsSecond = await reviewerRejection(w.f.store, w.batch, second);
   assert.equal(typeof findingsFirst, "string");

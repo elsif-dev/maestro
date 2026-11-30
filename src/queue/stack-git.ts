@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { StackBoundary, StackApplyResult } from "./boundaries.ts";
 import { isEmptyStub } from "../runtimes/claude-stubs.ts";
@@ -44,6 +44,100 @@ function requiredTree(cwd: string): string {
 function conflictedPaths(cwd: string): string[] {
   const out = git(cwd, "diff", "--name-only", "--diff-filter=U", "-z");
   return [...new Set(out.split("\0").filter(Boolean))].sort();
+}
+
+const lockfileCommands: Record<string, { command: string; args: string[] }> = {
+  "package-lock.json": { command: "npm", args: ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"] },
+  "yarn.lock": { command: "yarn", args: ["install", "--mode=update-lockfile"] },
+  "pnpm-lock.yaml": { command: "pnpm", args: ["install", "--lockfile-only", "--ignore-scripts"] },
+  "Gemfile.lock": { command: "bundle", args: ["lock"] },
+  "Cargo.lock": { command: "cargo", args: ["generate-lockfile"] },
+  "poetry.lock": { command: "poetry", args: ["lock", "--no-update"] },
+  "uv.lock": { command: "uv", args: ["lock"] },
+  "go.sum": { command: "go", args: ["mod", "tidy"] },
+  "mix.lock": { command: "mix", args: ["deps.get"] },
+};
+
+function resolveLockfiles(cwd: string, paths: string[], options: Options): string | undefined {
+  const commands = new Map<string, { command: string; args: string[] }>();
+  for (const path of paths) {
+    const command = lockfileCommands[path.split("/").at(-1)!];
+    if (!command) return undefined;
+    commands.set(command.command, command);
+  }
+  if (!paths.length) return undefined;
+  try {
+    for (const path of paths) {
+      git(cwd, "checkout", "--ours", "--", path);
+      git(cwd, "add", "--", path);
+    }
+    for (const { command, args } of commands.values()) {
+      execFileSync(command, args, {
+        cwd, stdio: ["ignore", "pipe", "pipe"],
+        ...(options.env === undefined ? {} : { env: options.env }),
+      });
+    }
+    if (conflictedPaths(cwd).length) return undefined;
+    const changed = git(cwd, "diff", "--name-only").split("\n").filter(Boolean);
+    if (changed.some(path => !paths.includes(path))) return undefined;
+    for (const path of paths) {
+      const contents = readFileSync(join(cwd, path), "utf8");
+      if (/^(<<<<<<<|=======|>>>>>>>)(?: |$)/m.test(contents)) return undefined;
+    }
+    git(cwd, "add", "--", ...paths);
+    git(cwd, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "commit", "--no-edit");
+    return requiredTree(cwd);
+  } catch {
+    return undefined;
+  }
+}
+
+function appendResolution(cwd: string, path: string): string | undefined {
+  try {
+    git(cwd, "checkout", "--conflict=diff3", "--", path);
+    const content = readFileSync(join(cwd, path), "utf8");
+    const lines = content.split("\n");
+    const before: string[] = [];
+    const ours: string[] = [];
+    const theirs: string[] = [];
+    const after: string[] = [];
+    let state: "before" | "ours" | "ancestor" | "theirs" | "after" = "before";
+    let count = 0;
+    for (const line of lines) {
+      if (line.startsWith("<<<<<<< ") && state === "before") { count++; state = "ours"; continue; }
+      if (line.startsWith("||||||| ") && state === "ours") { state = "ancestor"; continue; }
+      if (line === "=======" && state === "ancestor") { state = "theirs"; continue; }
+      if (line.startsWith(">>>>>>> ") && state === "theirs") { state = "after"; continue; }
+      if (state === "before") before.push(line);
+      else if (state === "ours") ours.push(line);
+      else if (state === "ancestor") return undefined;
+      else if (state === "theirs") theirs.push(line);
+      else after.push(line);
+    }
+    if (count !== 1 || state !== "after" || !ours.length || !theirs.length) return undefined;
+    if (before.some(line => line.startsWith("<<<<<<< ") || line.startsWith("||||||| ") || line === "=======" || line.startsWith(">>>>>>> "))) return undefined;
+    const mergeBase = git(cwd, "merge-base", "HEAD", "MERGE_HEAD");
+    const anchor = (revision: string): number | undefined => {
+      const diff = git(cwd, "diff", "-U0", mergeBase, revision, "--", path);
+      const diffLines = diff.split("\n");
+      const hunks = diffLines.filter(line => line.startsWith("@@ "));
+      const hunkIndex = diffLines.findIndex(line => line.startsWith("@@ "));
+      const hunkLines = diffLines.slice(hunkIndex + 1);
+      if (hunks.length !== 1 || hunkLines.some(line => line.startsWith("-") || line.startsWith(" "))) return undefined;
+      if (hunkLines.some(line => line.startsWith("+") && /^\s*(?:import\b|from\s+\S+\s+import\b|export\s+.*\bfrom\b|#include\b|require\b|use\s+)/.test(line.slice(1)))) return undefined;
+      const match = /^@@ -(\d+)(?:,0)? \+\d+(?:,\d+)? @@/.exec(hunks[0]!);
+      return match ? Number(match[1]) : undefined;
+    };
+    const oursAnchor = anchor("HEAD");
+    const theirsAnchor = anchor("MERGE_HEAD");
+    if (oursAnchor === undefined || oursAnchor !== theirsAnchor) return undefined;
+    if (after.some(line => line.startsWith("<<<<<<< ") || line.startsWith("||||||| ") || line === "=======" || line.startsWith(">>>>>>> "))) return undefined;
+    const resolved = [...before, ...ours, ...theirs, ...after].join("\n");
+    writeFileSync(join(cwd, path), resolved);
+    return resolved;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createStackGitBoundary(options: Options): StackBoundary<Entry> & { sourceHead(entry: Entry): string } {
@@ -159,7 +253,26 @@ export function createStackGitBoundary(options: Options): StackBoundary<Entry> &
       } catch (error) {
         const paths = conflictedPaths(stackPath);
         if (paths.length === 0) throw error;
-        git(stackPath, "merge", "--abort");
+        const isLockfileSet = paths.every(path => Object.hasOwn(lockfileCommands, path.split("/").at(-1)!));
+        const lockTree = isLockfileSet ? resolveLockfiles(stackPath, paths, options) : undefined;
+        if (lockTree) return { class: "trivial", paths, tree: lockTree };
+        if (!isLockfileSet) {
+          const resolved: string[] = [];
+          for (const path of paths) {
+            if (appendResolution(stackPath, path) === undefined) break;
+            resolved.push(path);
+          }
+          if (resolved.length === paths.length) {
+            try {
+              git(stackPath, "add", "--", ...paths);
+              git(stackPath, "-c", "user.name=Maestro", "-c", "user.email=maestro@local", "commit", "--no-edit");
+              return { class: "trivial", paths, tree: requiredTree(stackPath) };
+            } catch {
+              // Fall through to abort an incomplete resolution.
+            }
+          }
+        }
+        try { git(stackPath, "merge", "--abort"); } catch { /* keep the original conflict result */ }
         return { class: "non_trivial", paths };
       }
       return { class: "clean", paths: [], tree: requiredTree(stackPath) };
