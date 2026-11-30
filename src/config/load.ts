@@ -19,6 +19,7 @@ import {
   ConfigSchema,
   LocalConfigSchema,
   MERGE_QUEUE_ROLE,
+  credentialEnvName,
   formatIssues,
   type Config,
   type Role,
@@ -118,6 +119,25 @@ function validate(data: Obj, file: string, local: Obj | undefined, base: PromptB
   return { parsed: parsed.success ? parsed.data : undefined, errors };
 }
 
+/**
+ * config.yml is committed, so its `env:` maps may not carry credentials (#379). Names that look
+ * like one belong in config.local.yml or env_passthrough instead.
+ */
+function committedCredentialErrors(data: Obj): string[] {
+  const errors: string[] = [];
+  const check = (where: string, env: unknown) => {
+    if (!env || typeof env !== "object" || Array.isArray(env)) return;
+    for (const name of Object.keys(env)) {
+      if (credentialEnvName(name)) {
+        errors.push(`${COMMITTED}: ${where}.env.${name}: ${name} looks like a credential; set it in config.local.yml or list it in env_passthrough, never in the committed config.yml`);
+      }
+    }
+  };
+  if (Array.isArray(data.tiers)) for (const t of data.tiers as Obj[]) if (t && typeof t === "object") check(`tiers.${String(t.name)}`, t.env);
+  if (data.roles && typeof data.roles === "object") for (const [name, r] of Object.entries(data.roles as Obj)) if (r && typeof r === "object") check(`roles.${name}`, (r as Obj).env);
+  return errors;
+}
+
 /** Read only the historical opt-in field; old prompts and roles are not current config inputs. */
 export function parseCommittedAutoApprove(text: string): AutoApproveStage[] {
   const document = parseDocument(text);
@@ -178,6 +198,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
   const committed = applyBuiltins(base.data, builtins, () => COMMITTED);
   if (committed.errors.length) throw new ConfigError(committed.errors);
   const first = validate(committed.data, COMMITTED, undefined, promptBase);
+  first.errors.push(...committedCredentialErrors(base.data));
   if (first.errors.length) throw new ConfigError(first.errors);
 
   let final = first.parsed!;
@@ -209,6 +230,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     const tier: Tier = { name: t.name, runtime: t.runtime, models: t.models, context: t.context };
     if (t.health !== undefined) tier.health = t.health;
     if (t.price !== undefined) tier.price = t.price;
+    if (t.env !== undefined && Object.keys(t.env).length) tier.env = t.env;
     return tier;
   });
   const weights = normalizeWeights(final.weights, tiers.map((t) => t.name));
@@ -220,6 +242,7 @@ export function loadConfig(cwd: string, env: Record<string, string | undefined> 
     const role: Role = { name, description: r.description, access: r.access, grants: r.grants, worktree: r.worktree, prompt: append === undefined ? prompt : `${prompt}\n\n${append}` };
     if (r.floor !== undefined) role.floor = r.floor;
     if (r.prepare?.length) role.prepare = r.prepare;
+    if (r.env !== undefined && Object.keys(r.env).length) role.env = r.env;
     if (r.weight !== undefined) role.weight = r.weight;
     if (r.default_tier !== undefined) {
       role.default_tier = r.default_tier;

@@ -19,7 +19,7 @@ const KEEP = new Set(["HOME", "USER", "SHELL", "TERM", "PWD", "OLDPWD", "SHLVL",
 export function resolveLoginEnv(
   env: Record<string, string>,
   cwd: string,
-  o: { node: string; timeoutMs?: number },
+  o: { node: string; timeoutMs?: number; keep?: Iterable<string> },
 ): Record<string, string> {
   const shell = env.SHELL;
   if (!shell) return env;
@@ -40,10 +40,12 @@ export function resolveLoginEnv(
   } catch {
     return env;
   }
+  // `keep`: vars the config's `env:` set (#379); an explicit config value beats the user's rc.
+  const keep = new Set(o.keep ?? []);
   const out = { ...env };
   for (const key of Object.keys(env)) {
     const value = resolved[key];
-    if (KEEP.has(key) || key.startsWith("MAESTRO_") || typeof value !== "string") continue;
+    if (KEEP.has(key) || keep.has(key) || key.startsWith("MAESTRO_") || typeof value !== "string") continue;
     out[key] = key === "PATH" ? mergePath(value, env.PATH ?? "") : value;
   }
   return out;

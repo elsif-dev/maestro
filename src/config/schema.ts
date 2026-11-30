@@ -19,6 +19,8 @@ export type Tier = {
   context: number;
   health?: string;
   price?: Price;
+  /** Extra worker env for this tier (#379); a role's `env` overrides it key by key. */
+  env?: Record<string, string>;
 };
 /** `host_commands` are Bash patterns that need host services such as a localhost database. */
 export type Grants = { network: boolean; writable: string[]; hooks: boolean; issues: boolean; host_commands?: string[]; queue?: boolean; signoff?: boolean };
@@ -39,6 +41,8 @@ export type Role = {
   worktree: boolean;
   /** Host-side commands run in the run's cwd before each attempt's worker starts. */
   prepare?: string[];
+  /** Extra worker env for this role (#379); overrides the tier's `env` key by key. */
+  env?: Record<string, string>;
   prompt: string;
 };
 export type PrConfig = { max_rounds: number; rerun_cap: number; max_passes: number; interval_s: number; appear_s: number; stuck_s: number; user_facing_paths: string[] };
@@ -121,6 +125,40 @@ const PriceSchema = z.strictObject({
   cache_write_1h: Rate.optional(),
 });
 
+export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/**
+ * Worker env names `env:` may never set: Maestro's own variables, the variables each runtime and
+ * its sandbox read for config or credentials, and the loader and shell hooks that would let a
+ * value run code before the sandbox applies (#379).
+ */
+const RESERVED_ENV_PREFIXES = ["MAESTRO_", "CLAUDE_", "ANTHROPIC_", "CODEX_", "OPENAI_", "OPENCODE_", "GROK_", "XAI_", "LD_", "DYLD_", "GIT_CONFIG", "NPM_CONFIG_"];
+const RESERVED_ENV_NAMES = new Set([
+  "PATH", "HOME", "USER", "SHELL", "TERM", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+  "TMPDIR", "IS_SANDBOX", "NODE_OPTIONS", "NODE_PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS", "SHELLOPTS", "BASHOPTS",
+  "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "GIT_DIR", "GIT_WORK_TREE", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK",
+]);
+/** Names that look like credentials: refused in the committed config.yml, allowed in config.local.yml. */
+const CREDENTIAL_ENV_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|AUTH)/i;
+
+export function reservedEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return RESERVED_ENV_NAMES.has(upper) || RESERVED_ENV_PREFIXES.some((p) => upper.startsWith(p));
+}
+export function credentialEnvName(name: string): boolean {
+  return CREDENTIAL_ENV_RE.test(name);
+}
+
+const ENV_VALUE_MSG = "must be a string, number or boolean";
+const EnvMap = z
+  .record(z.string(), z.union([z.string(), z.number(), z.boolean()], { error: ENV_VALUE_MSG }).transform(String))
+  .superRefine((env, ctx) => {
+    for (const [name, value] of Object.entries(env)) {
+      if (!ENV_NAME_RE.test(name)) ctx.addIssue({ code: "custom", path: [name], message: `${name} must match [A-Za-z_][A-Za-z0-9_]*` });
+      else if (reservedEnvName(name)) ctx.addIssue({ code: "custom", path: [name], message: `${name} is reserved: env may not set Maestro, runtime, sandbox or loader variables` });
+      if (value.includes("\0")) ctx.addIssue({ code: "custom", path: [name], message: "must not contain a NUL byte" });
+    }
+  });
+
 const TierName = Name.refine((n) => n !== "controller", 'name "controller" is reserved')
   .refine((n) => n !== "watch", "tier name watch is reserved");
 
@@ -131,6 +169,7 @@ const TierBody = {
   context: z.number(CTX_MSG).int(CTX_MSG).positive(CTX_MSG),
   health: z.url({ protocol: /^https?$/, error: "must be an http(s) URL" }).optional(),
   price: PriceSchema.optional(),
+  env: EnvMap.optional(),
 };
 
 export const TierSchema = z.strictObject({ name: TierName, ...TierBody }).superRefine((t, ctx) => {
@@ -166,6 +205,7 @@ export const RoleObject = z.strictObject({
   prompt_append_file: z.string().min(1).optional(),
   worktree: z.boolean(BOOL_MSG).default(false),
   prepare: z.array(z.string().trim().min(1, "is empty")).optional(),
+  env: EnvMap.optional(),
 });
 
 export const RoleSchema = RoleObject.superRefine((r, ctx) => {

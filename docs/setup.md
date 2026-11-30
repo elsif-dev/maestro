@@ -136,6 +136,26 @@ Set `worktree: true` on a `docs` or `write` role to isolate its run. Override th
 
 Maestro creates the worktree at `.maestro/worktrees/<run-id>` on branch `maestro/<run-id>`, based on the dispatcher's checkout HEAD. Uncommitted changes are not copied. When the run concludes, Maestro commits leftover changes, removes the worktree and keeps the branch. Review the report's `worktree.base` and `worktree.branch` with `git diff <base>..<branch>`, then merge the branch when ready.
 
+### Set worker environment variables
+
+Workers start with an allowlisted environment, plus any variables named in the top-level `env_passthrough` that the Maestro server's own environment has. To set a variable to a fixed value, give a tier or a role an `env` map:
+
+```yaml
+tiers:
+  - name: free-cloud
+    runtime: opencode
+    models: [opencode/some-model]
+    context: 128000
+    env: {MIX_OS_CONCURRENCY_LOCK: 0}   # Mix's TCP lock fails with eperm in the OpenCode sandbox
+roles:
+  qa:
+    env: {MIX_ENV: test}
+```
+
+Maestro applies the passthrough variables first, then the tier's `env`, then the role's `env`, so a role's value wins over its tier's. The variables also reach the attempt's `setup`, `prepare` and `--test` commands, and your shell's rc file cannot change them when the runner refreshes the env (see below). Numbers and booleans become strings. Names must match `[A-Za-z_][A-Za-z0-9_]*`. Maestro rejects a name that could weaken the sandbox or approvals: its own `MAESTRO_*` variables, the runtimes' `CLAUDE_*`, `ANTHROPIC_*`, `CODEX_*`, `OPENAI_*`, `OPENCODE_*`, `GROK_*` and `XAI_*` variables, `PATH`, `HOME`, `IS_SANDBOX`, and loader and shell hooks such as `LD_*`, `NODE_OPTIONS` and `BASH_ENV`. (See `src/config/schema.ts`.)
+
+Because `.maestro/config.yml` is committed, its `env` maps may not contain names that look like credentials (containing `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `AUTH` and similar). Put those in `config.local.yml`, or list them in `env_passthrough`. In `config.local.yml`, a tier's or role's `env` adds to the one in `config.yml` key by key instead of replacing it.
+
 ### Prepare a role on the host
 
 Some build tools need write access to sources that a `docs` role keeps read-only. For example, Mix touches stale sources while it compiles, so `mix compile` in the sandbox fails with `could not touch "lib/...": read-only file system` after a merge changes `lib/`. List the commands that need that access in the role's `prepare`. Only `docs` and `write` roles can use `prepare`:
