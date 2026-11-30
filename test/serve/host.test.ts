@@ -138,6 +138,20 @@ test('docs port zero binds an ephemeral listener and persists its assigned port'
   assert.match(await response.text(), /ephemeral-port-docs/);
 });
 
+test('concurrent docs port zero registrations for one root share the first bound listener', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-ephemeral-race-');
+  const host = await createServeHost(baseOptions(stateDir, await reservePort()));
+  t.after(() => host.close());
+  const project = realProject('ephemeral-port-race');
+  t.after(() => project.store.close());
+  const reg = { root: project.root, main: project.root, branch: 'main', docsPort: 0 };
+  const [first, second] = await Promise.all([host.register(reg), host.register(reg)]);
+  assert.equal(second.port, first.port);
+  assert.equal(second.started, false);
+  assert.deepEqual((await host.registrations()).map((item) => item.docsPort), [first.port]);
+  assert.equal((await fetch(`${first.url}/docs/welcome.md?raw`)).status, 200);
+});
+
 test('S3 docs and UX requests use each registration root and its project configuration', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s3-');
   const host = await createServeHost(baseOptions(stateDir, await reservePort()));
