@@ -2,11 +2,14 @@ import type { MergeQueueBatch, MergeQueueBatchMember, QueueEntry } from "../stor
 import type { BatchMergeDeps, BatchMergeResult, MergeBoundary, MergeStackResult } from "./boundaries.ts";
 import { removeMemberAndRetest, reviewerRejection, type RemovalDeps } from "./member-removal.ts";
 import { transition } from "./queue.ts";
+import { judge } from "../pr/checks.ts";
 
 type Deps = MergeBoundary & BatchMergeDeps;
 type MergeStop = Extract<MergeStackResult, { kind: "stop" }>;
 type MemberPrefix = { entryId: number; expectedTree: string };
 const precondition = { kind: "handoff" as const, reason: "precondition" as const };
+export const CHECK_POLL_BOUND_MS = 15 * 60 * 1000;
+export const CHECK_POLL_INTERVAL_MS = 30_000;
 
 function terminalState(state: string | undefined): boolean {
   return state === "merged" || state === "failed" || state === "bounced" || state === "dequeued";
@@ -259,6 +262,38 @@ async function mergeMembers(
     const actual = readMain(deps);
     if (!actual) return precondition;
     if (actual !== base) return handoffExternalMove(deps, batch.id, actual);
+    if (deps.memberChecks && entry.state !== "merging") {
+      const poll = deps.checkPoll;
+      const startedAt = clock.now();
+      const boundMs = poll?.boundMs ?? CHECK_POLL_BOUND_MS;
+      const intervalMs = poll?.intervalMs ?? CHECK_POLL_INTERVAL_MS;
+      const appearMs = poll?.appearMs ?? 600_000;
+      const sleep = poll?.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+      for (;;) {
+        const elapsed = clock.now() - startedAt;
+        if ((poll?.deadlineAt !== undefined && clock.now() >= poll.deadlineAt) || elapsed >= boundMs) {
+          return { kind: "handoff", reason: "checks_pending" };
+        }
+        let checks;
+        try { checks = await deps.memberChecks(entry); }
+        catch { return { kind: "handoff", reason: "read_error" }; }
+        const checkedAt = clock.now();
+        if ((poll?.deadlineAt !== undefined && checkedAt >= poll.deadlineAt) || checkedAt - startedAt >= boundMs) {
+          return { kind: "handoff", reason: "checks_pending" };
+        }
+        const verdict = judge([...checks], { elapsedMs: checkedAt - startedAt, appearMs });
+        if (verdict === "red") {
+          const names = checks.filter(check => check.state === "fail").map(check => check.name).join(", ");
+          const reason = `checks: checks failed: ${names}`;
+          return removalHandoff(batch, entry.id, { kind: "bounced", reason }, deps, "gate_refused");
+        }
+        if (verdict === "green" || verdict === "no_checks") break;
+        await sleep(intervalMs);
+      }
+      const afterPoll = readMain(deps);
+      if (!afterPoll) return precondition;
+      if (afterPoll !== base) return handoffExternalMove(deps, batch.id, afterPoll);
+    }
     if (entry.state !== "merging") transition(store, clock.now(), entry.pr, "merging");
     const result = await deps.prMerge(entry);
     const failed = result.gates.filter(gate => !gate.ok);

@@ -6,7 +6,7 @@ import { realRedReason } from "./verdict.ts";
 export type ResolveResult =
   | { kind: "done" }
   | { kind: "stop"; reason: "confirmed_mismatch" | "pending_comparison" | "uncertain_merge" | "aborted" }
-  | { kind: "handoff"; reason: "external_move" | "gate_refused" | "read_error" | "precondition" };
+  | { kind: "handoff"; reason: "external_move" | "gate_refused" | "read_error" | "precondition" | "checks_pending" };
 
 type DispatchQa = {
   entryIds: readonly number[];
