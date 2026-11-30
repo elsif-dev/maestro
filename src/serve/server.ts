@@ -70,13 +70,14 @@ function boundTree(root: string, budget = { entries: 0, bytes: 0 }): void {
         if (entry.isSymbolicLink()) continue;
         const path = join(dir, entry.name);
         if (entry.isDirectory()) { visit(path, depth + 1); continue; }
-        // Index pages read only markdown; everything else is streamed or
-        // read on its own request, so only markdown counts toward the walk.
-        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+        // Index pages buffer only markdown and rounds.jsonl metadata; every
+        // other file is streamed or read on its own request, so only those
+        // count toward the walk.
+        if (!entry.isFile() || !(entry.name.endsWith('.md') || entry.name.endsWith('.jsonl'))) continue;
         const size = statSync(path).size;
         if (size > MAX_DOCUMENT_BYTES) throw new ServeLimitError('document size limit', `${MAX_DOCUMENT_BYTES} bytes`, path, `is ${size} bytes`);
         budget.bytes += size;
-        if (budget.bytes > MAX_WALK_DOCUMENT_BYTES) throw new ServeLimitError('markdown total limit', `${MAX_WALK_DOCUMENT_BYTES} bytes`, root, `holds over ${MAX_WALK_DOCUMENT_BYTES} bytes of markdown`);
+        if (budget.bytes > MAX_WALK_DOCUMENT_BYTES) throw new ServeLimitError('buffered document total limit', `${MAX_WALK_DOCUMENT_BYTES} bytes`, root, `holds more markdown and metadata than that`);
       }
     } finally { handle.closeSync(); }
   };

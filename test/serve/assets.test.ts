@@ -135,3 +135,14 @@ test('#371 a limit error has a readable body naming the limit, its value and the
     assert.match(index.body.toString(), /document size limit.*2097152 bytes.*huge\.md/s);
   });
 });
+
+test('#371 buffered review metadata (rounds.jsonl) stays capped and the 413 names it', async () => {
+  const root = tempDir('maestro-serve-rounds-cap-');
+  const dir = review(root, 'shots');
+  writeFileSync(join(dir, 'rounds.jsonl'), 'x'.repeat(2 * 1024 * 1024 + 1));
+  await withServer(root, async (get) => {
+    const index = await get('/ux/shots/');
+    assert.equal(index.status, 413);
+    assert.match(index.body.toString(), /document size limit.*2097152 bytes.*ux\/shots\/rounds\.jsonl/s);
+  });
+});
