@@ -241,6 +241,7 @@ test("F11: the batch section covers F6 resolve, F7 removal retest and F8 resume"
   assert.match(batch, /consumes the stored (?:F4 )?class[^\n]*no (?:duplicate|second) qa/i);
   assert.match(batch, /one (?:more|retry) qa of the same stack on the same base/i);
   assert.match(batch, /both halves are green[^\n]*one confirming qa/i);
+  assert.match(batch, /second confirming inconclusive marks every member `failed` with the infra reason/);
   assert.match(batch, /`stop`[^\n]*(?:tree mismatch|abort)/);
   assert.match(batch, /not approve[^\n]*bounced[^\n]*restack/i);
   assert.match(batch, /keeps (?:its|that) approve[^\n]*own diff/i);
