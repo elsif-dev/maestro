@@ -2012,6 +2012,188 @@ test("continuation keeps batching disabled and status/wait JSON keys stable", as
   } finally { f.close(); p.store.close(); }
 });
 
+test("A2: a tagged extra reviewer recovers after a crash before replaceReviewRun", async t => {
+  await part(t, "a live tagged extra reviewer is adopted and the member is not bounced", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(tempDir("f8-a2-live-a-"));
+    const ownerB = realpathSync(tempDir("f8-a2-live-b-"));
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(981, "testing", ownerA, 1));
+      const b = f.store.mergeQueue.insert(queueRow(982, "testing", ownerB, 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
+      f.store.insertRun(runRow("review-first", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5,
+        report: { result: "unable to run tests: sandbox limit, listen EPERM" },
+        tags: { queue_child_of: "predecessor-run" },
+      }));
+      f.store.insertRun(runRow("review-extra-live", {
+        role: "reviewer", cwd: ownerA, status: "running",
+        tags: {
+          queue_child_of: "predecessor-run", queue_batch_id: String(batch.id),
+          queue_attempt: fingerprintOf(f.store.mergeQueue.batches.readOpen({ id: batch.id })!),
+          queue_review_extra: "1", queue_review_entry: String(a.id),
+        },
+      }));
+      f.store.insertRun(runRow("review-b", { role: "reviewer", cwd: ownerB, status: "done", concluded_at: 5, report: { result: "verdict: approve" } }));
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "review-first", 5), true);
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "review-b", 5), true);
+      f.store.mergeQueue.setLock({ driver_id: "a2-live", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        removalDeps: () => recordingRemoval(f.store, p.root),
+      }));
+      assert.deepEqual(result, { kind: "resume" }, "the live extra reviewer must not be bounced as a stale not-approve");
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.equal(open.members.find(member => member.entry_id === a.id)?.review_run_id, "review-extra-live",
+        "the pointer moves to the tagged extra run the crash never attached");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "the member is not bounced");
+      assert.ok(f.store.getRun("review-first"), "the first run row remains");
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "a concluded approving extra reviewer is adopted and the member is not bounced", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(tempDir("f8-a2-approve-a-"));
+    const ownerB = realpathSync(tempDir("f8-a2-approve-b-"));
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(983, "testing", ownerA, 1));
+      const b = f.store.mergeQueue.insert(queueRow(984, "testing", ownerB, 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
+      f.store.insertRun(runRow("review-first", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5,
+        report: { result: "inconclusive: ambiguous result" },
+        tags: { queue_child_of: "predecessor-run" },
+      }));
+      f.store.insertRun(runRow("review-extra-approve", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 7, report: { result: "verdict: approve" },
+        tags: {
+          queue_child_of: "predecessor-run", queue_batch_id: String(batch.id),
+          queue_attempt: fingerprintOf(f.store.mergeQueue.batches.readOpen({ id: batch.id })!),
+          queue_review_extra: "1", queue_review_entry: String(a.id),
+        },
+      }));
+      f.store.insertRun(runRow("review-b", { role: "reviewer", cwd: ownerB, status: "done", concluded_at: 5, report: { result: "verdict: approve" } }));
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "review-first", 5), true);
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "review-b", 5), true);
+      f.store.mergeQueue.setLock({ driver_id: "a2-approve", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        removalDeps: () => recordingRemoval(f.store, p.root),
+      }));
+      assert.deepEqual(result, { kind: "resume" });
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.equal(open.members.find(member => member.entry_id === a.id)?.review_run_id, "review-extra-approve",
+        "the pointer moves to the concluded approving extra run");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "the member is not bounced");
+      assert.ok(f.store.getRun("review-first"), "the first run row remains");
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "two tagged extra reviewers hold orphan_ambiguous and keep the pointer on the first run", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(tempDir("f8-a2-amb-a-"));
+    const ownerB = realpathSync(tempDir("f8-a2-amb-b-"));
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(985, "testing", ownerA, 1));
+      const b = f.store.mergeQueue.insert(queueRow(986, "testing", ownerB, 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
+      f.store.insertRun(runRow("review-first", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5,
+        report: { result: "unable to run tests: sandbox limit" },
+        tags: { queue_child_of: "predecessor-run" },
+      }));
+      const attempt = fingerprintOf(f.store.mergeQueue.batches.readOpen({ id: batch.id })!);
+      for (const id of ["review-extra-amb-1", "review-extra-amb-2"]) {
+        f.store.insertRun(runRow(id, {
+          role: "reviewer", cwd: ownerA, status: "running",
+          tags: {
+            queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt,
+            queue_review_extra: "1", queue_review_entry: String(a.id),
+          },
+        }));
+      }
+      f.store.insertRun(runRow("review-b", { role: "reviewer", cwd: ownerB, status: "done", concluded_at: 5, report: { result: "verdict: approve" } }));
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "review-first", 5), true);
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "review-b", 5), true);
+      f.store.mergeQueue.setLock({ driver_id: "a2-amb", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        removalDeps: () => recordingRemoval(f.store, p.root),
+      }));
+      assert.deepEqual(result, { kind: "hold", reason: "orphan_ambiguous" });
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.equal(open.members.find(member => member.entry_id === a.id)?.review_run_id, "review-first",
+        "ambiguity leaves the pointer on the first run; it does not pick either extra");
+      assert.equal(f.store.mergeQueue.get(a.id)?.state, "testing", "ambiguity holds; it does not bounce");
+    } finally { f.close(); p.store.close(); }
+  });
+
+  await part(t, "ambiguity on the reviewer slot blocks an otherwise-attachable qa orphan on the same batch", async () => {
+    const p = makeProject();
+    const f = createFakeDrain();
+    const ownerA = realpathSync(tempDir("f8-a2-qa-block-a-"));
+    const ownerB = realpathSync(tempDir("f8-a2-qa-block-b-"));
+    try {
+      const a = f.store.mergeQueue.insert(queueRow(987, "testing", ownerA, 1));
+      const b = f.store.mergeQueue.insert(queueRow(988, "testing", ownerB, 2));
+      const batch = f.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+      assert.equal(f.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+        { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" },
+      ], 4), true);
+      f.store.insertRun(runRow("predecessor-run", { role: "merge-queue", status: "done", concluded_at: 9 }));
+      f.store.insertRun(runRow("review-first", {
+        role: "reviewer", cwd: ownerA, status: "done", concluded_at: 5,
+        report: { result: "unable to run tests: sandbox limit" },
+        tags: { queue_child_of: "predecessor-run" },
+      }));
+      const attempt = fingerprintOf(f.store.mergeQueue.batches.readOpen({ id: batch.id })!);
+      for (const id of ["review-extra-blk-1", "review-extra-blk-2"]) {
+        f.store.insertRun(runRow(id, {
+          role: "reviewer", cwd: ownerA, status: "running",
+          tags: {
+            queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt,
+            queue_review_extra: "1", queue_review_entry: String(a.id),
+          },
+        }));
+      }
+      f.store.insertRun(runRow("review-b", { role: "reviewer", cwd: ownerB, status: "done", concluded_at: 5, report: { result: "verdict: approve" } }));
+      f.store.insertRun(runRow("orphan-qa-attachable", {
+        tags: { queue_child_of: "predecessor-run", queue_batch_id: String(batch.id), queue_attempt: attempt },
+      }));
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, a.id, "review-first", 5), true);
+      assert.equal(f.store.mergeQueue.batches.attachReviewRun(batch.id, b.id, "review-b", 5), true);
+      f.store.mergeQueue.setLock({ driver_id: "a2-qa-block", generation: 1, state: "running", run_id: "generation-run", heartbeat_at: 10 } as never);
+      const continueBatch = await loadContinueBatch();
+      const result = await continueBatch(bind(p, f, () => 10), continueDeps(f, {
+        mainTree: () => "base",
+        removalDeps: () => recordingRemoval(f.store, p.root),
+      }));
+      assert.deepEqual(result, { kind: "hold", reason: "orphan_ambiguous" });
+      const open = f.store.mergeQueue.batches.readOpen({ id: batch.id })!;
+      assert.equal(open.qa_run_id, undefined, "the qa slot stays unattached while another member's slot is ambiguous");
+      assert.equal(open.members.find(member => member.entry_id === a.id)?.review_run_id, "review-first", "the reviewer pointer is unchanged");
+    } finally { f.close(); p.store.close(); }
+  });
+});
+
 test("regression suites stay on F13 fakes", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const name of ["driver.test.ts", "resolve.test.ts", "abort-recovery.test.ts", "member-removal.test.ts", "batch-merge.test.ts"]) {

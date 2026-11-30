@@ -76,6 +76,26 @@ test("F2 S6 effective window stays one while BATCH_ENABLED is false", () => {
   assert.deepEqual(effectiveWindow([], 8, () => { throw new Error("empty queue"); }), []);
 });
 
+test("S6 effective window follows computeWindow once BATCH_ENABLED is true", () => {
+  assert.equal(BATCH_ENABLED, true);
+  for (const batchSize of [4, 8]) {
+    const entries = queued(9, 2, 7, 5, 3, 1, 6, 4, 8);
+    const isSolo = () => false;
+    assert.deepEqual(
+      effectiveWindow(entries, batchSize, isSolo).map(entry => entry.pr),
+      computeWindow(entries, batchSize, isSolo).map(entry => entry.pr),
+    );
+    assert.equal(effectiveWindow(entries, batchSize, isSolo).length, Math.min(batchSize, entries.length));
+
+    assert.deepEqual(
+      effectiveWindow(queued(7, 3, 9), batchSize, entry => entry.pr === 7).map(entry => entry.pr),
+      [7],
+    );
+
+    assert.deepEqual(effectiveWindow(queued(42), batchSize, () => false).map(entry => entry.pr), [42]);
+  }
+});
+
 test("S7 release gate keeps the live effective window at one", () => {
   assert.equal(BATCH_ENABLED, false);
   assert.deepEqual(effectiveWindow(queued(10, 11, 12), 8, () => false).map(entry => entry.pr), [10]);

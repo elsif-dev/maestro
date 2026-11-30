@@ -9,6 +9,7 @@ import { prClient } from "../../src/pr/github-pr.ts";
 import { resolveRepo } from "../../src/pr/repo.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
+import type { StackBoundary } from "../../src/queue/boundaries.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
@@ -1062,4 +1063,371 @@ test("F9 S11: a store read error is not replaced with a cached ETA", async t => 
   await mustReject(queueStatus(durations.ctx), /durations failed/, "queueStatus recentDurations");
   await mustReject(waitOn(durations.ctx, 3, 0), /durations failed/, "queueWait recentDurations");
   assert.notEqual((prior.entries[0] as EtaRow | undefined)?.eta_s, 0);
+});
+
+// --- T363 Task 1: S1-S4, heartbeat, A1 (batch claim through queueNext) ---
+
+type FakeStackCall = { op: "prepare" | "reprepare" | "apply" | "reset" | "checkout"; entryId?: number };
+type FakeStack = {
+  stack: StackBoundary<QueueEntry>;
+  calls: FakeStackCall[];
+  setMain(tree: string): void;
+  markExists(baseTree: string): void;
+  block(): { promise: Promise<void>; resolve(): void; reject(e?: unknown): void };
+};
+
+/** A minimal StackBoundary fake for queueNext's batch claim path. apply() always reports clean. */
+function fakeStack(initialMain: string): FakeStack {
+  const calls: FakeStackCall[] = [];
+  let main = initialMain;
+  let existsAt: string | undefined;
+  let gate: { promise: Promise<void>; resolve(): void; reject(e?: unknown): void } | undefined;
+  const wait = () => gate ? gate.promise : Promise.resolve();
+  const boundary = {
+    mainTree: () => main,
+    async prepareStack(_batchId: number, _path: string, baseTree: string) {
+      await wait();
+      if (existsAt !== undefined) throw new Error("merge queue: stack worktree already exists");
+      calls.push({ op: "prepare" });
+      existsAt = baseTree;
+    },
+    async reprepareStack(_batchId: number, _path: string, baseTree: string) {
+      await wait();
+      calls.push({ op: "reprepare" });
+      existsAt = baseTree;
+    },
+    ownerDirty: () => ({ dirty: false, paths: [] }),
+    async apply(entry: { id: number }) {
+      calls.push({ op: "apply", entryId: entry.id });
+      return { class: "clean" as const, paths: [], tree: `tree-${entry.id}` };
+    },
+    async resetStack() { calls.push({ op: "reset" }); },
+    async checkoutTree() { calls.push({ op: "checkout" }); },
+    removeStack() { /* no-op */ },
+  };
+  return {
+    stack: boundary as unknown as StackBoundary<QueueEntry>,
+    calls,
+    setMain(tree: string) { main = tree; },
+    markExists(baseTree: string) { existsAt = baseTree; },
+    block() { gate = Promise.withResolvers<void>(); return gate; },
+  };
+}
+
+type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry> };
+type BatchClaimResult = { entry: QueueEntry | null; warnings: string[]; batch_id?: string; members?: { pr: number; worktree: string; branch: string }[]; stack_worktree?: string };
+
+function callQueueNext(f: ReturnType<typeof fixture>, deps?: QueueNextDeps): Promise<BatchClaimResult> {
+  const fn = queueNext as unknown as (ctx: typeof f.ctx, o: { session: string; bin?: string }, deps?: QueueNextDeps) => Promise<BatchClaimResult>;
+  return fn(f.ctx, { session: "queue-session", bin: f.fake.bin }, deps);
+}
+
+function seedBatchableQueue(f: ReturnType<typeof fixture>, prs: readonly number[], branchOf: (pr: number) => string = pr => `b${pr}`): QueueEntry[] {
+  return prs.map((pr, i) => {
+    seedPr(f, pr, branchOf(pr));
+    return f.p.store.mergeQueue.insert({ pr, branch: branchOf(pr), worktree: f.p.root, report_to: "owner", enqueued_at: i + 1, state: "queued", updated_at: i + 1 });
+  });
+}
+
+function seedIncompleteBatch(f: ReturnType<typeof fixture>, prs: readonly number[], opts: { stackWorktree?: string; baseTree?: string } = {}): { entries: QueueEntry[]; batch: MergeQueueBatch } {
+  const entries = prs.map((pr, i) => {
+    seedPr(f, pr, `b${pr}`);
+    return f.p.store.mergeQueue.insert({ pr, branch: `b${pr}`, worktree: f.p.root, report_to: "owner", enqueued_at: i + 1, state: "integrating", updated_at: i + 1 });
+  });
+  const batch = f.p.store.mergeQueue.batches.open({
+    base_tree: opts.baseTree ?? "recover-base", entry_ids: entries.map(e => e.id), at: f.clock.now(),
+    ...(opts.stackWorktree ? { stack_worktree: opts.stackWorktree } : {}),
+  });
+  return { entries, batch };
+}
+
+test("S1: queueNext claims a four-entry window through claimBatch and buildStack", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [201, 202, 203, 204];
+  const entries = seedBatchableQueue(f, prs);
+  seedRunningLock(f);
+  const fake = fakeStack("main-tree-s1");
+  let labelCalls = 0;
+  const result = await callQueueNext(f, { labels: async () => { labelCalls += 1; return []; }, stack: fake.stack });
+
+  assert.ok(labelCalls > 0, "labels must be read for the window");
+  assert.equal(result.entry, null);
+  const batchId = f.p.store.mergeQueue.batches.forEntry(entries[0]!.id);
+  assert.notEqual(batchId, undefined);
+  assert.equal(result.batch_id, `batch-${batchId}`);
+  assert.deepEqual(result.members?.map(m => m.pr), prs);
+  assert.deepEqual(result.members?.map(m => m.worktree), prs.map(() => f.p.root));
+  assert.deepEqual(result.members?.map(m => m.branch), prs.map(pr => `b${pr}`));
+  assert.equal(typeof result.stack_worktree, "string");
+  assert.deepEqual(result.warnings, []);
+  for (const entry of entries) assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
+  assert.ok(fake.calls.some(c => c.op === "apply"), "apply must run for the claimed window");
+  const batch = f.p.store.mergeQueue.batches.readOpen({ id: batchId! });
+  assert.deepEqual(batch?.members.map(m => m.entry_id), entries.map(e => e.id));
+  assert.equal(batch?.stack_worktree, result.stack_worktree);
+});
+
+test("S1: eight queued rows claim only the first four", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [211, 212, 213, 214, 215, 216, 217, 218];
+  const entries = seedBatchableQueue(f, prs);
+  seedRunningLock(f);
+  const fake = fakeStack("main-tree-s1b");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.deepEqual(result.members?.map(m => m.pr), prs.slice(0, 4));
+  for (const entry of entries.slice(0, 4)) assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
+  for (const entry of entries.slice(4)) assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "queued");
+});
+
+test("S1: merge_queue_next (ops layer) stays BATCH_ENABLED-agnostic to the window result shape", async t => {
+  // A one-entry sanity check that a depth-1 queue never grows a members array, kept beside S1
+  // so the ops-layer shape contract for both arms lives in one place.
+  const f = fixture(t);
+  seedPr(f, 219);
+  f.p.store.mergeQueue.insert({ pr: 219, branch: "b219", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  seedRunningLock(f);
+  const result = await callQueueNext(f);
+  assert.equal(result.entry?.pr, 219);
+  assert.equal("members" in result, false);
+});
+
+/** The merge-queue:solo label write boundary mirror() uses: a POST adding it or a DELETE removing it. */
+function soloLabelWriteCalls(fake: ReturnType<typeof fakeGh>): unknown[] {
+  const solo = "merge-queue:solo";
+  return fake.calls().filter(c => {
+    const path = c.argv.join(" ");
+    if (c.argv.includes("DELETE")) return path.includes(encodeURIComponent(solo));
+    if (c.argv.includes("POST") && /\/issues\/\d+\/labels(?:\?|$| )/.test(path)) return c.stdin.includes(solo);
+    return false;
+  });
+}
+
+test("S2: a window of 1 keeps today's claimNext and returns {entry} with no members", async t => {
+  const cases: { label: string; prs: number[]; soloPr?: number; expectedPr: number; expectedQueued: number[] }[] = [
+    { label: "single queued entry", prs: [301], expectedPr: 301, expectedQueued: [] },
+    { label: "solo head with later entries queued", prs: [302, 303, 304], soloPr: 302, expectedPr: 302, expectedQueued: [303, 304] },
+    { label: "batchable head then a solo cuts the window to one", prs: [305, 306, 307], soloPr: 306, expectedPr: 305, expectedQueued: [306, 307] },
+  ];
+  for (const c of cases) {
+    const f = fixture(t);
+    f.ctx.cfg.merge_queue.batch_size = 4;
+    const entries = seedBatchableQueue(f, c.prs);
+    seedRunningLock(f);
+    const fake = fakeStack("main-tree-s2");
+    const result = await callQueueNext(f, { labels: async pr => (pr === c.soloPr ? ["merge-queue:solo"] : []), stack: fake.stack });
+
+    assert.equal(result.entry?.pr, c.expectedPr, c.label);
+    assert.equal("members" in result, false, c.label);
+    assert.equal(fake.calls.length, 0, c.label);
+    assert.deepEqual(soloLabelWriteCalls(f.fake), [], `${c.label}: merge-queue:solo is never added or removed`);
+    for (const pr of c.expectedQueued) {
+      const entry = entries.find(e => e.pr === pr)!;
+      assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "queued", `${c.label}: pr ${pr}`);
+    }
+  }
+});
+
+test("S3: a later solo entry stops the FIFO window and a two-entry prefix is a batch", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [401, 402, 403, 404];
+  const entries = seedBatchableQueue(f, prs, pr => (pr === 402 ? "docs-update" : `b${pr}`));
+  seedRunningLock(f);
+  const fake = fakeStack("main-tree-s3");
+  const result = await callQueueNext(f, { labels: async pr => (pr === 403 ? ["merge-queue:solo"] : []), stack: fake.stack });
+
+  assert.deepEqual(result.members?.map(m => m.pr), [401, 402]);
+  assert.equal(f.p.store.mergeQueue.get(entries[0]!.id)?.state, "integrating");
+  assert.equal(f.p.store.mergeQueue.get(entries[1]!.id)?.state, "integrating");
+  assert.equal(f.p.store.mergeQueue.get(entries[2]!.id)?.state, "queued");
+  assert.equal(f.p.store.mergeQueue.get(entries[3]!.id)?.state, "queued");
+});
+
+test("S4: two concurrent queueNext calls on the same queued FIFO claim exactly one batch", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [501, 502, 503, 504];
+  const entries = seedBatchableQueue(f, prs);
+  seedRunningLock(f);
+  const fakeA = fakeStack("main-tree-s4a");
+  const fakeB = fakeStack("main-tree-s4a");
+  const [a, b] = await Promise.all([
+    callQueueNext(f, { labels: async () => [], stack: fakeA.stack }),
+    callQueueNext(f, { labels: async () => [], stack: fakeB.stack }),
+  ]);
+
+  const winners = [a, b].filter(r => r.members !== undefined);
+  const losers = [a, b].filter(r => r.members === undefined);
+  assert.equal(winners.length, 1, "exactly one caller wins the batch");
+  assert.equal(losers.length, 1);
+  assert.equal(losers[0]?.entry, null);
+  assert.equal("batch_id" in losers[0]!, false);
+  assert.deepEqual(winners[0]?.members?.map(m => m.pr), prs);
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "one open batch");
+  const loserFake = winners[0] === a ? fakeB : fakeA;
+  assert.equal(loserFake.calls.length, 0, "the losing caller never touches its stack boundary");
+  for (const entry of entries) assert.equal(f.p.store.mergeQueue.get(entry.id)?.state, "integrating");
+});
+
+test("S4: a solo label discovered on a later read keeps that head out of the committed batch", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [511, 512, 513, 514];
+  seedBatchableQueue(f, prs);
+  seedRunningLock(f);
+  const fake = fakeStack("main-tree-s4b");
+  let headReadCount = 0;
+  const result = await callQueueNext(f, {
+    labels: async pr => {
+      if (pr !== 511) return [];
+      headReadCount += 1;
+      return headReadCount === 1 ? [] : ["merge-queue:solo"];
+    },
+    stack: fake.stack,
+  });
+
+  if (result.members !== undefined) {
+    assert.ok(!result.members.some(m => m.pr === 511), "a solo head read before commit must not land in a multi-member batch");
+  } else {
+    assert.equal(result.entry?.pr, 511, "a solo head alone is a one-entry claimNext");
+  }
+});
+
+test("S4: a first queueNext's blocked prepareStack keeps a second call from reclaiming or touching the stack", async t => {
+  const f = fixture(t);
+  f.ctx.cfg.merge_queue.batch_size = 4;
+  const prs = [521, 522, 523, 524];
+  seedBatchableQueue(f, prs);
+  seedRunningLock(f);
+  const fake = fakeStack("main-tree-s4c");
+  const gate = fake.block();
+  const firstPromise = callQueueNext(f, { labels: async () => [], stack: fake.stack });
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  const batchId = f.p.store.mergeQueue.batches.listOpen()[0]?.id;
+  assert.notEqual(batchId, undefined, "claimBatch must commit before the stack build blocks");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batchId! })?.resolve_cursor?.startsWith("recover:"), true,
+    "an open batch mid-build is marked recoverable");
+
+  const second = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+  assert.equal(second.entry, null);
+  assert.equal("batch_id" in second, false);
+  assert.equal(fake.calls.length, 0, "the second call makes zero prepare/reprepare/apply/resetStack calls");
+
+  gate.resolve();
+  const first = await firstPromise;
+  assert.deepEqual(first.members?.map(m => m.pr), prs);
+  assert.equal(fake.calls.filter(c => c.op === "prepare" || c.op === "reprepare").length, 1, "the stack method ran once");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batchId! })?.resolve_cursor, undefined, "the cursor is null again");
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "one open batch");
+});
+
+test("heartbeat: every queueNext return path writes heartbeat_at for that call's now", async t => {
+  const f = fixture(t);
+  f.p.store.mergeQueue.insert({ pr: 601, branch: "b601", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  seedRunningLock(f);
+  f.clock.advance(5);
+  const blocked = await callQueueNext(f);
+  assert.equal(blocked.entry, null);
+  assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, f.clock.now());
+  assert.equal(f.p.store.mergeQueue.lock()?.empty_seen_at, undefined, "an active, non-bounced row is not empty");
+
+  const f2 = fixture(t);
+  f2.p.store.mergeQueue.insert({ pr: 602, branch: "b602", worktree: f2.p.root, report_to: "owner", enqueued_at: 1, state: "bounced", reason: "x", updated_at: 1 });
+  seedRunningLock(f2);
+  f2.clock.advance(7);
+  await callQueueNext(f2);
+  assert.equal(f2.p.store.mergeQueue.lock()?.heartbeat_at, f2.clock.now());
+  assert.equal(f2.p.store.mergeQueue.lock()?.empty_seen_at, f2.clock.now(), "every listed row is bounced");
+
+  const f3 = fixture(t);
+  seedPr(f3, 603);
+  f3.p.store.mergeQueue.insert({ pr: 603, branch: "b603", worktree: f3.p.root, report_to: "owner", enqueued_at: 1, state: "queued", updated_at: 1 });
+  seedRunningLock(f3);
+  f3.clock.advance(3);
+  const claimed = await callQueueNext(f3);
+  assert.equal(claimed.entry?.pr, 603);
+  assert.equal(f3.p.store.mergeQueue.lock()?.heartbeat_at, f3.clock.now());
+});
+
+test("A1: queueNext recovers an open batch with no stack_worktree and no expected trees", async t => {
+  const f = fixture(t);
+  const { entries, batch } = seedIncompleteBatch(f, [701, 702]);
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`);
+  assert.deepEqual(result.members?.map(m => m.pr), entries.map(e => e.pr));
+  assert.ok(fake.calls.some(c => c.op === "prepare" || c.op === "reprepare"));
+  assert.ok(fake.calls.some(c => c.op === "apply"));
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "no second batch is opened");
+});
+
+test("A1: a stack_worktree already on disk is reprepared, not prepared again", async t => {
+  const f = fixture(t);
+  const { batch } = seedIncompleteBatch(f, [703, 704], { stackWorktree: "/tmp/existing-merge-queue-stack" });
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  fake.markExists("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`);
+  assert.ok(fake.calls.some(c => c.op === "reprepare"));
+  assert.equal(fake.calls.some(c => c.op === "prepare"), false, "an existing worktree is reprepared, never re-prepared");
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1);
+});
+
+test("A1: a main tree that moved before the crash becomes the recovered base", async t => {
+  const f = fixture(t);
+  const { batch } = seedIncompleteBatch(f, [705, 706]);
+  seedRunningLock(f);
+  const fake = fakeStack("new-main-tree");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`);
+  const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
+  assert.equal(reopened?.base_tree, "new-main-tree");
+  assert.ok(fake.calls.some(c => c.op === "prepare" || c.op === "reprepare"), "the stack is prepared at the new base");
+});
+
+test("A1: an incomplete batch that already has expected trees is left for a later step", async t => {
+  const f = fixture(t);
+  const { entries, batch } = seedIncompleteBatch(f, [707, 708]);
+  const trees = entries.map(e => ({ entry_id: e.id, expected_tree: `tree-${e.id}` }));
+  assert.equal(f.p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, f.clock.now()), true);
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.entry, null);
+  assert.equal("batch_id" in result, false);
+  assert.equal(fake.calls.length, 0, "a batch with complete expected trees is not re-prepared");
+});
+
+test("A1: an overlapping recovery of the same incomplete batch takes one owner", async t => {
+  const f = fixture(t);
+  const { batch } = seedIncompleteBatch(f, [709, 710]);
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  const gate = fake.block();
+  const firstPromise = callQueueNext(f, { labels: async () => [], stack: fake.stack });
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor?.startsWith("recover:"), true);
+  const second = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+  assert.equal(second.entry, null);
+  assert.equal("batch_id" in second, false);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(f.p.store.mergeQueue.lock()?.heartbeat_at, f.clock.now(), "the heartbeat still advances during recovery");
+
+  gate.resolve();
+  const first = await firstPromise;
+  assert.equal(first.batch_id, `batch-${batch.id}`);
+  assert.equal(fake.calls.filter(c => c.op === "prepare" || c.op === "reprepare").length, 1, "the stack method ran once");
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor, undefined);
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "one open batch");
 });
