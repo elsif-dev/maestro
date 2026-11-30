@@ -147,7 +147,17 @@ export function buildStack(
   if (!isCanonicalPath(path, canonical)) {
     throw new Error(`merge queue: batch ${batchId} has a non-canonical stack path`);
   }
-  boundary.prepareStack(batchId, path, batch.base_tree);
+  const existingStack = Boolean(batch.stack_worktree) || existsSync(path);
+  if (existingStack) {
+    if (boundary.reprepareStack) {
+      boundary.reprepareStack(batchId, path, batch.base_tree);
+      boundary.resetStack(batchId, path, batch.base_tree);
+    } else {
+      boundary.prepareStack(batchId, path, batch.base_tree);
+    }
+  } else {
+    boundary.prepareStack(batchId, path, batch.base_tree);
+  }
   if (!batch.stack_worktree && !store.mergeQueue.batches.setStack(batchId, { stack_worktree: path, base_tree: batch.base_tree, updated_at: clock.now() })) {
     throw new Error(`merge queue: could not persist stack path for batch ${batchId}`);
   }
@@ -171,5 +181,79 @@ export function buildStack(
   const closedAt = clock.now();
   if (!store.mergeQueue.batches.closeEmpty(batchId, closedAt)) throw new Error(`merge queue: could not close empty batch ${batchId}`);
   boundary.removeStack(batchId, path);
+  return { batch, path, expectedTrees: [] };
+}
+
+/** Async counterpart used by queueNext boundaries; production boundaries are synchronous, while
+ * injected orchestration boundaries may wait (for example, while a competing claim is tested). */
+export async function buildStackAsync(
+  store: Store, batchId: number, boundary: StackBoundary<QueueEntry>, lockIdentity: StackLockIdentity,
+  checkoutRoot: string, clock: Clock,
+): Promise<StackResult> {
+  let batch = store.mergeQueue.batches.readOpen({ id: batchId });
+  if (!batch) throw new Error(`merge queue: batch ${batchId} is not open`);
+  if (await boundary.mainTree() !== batch.base_tree) throw new Error("merge queue: main tree changed since batch claim");
+  if (batch.original_base_tree === undefined && !batch.members.some(member => store.mergeQueue.get(member.entry_id)?.state === "merged")) {
+    if (store.mergeQueue.batches.recordOriginalBaseIfAbsent(batchId, batch.base_tree, clock.now())) batch = store.mergeQueue.batches.readOpen({ id: batchId }) ?? batch;
+  }
+  const canonical = canonicalPath(batchId, checkoutRoot);
+  const path = batch.stack_worktree ?? canonical;
+  const storedPath = Boolean(batch.stack_worktree);
+  if (!isCanonicalPath(path, canonical) && !storedPath) throw new Error(`merge queue: batch ${batchId} has a non-canonical stack path`);
+  const existing = storedPath || existsSync(path);
+  if (existing) {
+    if (!boundary.reprepareStack) throw new Error(`merge queue: batch ${batchId} stack cannot be recovered`);
+    await boundary.reprepareStack(batchId, path, batch.base_tree);
+    await boundary.resetStack(batchId, path, batch.base_tree);
+  } else await boundary.prepareStack(batchId, path, batch.base_tree);
+  if (!batch.stack_worktree && !store.mergeQueue.batches.setStack(batchId, { stack_worktree: path, base_tree: batch.base_tree, updated_at: clock.now() })) {
+    throw new Error(`merge queue: could not persist stack path for batch ${batchId}`);
+  }
+  if (isCanonicalPath(path, canonical) && !addStackToRunAllowlist(store, batchId, path, lockIdentity, checkoutRoot, clock)) throw new Error("merge queue: current run lock does not allow this stack");
+  const members = batch.members.map(member => store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
+  let expectedTrees: { entry_id: number; expected_tree: string }[] = [];
+  for (let pass = 0; pass < Math.max(1, members.length); pass++) {
+    const current = store.mergeQueue.batches.readOpen({ id: batchId });
+    if (!current) throw new Error(`merge queue: batch ${batchId} closed unexpectedly`);
+    const active = new Set(current.members.map(member => member.entry_id));
+    expectedTrees = [];
+    let bounced = false;
+    for (const selected of members) {
+      if (!active.has(selected.id)) continue;
+      const entry = store.mergeQueue.get(selected.id);
+      if (!entry || entry.state !== "integrating") throw new Error(`merge queue: active batch entry ${selected.id} is unavailable`);
+      const owner = await boundary.ownerDirty(entry);
+      if (owner.dirty) {
+        bounce(store, entry, batchId, reasonFor({ class: "dirty", paths: owner.paths })!, clock.now());
+        bounced = true;
+        break;
+      }
+      let sourceSha = store.mergeQueue.batches.sourceShaOf(batchId, entry.id);
+      const sourceHead = (boundary as StackBoundary<QueueEntry> & { sourceHead?: (entry: QueueEntry) => string }).sourceHead;
+      if (!sourceSha && sourceHead) {
+        sourceSha = sourceHead(entry);
+        if (!sourceSha.trim() || !store.mergeQueue.batches.recordSourceSha(batchId, entry.id, sourceSha, clock.now())) {
+          throw new Error(`merge queue: could not record source SHA for entry ${entry.id}`);
+        }
+      }
+      const applied = await boundary.apply(sourceSha ? { ...entry, sourceSha } as QueueEntry & { sourceSha: string } : entry, path);
+      if (applied.class === "non_trivial") {
+        bounce(store, entry, batchId, reasonFor(applied)!, clock.now());
+        bounced = true;
+        break;
+      }
+      if (applied.class !== "clean" && applied.class !== "trivial") throw new Error(`merge queue: unsupported stack result for entry ${entry.id}`);
+      if (!applied.tree?.trim()) throw new Error(`merge queue: missing tree for entry ${entry.id}`);
+      expectedTrees.push({ entry_id: entry.id, expected_tree: applied.tree });
+    }
+    if (!bounced) break;
+    await boundary.resetStack(batchId, path, batch.base_tree);
+  }
+  if (store.mergeQueue.batches.readOpen({ id: batchId })?.members.length) {
+    if (!store.mergeQueue.batches.setExpectedTrees(batchId, expectedTrees, clock.now())) throw new Error(`merge queue: could not persist complete expected trees for batch ${batchId}`);
+    return { batch: store.mergeQueue.batches.readOpen({ id: batchId })!, path, expectedTrees };
+  }
+  if (!store.mergeQueue.batches.closeEmpty(batchId, clock.now())) throw new Error(`merge queue: could not close empty batch ${batchId}`);
+  await boundary.removeStack(batchId, path);
   return { batch, path, expectedTrees: [] };
 }

@@ -26,6 +26,7 @@ import { readPr, writePr } from "../../src/pr/state.ts";
 import { queueStubsPath } from "../../src/runtimes/claude-stubs.ts";
 import { createFakeDrain } from "../helpers/fake-drain.ts";
 import type { WorkerBatchSeams } from "../../src/queue/boundaries.ts";
+import { concludeRun } from "../../src/dispatch/conclude.ts";
 
 async function f4WorkerFixture(options: { removeFirst?: boolean; oneEntry?: boolean; diffPaths?: string[]; diffError?: Error; testCommand?: boolean; skipTrees?: boolean; skipStack?: boolean; olderBatch?: boolean; ownerAsStack?: boolean; ambiguousBatches?: boolean; injectF5?: boolean; headFailure?: "push" | "post_push_mismatch"; gappedSurvivors?: boolean } = {}) {
   const config = CONFIG.replace("roles:\n", `${options.testCommand === false ? "" : 'workflow:\n  test_command: "true"\n'}roles:\n  qa:\n    description: QA\n    access: docs\n    default_tier: free-cloud\n    prompt: QA\n  reviewer:\n    description: Reviewer\n    access: read\n    default_tier: free-cloud\n    prompt: Review\n`);
@@ -410,6 +411,60 @@ test("S4: a removed member cannot receive a reviewer in its former owner cwd", a
   assert.equal(f.fake.launchAttempts.length, 0);
 });
 
+test("S14: dispatch launches one extra reviewer after an inconclusive or sandbox-only not-approve, tagged, and gates further re-dispatch", async t => {
+  for (const [label, result] of [
+    ["inconclusive", "ran out of time before finishing review"],
+    ["sandbox-only not-approve", "verdict: changes\nunable to run tests: listen EPERM"],
+  ] as const) {
+    const f = await f4WorkerFixture(); t.after(() => f.close());
+    const first = await f.call("dispatch", { role: "reviewer", brief: "review", cwd: f.owners[0] });
+    assert.equal(first.result?.isError, undefined, `${label}: ${JSON.stringify(first)}`);
+    const firstId = first.result.structuredContent.run_id;
+
+    const whilePending = await f.call("dispatch", { role: "reviewer", brief: "again", cwd: f.owners[0] });
+    assert.equal(whilePending.result?.isError, true, label);
+    assert.match(whilePending.result?.content?.[0]?.text ?? "", /batch member reviewer already dispatched/, label);
+
+    assert.equal(concludeRun(f.p.store, firstId, { status: "done", report: { result } }, 9), true, label);
+
+    const extra = await f.call("dispatch", { role: "reviewer", brief: "extra", cwd: f.owners[0] });
+    assert.equal(extra.result?.isError, undefined, `${label}: ${JSON.stringify(extra)}`);
+    const extraId = extra.result.structuredContent.run_id;
+    const extraRun = f.p.store.getRun(extraId)!;
+    assert.equal(extraRun.tags.queue_review_extra, "1", label);
+    assert.equal(extraRun.tags.queue_review_entry, String(f.members[0]!.id), label);
+    assert.equal(extraRun.tags.queue_batch_id, String(f.batch.id), label);
+    assert.ok(extraRun.tags.queue_attempt, label);
+
+    const thirdWhilePending = await f.call("dispatch", { role: "reviewer", brief: "third", cwd: f.owners[0] });
+    assert.equal(thirdWhilePending.result?.isError, true, label);
+
+    assert.equal(concludeRun(f.p.store, extraId, { status: "done", report: { result: "verdict: approve" } }, 10), true, label);
+    assert.notEqual(f.p.store.mergeQueue.get(f.members[0]!.id)?.state, "bounced", label);
+
+    const third = await f.call("dispatch", { role: "reviewer", brief: "third", cwd: f.owners[0] });
+    assert.equal(third.result?.isError, true, label);
+    assert.match(third.result?.content?.[0]?.text ?? "", /batch member reviewer re-dispatch already used/, label);
+    assert.equal(f.fake.dispatchCount("reviewer"), 2, label);
+  }
+});
+
+test("S14/S15: dispatch refuses re-dispatch after an approve and after a code-finding not-approve", async t => {
+  for (const [label, result] of [
+    ["approve", "verdict: approve"],
+    ["code finding", "verdict: changes\nuses a mutable default argument on line 12"],
+  ] as const) {
+    const f = await f4WorkerFixture(); t.after(() => f.close());
+    const first = await f.call("dispatch", { role: "reviewer", brief: "review", cwd: f.owners[0] });
+    assert.equal(first.result?.isError, undefined, label);
+    assert.equal(concludeRun(f.p.store, first.result.structuredContent.run_id, { status: "done", report: { result } }, 9), true, label);
+    const again = await f.call("dispatch", { role: "reviewer", brief: "again", cwd: f.owners[0] });
+    assert.equal(again.result?.isError, true, label);
+    assert.match(again.result?.content?.[0]?.text ?? "", /batch member reviewer re-dispatch refused/, label);
+    assert.equal(f.fake.dispatchCount("reviewer"), 1, label);
+  }
+});
+
 test("S7: an original two-entry claim with one survivor still dispatches QA at the stack", async t => {
   const f = await f4WorkerFixture({ removeFirst: true }); t.after(() => f.close());
   const result = await f.call("dispatch", { role: "qa", brief: "survivor", cwd: f.stack });
@@ -496,8 +551,8 @@ function jsonRpcClient(c: ReturnType<typeof spawn>) {
 }
 
 /** A minimal JSON-RPC client over a `maestro mcp --worker` child process's stdio (the CLI's 50 s askWaitMs default). */
-function workerClient(p: Project, token: string | undefined, opts: { cwd?: string } = {}) {
-  const env: Record<string, string> = { ...p.ctx().env };
+function workerClient(p: Project, token: string | undefined, opts: { cwd?: string; env?: Record<string, string> } = {}) {
+  const env: Record<string, string> = { ...p.ctx().env, ...opts.env };
   if (token !== undefined) env.MAESTRO_RUN_TOKEN = token;
   const c = spawn(process.execPath, [MAIN, "mcp", "--worker"], { cwd: opts.cwd ?? p.root, env, stdio: ["pipe", "pipe", "pipe"] });
   return jsonRpcClient(c);
@@ -921,6 +976,50 @@ test("S1: queue-granted worker exposes and authorizes queue operations and token
     for (const name of [...QUEUE_WORKER_TOOLS, "merge_queue_identity"]) assert.ok(names.includes(name), `${name} missing`);
     assert.equal((await c.call("merge_queue_identity", {})).result.structuredContent.run_id, "queue-run");
     assert.equal((await c.call("merge_queue_next", { session: "queue-run" })).result.isError, undefined);
+  } finally { await c.close(); }
+});
+
+test("S1: merge_queue_next returns the batch claim shape through the worker", async t => {
+  const p = makeProject(CONFIG + "issue_tracker: {kind: github, repo: o/r}\n");
+  t.after(() => p.store.close());
+  commitInit(p.root);
+  execFileSync("git", ["-C", p.root, "branch", "-M", "main"]);
+  const origin = join(p.root, "origin.git");
+  execFileSync("git", ["init", "--bare", "-q", origin]);
+  execFileSync("git", ["--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  execFileSync("git", ["-C", p.root, "remote", "add", "origin", origin]);
+  execFileSync("git", ["-C", p.root, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+  execFileSync("git", ["-C", p.root, "fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main"]);
+  const prs = [3001, 3002, 3003, 3004];
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    pulls: prs.map(number => ({ number, head: `owner-${number}`, base: "main", title: "t", body: "", state: "open", merged: false, sha: "s", labels: [] })),
+  });
+  const owners = prs.map(number => join(p.root, ".maestro", "worktrees", `owner-${number}`));
+  for (let i = 0; i < owners.length; i++) {
+    const owner = owners[i]!;
+    const branch = `owner-${prs[i]}`;
+    execFileSync("git", ["-C", p.root, "worktree", "add", "-qb", branch, owner, "origin/main"]);
+    execFileSync("git", ["-C", owner, "push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+  }
+  const members = prs.map((pr, i) => p.store.mergeQueue.insert({
+    pr, branch: `owner-${pr}`, worktree: owners[i]!, report_to: "owner", enqueued_at: i + 1, state: "queued", updated_at: i + 1,
+  }));
+  p.store.insertRun(run("queue-run"));
+  p.store.mergeQueue.setLock({ driver_id: "driver", generation: 1, state: "running", run_id: "queue-run", heartbeat_at: 1, run_allowlist: owners });
+  const token = mintScopedToken(p, "queue-run", ["queue", "inbox"]);
+  const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
+  const c = workerClient(p, token, { env });
+  try {
+    const result = await c.call("merge_queue_next", { session: "queue-run" });
+    assert.equal(result.result?.isError, undefined, JSON.stringify(result));
+    const sc = result.result.structuredContent;
+    assert.ok(Array.isArray(sc.warnings), JSON.stringify(sc));
+    assert.equal(sc.entry, null, JSON.stringify(sc));
+    assert.match(sc.batch_id ?? "", /^batch-\d+$/, JSON.stringify(sc));
+    assert.deepEqual(sc.members?.map((m: { pr: number }) => m.pr), prs, JSON.stringify(sc));
+    assert.deepEqual(sc.members?.map((m: { worktree: string }) => m.worktree), owners, JSON.stringify(sc));
+    assert.deepEqual(sc.members?.map((m: { branch: string }) => m.branch), members.map(m => m.branch), JSON.stringify(sc));
+    assert.equal(typeof sc.stack_worktree, "string", JSON.stringify(sc));
   } finally { await c.close(); }
 });
 

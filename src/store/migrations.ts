@@ -677,6 +677,15 @@ export const migrations: Migration[] = [
       ALTER TABLE merge_queue_batches ADD COLUMN needs_retest INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // merge-queue-batching review fix (#363): a member's cumulative checks-pending poll time,
+    // in milliseconds actually spent polling (not wall-clock since a timestamp), so the
+    // 60-minute cap survives a driver restart without counting downtime between polls.
+    id: "2026-11-30-merge-queue-checks-pending-ms",
+    sql: `
+      ALTER TABLE merge_queue_batch_members ADD COLUMN checks_pending_ms INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 /**

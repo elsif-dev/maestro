@@ -1,5 +1,5 @@
 export const SOLO_LABEL = "merge-queue:solo";
-export const BATCH_ENABLED = false;
+export const BATCH_ENABLED = true;
 
 export function hasSoloLabel(labels: readonly string[]): boolean {
   return labels.includes(SOLO_LABEL);
