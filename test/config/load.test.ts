@@ -733,7 +733,7 @@ test("#379 env: invalid and sandbox-weakening names are rejected", () => {
   const roleEnv = (body: string) => errors(BASE.replace("    prompt: You explore.\n", `    prompt: You explore.\n    env: ${body}\n`));
   assert.ok(roleEnv("{1BAD: x}").some((m) => /roles\.explorer\.env.*1BAD.*must match/.test(m)), JSON.stringify(roleEnv("{1BAD: x}")));
   assert.ok(roleEnv('{"A-B": x}').some((m) => /A-B.*must match/.test(m)));
-  for (const name of ["MAESTRO_RUN_TOKEN", "PATH", "HOME", "LD_PRELOAD", "NODE_OPTIONS", "OPENCODE_CONFIG_CONTENT", "CLAUDE_CODE_SANDBOX", "CODEX_HOME", "IS_SANDBOX", "BASH_ENV"]) {
+  for (const name of ["MAESTRO_RUN_TOKEN", "PATH", "HOME", "LD_PRELOAD", "NODE_OPTIONS", "OPENCODE_CONFIG_CONTENT", "CLAUDE_CODE_SANDBOX", "CODEX_HOME", "IS_SANDBOX", "BASH_ENV", "ZDOTDIR", "ENV"]) {
     const msgs = roleEnv(`{${name}: x}`);
     assert.ok(msgs.some((m) => m.startsWith("config.yml: roles.explorer.env") && m.includes(`${name} is reserved`)), `${name}: ${JSON.stringify(msgs)}`);
   }
