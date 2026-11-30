@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -82,4 +82,12 @@ test("F8 sign-off refuses a MAESTRO_HOME outside the temp dir, whose sibling che
   const refused = run(outside, "baseline-fill");
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Refusing unsafe MAESTRO_HOME/);
+});
+
+test("F8 sign-off judges a not-yet-created MAESTRO_HOME by its canonical parent, not a symlinked one", () => {
+  const root = tempDir("maestro-f8-symlink-");
+  symlinkSync("/", join(root, "escape"));
+  const refused = run(join(root, "escape", `f8-escape-${process.pid}`, "home"), "baseline-fill");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Refusing unsafe MAESTRO_HOME: \/f8-escape-\d+\/home must be <root>\/home/);
 });

@@ -27,6 +27,15 @@ let fixedHome = "";
 const source = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
 
+/** The real path of `path`, or of its nearest existing ancestor plus the rest, so a symlink above a
+ * directory that does not exist yet cannot hide where `mkdirSync` would create it. */
+function canonical(path: string): string {
+  const full = resolve(path);
+  if (existsSync(full)) return realpathSync(full);
+  const parent = dirname(full);
+  return parent === full ? full : join(canonical(parent), basename(full));
+}
+
 function leaseSummary(runId: string) {
   const dbPath = join(fixedHome, ".maestro", "leases.db");
   if (!existsSync(dbPath)) return { leases_db_exists: false, rows_for_run: [] };
@@ -45,8 +54,7 @@ function leaseSummary(runId: string) {
 function safeHome(): string {
   const value = process.env.MAESTRO_HOME;
   if (!value) throw new Error("MAESTRO_HOME must be set to a temporary directory outside ~/.maestro and the source checkout");
-  const home = resolve(value);
-  const actual = existsSync(home) ? realpathSync(home) : home;
+  const actual = canonical(value);
   const homeRoot = realpathSync(homedir());
   const maestroPath = join(homeRoot, ".maestro");
   const realMaestro = existsSync(maestroPath) ? realpathSync(maestroPath) : maestroPath;
@@ -55,7 +63,7 @@ function safeHome(): string {
     throw new Error(`Refusing unsafe MAESTRO_HOME: ${actual} overlaps ${realMaestro} or the source checkout`);
   }
   // The harness creates and git-inits a sibling checkout, so the root must be disposable.
-  const temps = [...new Set(["/tmp", tmpdir()].map(dir => existsSync(dir) ? realpathSync(dir) : resolve(dir)))];
+  const temps = [...new Set(["/tmp", tmpdir()].map(canonical))];
   const root = dirname(actual);
   if (basename(actual) !== "home" || !temps.some(temp => root !== temp && inside(root, temp))) {
     throw new Error(`Refusing unsafe MAESTRO_HOME: ${actual} must be <root>/home with <root> inside ${temps.join(" or ")}`);
