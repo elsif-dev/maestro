@@ -165,7 +165,7 @@ test("S1: a rejection during F4 polling stops the role with the dispatch stop he
   p.store.insertRun({
     id: "rr-a", role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
     brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
-    concluded_at: 5, report: { result: "changes requested" },
+    concluded_at: 5, report: { result: "verdict: changes\nchanges requested" },
   });
   p.store.mergeQueue.setLock({ driver_id: "f7-s1", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const dispatchedRoles: string[] = [];
@@ -380,7 +380,7 @@ test("S21: one removal at a time before the retest dispatch", async t => {
   for (const [runId, entry] of [["rr-a", a], ["rr-b", b]] as const) {
     p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: liveRunId },
       brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: ctx.now(), status: "done",
-      concluded_at: 5, report: { result: `changes requested for ${entry.pr}` } });
+      concluded_at: 5, report: { result: `verdict: changes\nchanges requested for ${entry.pr}` } });
   }
   p.store.mergeQueue.setLock({ driver_id: "f7-s21", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
   const dispatchedRoles: string[] = [];
@@ -424,7 +424,7 @@ test("S21: one removal at a time before the retest dispatch", async t => {
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
   const f = createFakeDrain(); t.after(() => f.close());
-  assert.equal(BATCH_ENABLED, false);
+  assert.equal(BATCH_ENABLED, true);
   const a = f.store.mergeQueue.insert({ pr: 901, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const b = f.store.mergeQueue.insert({ pr: 902, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
   const next = f.store.mergeQueue.insert({ pr: 903, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "queued", updated_at: 3 });
@@ -606,8 +606,8 @@ test("F6: multi-member resetActive skip, one-entry reset, and the 120-minute lit
   assert.doesNotMatch(source, /process\.env/);
 });
 
-test("F6: the bisect harness does not enable batching", () => {
-  assert.equal(BATCH_ENABLED, false);
+test("F6: batching is enabled outside the bisect harness", () => {
+  assert.equal(BATCH_ENABLED, true);
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "queue", "driver.ts"), "utf8");
   assert.doesNotMatch(source, /BATCH_ENABLED\s*=/);
 });
@@ -1496,4 +1496,109 @@ test("F6 review round 4: a no-progress drain stalls durably with a live bisect s
     phase: "classify", attempt: 1, at: 31, qaRunId: "qa-existing", class: "real_red", failureCount: 1, failureNames: ["unit"] }), true);
   assert.equal(p.store.mergeQueue.batches.setResolveCursor(batch.id, `bisect:${key}@base`, 31), true);
   await resumeF6Stall(p, "f6-stall-drain", batch.id, [a.id, b.id], key);
+});
+
+// S13 (this build adds `checks_pending` as its own ResolveResult/BatchMergeResult/MergeStackResult
+// handoff reason, Task 4's job). Today's driver.ts has no `checks_pending` branch in
+// `takeOverBisect`, so a handoff with that reason falls through to the existing `precondition`
+// path: `hasLiveBisectQa` is false (no dispatched qa row), so it is misclassified as
+// `{ kind: "precondition" }`. Two such generations in a row then wrongly trips
+// `preconditionGenerations >= 2` and stalls with "bisect precondition persisted across
+// generations", running `resetActive` and requeuing the unrelated depth-1 entry. The target
+// behavior (Task 4) maps `checks_pending` straight to `continueGeneration` / `{ kind: "restart" }`,
+// bypassing the precondition counter entirely, so repeated `checks_pending` handoffs never stall
+// and never touch an unrelated depth-1 row.
+test("S13: a repeated checks_pending handoff must not stall the driver or reset active rows", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  let now = 1000;
+  const ctx = p.ctx({ now: () => now });
+  const a = p.store.mergeQueue.insert({ pr: 811, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 812, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id,
+    [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }], 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id,
+    { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-s13", updated_at: 5 }), true);
+  // A separate, unrelated depth-1 active entry: a `checks_pending` handoff on the batch above must
+  // never requeue this row, the same as the multi-member batch itself must stay untouched.
+  const solo = p.store.mergeQueue.insert({ pr: 813, branch: "c", worktree: p.root, report_to: "owner", enqueued_at: 3, state: "testing", updated_at: 3 });
+  p.store.mergeQueue.setLock({ driver_id: "f6-s13-checks-pending", generation: 1, state: "launching", heartbeat_at: now } as never);
+  const dispatchedRoles: string[] = [];
+  let resolveCalls = 0;
+  await runQueueDriver(ctx, { driverId: "f6-s13-checks-pending" }, {
+    // The merge-queue role dispatch must never be reached: the batch stays bisect-ready across
+    // every generation this test drives, so a correct (and today's buggy) driver only ever calls
+    // `takeOverBisect`/`resolve`, never the role dispatch.
+    dispatch: async (_inner, options) => { dispatchedRoles.push(options.role); throw new Error("S13 test stub: the merge-queue role must not be dispatched"); },
+    wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => {},
+    ...f6DriverSeams([], [], []),
+    resolve: async (): Promise<unknown> => {
+      resolveCalls++;
+      // Two `checks_pending` handoffs in a row, then a `stop` so the driver loop ends on its own
+      // rather than looping forever on an always-ready batch.
+      return resolveCalls <= 2 ? { kind: "handoff", reason: "checks_pending" } : { kind: "stop" };
+    },
+  } as never);
+  assert.equal(resolveCalls, 3, "two checks_pending handoffs, then the stop that ends the run");
+  assert.deepEqual(dispatchedRoles, [], "checks_pending must never fall through to the merge-queue role dispatch");
+  const lock = p.store.mergeQueue.lock();
+  assert.equal(lock?.stalled_reason, undefined,
+    "a repeated checks_pending handoff is not a stall: production maps it straight to continueGeneration / restart, bypassing the precondition counter");
+  assert.equal(p.store.mergeQueue.get(a.id)?.state, "testing", "the multi-member batch must stay exactly as it is across a checks_pending handoff");
+  assert.equal(p.store.mergeQueue.get(b.id)?.state, "testing");
+  assert.equal(p.store.mergeQueue.get(solo.id)?.state, "testing",
+    "an unrelated depth-1 active entry must not be requeued by a checks_pending handoff on another batch");
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "queue", "driver.ts"), "utf8");
+  assert.match(source, /timeoutMin:\s*120/, "the role dispatch timeout must stay 120 minutes, not lengthened so a check poll can finish");
+  assert.match(source, /FRESH_BISECT_BUDGET_MS\s*=\s*120\s*\*\s*60\s*\*\s*1000/, "the fresh bisect budget must stay 120 minutes");
+});
+
+// The deadline branch of `takeOverBisect` (driver.ts ~775-783) already requeues a depth-1 active
+// entry and skips a multi-member batch via `resetActive` when `ctx.now()` reaches the generation
+// deadline, regardless of handoff reason. This is existing behavior the plan says "may already
+// pass" — Task 4 must keep it green rather than change it while adding `checks_pending`.
+test("S13: a depth-1 entry is requeued at the generation deadline while a multi-member batch stays active", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  let now = 1000;
+  const ctx = p.ctx({ now: () => now });
+  const a = p.store.mergeQueue.insert({ pr: 821, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 822, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id,
+    [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }], 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id,
+    { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-s13-deadline", updated_at: 5 }), true);
+  // `allowlist()` requires `.maestro/worktrees` to exist and own any `queued` entry's worktree
+  // once `resetActive` requeues this row.
+  const soloWorktree = join(p.root, ".maestro", "worktrees", "solo-s13-deadline");
+  mkdirSync(soloWorktree, { recursive: true });
+  const solo = p.store.mergeQueue.insert({ pr: 823, branch: "c", worktree: soloWorktree, report_to: "owner", enqueued_at: 3, state: "testing", updated_at: 3 });
+  // A live role run whose own deadline has already passed, so the very first `takeOverBisect`
+  // call trips the deadline branch (driver.ts ~775-783) before ever calling `resolve`.
+  const liveRunId = "f6-s13-deadline-live";
+  const expiredDeadlineAt = now - 1;
+  p.store.insertRun({ id: liveRunId, role: "merge-queue", requested_tier: "sonnet", label: "queue", tags: {},
+    brief_path: "queue.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: now, status: "running", deadline_at: expiredDeadlineAt });
+  p.store.mergeQueue.setLock({ driver_id: "f6-s13-deadline", generation: 1, state: "running", run_id: liveRunId, heartbeat_at: now } as never);
+  const dispatchedRoles: string[] = [];
+  const stopCalls: string[][] = [];
+  const resolveCalls: unknown[][] = [];
+  await runQueueDriver(ctx, { driverId: "f6-s13-deadline" }, {
+    dispatch: async (_inner, options) => { dispatchedRoles.push(options.role); throw new Error("S13 test stub: the merge-queue role must not be dispatched"); },
+    wait: async () => ({ reports: [], pending: [] } as never),
+    out: () => {}, sleep: async () => {},
+    ...f6DriverSeams([], stopCalls, resolveCalls),
+    // The deadline restart (generation 1) never calls resolve. The next generation's deadline is
+    // freshly computed in the future (no live run id survives a restart), so it falls through to
+    // one `resolve` call; return `stop` there so the driver loop ends on its own.
+    resolve: async () => { resolveCalls.push([]); return { kind: "stop" } as never; },
+  } as never);
+  assert.deepEqual(dispatchedRoles, [], "the merge-queue role must not be dispatched across either generation");
+  assert.equal(resolveCalls.length, 1, "the deadline-triggered generation never calls resolve; only the following generation does");
+  assert.equal(p.store.mergeQueue.get(solo.id)?.state, "queued", "a depth-1 active entry must still be requeued at the generation deadline");
+  assert.equal(p.store.mergeQueue.get(a.id)?.state, "testing", "the multi-member batch must stay exactly as it is at the generation deadline");
+  assert.equal(p.store.mergeQueue.get(b.id)?.state, "testing");
+  const lock = p.store.mergeQueue.lock();
+  assert.equal(lock?.stalled_reason, undefined, "a deadline restart is not a stall");
 });

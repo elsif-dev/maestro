@@ -267,7 +267,7 @@ const PrConfigSchema = z.strictObject({
 const BATCH_SIZE_MSG = "must be an integer from 1 to 8";
 const ETA_FALLBACK_MSG = "must be a positive integer (seconds)";
 const MergeQueueConfigSchema = z.strictObject({
-  // Stored and validated now; the live drain still claims one entry via claimNext until the batch-enabled release.
+  // The live drain claims up to this many entries from the batchable FIFO prefix.
   batch_size: z.number(BATCH_SIZE_MSG).int(BATCH_SIZE_MSG).min(1, BATCH_SIZE_MSG).max(8, BATCH_SIZE_MSG).default(4),
   eta_fallback_s: z.number(ETA_FALLBACK_MSG).int(ETA_FALLBACK_MSG).min(1, ETA_FALLBACK_MSG).default(1080),
 }).default({ batch_size: 4, eta_fallback_s: 1080 });

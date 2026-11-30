@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { fetchOrigin } from "../worktree/worktree.ts";
 import { resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
@@ -9,14 +11,20 @@ import { classifyQa, type StackBoundary } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { gitMergedDiff } from "./merged-diff.ts";
 import { removeMemberAndRetest } from "./member-removal.ts";
-import { claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
-import { canonicalPath } from "./stack.ts";
+import { ACTIVE, claimBatch, claimNext, closeSoloBatchOf, dequeueEntry, enqueueEntry, position, QueueError, resetActive, transition } from "./queue.ts";
+import { buildStackAsync, canonicalPath } from "./stack.ts";
+import { effectiveWindow, hasSoloLabel } from "./window.ts";
 import { createStackGitBoundary } from "./stack-git.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
 import { continueGeneration, DRIVER_STALE_HEARTBEAT_MS, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
+import { procStart } from "../runner/procs.ts";
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+const recoveryEpoch = randomUUID();
+
+export type QueueNextDeps = { labels?: (pr: number) => Promise<readonly string[]>; stack?: StackBoundary<QueueEntry>; processAlive?: DriverDeps["processAlive"] };
+type BatchClaimResult = { entry: QueueEntry | null; warnings: string[]; batch_id?: string; members?: { pr: number; worktree: string; branch: string }[]; stack_worktree?: string };
 
 function requireRun(ctx: Ctx, session: string | undefined): QueueLock {
   const lock = ctx.store.mergeQueue.lock();
@@ -51,10 +59,9 @@ async function withQueueErrorsAsync<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** The default branch of any owner worktree, matching the driver's batch main ref. */
-function removalMainRef(ctx: Ctx, batch: MergeQueueBatch): string {
-  for (const member of batch.members) {
-    const candidate = ctx.store.mergeQueue.get(member.entry_id)?.worktree;
-    if (!candidate) continue;
+function removalMainRef(ctx: Ctx, entries: readonly QueueEntry[]): string {
+  for (const entry of entries) {
+    const candidate = entry.worktree;
     try {
       const ref = resolveQueueGitPaths(ctx.cfg.mainCheckout, [candidate]).gitPaths[0]?.defaultBranch;
       if (ref) return ref;
@@ -91,13 +98,14 @@ async function dequeueBatchMember(
   ctx: Ctx, entry: QueueEntry, batch: MergeQueueBatch, processAlive: DriverDeps["processAlive"],
 ): Promise<QueueEntry> {
   const repo = ctx.cfg.mainCheckout;
+  const members = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((member): member is QueueEntry => Boolean(member));
   const lock = ctx.store.mergeQueue.lock();
   const runId = lock?.run_id ?? "dequeue";
   const live = await liveDriverOwnsStack(ctx, processAlive);
   const stack = live
     ? stackHeldByLiveDriver(batch.id)
     : createStackGitBoundary({
-      repo, mainRef: `origin/${removalMainRef(ctx, batch)}`,
+      repo, mainRef: `origin/${removalMainRef(ctx, members)}`,
       currentRun: { id: runId, emptySandboxStubs: [] }, env: ctx.env,
     });
   if (!live) {
@@ -162,7 +170,7 @@ function bisectActivity(store: Store, cursor: string): string | undefined {
 }
 
 function batchActivity(store: Store, batch: MergeQueueBatch, entry: QueueEntry): string | undefined {
-  if (batch.resolve_cursor) return bisectActivity(store, batch.resolve_cursor) ?? batch.resolve_cursor;
+  if (batch.resolve_cursor && !batch.resolve_cursor.startsWith("recover:")) return bisectActivity(store, batch.resolve_cursor) ?? batch.resolve_cursor;
   if (entry.state !== "testing" && entry.state !== "integrating") return undefined;
   if (!batch.qa_class && entry.reason?.includes("restack")) return entry.reason;
   if (batch.stack_worktree && !batch.qa_class) return "stack ready; new QA required";
@@ -296,17 +304,123 @@ export async function queueDequeue(
 
 export async function queueNext(
   ctx: Ctx, o: { session: string; bin?: string },
-): Promise<{ entry: QueueEntry | null; reconciled?: string[]; warnings: string[] }> {
-  const entry = ctx.store.tx(() => {
-    const lock = requireRun(ctx, o.session);
-    const claimed = claimNext(ctx.store, ctx.now(), lock.run_allowlist ?? []);
+  deps: QueueNextDeps = {},
+): Promise<BatchClaimResult> {
+  const lock = requireRun(ctx, o.session);
+  if (!Number.isFinite(lock.generation)) throw new UsageError("stale_queue_run: queue generation is invalid");
+  const heartbeat = () => {
+    const now = ctx.now();
     const empty = ctx.store.mergeQueue.list({}).every(e => e.state === "bounced");
-    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: ctx.now(),
-      empty_seen_at: empty ? ctx.now() : undefined });
+    ctx.store.mergeQueue.setLock({ ...lock, heartbeat_at: now, empty_seen_at: empty ? now : undefined });
+  };
+  const stackCheckoutRoot = (members: readonly QueueEntry[]) => {
+    if (deps.stack) {
+      const worktree = members[0]?.worktree;
+      const marker = `${"/"}.maestro/worktrees/`;
+      const index = worktree?.indexOf(marker) ?? -1;
+      if (index >= 0) return worktree!.slice(0, index);
+    }
+    return ctx.cfg.mainCheckout;
+  };
+  const token = () => `recover:${lock.run_id}:${lock.generation}:${process.pid}:${recoveryEpoch}:${randomUUID()}`;
+  const takeRecovery = async (batch: MergeQueueBatch, value: string): Promise<boolean> => {
+    const cursor = ctx.store.tx(() => ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor ?? null);
+    if (cursor === null) return ctx.store.tx(() => ctx.store.mergeQueue.batches.casResolveCursor(batch.id, null, value, ctx.now()));
+    if (cursor === value) return true;
+    const parts = /^recover:[^:]+:\d+:(\d+):([^:]+):[^:]+$/.exec(cursor);
+    if (!parts) throw new Error(`merge queue: batch ${batch.id} has an active resolver cursor`);
+    const pid = Number(parts[1]);
+    if (pid === process.pid && parts[2] === recoveryEpoch) return false;
+    if (pid === process.pid) {
+      return ctx.store.tx(() => ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor === cursor
+        && ctx.store.mergeQueue.batches.casResolveCursor(batch.id, cursor, value, ctx.now()));
+    }
+    const alive = await (deps.processAlive ?? driverProcessAlive)(pid, procStart(pid) ?? "");
+    if (alive !== false) throw new Error(`merge queue: resolver pid ${pid} is alive or its liveness is unknown`);
+    return ctx.store.tx(() => ctx.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor === cursor
+      && ctx.store.mergeQueue.batches.casResolveCursor(batch.id, cursor, value, ctx.now()));
+  };
+  const build = async (batch: MergeQueueBatch, boundary: StackBoundary<QueueEntry>) => {
+    const entriesToBuild = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
+    const result = await buildStackAsync(ctx.store, batch.id, boundary, { run_id: lock.run_id!, generation: lock.generation! }, stackCheckoutRoot(entriesToBuild), { now: ctx.now });
+    const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
+    if (!current) return { entry: null, warnings: [] } as BatchClaimResult;
+    const members = current.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
+    return { entry: null, batch_id: `batch-${batch.id}`, members: members.map(({ pr, worktree, branch }) => ({ pr, worktree, branch })), stack_worktree: result.path } as BatchClaimResult;
+  };
+  const open = ctx.store.mergeQueue.batches.listOpen();
+  const incomplete = open.filter(batch => ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2
+    && !batch.members.some(member => member.expected_tree)
+    && !batch.members.some(member => ctx.store.mergeQueue.get(member.entry_id)?.state === "merged")
+    && batch.members.every(member => ctx.store.mergeQueue.get(member.entry_id)?.state === "integrating"));
+  if (incomplete.length > 1) throw new Error("merge queue: multiple incomplete batches need recovery");
+  if (incomplete.length === 1) {
+    const batch = incomplete[0]!;
+    const otherActive = ctx.store.mergeQueue.list({}).some(entry => ACTIVE.includes(entry.state) && !batch.members.some(member => member.entry_id === entry.id));
+    if (otherActive) { heartbeat(); return { entry: null, warnings: [] }; }
+    const recoveryToken = token();
+    if (!await takeRecovery(batch, recoveryToken)) { heartbeat(); return { entry: null, warnings: [] }; }
+    try {
+      const memberEntries = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
+      const mainRef = removalMainRef(ctx, memberEntries);
+      const boundary = deps.stack ?? createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`, currentRun: { id: lock.run_id!, emptySandboxStubs: [] }, env: ctx.env });
+      if (!deps.stack) fetchOrigin(ctx.cfg.mainCheckout, ctx.env, mainRef);
+      const main = boundary.mainTree();
+      if (!main.trim()) throw new Error("merge queue: main tree is empty during recovery");
+      if (main !== batch.base_tree && !ctx.store.mergeQueue.batches.advanceBase(batch.id, batch.base_tree, main, ctx.now())) throw new Error("merge queue: could not advance incomplete batch base");
+      const result = await build(batch, boundary);
+      heartbeat();
+      return result;
+    } finally { ctx.store.mergeQueue.batches.casResolveCursor(batch.id, recoveryToken, null, ctx.now()); }
+  }
+  const entries = ctx.store.mergeQueue.list({});
+  if (entries.some(entry => ACTIVE.includes(entry.state))) { heartbeat(); return { entry: null, warnings: [] }; }
+  const queued = entries.filter(entry => entry.state === "queued");
+  if (queued.length < 2 || ctx.cfg.merge_queue.batch_size < 2) {
+    const entry = ctx.store.tx(() => { const claimed = claimNext(ctx.store, ctx.now(), lock.run_allowlist ?? []); heartbeat(); return claimed; });
+    const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
+    return { entry, warnings };
+  }
+  const labels = deps.labels ?? (async (pr: number) => {
+    const entry = queued.find(row => row.pr === pr)!;
+    return clientFor(ctx, entry.worktree, o.bin).labels(pr);
+  });
+  const readWindow = async (source: readonly QueueEntry[]) => {
+    const byPr = new Map<number, readonly string[]>();
+    for (const entry of source.slice(0, ctx.cfg.merge_queue.batch_size)) byPr.set(entry.pr, await labels(entry.pr));
+    return effectiveWindow(source, ctx.cfg.merge_queue.batch_size, entry => hasSoloLabel(byPr.get(entry.pr) ?? []));
+  };
+  let window = await readWindow(queued);
+  const confirmed = await readWindow(window);
+  window = confirmed;
+  if (window.length < 2) {
+    const entry = ctx.store.tx(() => { const claimed = claimNext(ctx.store, ctx.now(), lock.run_allowlist ?? []); heartbeat(); return claimed; });
+    const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
+    return { entry, warnings };
+  }
+  const mainRef = removalMainRef(ctx, window);
+  const boundary = deps.stack ?? createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`, currentRun: { id: lock.run_id!, emptySandboxStubs: [] }, env: ctx.env });
+  if (!deps.stack) fetchOrigin(ctx.cfg.mainCheckout, ctx.env, mainRef);
+  const base = boundary.mainTree();
+  if (!base.trim()) throw new Error("merge queue: main tree is empty before batch claim");
+  const recoveryToken = token();
+  const batch = ctx.store.tx(() => {
+    const claimed = claimBatch(ctx.store, ctx.now(), window, base, lock.run_allowlist ?? []);
+    if (!claimed) { heartbeat(); return null; }
+    if (!ctx.store.mergeQueue.batches.casResolveCursor(claimed.id, null, recoveryToken, ctx.now())) throw new Error("merge queue: could not acquire stack recovery cursor");
+    heartbeat();
     return claimed;
   });
-  const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
-  return { entry, warnings };
+  if (!batch) return { entry: null, warnings: [] };
+  let result: BatchClaimResult;
+  try { result = await build(batch, boundary); }
+  finally { ctx.store.mergeQueue.batches.casResolveCursor(batch.id, recoveryToken, null, ctx.now()); }
+  const warnings: string[] = [];
+  for (const member of result.members ?? []) {
+    const entry = ctx.store.mergeQueue.open(member.pr);
+    if (entry?.state === "integrating") warnings.push(...await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state));
+  }
+  return { ...result, warnings };
 }
 
 export async function queueUpdate(

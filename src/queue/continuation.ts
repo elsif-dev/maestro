@@ -313,8 +313,9 @@ function attachOrphans(store: Store, deps: ContinuationDeps, batch: MergeQueueBa
   const lockRunId = store.mergeQueue.lock()?.run_id;
   const runs = store.listRuns({ tags: { queue_batch_id: String(fresh.id) } })
     .filter(run => isPredecessorRun(store, run.tags.queue_child_of, lockRunId) && run.tags.queue_attempt === fingerprint);
+  const ordinary = runs.filter(run => run.tags.queue_review_extra !== "1");
 
-  const qa = fresh.qa_run_id ? [] : runs.filter(run => run.role === "qa");
+  const qa = fresh.qa_run_id ? [] : ordinary.filter(run => run.role === "qa");
   if (qa.length > 1) return hold("orphan_ambiguous");
 
   const reviewerMatches: { entryId: number; reviewer: Run }[] = [];
@@ -322,9 +323,22 @@ function attachOrphans(store: Store, deps: ContinuationDeps, batch: MergeQueueBa
     if (member.review_run_id) continue;
     const entry = store.mergeQueue.get(member.entry_id);
     if (!entry) continue;
-    const reviewers = runs.filter(run => run.role === "reviewer" && sameRealpath(run.cwd, entry.worktree));
+    const reviewers = ordinary.filter(run => run.role === "reviewer" && sameRealpath(run.cwd, entry.worktree));
     if (reviewers.length > 1) return hold("orphan_ambiguous");
     if (reviewers.length === 1) reviewerMatches.push({ entryId: member.entry_id, reviewer: reviewers[0]! });
+  }
+
+  const extraMatches: { entryId: number; fromRunId: string; reviewer: Run }[] = [];
+  for (const member of fresh.members) {
+    const entry = store.mergeQueue.get(member.entry_id);
+    if (!entry) continue;
+    const extras = runs.filter(run => run.role === "reviewer" && run.tags.queue_review_extra === "1" &&
+      run.tags.queue_review_entry === String(member.entry_id) && sameRealpath(run.cwd, entry.worktree));
+    if (extras.length > 1) return hold("orphan_ambiguous");
+    const extra = extras[0];
+    if (!extra) continue;
+    const attached = member.review_run_id;
+    if (attached && attached !== extra.id) extraMatches.push({ entryId: member.entry_id, fromRunId: attached, reviewer: extra });
   }
 
   const orphan = qa[0];
@@ -334,6 +348,9 @@ function attachOrphans(store: Store, deps: ContinuationDeps, batch: MergeQueueBa
   }
   for (const { entryId, reviewer } of reviewerMatches) {
     store.mergeQueue.batches.attachReviewRun(fresh.id, entryId, reviewer.id, deps.now());
+  }
+  for (const { entryId, fromRunId, reviewer } of extraMatches) {
+    store.mergeQueue.batches.replaceReviewRun(fresh.id, entryId, fromRunId, reviewer.id, deps.now());
   }
   return resume;
 }

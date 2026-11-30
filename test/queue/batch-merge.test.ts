@@ -10,6 +10,7 @@ import { createStackGitBoundary } from "../../src/queue/stack-git.ts";
 import { createFakeDrain, type MergedDiffPort } from "../helpers/fake-drain.ts";
 import { makeProject } from "../helpers/project.ts";
 import { tempDir } from "../helpers/tmp.ts";
+import type { QueueEntry } from "../../src/store/store.ts";
 
 /**
  * A deterministic diff port for the tests in this file that do not pin the own-diff
@@ -746,7 +747,7 @@ test("S1: mergeBatch removes a concluded not-approve before the pre-loop validMe
   x.f.store.insertRun({
     id: `review-${rejected.id}`, role: "reviewer", requested_tier: "t", label: "", tags: {}, brief_path: "b",
     checkout: rejected.worktree, cwd: rejected.worktree, timeout_s: 60, created_at: 1,
-    status: "done", concluded_at: 7, report: { result: "changes requested" },
+    status: "done", concluded_at: 7, report: { result: "verdict: changes\nchanges requested" },
   });
   assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
   assert.equal(x.f.store.mergeQueue.get(rejected.id)?.state, "bounced");
@@ -871,6 +872,396 @@ test("F5 retry: read error leaves merging member and next call retries without i
   assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "merging");
   assert.deepEqual(await run(x), { kind: "closed" });
   assert.equal(x.f.merges.length, 2);
+});
+
+test("S10: batch pr_merge polls each member's checks and merges only in FIFO order after green", async t => {
+  const x = fixture(t, 2); scriptSuccess(x);
+  let now = x.deps.clock.now();
+  const callsByEntry = new Map<number, number>();
+  const sleepCalls: number[] = [];
+  const memberChecks = async (member: QueueEntry) => {
+    const n = (callsByEntry.get(member.id) ?? 0) + 1;
+    callsByEntry.set(member.id, n);
+    if (n === 1) {
+      assert.notEqual(x.f.store.mergeQueue.get(member.id)?.state, "merging", "a pending check must not transition the member to merging");
+      return [{ name: "ci", state: "pending", conclusion: "", url: "" }];
+    }
+    return [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  };
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks,
+    checkPoll: { boundMs: 60_000, intervalMs: 1_000, appearMs: 0, sleep: async (ms: number) => { sleepCalls.push(ms); now += ms; } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "closed" });
+  assert.deepEqual(x.f.merges.map(m => m.pr), x.entries.map(e => e.pr), "members merge in FIFO order");
+  assert.ok(sleepCalls.length > 0, "the poll waited at least once before merging");
+  assert.ok([...callsByEntry.values()].every(n => n >= 2), "each member's checks were polled past the first pending tick");
+});
+
+test("S10: an external main move during a pending check poll hands off without merging", async t => {
+  const x = fixture(t, 2);
+  let now = x.deps.clock.now();
+  let polls = 0;
+  const memberChecks = async () => {
+    polls++;
+    if (polls === 1) return [{ name: "ci", state: "pending", conclusion: "", url: "" }];
+    x.f.moveMain("external-tree");
+    return [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  };
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks,
+    checkPoll: { boundMs: 60_000, intervalMs: 1_000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "handoff", reason: "external_move" });
+  assert.deepEqual(x.f.merges, []);
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating");
+  assert.ok(x.f.stackCalls.some(c => c.op === "apply"), "restackSurvivors ran");
+});
+
+test("S10: the solo pr_merge branch stays a direct prMerge call with no check-poll loop", () => {
+  const worker = readFileSync(new URL("../../src/mcp/worker.ts", import.meta.url), "utf8");
+  // The batch branch returns above this line; what remains is the solo claim's pr_merge call.
+  const soloBranch = worker.slice(worker.lastIndexOf("const entry = claimedEntry(ctx, run);"));
+  assert.match(soloBranch, /return prMerge\(ctx,\s*\{\s*cwd:\s*entry\.worktree,\s*dryRun:\s*a\.dry_run\s*\}\);/,
+    "the solo path must call prMerge directly with {cwd: entry.worktree, dryRun: a.dry_run}, not a poll loop");
+  assert.doesNotMatch(soloBranch, /memberChecks|checkPoll/, "the solo path must not gain the batch check-poll deps");
+
+  const merge = readFileSync(new URL("../../src/pr/merge.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(merge, /\bsleep\s*\(|setTimeout|checkPoll|memberChecks|while\s*\(/,
+    "src/pr/merge.ts must gain no poll loop for the solo pr_merge path");
+});
+
+test("S11: a failing check bounces only that member with its failing check names", async t => {
+  const x = fixture(t, 2); scriptSuccess(x);
+  const entry = x.entries[0]!;
+  const survivor = x.entries[1]!;
+  const memberChecks = async (member: QueueEntry) => member.id === entry.id
+    ? [{ name: "lint", state: "fail", conclusion: "failure", url: "" }]
+    : [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  const deps = {
+    ...x.deps, memberChecks,
+    checkPoll: { boundMs: 60_000, intervalMs: 1_000, appearMs: 0, sleep: async () => {} },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.reason, "checks: checks failed: lint");
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.state, "integrating");
+  assert.deepEqual(x.f.merges, []);
+  await assertRestackActivity(t, x, [survivor], `restacked after PR #${entry.pr} removal; new QA required`);
+});
+
+test("S12: checks still pending at the poll bound hand off without touching any member", async t => {
+  const x = fixture(t, 1);
+  let now = x.deps.clock.now();
+  const deadlineAt = now + 120 * 60 * 1000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 2_000, intervalMs: 1_000, appearMs: 0, deadlineAt, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "handoff", reason: "checks_pending" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating");
+  assert.deepEqual(x.f.merges, []);
+  assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }), "the open batch remains for the continuation");
+});
+
+test("S13: a deadline reached during the check poll hands off checks_pending even with poll-bound time left", async t => {
+  const x = fixture(t, 1);
+  let now = x.deps.clock.now();
+  const deadlineAt = now + 2_000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 15 * 60 * 1000, intervalMs: 1_000, appearMs: 0, deadlineAt, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "handoff", reason: "checks_pending" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating");
+  assert.deepEqual(x.f.merges, []);
+  assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
+});
+
+test("review fix: a check that never settles bounces only that member once the cumulative wait reaches 60m across several mergeStack calls", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const boundMs = 20 * 60 * 1000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs, intervalMs: 5 * 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  let result: BatchMergeResult | undefined;
+  let calls = 0;
+  for (; calls < 10; calls++) {
+    scriptDerivedApplies(x);
+    result = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+    if (!(result.kind === "handoff" && result.reason === "checks_pending")) break;
+  }
+  assert.ok(calls < 10, "the 60-minute cap must bounce within a bounded number of handoffs, not loop forever");
+  assert.deepEqual(result, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "checks: checks still pending after 60m: ci");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating", "the survivor is not bounced");
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("review fix: a pending wait under the 60-minute cap still hands off with no bounce", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 1);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 10 * 60 * 1000, intervalMs: 5 * 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(first, { kind: "handoff", reason: "checks_pending" });
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(second, { kind: "handoff", reason: "checks_pending" }, "cumulative wait (~20m) is still under the 60-minute cap");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating");
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("review fix: a long clock gap between two mergeStack calls does not count toward the 60-minute cap", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 1);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const boundMs = 5_000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs, intervalMs: 1_000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(first, { kind: "handoff", reason: "checks_pending" });
+  const afterFirst = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members[0]?.checks_pending_ms ?? 0;
+  assert.ok(afterFirst > 0 && afterFirst <= boundMs, "only the time actually spent polling in the first call is recorded");
+
+  // A long driver outage: two hours of wall-clock time pass with no polling at all.
+  now += 2 * 60 * 60 * 1000;
+
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(second, { kind: "handoff", reason: "checks_pending" },
+    "a wall-clock gap between calls must not count toward the cap");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating", "the member is not bounced just because of the clock gap");
+  const afterSecond = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members[0]?.checks_pending_ms ?? 0;
+  assert.ok(afterSecond <= 2 * boundMs, "the accumulated total only reflects actual poll time across both calls, not the 2-hour gap");
+});
+
+test("review fix: a green read made exactly at the poll bound merges, not a checks_pending handoff", async t => {
+  const x = fixture(t, 1); scriptSuccess(x);
+  let now = x.deps.clock.now();
+  const boundMs = 1_000;
+  let calls = 0;
+  const memberChecks = async () => {
+    calls++;
+    now += boundMs; // the read itself lands exactly at (or past) the poll bound
+    return [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  };
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks,
+    checkPoll: { boundMs, intervalMs: 1_000, appearMs: 0, sleep: async () => { throw new Error("must not sleep: the read already landed at the bound"); } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "closed" });
+  assert.equal(calls, 1, "the bound-reaching read must still be judged, not discarded as checks_pending");
+  assert.deepEqual(x.f.merges.map(m => m.pr), [x.entries[0]!.pr]);
+});
+
+test("review fix: a read_error exit still persists this call's poll window, so an earlier 14 minutes is not lost", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  let calls = 0;
+  const firstMemberChecks = async () => {
+    calls++;
+    if (calls > 14) throw new Error("read failed");
+    return [{ name: "ci", state: "pending", conclusion: "", url: "" }];
+  };
+  const firstDeps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: firstMemberChecks,
+    checkPoll: { boundMs: 60 * 60 * 1000, intervalMs: 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, firstDeps);
+  assert.deepEqual(first, { kind: "handoff", reason: "read_error" });
+  const afterFirst = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members
+    .find(m => m.entry_id === x.entries[0]!.id)?.checks_pending_ms ?? 0;
+  assert.equal(afterFirst, 14 * 60 * 1000, "the 14 minutes spent pending before the throw must be persisted on the read_error exit");
+
+  const secondDeps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 60 * 60 * 1000, intervalMs: 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, secondDeps);
+  assert.deepEqual(second, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "checks: checks still pending after 60m: ci");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating", "the survivor is not bounced");
+});
+
+test("S15: classifyReviewerResult classifies approve, inconclusive, sandbox, and changes", async () => {
+  const mod = await import("../../src/pr/gates.ts") as Record<string, unknown>;
+  assert.equal(typeof mod.classifyReviewerResult, "function", "classifyReviewerResult is not implemented");
+  const classify = mod.classifyReviewerResult as (result: unknown) => string;
+  assert.equal(classify("looks good\nverdict: approve"), "approve");
+  assert.equal(classify(""), "inconclusive");
+  assert.equal(classify(42), "inconclusive");
+  assert.equal(classify("no verdict line here"), "inconclusive");
+  assert.equal(classify("verdict: inconclusive"), "inconclusive");
+  assert.equal(classify("unable to run tests"), "sandbox");
+  assert.equal(classify("sandbox limit hit\nlisten EPERM"), "sandbox");
+  assert.equal(classify("unable to run tests\nverdict: changes"), "sandbox", "the verdict line is ignored, so a sandbox-only result stays sandbox under verdict: changes");
+  assert.equal(classify("verdict: changes\nfix the null check"), "changes");
+  assert.equal(classify("verdict: maybe"), "changes", "a leftover verdict word falls to changes, not inconclusive");
+  assert.equal(
+    classify("Sandbox limitation aside, the code has a null dereference"),
+    "changes",
+    "a sandbox phrase mixed with other words on its own line is a finding, not a sandbox miss",
+  );
+  assert.equal(
+    classify("verdict: changes\nunable to run tests: listen EPERM 127.0.0.1:9990"),
+    "sandbox",
+    "verdict: changes plus a sandbox-only line (ids, ports, punctuation stripped) is still sandbox",
+  );
+  assert.equal(
+    classify("verdict: changes\nstill unable to run tests here"),
+    "sandbox",
+    "the sandbox-only remainder is just stopwords",
+  );
+  assert.equal(classify("no verdict line here, found a real bug"), "inconclusive", "no verdict line with a finding stays inconclusive");
+  assert.equal(
+    classify("verdict: changes\nstill here"),
+    "changes",
+    "an all-stopword content line with no sandbox phrase is not sandbox",
+  );
+  assert.equal(
+    classify("tests could not run"),
+    "inconclusive",
+    "an all-stopword content line with no sandbox phrase is not sandbox, even with no verdict line",
+  );
+});
+
+test("S15: a first inconclusive reviewer result does not bounce the member", async t => {
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  x.approval.delete(entry.id);
+  const { batchAttemptFingerprint } = await import("../../src/queue/retest-dispatch.ts");
+  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(x.batch) };
+  x.f.store.insertRun({
+    id: `review-${entry.id}`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,
+    status: "done", concluded_at: 7, report: { result: "could not run tests here" },
+  });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "integrating", "a first inconclusive must not bounce");
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.reason, undefined);
+});
+
+test("S15: a first code-finding not-approve bounces the member immediately", async t => {
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  const survivor = x.entries[1]!;
+  x.approval.delete(entry.id);
+  const { batchAttemptFingerprint } = await import("../../src/queue/retest-dispatch.ts");
+  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(x.batch) };
+  x.f.store.insertRun({
+    id: `review-${entry.id}`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,
+    status: "done", concluded_at: 7, report: { result: "verdict: changes\nfix the null check" },
+  });
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /fix the null check/);
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.state, "integrating");
+});
+
+test("S15: a second inconclusive reviewer verdict bounces only that member with the reviewer-inconclusive reason", async t => {
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  const survivor = x.entries[1]!;
+  x.approval.delete(entry.id);
+  const { batchAttemptFingerprint } = await import("../../src/queue/retest-dispatch.ts");
+  const liveBatch = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })!;
+  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(liveBatch) };
+  x.f.store.insertRun({
+    id: `review-${entry.id}-1`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,
+    status: "done", concluded_at: 7, report: { result: "could not run tests here" },
+  });
+  x.f.store.insertRun({
+    id: `review-${entry.id}-2`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 8,
+    status: "done", concluded_at: 9, report: { result: "still unable to run tests" },
+  });
+  const db1 = new DatabaseSync(x.f.dbPath);
+  try { db1.prepare("UPDATE merge_queue_batch_members SET review_run_id = ? WHERE batch_id = ? AND entry_id = ?").run(`review-${entry.id}-2`, x.batch.id, entry.id); }
+  finally { db1.close(); }
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /^reviewer inconclusive: /);
+  assert.match(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /still unable to run tests/);
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.state, "integrating");
+  assert.equal(x.f.store.mergeQueue.get(survivor.id)?.reason, `restacked after PR #${entry.pr} removal; new QA required`);
+});
+
+test("S15: a code-finding verdict after the allowed re-dispatch bounces without the inconclusive prefix", async t => {
+  const x = fixture(t, 2);
+  const entry = x.entries[0]!;
+  x.approval.delete(entry.id);
+  const { batchAttemptFingerprint } = await import("../../src/queue/retest-dispatch.ts");
+  const tags = { queue_batch_id: String(x.batch.id), queue_attempt: batchAttemptFingerprint(x.batch) };
+  x.f.store.insertRun({
+    id: `review-${entry.id}-1`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 1,
+    status: "done", concluded_at: 7, report: { result: "sandbox limit hit" },
+  });
+  x.f.store.insertRun({
+    id: `review-${entry.id}-2`, role: "reviewer", requested_tier: "t", label: "", tags, brief_path: "b",
+    checkout: entry.worktree, cwd: entry.worktree, timeout_s: 60, created_at: 8,
+    status: "done", concluded_at: 9, report: { result: "verdict: changes\nmissing null check" },
+  });
+  const db2 = new DatabaseSync(x.f.dbPath);
+  try { db2.prepare("UPDATE merge_queue_batch_members SET review_run_id = ? WHERE batch_id = ? AND entry_id = ?").run(`review-${entry.id}-2`, x.batch.id, entry.id); }
+  finally { db2.close(); }
+  assert.deepEqual(await run(x), { kind: "handoff", reason: "precondition" });
+  assert.equal(x.f.store.mergeQueue.get(entry.id)?.state, "bounced");
+  assert.match(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /missing null check/);
+  assert.doesNotMatch(x.f.store.mergeQueue.get(entry.id)?.reason ?? "", /^reviewer inconclusive: /);
 });
 
 test("S12 pushAndRecord refuses dirty, local-drift, and remote-drift owners before a leased push", async t => {
