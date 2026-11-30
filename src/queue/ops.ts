@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fetchOrigin } from "../worktree/worktree.ts";
 import { resolveQueueGitPaths, UsageError, type Ctx } from "../dispatch/launch.ts";
 import { WAIT_DEFAULT_SEC, WAIT_MAX_SEC } from "../dispatch/wait-bounds.ts";
 import { stop } from "../dispatch/stop.ts";
@@ -363,6 +364,7 @@ export async function queueNext(
       const memberEntries = batch.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
       const mainRef = removalMainRef(ctx, memberEntries);
       const boundary = deps.stack ?? createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`, currentRun: { id: lock.run_id!, emptySandboxStubs: [] }, env: ctx.env });
+      if (!deps.stack) fetchOrigin(ctx.cfg.mainCheckout, ctx.env, mainRef);
       const main = boundary.mainTree();
       if (!main.trim()) throw new Error("merge queue: main tree is empty during recovery");
       if (main !== batch.base_tree && !ctx.store.mergeQueue.batches.advanceBase(batch.id, batch.base_tree, main, ctx.now())) throw new Error("merge queue: could not advance incomplete batch base");
@@ -396,7 +398,9 @@ export async function queueNext(
     const warnings = entry ? await mirror(clientFor(ctx, entry.worktree, o.bin), entry.pr, entry.state) : [];
     return { entry, warnings };
   }
-  const boundary = deps.stack ?? createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${removalMainRef(ctx, window)}`, currentRun: { id: lock.run_id!, emptySandboxStubs: [] }, env: ctx.env });
+  const mainRef = removalMainRef(ctx, window);
+  const boundary = deps.stack ?? createStackGitBoundary({ repo: ctx.cfg.mainCheckout, mainRef: `origin/${mainRef}`, currentRun: { id: lock.run_id!, emptySandboxStubs: [] }, env: ctx.env });
+  if (!deps.stack) fetchOrigin(ctx.cfg.mainCheckout, ctx.env, mainRef);
   const base = boundary.mainTree();
   if (!base.trim()) throw new Error("merge queue: main tree is empty before batch claim");
   const recoveryToken = token();

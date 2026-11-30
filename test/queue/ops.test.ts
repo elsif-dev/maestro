@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -13,6 +15,7 @@ import type { StackBoundary } from "../../src/queue/boundaries.ts";
 import { writePr } from "../../src/pr/state.ts";
 import { fakeGh } from "../helpers/fake-gh.ts";
 import { createFakeQueue } from "../helpers/fake-queue.ts";
+import { tempDir } from "../helpers/tmp.ts";
 import type { QueueEntry, QueueState, Store } from "../../src/store/store.ts";
 import { CONFIG, commitInit, fakeClock, makeProject, type Project } from "../helpers/project.ts";
 
@@ -1447,4 +1450,104 @@ test("A1: recovery refuses to steal a live token owned by another process", asyn
   assert.equal(fake.calls.length, 0, "a live owner's stack is not touched");
   assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.resolve_cursor,
     "recover:other-run:3:424242:other-epoch:other-nonce");
+});
+
+// --- Review fix (#363): queueNext fetches origin before the initial mainTree read ---
+
+function sh(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+}
+
+function commitOn(cwd: string, file: string, contents: string, message: string): void {
+  writeFileSync(join(cwd, file), contents);
+  sh(cwd, "add", ".");
+  sh(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message);
+}
+
+test("queueNext (claim path) fetches origin so an advanced remote main becomes the stack base", async t => {
+  const f = fixture(t);
+  const repo = f.p.root;
+  sh(repo, "branch", "-M", "main");
+  const origin = tempDir("ops-fetch-origin-");
+  sh(origin, "init", "-q", "--bare");
+  sh(repo, "remote", "add", "origin", origin);
+  sh(repo, "push", "-q", "origin", "main");
+  mkdirSync(join(repo, ".maestro", "worktrees"), { recursive: true });
+
+  // An external push advances the bare origin's main independently of this checkout, so the
+  // local `refs/remotes/origin/main` recorded by the push above is now stale.
+  const external = tempDir("ops-fetch-external-");
+  execFileSync("git", ["clone", "-q", "--branch", "main", origin, external]);
+  commitOn(external, "external.txt", "external\n", "external advance");
+  sh(external, "push", "-q", "origin", "HEAD:main");
+  const advancedTree = sh(external, "rev-parse", "HEAD^{tree}");
+  assert.notEqual(sh(repo, "rev-parse", "origin/main^{tree}"), advancedTree, "the local origin/main ref must still be stale before the claim");
+
+  const entries = [0, 1].map(i => {
+    const pr = 601 + i;
+    const branch = `fetch-claim-b${i}`;
+    const worktree = join(repo, ".maestro", "worktrees", `fetch-claim-owner-${i}`);
+    sh(repo, "worktree", "add", "-qb", branch, worktree);
+    commitOn(worktree, `change-${i}.txt`, `${pr}\n`, `change ${pr}`);
+    seedPr(f, pr, branch);
+    return f.p.store.mergeQueue.insert({ pr, branch, worktree, report_to: "owner", enqueued_at: i + 1, state: "queued", updated_at: i + 1 });
+  });
+  f.p.store.mergeQueue.setLock({
+    heartbeat_at: f.clock.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session",
+    run_allowlist: [f.p.root, ...entries.map(e => e.worktree)],
+  });
+
+  const result = await callQueueNext(f, { labels: async () => [] });
+
+  assert.ok(result.batch_id, "a two-entry window claims a batch");
+  assert.deepEqual(result.members?.map(m => m.pr), entries.map(e => e.pr));
+  const numericId = Number(result.batch_id!.replace(/^batch-/, ""));
+  const batch = f.p.store.mergeQueue.batches.readOpen({ id: numericId });
+  assert.equal(batch?.base_tree, advancedTree, "the claim must fetch and use the new remote tree, not the stale cached ref");
+});
+
+test("queueNext (A1 recovery) fetches an absent origin/main instead of failing", async t => {
+  const f = fixture(t);
+  const repo = f.p.root;
+  sh(repo, "branch", "-M", "main");
+  mkdirSync(join(repo, ".maestro", "worktrees"), { recursive: true });
+  const origin = tempDir("ops-fetch-origin2-");
+  sh(origin, "init", "-q", "--bare");
+  sh(repo, "remote", "add", "origin", origin);
+
+  // Populate the bare origin from a separate clone so this checkout never pushes to it directly.
+  const seed = tempDir("ops-fetch-seed-");
+  execFileSync("git", ["clone", "-q", origin, seed]);
+  commitOn(seed, "seed.txt", "seed\n", "seed");
+  sh(seed, "push", "-q", "origin", "HEAD:main");
+  const remoteTree = sh(seed, "rev-parse", "HEAD^{tree}");
+
+  // Fetch once to pull the objects so the owner branches below share history with origin/main,
+  // then delete the local tracking ref to simulate "never fetched" before the claim.
+  sh(repo, "fetch", "-q", "origin", "main");
+  sh(repo, "update-ref", "-d", "refs/remotes/origin/main");
+  assert.throws(() => sh(repo, "rev-parse", "--verify", "origin/main^{tree}"));
+
+  const entries = [0, 1].map(i => {
+    const pr = 611 + i;
+    const branch = `fetch-recover-b${i}`;
+    const worktree = join(repo, ".maestro", "worktrees", `fetch-recover-owner-${i}`);
+    sh(repo, "worktree", "add", "-qb", branch, worktree, "FETCH_HEAD");
+    commitOn(worktree, `change-${i}.txt`, `${pr}\n`, `change ${pr}`);
+    seedPr(f, pr, branch);
+    return f.p.store.mergeQueue.insert({ pr, branch, worktree, report_to: "owner", enqueued_at: i + 1, state: "integrating", updated_at: i + 1 });
+  });
+  const batch = f.p.store.mergeQueue.batches.open({
+    base_tree: "stale-recover-base", entry_ids: entries.map(e => e.id), at: f.clock.now(),
+  });
+  f.p.store.mergeQueue.setLock({
+    heartbeat_at: f.clock.now(), generation: 1, state: "running", driver_id: "driver", run_id: "queue-session",
+    run_allowlist: [f.p.root, ...entries.map(e => e.worktree)],
+  });
+
+  const result = await callQueueNext(f, { labels: async () => [] });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`);
+  const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
+  assert.equal(reopened?.base_tree, remoteTree, "recovery must fetch origin/main and advance the base to it rather than failing");
 });

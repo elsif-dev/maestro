@@ -1,7 +1,7 @@
 import type { QueueEntry, Store } from "../store/store.ts";
 import type { StackBoundary } from "./boundaries.ts";
 import { gitMergedDiff } from "./merged-diff.ts";
-import { git } from "../worktree/worktree.ts";
+import { fetchOrigin, git } from "../worktree/worktree.ts";
 import { addStackToRunAllowlist, applySurvivors, canonicalPath, type Clock, type StackLockIdentity } from "./stack.ts";
 
 export function restackSurvivors(
@@ -21,7 +21,7 @@ export function restackSurvivors(
   if (!path || path !== canonicalPath(batchId, checkoutRoot)) {
     throw new Error(`merge queue: batch ${batchId} has a non-canonical stack path`);
   }
-  git(main.repo, main.env, "fetch", "origin", main.mainRef);
+  fetchOrigin(main.repo, main.env, main.mainRef);
   const newBaseTree = git(main.repo, main.env, "rev-parse", "--verify", `origin/${main.mainRef}^{tree}`);
   if (!/^[0-9a-f]{40,64}$/.test(newBaseTree) || boundary.mainTree() !== newBaseTree) {
     throw new Error("merge queue: main tree changed before restack");

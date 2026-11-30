@@ -993,6 +993,147 @@ test("S13: a deadline reached during the check poll hands off checks_pending eve
   assert.ok(x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id }));
 });
 
+test("review fix: a check that never settles bounces only that member once the cumulative wait reaches 60m across several mergeStack calls", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const boundMs = 20 * 60 * 1000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs, intervalMs: 5 * 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  let result: BatchMergeResult | undefined;
+  let calls = 0;
+  for (; calls < 10; calls++) {
+    scriptDerivedApplies(x);
+    result = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+    if (!(result.kind === "handoff" && result.reason === "checks_pending")) break;
+  }
+  assert.ok(calls < 10, "the 60-minute cap must bounce within a bounded number of handoffs, not loop forever");
+  assert.deepEqual(result, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "checks: checks still pending after 60m: ci");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating", "the survivor is not bounced");
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("review fix: a pending wait under the 60-minute cap still hands off with no bounce", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 1);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 10 * 60 * 1000, intervalMs: 5 * 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(first, { kind: "handoff", reason: "checks_pending" });
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(second, { kind: "handoff", reason: "checks_pending" }, "cumulative wait (~20m) is still under the 60-minute cap");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating");
+  assert.deepEqual(x.f.merges, []);
+});
+
+test("review fix: a long clock gap between two mergeStack calls does not count toward the 60-minute cap", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 1);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  const boundMs = 5_000;
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs, intervalMs: 1_000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(first, { kind: "handoff", reason: "checks_pending" });
+  const afterFirst = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members[0]?.checks_pending_ms ?? 0;
+  assert.ok(afterFirst > 0 && afterFirst <= boundMs, "only the time actually spent polling in the first call is recorded");
+
+  // A long driver outage: two hours of wall-clock time pass with no polling at all.
+  now += 2 * 60 * 60 * 1000;
+
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, deps);
+  assert.deepEqual(second, { kind: "handoff", reason: "checks_pending" },
+    "a wall-clock gap between calls must not count toward the cap");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "integrating", "the member is not bounced just because of the clock gap");
+  const afterSecond = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members[0]?.checks_pending_ms ?? 0;
+  assert.ok(afterSecond <= 2 * boundMs, "the accumulated total only reflects actual poll time across both calls, not the 2-hour gap");
+});
+
+test("review fix: a green read made exactly at the poll bound merges, not a checks_pending handoff", async t => {
+  const x = fixture(t, 1); scriptSuccess(x);
+  let now = x.deps.clock.now();
+  const boundMs = 1_000;
+  let calls = 0;
+  const memberChecks = async () => {
+    calls++;
+    now += boundMs; // the read itself lands exactly at (or past) the poll bound
+    return [{ name: "ci", state: "pass", conclusion: "success", url: "" }];
+  };
+  const deps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks,
+    checkPoll: { boundMs, intervalMs: 1_000, appearMs: 0, sleep: async () => { throw new Error("must not sleep: the read already landed at the bound"); } },
+  } as typeof x.deps;
+  const { mergeBatch } = await import("../../src/queue/batch-merge.ts");
+  const result = await mergeBatch(x.batch, deps);
+  assert.deepEqual(result, { kind: "closed" });
+  assert.equal(calls, 1, "the bound-reaching read must still be judged, not discarded as checks_pending");
+  assert.deepEqual(x.f.merges.map(m => m.pr), [x.entries[0]!.pr]);
+});
+
+test("review fix: a read_error exit still persists this call's poll window, so an earlier 14 minutes is not lost", async t => {
+  const mergeStack = await loadMergeStack();
+  const x = fixture(t, 2);
+  const entryIds = x.entries.map(e => e.id);
+  const testedTree = x.trees.at(-1)!.expected_tree;
+  let now = x.deps.clock.now();
+  let calls = 0;
+  const firstMemberChecks = async () => {
+    calls++;
+    if (calls > 14) throw new Error("read failed");
+    return [{ name: "ci", state: "pending", conclusion: "", url: "" }];
+  };
+  const firstDeps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: firstMemberChecks,
+    checkPoll: { boundMs: 60 * 60 * 1000, intervalMs: 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+
+  scriptDerivedApplies(x);
+  const first = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, firstDeps);
+  assert.deepEqual(first, { kind: "handoff", reason: "read_error" });
+  const afterFirst = x.f.store.mergeQueue.batches.readOpen({ id: x.batch.id })?.members
+    .find(m => m.entry_id === x.entries[0]!.id)?.checks_pending_ms ?? 0;
+  assert.equal(afterFirst, 14 * 60 * 1000, "the 14 minutes spent pending before the throw must be persisted on the read_error exit");
+
+  const secondDeps = {
+    ...x.deps, clock: { now: () => now },
+    memberChecks: async () => [{ name: "ci", state: "pending", conclusion: "", url: "" }],
+    checkPoll: { boundMs: 60 * 60 * 1000, intervalMs: 60 * 1000, appearMs: 0, sleep: async (ms: number) => { now += ms; } },
+  } as typeof x.deps;
+  scriptDerivedApplies(x);
+  const second = await mergeStack(x.batch, entryIds, x.batch.base_tree, testedTree, secondDeps);
+  assert.deepEqual(second, { kind: "handoff", reason: "gate_refused" });
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.state, "bounced");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[0]!.id)?.reason, "checks: checks still pending after 60m: ci");
+  assert.equal(x.f.store.mergeQueue.get(x.entries[1]!.id)?.state, "integrating", "the survivor is not bounced");
+});
+
 test("S15: classifyReviewerResult classifies approve, inconclusive, sandbox, and changes", async () => {
   const mod = await import("../../src/pr/gates.ts") as Record<string, unknown>;
   assert.equal(typeof mod.classifyReviewerResult, "function", "classifyReviewerResult is not implemented");
