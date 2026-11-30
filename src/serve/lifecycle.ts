@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createServer } from 'node:net';
 import { findMainCheckout } from '../config/checkout.ts';
 import { loadConfig } from '../config/load.ts';
 import { UsageError, resolveMux, type Ctx } from '../dispatch/launch.ts';
@@ -30,15 +29,6 @@ export function proxyRecordPath(main: string, branch: string): string {
 const url = (port: number) => 'http://127.0.0.1:' + port;
 const currentBranch = (root: string, env: Record<string, string>) => git(root, env, 'branch', '--show-current') || git(root, env, 'rev-parse', '--short', 'HEAD');
 type HostCtx = Ctx & { serveHost?: ServeHostClient };
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('expected a TCP port');
-  await new Promise<void>((ok) => server.close(() => ok()));
-  return address.port;
-}
 
 function hostOptions(ctx: Ctx, build?: string) {
   return { ...serveHostDefaults(ctx.env), ...(build === undefined ? {} : { build }) };
@@ -111,7 +101,7 @@ export async function serve(ctx: Ctx, o: { cwd: string; waitMs?: number; build?:
   const branch = currentBranch(root, ctx.env);
   const existing = (await registrations(ctx as HostCtx)).find((item) => item.root === root);
   const docsPort = existing?.docsPort ?? (root === main && ctx.cfg.services.maestro === undefined
-    ? await freePort() : (await assignPorts(ctx, { path: root, branch, services: ['maestro'] })).ports.maestro!);
+    ? 0 : (await assignPorts(ctx, { path: root, branch, services: ['maestro'] })).ports.maestro!);
   await retire(ctx, main, root);
   const result = await register(ctx as HostCtx, { root, main, branch, docsPort, ...(existing?.proxy ? { proxy: existing.proxy } : {}) }, o.build);
   return { url: result.url, port: result.port, pid: result.pid, started: result.started };

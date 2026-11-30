@@ -55,6 +55,25 @@ test('serve registers once, reuses the route, and stop unregisters it', async (t
   assert.deepEqual(await ctx.serveHost.registrations(), []);
 });
 
+test('main checkout asks the shared host to choose the docs port', async (t) => {
+  const f = fixture('feat/serve-main-ephemeral');
+  const mainPort = 43219;
+  let requested: ServeHostRegistration | undefined;
+  const host: ServeHostClient = {
+    register: async (item) => {
+      requested = item;
+      return { url: `http://127.0.0.1:${mainPort}`, port: mainPort, pid: 73, started: true };
+    },
+    unregister: async () => ({ stopped: true, proxyStopped: false }),
+    registrations: async () => [],
+  };
+  t.after(() => f.project.store.close());
+  const result = await serve({ ...f.ctx, serveHost: host }, { cwd: f.project.root });
+  assert.equal(requested?.docsPort, 0);
+  assert.equal(result.port, mainPort);
+  assert.equal(result.url, `http://127.0.0.1:${mainPort}`);
+});
+
 test('stop of an unregistered worktree leaves other registrations to the host and never starts it (#342)', async (t) => {
   const f = fixture('feat/serve-unregistered');
   t.after(() => f.project.store.close());

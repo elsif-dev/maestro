@@ -120,6 +120,51 @@ test('S2 assigned docs and proxy ports retain their listener URLs', async (t) =>
   assert.deepEqual([result.url, result.port, result.target], [`http://127.0.0.1:${reg.docsPort}`, reg.docsPort, 'http://127.0.0.1:5173']);
 });
 
+test('docs port zero binds an ephemeral listener and persists its assigned port', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-ephemeral-');
+  const host = await createServeHost(baseOptions(stateDir, await reservePort()));
+  t.after(() => host.close());
+  const project = realProject('ephemeral-port-docs');
+  t.after(() => project.store.close());
+  const reg = { root: project.root, main: project.root, branch: 'main', docsPort: 0 };
+  const result = await host.register(reg);
+  assert.ok(result.port > 0);
+  assert.equal(result.url, `http://127.0.0.1:${result.port}`);
+  assert.deepEqual((await host.registrations()).map((item) => item.docsPort), [result.port]);
+  const persisted = JSON.parse(readFileSync(join(stateDir, 'serve-host-registry.json'), 'utf8')) as { registrations: ServeHostRegistration[] };
+  assert.equal(persisted.registrations[0]?.docsPort, result.port);
+  const response = await fetch(`${result.url}/docs/welcome.md?raw`);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /ephemeral-port-docs/);
+});
+
+test('concurrent docs port zero registrations for one root share the first bound listener', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-ephemeral-race-');
+  const host = await createServeHost(baseOptions(stateDir, await reservePort()));
+  t.after(() => host.close());
+  const project = realProject('ephemeral-port-race');
+  t.after(() => project.store.close());
+  const reg = { root: project.root, main: project.root, branch: 'main', docsPort: 0 };
+  const [first, second] = await Promise.all([host.register(reg), host.register(reg)]);
+  assert.equal(second.port, first.port);
+  assert.equal(second.started, false);
+  assert.deepEqual((await host.registrations()).map((item) => item.docsPort), [first.port]);
+  assert.equal((await fetch(`${first.url}/docs/welcome.md?raw`)).status, 200);
+});
+
+test('a docs port zero repeat whose proxy port collides with the bound docs port is rejected and keeps the listener', async (t) => {
+  const stateDir = tempDir('maestro-serve-host-ephemeral-collide-');
+  const host = await createServeHost(baseOptions(stateDir, await reservePort()));
+  t.after(() => host.close());
+  const project = realProject('ephemeral-port-collide');
+  t.after(() => project.store.close());
+  const reg = { root: project.root, main: project.root, branch: 'main', docsPort: 0 };
+  const first = await host.register(reg);
+  await assert.rejects(host.register({ ...reg, proxy: { proxyPort: first.port, target: 'http://127.0.0.1:5173', slug: 'demo' } }), /port conflict/);
+  assert.deepEqual((await host.registrations()).map((item) => item.docsPort), [first.port]);
+  assert.equal((await fetch(`${first.url}/docs/welcome.md?raw`)).status, 200);
+});
+
 test('S3 docs and UX requests use each registration root and its project configuration', async (t) => {
   const stateDir = tempDir('maestro-serve-host-s3-');
   const host = await createServeHost(baseOptions(stateDir, await reservePort()));
