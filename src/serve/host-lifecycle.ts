@@ -19,6 +19,8 @@ export type ServeHostLifecycleOptions = {
   port?: number;
   spawn: (entry: string, args: string[]) => Promise<{ pid: number }>;
   kill: (pid: number) => Promise<void>;
+  /** SIGKILL for a host that ignores `kill` past the stop grace period. Without it, a stuck host fails the call. */
+  forceKill?: (pid: number) => Promise<void>;
   isAlive: (pid: number) => boolean;
   ownsProcess: (pid: number, kind: '_serve-host' | '_serve' | '_proxy' | 'foreground') => boolean;
   fetchHealth: (port: number) => Promise<{ kind?: string; pid: number; build?: string; ready?: boolean }>;
@@ -43,6 +45,7 @@ export function serveHostDefaults(env: Record<string, string>): ServeHostLifecyc
       } finally { closeSync(log); }
     },
     kill: async (pid) => { process.kill(pid, 'SIGTERM'); },
+    forceKill: async (pid) => { process.kill(pid, 'SIGKILL'); },
     isAlive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     ownsProcess: (pid) => ownsServeHostProcess(pid, stateDir, port),
     fetchHealth: async (checkPort) => {
@@ -58,6 +61,8 @@ export function serveHostDefaults(env: Record<string, string>): ServeHostLifecyc
 
 const STARTUP_WAIT_MS = 40_000;
 const STALE_LOCK_MS = STARTUP_WAIT_MS + 10_000;
+// The host bounds its own shutdown (SERVE_HOST_SHUTDOWN_MS in host.ts); past this grace it is stuck and gets SIGKILL (#362).
+const STOP_GRACE_MS = 10_000;
 
 export async function ensureServeHost(options: ServeHostLifecycleOptions): Promise<{ pid: number; port: number; build?: string }> {
   if (options.port === 0) throw new Error('serve host is disabled; inject an in-process serveHost client');
@@ -137,6 +142,12 @@ export async function ensureServeHost(options: ServeHostLifecycleOptions): Promi
     if (stopPid !== undefined) {
       if (!options.ownsProcess(stopPid, '_serve-host')) throw new Error(`serve host port ${port} belongs to another process`);
       await options.kill(stopPid);
+      const grace = Math.min(deadline, options.clock.now() + STOP_GRACE_MS);
+      while (options.isAlive(stopPid) && options.clock.now() < grace) await options.clock.sleep(25);
+      if (options.isAlive(stopPid) && options.forceKill && options.ownsProcess(stopPid, '_serve-host')) {
+        process.stderr.write(`serve host pid ${stopPid} ignored SIGTERM; sending SIGKILL\n`);
+        try { await options.forceKill(stopPid); } catch { /* exited meanwhile */ }
+      }
       while (options.isAlive(stopPid) && options.clock.now() < deadline) await options.clock.sleep(25);
       if (options.isAlive(stopPid)) throw new Error(`serve host pid ${stopPid} did not stop`);
     }
