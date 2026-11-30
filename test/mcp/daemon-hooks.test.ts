@@ -41,8 +41,11 @@ function fixture(peerUid: (remotePort: number, localPort: number, remoteAddress:
   const b = makeProject(config);
   const stateDir = tempDir("maestro-hook-state-");
   const loaded: string[] = [];
+  // The daemon and the CLI comparison in S21 share this env, so both read the same empty
+  // lease DB under the temp HOME, never the user's live ~/.maestro grants (#374).
+  const env = { HOME: stateDir, XDG_STATE_HOME: stateDir };
   const daemon = createDaemon({
-    env: { HOME: stateDir, XDG_STATE_HOME: stateDir },
+    env,
     stateDir, build: "test", clock, peerUid, ownUid: process.getuid?.(),
     loadCtx: checkout => {
       loaded.push(checkout);
@@ -61,7 +64,7 @@ function fixture(peerUid: (remotePort: number, localPort: number, remoteAddress:
       body: `private ${id}`, created_at: now - 100,
     }, [controllerRecipient(project.root)]);
   };
-  return { a, b, daemon, loaded, post, note };
+  return { a, b, env, daemon, loaded, post, note };
 }
 
 test("S18: token from A with checkout B is 401 and never downgraded to local trust", async () => {
@@ -156,7 +159,7 @@ test("S21: lease and inbox route bodies equal existing CLI output, including emp
   const f = fixture();
   const leasePayload = { cwd: f.a.root, tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "tool-1" };
   const expectedLease = runLeaseHook({
-    payload: leasePayload, cwd: f.a.root, env: {}, strategy: "deny",
+    payload: leasePayload, cwd: f.a.root, env: f.env, homedir: () => f.env.HOME, strategy: "deny",
     configured: [{ kind: "test", command: "npm test" }], bootId: "test-boot", ancestors: [],
     procStart: () => null, appendEvent: () => {}, scriptPath: "/maestro/bin.ts", now: () => now,
   }).stdout;
