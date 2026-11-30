@@ -2,9 +2,8 @@ import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { UsageError, type Ctx } from '../dispatch/launch.ts';
 import { findMainCheckout } from '../config/checkout.ts';
-import { git } from '../worktree/worktree.ts';
 import { refFor } from '../feature/surface.ts';
-import { findProxy, serve, serveProxy } from './lifecycle.ts';
+import { findProxy, serve, serveProxy, worktreeRoot } from './lifecycle.ts';
 import { isUxSlug, refToUrlPath, resolvePathToUrlPath, type DocKind } from './doc-url.ts';
 import type { Opener } from './opener.ts';
 
@@ -59,7 +58,7 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
   let fullUrl: string;
 
   if ('path' in target) {
-    const root = realpathSync(git(cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+    const root = worktreeRoot(cwd, ctx.env);
     const main = realpathSync(findMainCheckout(root));
     const served = await serve(ctx, { cwd });
     const urlPath = resolvePathToUrlPath(root, main, ctx.cfg.docs_paths, target.path);
@@ -67,7 +66,7 @@ export async function openPage(deps: OpenDeps, target: OpenTarget): Promise<Open
     serverBase = served.url;
     fullUrl = served.url + urlPath;
   } else if ('kind' in target) {
-    const root = realpathSync(git(cwd, ctx.env, 'rev-parse', '--show-toplevel'));
+    const root = worktreeRoot(cwd, ctx.env);
     if ((target.kind === 'ux' || target.kind === 'mockup') && target.ref !== undefined && isUxSlug(root, target.ref)) {
       if (!target.ref) throw new UsageError(`ref is required for kind: ${target.kind}`);
       const urlPath = refToUrlPath(root, target.ref, target.kind, { file: target.file, version: target.version });
