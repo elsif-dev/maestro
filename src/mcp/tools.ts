@@ -266,9 +266,9 @@ export function createServer(getCtx: () => Ctx, cwd = process.cwd(), bugEnv?: Re
   registerUxTools(server, cwd, guarded, getCtx);
 
   server.registerTool("pr_create", {
-    description: "Push the current branch and open (or reuse) its pull request. Appends `Closes #N` to the body and comments on the worktree's linked issue when one exists.",
-    inputSchema: z.object({ title: z.string(), body: z.string(), base: z.string().optional(), draft: z.boolean().optional(), cwd: z.string().optional() }),
-  }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft })));
+    description: "Push the current branch and open (or reuse) its pull request. Reuse keeps the PR's title and body while refreshing only the agent-gates section, unless replace is true. Appends `Closes #N` when linked unless closes is false or the body references partial work (`Refs #N` or `Part of #N`); on reuse it never adds Closes when the existing PR lacks it. Comments on the linked issue when a PR is first opened.",
+    inputSchema: z.object({ title: z.string(), body: z.string(), base: z.string().optional(), draft: z.boolean().optional(), replace: z.boolean().optional(), closes: z.boolean().optional(), cwd: z.string().optional() }),
+  }, (a) => guarded(() => prCreate(getCtx(), { cwd: a.cwd ?? cwd, title: a.title, body: a.body, base: a.base, draft: a.draft, replace: a.replace, closes: a.closes })));
 
   server.registerTool("pr_watch", {
     description: "Watch the worktree's PR until its checks and review settle. Counts a fix round when the PR's HEAD has moved since the last watch and that watch ended red; refuses past the configured max_rounds. With until: \"merged\", keeps polling through green and no_checks verdicts until the PR actually merges (or closes, red, head_moved, error, or the timeout).",

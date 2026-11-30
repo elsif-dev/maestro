@@ -83,6 +83,47 @@ test("reuse does not duplicate Closes or comment", async () => {
   assert.equal(issue?.comments?.length, 1);
 });
 
+test("reuse keeps GitHub edits and skips PATCH when the managed body is unchanged", async () => {
+  const { p, gh } = fixture({ issue: "#7" });
+  const first = await prCreate(p.ctx(), { cwd: p.root, title: "t", body: "b" });
+  gh.set({ pulls: gh.state().pulls!.map(pull => pull.number === first.number ? { ...pull, title: "Edited title", body: "Edited body\n\nCloses #7" } : pull) });
+  const before = gh.calls().filter(call => call.argv.includes("PATCH")).length;
+  const second = await prCreate(p.ctx(), { cwd: p.root, title: "new title", body: "new body" });
+  const pull = gh.state().pulls!.find(item => item.number === first.number)!;
+  assert.equal(pull.title, "Edited title");
+  assert.equal(pull.body, "Edited body\n\nCloses #7");
+  assert.equal(gh.calls().filter(call => call.argv.includes("PATCH")).length, before);
+  assert.equal(second.number, first.number);
+  assert.equal(second.url, `https://github.com/o/r/pull/${first.number}`);
+});
+
+test("reuse with replace overwrites title and body", async () => {
+  const { p, gh } = fixture({ issue: "#7" });
+  const first = await prCreate(p.ctx(), { cwd: p.root, title: "t", body: "b" });
+  const result = await prCreate(p.ctx(), { cwd: p.root, title: "new title", body: "new body", replace: true });
+  const pull = gh.state().pulls!.find(item => item.number === first.number)!;
+  assert.equal(pull.title, "new title");
+  assert.equal(pull.body, "new body\n\nCloses #7");
+  assert.equal(result.number, first.number);
+});
+
+test("reuse never adds a missing Closes line", async () => {
+  const { p, gh } = fixture({ issue: "#7" });
+  gh.set({ pulls: [{ number: 42, head: "feat/x", base: "main", title: "existing", body: "No closing line", state: "open", merged: false, sha: "existing" }] });
+  await prCreate(p.ctx(), { cwd: p.root, title: "new", body: "replacement", replace: true });
+  assert.equal(gh.state().pulls![0]!.body, "replacement");
+});
+
+test("closes can be suppressed and partial-work refs are matched exactly", async () => {
+  for (const [body, closes, expected] of [
+    ["body", false, false], ["Refs #7", undefined, false], ["Part of #7", undefined, false], ["Refs #70", undefined, true],
+  ] as const) {
+    const { p, gh } = fixture({ issue: "#7" });
+    await prCreate(p.ctx(), { cwd: p.root, title: "t", body, ...(closes === false ? { closes } : {}) });
+    assert.equal(/^Closes #7$/m.test(gh.state().pulls![0]!.body ?? ""), expected, body);
+  }
+});
+
 test("reuse keeps rounds", async () => {
   const { p } = fixture();
   const ctx = p.ctx();
@@ -332,7 +373,10 @@ test("F8 S8 malformed markers stop POST and PATCH on normal and unknown paths", 
         const f = gateFixture({ branch });
         try {
           if (branch === FEATURE_BRANCH) seedGate(f);
-          if (update) existingPull(f);
+          if (update) {
+            existingPull(f);
+            f.gh.set({ pulls: f.gh.state().pulls!.map(pull => ({ ...pull, body })) });
+          }
           if (branch !== FEATURE_BRANCH) {
             f.gh.set({ failOnce: { path: "repos/o/r/issues/7", stderr: "tracker unavailable", exit: 1 } });
           }
@@ -358,13 +402,14 @@ test("F8 S7/S8 tracker and store failures validate markers while preserving a va
           f.p.store.gateEvents.forGate = () => { throw new Error("store unavailable"); };
         }
         const body = malformed ? `${GATE_START}\nbroken` : STALE;
+        if (malformed && cause === "tracker") f.gh.set({ pulls: f.gh.state().pulls!.map(pull => ({ ...pull, body })) });
         if (malformed) {
           await assert.rejects(prCreate(f.p.ctx(), { cwd: f.p.root, title: "t", body }), /marker|body|section/i);
           assert.equal(bodyWrites(f).length, 0);
         } else {
           await prCreate(f.p.ctx(), { cwd: f.p.root, title: "t", body });
           assert.equal(pullBody(f), body);
-          assert.equal(bodyWrites(f).length, 1);
+          assert.equal(bodyWrites(f).length, cause === "tracker" ? 0 : 1);
         }
       } finally { f.p.store.close(); }
     }

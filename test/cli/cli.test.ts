@@ -674,15 +674,26 @@ test("pr create pushes the branch and opens a PR", async () => {
   gitRoot("checkout", "-q", "-b", "feat/x");
   writeFileSync(join(p.root, "feature.txt"), "x");
   commitInit(p.root);
-  const gh = fakeGh(join(p.root, "ghbin"));
+  const gh = fakeGh(join(p.root, "ghbin"), {
+    issues: [{ id: 1007, number: 7, title: "t", body: "b", state: "open", labels: [], type: null, html_url: "https://github.com/o/r/issues/7" }],
+  });
+  p.ctx().store.muxState.set("worktree", p.root, JSON.stringify({ mux: "none", ref: null, links: [], issue: "#7" }));
   const env = { PATH: `${dirname(gh.bin)}:${p.ctx().env.PATH}` };
   const out = await maestro(p, ["pr", "create", "--title", "t", "--body-text", "b"], { env });
   assert.equal(out.code, 2, out.stderr);
-  const created = await maestro(p, ["pr", "create", "--title", "t", "--body", "b"], { env });
+  const created = await maestro(p, ["pr", "create", "--title", "t", "--body", "b", "--no-closes"], { env });
   assert.equal(created.code, 0, created.stderr);
   assert.equal(created.json.created, true);
   const ls = execFileSync("git", ["ls-remote", "origin", "feat/x"], { cwd: p.root, encoding: "utf8" });
   assert.ok(ls.includes(created.json.head));
+  const pull = () => gh.state().pulls!.find((x) => x.number === created.json.number)!;
+  assert.equal(pull().body, "b", "--no-closes suppresses Closes #7");
+  const kept = await maestro(p, ["pr", "create", "--title", "t2", "--body", "b2"], { env });
+  assert.equal(kept.code, 0, kept.stderr);
+  assert.deepEqual([pull().title, pull().body], ["t", "b"], "reuse keeps the PR's title and body");
+  const replaced = await maestro(p, ["pr", "create", "--title", "t2", "--body", "b2", "--replace"], { env });
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.deepEqual([pull().title, pull().body], ["t2", "b2"], "--replace overwrites title and body; reuse adds no Closes");
 });
 
 function maestro(p: Project, args: string[], o: { stdin?: string; cwd?: string; env?: Record<string, string> } = {}): Promise<Out> {
