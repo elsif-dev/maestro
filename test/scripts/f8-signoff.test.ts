@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tempDir } from "../helpers/tmp.ts";
+import { unguarded } from "../state-guard.ts";
 
 const script = new URL("../../scripts/f8-signoff.ts", import.meta.url).pathname;
 
@@ -18,7 +19,8 @@ function run(home: string | undefined, name: string) {
 test("F8 sign-off cases report baseline, load, and successful terminal fields", () => {
   const root = tempDir("maestro-f8-signoff-test-");
   try {
-    const home = "/tmp/maestro-f8-qa/home";
+    // Each run gets its own root, so concurrent suites cannot delete each other's fixture (#375).
+    const home = join(root, "home");
     for (const [name, field, expected] of [
       ["baseline-fill", "cohort", "baseline"],
       ["load-above", "reason", "above_threshold"],
@@ -47,7 +49,7 @@ test("F8 sign-off cases report baseline, load, and successful terminal fields", 
         assert.deepEqual(reports.lease.rows_for_run, []);
       }
     }
-    const brokered = run("/tmp/maestro-f8-qa/home", "brokered-queue-contrast");
+    const brokered = run(home, "brokered-queue-contrast");
     assert.equal(brokered.status, 0, brokered.stderr);
     const leaseLine = brokered.stdout.split("\n").find(line => line.startsWith("lease "));
     assert.ok(leaseLine, brokered.stdout);
@@ -56,22 +58,28 @@ test("F8 sign-off cases report baseline, load, and successful terminal fields", 
     assert.equal(lease.rows_for_run[0].state, "queued", brokered.stdout);
   } finally {
     rmSync(root, { recursive: true, force: true });
-    rmSync("/tmp/maestro-f8-qa", { recursive: true, force: true });
   }
 });
 
 test("F8 sign-off refuses the real Maestro home and an unset home", () => {
-  const realHome = process.env.HOME ?? tmpdir();
+  const realHome = homedir();
   const unsafe = run(join(realHome, ".maestro"), "baseline-fill");
   assert.notEqual(unsafe.status, 0);
   assert.match(unsafe.stderr, /Refusing unsafe MAESTRO_HOME/);
   const nonexistentUnsafe = join(realHome, ".maestro", `f8-unsafe-${process.pid}-${Date.now()}`);
-  assert.equal(existsSync(nonexistentUnsafe), false);
+  assert.equal(unguarded.existsSync(nonexistentUnsafe), false);
   const refused = run(nonexistentUnsafe, "baseline-fill");
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Refusing unsafe MAESTRO_HOME/);
-  assert.equal(existsSync(nonexistentUnsafe), false, "refusal must happen before creating the unsafe path");
+  assert.equal(unguarded.existsSync(nonexistentUnsafe), false, "refusal must happen before creating the unsafe path");
   const missing = run(undefined, "baseline-fill");
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /MAESTRO_HOME must be set/);
+});
+
+test("F8 sign-off refuses a MAESTRO_HOME outside the temp dir, whose sibling checkout it would create (#375)", () => {
+  const outside = join(homedir(), `.f8-outside-${process.pid}`, "home");
+  const refused = run(outside, "baseline-fill");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /Refusing unsafe MAESTRO_HOME/);
 });

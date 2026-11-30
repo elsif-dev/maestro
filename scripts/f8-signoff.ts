@@ -2,8 +2,8 @@
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config/load.ts";
 import { dispatch } from "../src/dispatch/launch.ts";
@@ -18,9 +18,12 @@ import { fixture, upProbe } from "../test/helpers/project.ts";
 
 const CASES = ["baseline-fill", "brokered-queue-contrast", "expired-baseline", "mixed-prefix", "null-identity", "load-below", "load-equal", "load-above", "load-empty", "load-invalid", "load-late", "timeout", "never-started", "host-failed", "stopped", "done"] as const;
 type CaseName = typeof CASES[number];
-const ROOT = "/tmp/maestro-f8-qa";
-const checkout = join(ROOT, "checkout");
-const fixedHome = join(ROOT, "home");
+// The fixture root is MAESTRO_HOME's parent: `<root>/home` is the lease home and `<root>/checkout`
+// the throwaway checkout. Sign-off uses MAESTRO_HOME=/tmp/maestro-f8-qa/home; each test run passes
+// its own temp root, so concurrent suites never share (or delete) each other's fixture (#375).
+const EXAMPLE_HOME = "/tmp/maestro-f8-qa/home";
+let checkout = "";
+let fixedHome = "";
 const source = realpathSync(join(dirname(fileURLToPath(import.meta.url)), ".."));
 const inside = (a: string, b: string) => a === b || a.startsWith(b + sep);
 
@@ -44,7 +47,6 @@ function safeHome(): string {
   if (!value) throw new Error("MAESTRO_HOME must be set to a temporary directory outside ~/.maestro and the source checkout");
   const home = resolve(value);
   const actual = existsSync(home) ? realpathSync(home) : home;
-  const expected = existsSync(fixedHome) ? realpathSync(fixedHome) : resolve(fixedHome);
   const homeRoot = realpathSync(homedir());
   const maestroPath = join(homeRoot, ".maestro");
   const realMaestro = existsSync(maestroPath) ? realpathSync(maestroPath) : maestroPath;
@@ -52,7 +54,12 @@ function safeHome(): string {
   if (roots.some(root => inside(actual, root) || inside(root, actual))) {
     throw new Error(`Refusing unsafe MAESTRO_HOME: ${actual} overlaps ${realMaestro} or the source checkout`);
   }
-  if (actual !== expected) throw new Error(`MAESTRO_HOME must resolve to ${fixedHome}`);
+  // The harness creates and git-inits a sibling checkout, so the root must be disposable.
+  const temps = [...new Set(["/tmp", tmpdir()].map(dir => existsSync(dir) ? realpathSync(dir) : resolve(dir)))];
+  const root = dirname(actual);
+  if (basename(actual) !== "home" || !temps.some(temp => root !== temp && inside(root, temp))) {
+    throw new Error(`Refusing unsafe MAESTRO_HOME: ${actual} must be <root>/home with <root> inside ${temps.join(" or ")}`);
+  }
   mkdirSync(actual, { recursive: true });
   return realpathSync(actual);
 }
@@ -75,8 +82,9 @@ function seedSamples(store: ReturnType<typeof openStore>, at: number, counts: { 
 
 async function main(): Promise<void> {
   const name = process.argv[2] as CaseName | undefined;
-  if (!name || !CASES.includes(name) || process.argv.length !== 3) throw new Error(`Usage: MAESTRO_HOME=${fixedHome} node scripts/f8-signoff.ts <${CASES.join("|")}>\nReset: remove only ${fixedHome} and ${checkout}.`);
-  safeHome();
+  if (!name || !CASES.includes(name) || process.argv.length !== 3) throw new Error(`Usage: MAESTRO_HOME=${EXAMPLE_HOME} node scripts/f8-signoff.ts <${CASES.join("|")}>\nReset: remove only MAESTRO_HOME's parent directory.`);
+  fixedHome = safeHome();
+  checkout = join(dirname(fixedHome), "checkout");
   mkdirSync(join(fixedHome, ".maestro"), { recursive: true, mode: 0o700 });
   const leasePath = join(fixedHome, ".maestro", "leases.db");
   for (const suffix of ["", "-wal", "-shm"]) rmSync(leasePath + suffix, { force: true });
