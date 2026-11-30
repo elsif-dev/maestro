@@ -1959,13 +1959,13 @@ test("stack cleanup also runs on the path where the driver exits because the que
   } finally { f.close(); p.store.close(); }
 });
 
-test("continuation keeps batching disabled and status/wait JSON keys stable", async () => {
+test("continuation keeps status/wait JSON keys stable with batching enabled", async () => {
   const p = makeProject();
   const f = createFakeDrain();
   const now = 1_700_000_000_000;
   const ctx = bind(p, f, () => now);
   try {
-    assert.equal(BATCH_ENABLED, false);
+    assert.equal(BATCH_ENABLED, true);
     const active = f.store.mergeQueue.insert(queueRow(1001, "integrating", p.root, 1));
     const queued = f.store.mergeQueue.insert(queueRow(1002, "queued", p.root, 2));
     assert.equal(claimNext(f.store, now), null);

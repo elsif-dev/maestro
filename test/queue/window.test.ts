@@ -66,12 +66,13 @@ test("F2 S5 later solo stops the window", () => {
   }).map(entry => entry.pr), [1]);
 });
 
-test("F2 S6 effective window stays one while BATCH_ENABLED is false", () => {
-  assert.equal(BATCH_ENABLED, false);
+test("F2 S6 effective window follows the batchable prefix", () => {
+  assert.equal(BATCH_ENABLED, true);
   for (const batchSize of [4, 8]) {
     assert.deepEqual(effectiveWindow(queued(1), batchSize, () => true).map(entry => entry.pr), [1]);
     assert.deepEqual(effectiveWindow(queued(2, 3, 4), batchSize, entry => entry.pr === 2).map(entry => entry.pr), [2]);
-    assert.deepEqual(effectiveWindow(queued(8, 7, 6), batchSize, () => { throw new Error("must not inspect"); }).map(entry => entry.pr), [8]);
+    const entries = queued(8, 7, 6);
+    assert.deepEqual(effectiveWindow(entries, batchSize, () => false), computeWindow(entries, batchSize, () => false));
   }
   assert.deepEqual(effectiveWindow([], 8, () => { throw new Error("empty queue"); }), []);
 });
@@ -96,9 +97,9 @@ test("S6 effective window follows computeWindow once BATCH_ENABLED is true", () 
   }
 });
 
-test("S7 release gate keeps the live effective window at one", () => {
-  assert.equal(BATCH_ENABLED, false);
-  assert.deepEqual(effectiveWindow(queued(10, 11, 12), 8, () => false).map(entry => entry.pr), [10]);
+test("S7 release gate lets the live effective window follow computeWindow", () => {
+  const entries = queued(10, 11, 12);
+  assert.deepEqual(effectiveWindow(entries, 8, () => false), computeWindow(entries, 8, () => false));
 });
 
 test("F2 S7 docs-like entry without solo stays eligible", () => {

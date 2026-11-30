@@ -424,7 +424,7 @@ test("S21: one removal at a time before the retest dispatch", async t => {
 
 test("F5 S10: live width-one claim stays solo and an open batch blocks later claims after restart", t => {
   const f = createFakeDrain(); t.after(() => f.close());
-  assert.equal(BATCH_ENABLED, false);
+  assert.equal(BATCH_ENABLED, true);
   const a = f.store.mergeQueue.insert({ pr: 901, branch: "a", worktree: "/a", report_to: "o", enqueued_at: 1, state: "integrating", updated_at: 1 });
   const b = f.store.mergeQueue.insert({ pr: 902, branch: "b", worktree: "/b", report_to: "o", enqueued_at: 2, state: "integrating", updated_at: 2 });
   const next = f.store.mergeQueue.insert({ pr: 903, branch: "c", worktree: "/c", report_to: "o", enqueued_at: 3, state: "queued", updated_at: 3 });
@@ -606,8 +606,8 @@ test("F6: multi-member resetActive skip, one-entry reset, and the 120-minute lit
   assert.doesNotMatch(source, /process\.env/);
 });
 
-test("F6: the bisect harness does not enable batching", () => {
-  assert.equal(BATCH_ENABLED, false);
+test("F6: batching is enabled outside the bisect harness", () => {
+  assert.equal(BATCH_ENABLED, true);
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "queue", "driver.ts"), "utf8");
   assert.doesNotMatch(source, /BATCH_ENABLED\s*=/);
 });

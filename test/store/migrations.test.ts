@@ -16,7 +16,7 @@ test("S23: the F7 migration appends after the bisect id and opens old stores", (
   const bisect = ids.indexOf("2026-11-19-merge-queue-bisect");
   assert.equal(ids.filter(id => id === "2026-11-19-merge-queue-member-removal").length, 1);
   assert.equal(ids[bisect + 1], "2026-11-19-merge-queue-member-removal");
-  assert.equal(BATCH_ENABLED, false);
+  assert.equal(BATCH_ENABLED, true);
 
   const db = new DatabaseSync(tmpDb());
   try {
