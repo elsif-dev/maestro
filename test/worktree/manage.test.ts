@@ -478,6 +478,36 @@ test("dirty remove keeps the host registration and workspace open", async (t) =>
   assert.equal(closed, false);
 });
 
+test("remove ignores empty untracked Claude sandbox stubs", async (t) => {
+  const { p } = project();
+  const ctx = p.ctx({ ports: freePorts });
+  const worktree = await createWorktree(ctx, { branch: "feat/sandbox-stubs" });
+  t.after(() => p.store.close());
+  mkdirSync(join(worktree.path, ".claude"), { recursive: true });
+  for (const rel of [".mcp.json", ".claude/agents", ".claude/launch.json", ".claude/skills"]) {
+    writeFileSync(join(worktree.path, rel), "");
+  }
+  await removeNamedWorktree(ctx, { branch: worktree.branch });
+  assert.equal(existsSync(worktree.path), false);
+});
+
+test("remove still refuses a Claude stub path with content or one that is not a stub path", async (t) => {
+  const { p } = project();
+  const ctx = p.ctx({ ports: freePorts });
+  const worktree = await createWorktree(ctx, { branch: "feat/sandbox-stub-content" });
+  t.after(() => p.store.close());
+  mkdirSync(join(worktree.path, ".claude"), { recursive: true });
+  writeFileSync(join(worktree.path, ".claude/agents"), "");
+  writeFileSync(join(worktree.path, ".mcp.json"), "{}\n");
+  writeFileSync(join(worktree.path, "empty.txt"), "");
+  await assert.rejects(removeNamedWorktree(ctx, { branch: worktree.branch }), (e: Error) => {
+    assert.match(e.message, /^worktree has changes: /);
+    assert.deepEqual(e.message.replace(/^worktree has changes: /, "").split(", ").sort(), [".mcp.json", "empty.txt"]);
+    return true;
+  });
+  assert.equal(existsSync(worktree.path), true);
+});
+
 test("startWork rejects invalid reportTo before creating a worktree", async () => {
   const { p } = project();
   for (const reportTo of ["", "  ", "main\nsession", "main\rsession", "main\0session", "x".repeat(301)]) {
