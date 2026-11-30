@@ -35,6 +35,7 @@ export type ServeHostContext = { serveHost?: ServeHostClient };
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import type { Socket } from 'node:net';
 import { join, resolve } from 'node:path';
 import { loadConfig } from '../config/load.ts';
 import { openStore } from '../store/sqlite.ts';
@@ -47,11 +48,24 @@ import { createLocalHandler } from './proxy-routes.ts';
 type Active = { value: ServeHostRegistration; docs: Server; proxy?: Server; local?: ReturnType<typeof createLocalHandler> };
 const registryFile = 'serve-host-registry.json';
 const validPort = (port: unknown) => Number.isInteger(port) && Number(port) > 0 && Number(port) < 65536;
+// Every socket a host listener accepts, including ones upgraded away from HTTP, which
+// closeAllConnections does not reach. close() destroys them so it can never wait on a client (#362).
+const sockets = new WeakMap<Server, Set<Socket>>();
 const listen = (server: Server, port: number) => new Promise<void>((ok, fail) => {
+  if (!sockets.has(server)) {
+    const open = new Set<Socket>();
+    sockets.set(server, open);
+    server.on('connection', (socket: Socket) => { open.add(socket); socket.once('close', () => open.delete(socket)); });
+  }
   server.once('error', fail);
   server.listen(port, '127.0.0.1', () => { server.off('error', fail); ok(); });
 });
-const close = (server: Server) => new Promise<void>((ok) => server.close(() => ok()));
+const close = (server: Server) => new Promise<void>((ok) => {
+  if (!server.listening) { ok(); return; }
+  server.close(() => ok());
+  server.closeAllConnections();
+  for (const socket of sockets.get(server) ?? []) socket.destroy();
+});
 
 export function readServeHostRegistry(stateDir: string): ServeHostRegistration[] {
   const path = join(stateDir, registryFile);
@@ -290,4 +304,19 @@ export async function createServeHost(options: ServeHostOptions): Promise<ServeH
     await ordered(async () => { for (const entry of entries.values()) await stop(entry); entries.clear(); });
     await close(server);
   } };
+}
+
+/**
+ * Closes the host, then exits. If close has not settled after `timeoutMs`, it exits anyway, so a
+ * stuck socket can never keep a SIGTERM'd host alive (#362).
+ */
+/** How long a SIGTERM'd host may spend closing before it exits regardless. */
+export const SERVE_HOST_SHUTDOWN_MS = 5_000;
+
+export async function closeServeHostWithin(host: Pick<ServeHost, 'close'>, timeoutMs: number, exit: (code: number) => void): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<void>((done) => { timer = setTimeout(done, timeoutMs); });
+  try { await Promise.race([host.close().catch((error) => { process.stderr.write(`serve host close failed: ${String(error)}\n`); }), expired]); }
+  finally { clearTimeout(timer); }
+  exit(0);
 }
