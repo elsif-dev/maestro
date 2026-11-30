@@ -181,3 +181,70 @@ test("#346: a sandbox limit is not a finding; a second inconclusive review bounc
   assert.match(wait, /re-dispatch the reviewer once with that note/);
   assert.match(wait, /second run is also inconclusive[^\n]*bounce with a reason that starts `reviewer inconclusive:` and says it is not a code finding, so the owner just re-enqueues/);
 });
+
+// F11 (#249): the skill describes the batch path the tools run, and keeps the depth-1 path.
+const batchSection = (): string => {
+  const start = skill.indexOf("## Batch of two or more members");
+  return start < 0 ? "" : skill.slice(start, skill.indexOf("Headless command rules", start));
+};
+
+test("F11: the depth-1 path keeps today's nine solo steps and this build always takes it", () => {
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9]) assert.match(skill, new RegExp(`^${n}\\. `, "m"), `solo step ${n}`);
+  const head = skill.slice(0, skill.indexOf("1. "));
+  assert.match(head, /queue of depth 1[^\n]*`merge-queue:solo`[^\n]*steps 1–9/i);
+  assert.match(head, /This build's `merge_queue_next` claims one entry/);
+  assert.ok(skill.indexOf("## Batch of two or more members") > skill.indexOf("9. Record every outcome"), "batch section follows the solo steps");
+});
+
+test("F11: the skill names F1's three qa classes from structured totals, not prose", () => {
+  assert.match(skill, /`green`[^\n]*`tests_run`[^\n]*`failures` 0/);
+  assert.match(skill, /`real_red`[^\n]*`failures` 1 or more/);
+  assert.match(skill, /`inconclusive`[^\n]*(?:dispatch|lease|sandbox)[^\n]*timeout/);
+  assert.match(skill, /never from (?:the report's )?prose/i);
+});
+
+test("F11: solo qa records its class through merge_queue_update qa, and inconclusive fails instead of bouncing", () => {
+  const step2 = skill.slice(skill.indexOf("2. Recheck"), skill.indexOf("3. On conflict"));
+  assert.match(step2, /`git -C <wt> rev-parse origin\/main\^\{tree\}`/);
+  const step4 = skill.slice(skill.indexOf("4. Update to `testing`"), skill.indexOf("5. Reviewer brief"));
+  assert.match(step4, /`qa_result`/);
+  const step = step6();
+  assert.match(step, /`merge_queue_update \{session, pr, qa, qa_run_id: <qa>, base_tree: <base tree>, tested_tree: <head tree>, state: "reviewing"\}`/);
+  assert.match(step, /QA is inconclusive[^\n]*`failed`[^\n]*never bounce/i);
+});
+
+test("F11: the batch section covers the stack worktree and batch-scoped qa and reviewer dispatch", () => {
+  const batch = batchSection();
+  assert.ok(batch, "batch section exists");
+  assert.match(batch, /stack worktree `<stack>`/);
+  assert.match(batch, /expected (?:prefix )?tree/);
+  assert.match(batch, /dispatch one `qa` with `cwd=<stack>`/);
+  assert.match(batch, /one `reviewer` per member with `cwd=<wt>`/);
+  assert.match(batch, /same turn/);
+  assert.match(batch, /do not call `pr_fetch`, `pr_push`, `worktree_status` or `pr_watch`/);
+  assert.match(batch, /`git -C <stack> rev-parse HEAD\^\{tree\}`/);
+  assert.match(batch, /`merge_queue_update \{session, pr: <first member>, qa, qa_run_id: <qa>, tested_tree: <stack tree>\}`/);
+});
+
+test("F11: the batch section covers the merge and the post-merge tree comparison", () => {
+  const batch = batchSection();
+  assert.match(batch, /`pr_merge \{cwd: <stack>\}`/);
+  assert.match(batch, /FIFO order/);
+  assert.match(batch, /compares `main`'s tree with that member's expected prefix tree/);
+  assert.match(batch, /`TREE MISMATCH`/);
+  assert.match(batch, /`closed`[\s\S]*`stop`[\s\S]*`handoff`/);
+});
+
+test("F11: the batch section covers F6 resolve, F7 removal retest and F8 resume", () => {
+  const batch = batchSection();
+  assert.match(batch, /`resolve`/);
+  assert.match(batch, /consumes the stored (?:F4 )?class[^\n]*no (?:duplicate|second) qa/i);
+  assert.match(batch, /one (?:more|retry) qa of the same stack on the same base/i);
+  assert.match(batch, /both halves are green[^\n]*one confirming qa/i);
+  assert.match(batch, /second confirming inconclusive marks every member `failed` with the infra reason/);
+  assert.match(batch, /`stop`[^\n]*(?:tree mismatch|abort)/);
+  assert.match(batch, /not approve[^\n]*bounced[^\n]*restack/i);
+  assert.match(batch, /keeps (?:its|that) approve[^\n]*own diff/i);
+  assert.match(batch, /continuation[^\n]*cursor/i);
+  assert.match(batch, /never bounce, fail or merge a member yourself/i);
+});
