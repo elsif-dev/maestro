@@ -287,6 +287,8 @@ test("the state guard fails a test that touches the user's real ~/.local/state/m
   try {
     assert.throws(() => existsSync(join(realStateDir, "serve-host-registry.json")), /real Maestro state dir.*#373/);
     assert.throws(() => writeFileSync(join(realStateDir, "serve-host.json.lock"), "1", { flag: "wx" }), /real Maestro state dir/);
+    const { readFile } = await import("node:fs/promises");
+    await assert.rejects(readFile(join(realStateDir, "serve-host.token"), "utf8"), /real Maestro state dir.*promises\.readFile|promises\.readFile.*real Maestro/s);
     assert.equal(process.exitCode, 1, "a hit must fail the test file even when the caller swallows the error");
   } finally { process.exitCode = exitCode; }
 });
