@@ -919,23 +919,27 @@ function generationRejections(ctx: Ctx, batch: MergeQueueBatch, generationRunId:
  * behind when it ended. A role drain cannot claim that batch (its members are integrating), so
  * dispatching one only counts as a drain without progress (#397).
  */
-function batchChildren(ctx: Ctx): string[] {
+function batchChildren(ctx: Ctx): { ids: string[]; qa: Set<string> } {
   const ids: string[] = [];
+  const qa = new Set<string>();
   for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
     if (ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) < 2 || !batch.qa_run_id || batch.qa_class) continue;
     if (batch.aborted_at !== undefined || batch.resolve_cursor || removalPending(batch) || (batch.needs_retest ?? 0) === 1) continue;
     ids.push(batch.qa_run_id);
+    qa.add(batch.qa_run_id);
     for (const member of batch.members) {
       if (member.review_run_id && !settledStates.includes(ctx.store.mergeQueue.get(member.entry_id)?.state ?? "")) ids.push(member.review_run_id);
     }
   }
-  return ids.filter(id => ctx.store.getRun(id)?.concluded_at === undefined);
+  return { ids: ids.filter(id => ctx.store.getRun(id)?.concluded_at === undefined), qa };
 }
 
 /**
  * Waits, with a fresh heartbeat, until those runs conclude. `settled` sends the driver back to the
  * top of its loop, where the continuation adopts the qa verdict and the bisect takeover resolves
- * it. `none` (nothing live on the first poll) falls through to the role dispatch as before.
+ * it. `none` falls through to the role dispatch as before: nothing was live, or only a reviewer run
+ * the wait no longer tracks (returning `settled` for that would loop without end, because nothing
+ * at the top of the loop changes the batch).
  */
 async function awaitBatchChildren(
   ctx: Ctx, deps: DriverDeps, driverId: string, generation: number, writeLine: (line: string) => void,
@@ -944,11 +948,13 @@ async function awaitBatchChildren(
   for (let polls = 0; ; polls++) {
     const lock = ctx.store.mergeQueue.lock();
     if (lock?.driver_id !== driverId || lock.generation !== generation) return "exit";
-    const ids = batchChildren(ctx);
+    const { ids, qa } = batchChildren(ctx);
     if (!ids.length) return polls ? "settled" : "none";
     const result = await beating.wait(ctx, ids, BATCH_CHILD_POLL_SECONDS);
     const live = ids.filter(id => qaWaitStatus(result, id) === "live");
-    if (!live.length) return polls ? "settled" : "none";
+    // A qa run that ended in this very poll is a verdict for the continuation to adopt (or to
+    // vanish as lost); either way that batch then leaves this wait.
+    if (!live.length) return polls || ids.some(id => qa.has(id)) ? "settled" : "none";
     if (!polls) writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
     if (result.pending.length === ids.length) await beating.sleep(250);
   }

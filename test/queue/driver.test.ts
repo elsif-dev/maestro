@@ -1646,7 +1646,7 @@ test("#395: a bisect takeover waiting on a long QA run keeps the lock heartbeat 
 // the second one stalled the driver with "repeated drain without progress" while the retest was
 // still running. The driver must wait for the batch's live runs and let the continuation adopt
 // the verdict instead.
-test("#397: a batch restacked after a removal is retested and resolved, not stalled behind fruitless drains", async t => {
+async function retestAfterRemoval(t: { after(fn: () => void): void }, concludeOnPoll: number): Promise<void> {
   const p = makeProject(); t.after(() => p.store.close());
   const ctx = p.ctx();
   const a = p.store.mergeQueue.insert({ pr: 1550, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
@@ -1674,7 +1674,7 @@ test("#397: a batch restacked after a removal is retested and resolved, not stal
   const retestQa = "retest-qa-397";
   let qaPolls = 0;
   let qaConcluded = false;
-  const roleDispatches: { qaLive: boolean }[] = [];
+  const roleDispatches: { qaLive: boolean; beforeResolve: boolean }[] = [];
   const dispatched: string[] = [];
   const resolveCalls: unknown[][] = [];
   await runQueueDriver(ctx, { driverId: "fix-397" }, {
@@ -1682,14 +1682,14 @@ test("#397: a batch restacked after a removal is retested and resolved, not stal
       dispatched.push(options.role);
       if (options.role === "qa") return { run_id: retestQa };
       if (options.role === "merge-queue") {
-        roleDispatches.push({ qaLive: !qaConcluded });
+        roleDispatches.push({ qaLive: !qaConcluded, beforeResolve: resolveCalls.length === 0 });
         if (roleDispatches.length > 4) throw new Error("#397 test stub: too many role drains");
         return { run_id: `role-397-${roleDispatches.length}` };
       }
       throw new Error(`#397 test stub: unexpected ${options.role} dispatch`);
     },
     wait: async (_ctx: unknown, ids: readonly string[]) => {
-      if (ids.includes(retestQa) && !qaConcluded && ++qaPolls >= 6) {
+      if (ids.includes(retestQa) && !qaConcluded && ++qaPolls >= concludeOnPoll) {
         qaConcluded = true;
         p.store.insertRun({ id: retestQa, role: "qa", requested_tier: "free-cloud", label: "qa", tags: {},
           brief_path: "qa.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: 8, status: "done", concluded_at: 8 });
@@ -1709,7 +1709,16 @@ test("#397: a batch restacked after a removal is retested and resolved, not stal
 
   assert.equal(dispatched.filter(role => role === "qa").length, 1, "the driver dispatches exactly one retest qa");
   assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined, "the driver must not stall while the retest qa runs");
-  assert.deepEqual(roleDispatches.filter(d => d.qaLive), [], "no role drain is dispatched while the batch's retest qa is live");
+  assert.deepEqual(roleDispatches.filter(d => d.qaLive || d.beforeResolve), [], "no role drain is dispatched before the retest verdict is resolved");
   assert.equal(resolveCalls.length, 1, "the concluded retest verdict is adopted and resolved by the driver");
   assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the batch is settled");
+}
+
+test("#397: a batch restacked after a removal is retested and resolved, not stalled behind fruitless drains", async t => {
+  await retestAfterRemoval(t, 6);
+});
+
+test("#397: a retest qa that ends on the driver's first wait poll is resolved without a role drain", async t => {
+  // Poll 1 is the continuation's liveness check; poll 2 is the driver's first wait.
+  await retestAfterRemoval(t, 2);
 });
