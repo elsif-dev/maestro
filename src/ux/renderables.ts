@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 const RENDERABLE_EXTENSIONS = new Set(['.html', '.htm', '.txt', '.ansi']);
@@ -65,6 +65,17 @@ function aggregateDigest(files: RenderableFile[]): string {
   return hash.digest('hex');
 }
 
+/** SHA-256 of a file's bytes, read in fixed chunks so a large mockup is never buffered whole (#388). */
+function hashFile(path: string): string {
+  const hash = createHash('sha256');
+  const chunk = Buffer.alloc(64 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    for (let read = readSync(fd, chunk); read > 0; read = readSync(fd, chunk)) hash.update(chunk.subarray(0, read));
+  } finally { closeSync(fd); }
+  return hash.digest('hex');
+}
+
 /** Hash exact file bytes; a missing root is zero renderables, unsafe or unreadable trees fail closed. */
 export function hashRenderables(mockupsDir: string): RenderableHashes {
   let rootStat;
@@ -79,7 +90,7 @@ export function hashRenderables(mockupsDir: string): RenderableHashes {
   paths.sort();
   const files = paths.map((path) => ({
     path,
-    sha256: createHash('sha256').update(readFileSync(join(mockupsDir, ...path.split('/')))).digest('hex'),
+    sha256: hashFile(join(mockupsDir, ...path.split('/'))),
   }));
   return { files, digest: aggregateDigest(files) };
 }

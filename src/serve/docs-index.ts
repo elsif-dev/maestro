@@ -65,6 +65,15 @@ function docsRootIsSafe(root: string): boolean {
 
 const EMPTY_DOCS_INDEX: DocsIndex = { prds: [], features: [], ux: [], other: [], all: [] };
 
+/** Every `*.md` path under `.maestro/docs`, posix-relative and sorted, without reading any file (#388): doc pages need only the paths for sibling navigation. */
+export function listDocPaths(root: string): string[] {
+  if (!docsRootIsSafe(root)) return [];
+  const docsRoot = join(root, '.maestro', 'docs');
+  const all: string[] = [];
+  walk(docsRoot, docsRoot, all);
+  return all.sort();
+}
+
 export function buildDocsIndex(root: string): DocsIndex {
   if (!docsRootIsSafe(root)) return EMPTY_DOCS_INDEX;
   const docsRoot = join(root, '.maestro', 'docs');
@@ -151,23 +160,21 @@ export function safeRepoDocsRoots(repoRoot: string, docsPaths: string[]): string
   return repoDocsRoots(docsPaths).filter((dir) => rootIsSafe(repoRoot, dir));
 }
 
-export function scanRepoDocs(repoRoot: string, docsPaths: string[]): RepoDocRow[] {
+/** Every `*.md` path under the safe repo-doc roots, repo-relative, deduplicated and sorted, without reading any file (#388). */
+export function listRepoDocPaths(repoRoot: string, docsPaths: string[]): string[] {
   const seen = new Set<string>();
-  const rows: RepoDocRow[] = [];
   for (const dir of safeRepoDocsRoots(repoRoot, docsPaths)) {
     const abs = join(repoRoot, ...dir.split('/'));
     const found: string[] = [];
     walk(abs, abs, found);
-    for (const rel of found) {
-      const relPath = `${dir}/${rel}`;
-      if (seen.has(relPath)) continue;
-      seen.add(relPath);
-      const row = readRow(repoRoot, relPath);
-      rows.push({ ...row, historical: relPath.startsWith('docs/superpowers/') });
-    }
+    for (const rel of found) seen.add(`${dir}/${rel}`);
   }
-  rows.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return rows;
+  return [...seen].sort((a, b) => a.localeCompare(b));
+}
+
+export function scanRepoDocs(repoRoot: string, docsPaths: string[]): RepoDocRow[] {
+  return listRepoDocPaths(repoRoot, docsPaths)
+    .map((relPath) => ({ ...readRow(repoRoot, relPath), historical: relPath.startsWith('docs/superpowers/') }));
 }
 
 /**
