@@ -494,6 +494,77 @@ test("the daemon lease hook lets a controller run the command its granted lease 
   } finally { await daemon.close(); }
 });
 
+test("#383: after an MCP reconnect, the hook covers a held lease whatever holder the hook's own token records", { skip: process.platform !== "linux" }, async () => {
+  const project = makeProject(CONFIG.replace("roles:\n", "workflow:\n  test_command: npm test\n  lease_hook: deny\nroles:\n"));
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test", hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+    loadCtx: () => project.ctx() });
+  const mint = (id: string) => (mintToken as unknown as (store: Store, id: string, now: number, scopes: string[], identity: {
+    checkout: string; kind: "controller"; scope: "project";
+  }) => string)(project.store, id, Date.now(), [], { checkout: project.root, kind: "controller", scope: "project" });
+  // This test process plays the Claude session: it holds the lease and sends the hook over its own socket.
+  const claude = { pid: process.pid, start: procStart(process.pid)!, bootId: bootId()! };
+  // A launcher's env token, used only by the hooks; no headers helper ever refreshed its holder.
+  const envToken = mint("controller-383-env");
+  const connect = (id: string) => {
+    const token = mint(id);
+    refreshTokenIdentity(project.store, token, { sessionId: "session-383" });
+    refreshTokenIdentity(project.store, token, { holder: claude });
+    return token;
+  };
+  try {
+    const { port } = await daemon.listen(0);
+    const hook = async (headers: Record<string, string>) => {
+      const response = await fetch(`http://127.0.0.1:${port}/hooks/lease`, { method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ cwd: project.root, tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "tu-383" }) });
+      assert.equal(response.status, 200);
+      return ((await response.json()) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision;
+    };
+    const withEnvToken = { authorization: `Bearer ${envToken}`, "x-maestro-checkout": project.root };
+    const unauthenticated = { authorization: "Bearer ", "x-maestro-checkout": "" };
+    assert.equal(await hook(withEnvToken), "deny", "no lease yet");
+
+    const first = connect("controller-383-first");
+    const sid = await session(daemon, project.root, first);
+    const response = await post(daemon, project.root, first, "tools/call", { name: "lease_acquire", arguments: { command: "npm test" } }, sid);
+    const result = ((await response.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+    assert.ok(!result.isError, result.content[0]?.text);
+    assert.equal((JSON.parse(result.content[0]!.text) as { state: string }).state, "granted");
+
+    // /mcp reconnect: the headers helper mints a new connection token for the same session.
+    const second = connect("controller-383-second");
+    const resumed = await session(daemon, project.root, second);
+    assert.equal((await post(daemon, project.root, second, "tools/list", {}, resumed)).status, 200);
+
+    assert.equal(await hook(withEnvToken), "allow", "a hook token without a holder still reaches the lease's holder");
+    assert.equal(await hook(unauthenticated), "allow", "an uncredentialed same-user hook from the holder is covered");
+  } finally { await daemon.close(); }
+});
+
+test("#383: a hook from a process that does not hold the lease is still denied", { skip: process.platform !== "linux" }, async () => {
+  const project = makeProject(CONFIG.replace("roles:\n", "workflow:\n  test_command: npm test\n  lease_hook: deny\nroles:\n"));
+  const stateDir = tempDir("maestro-daemon-state-");
+  const daemon = createDaemon({ env: { HOME: stateDir, XDG_STATE_HOME: stateDir }, stateDir, build: "test", hostProbe: { load1: () => 0, freeMemBytes: () => 8 * 1024 ** 3, cores: () => 24 },
+    loadCtx: () => project.ctx() });
+  try {
+    const token = controller(project);
+    refreshTokenIdentity(project.store, token, { sessionId: "session-383-other" });
+    // The lease holder is this process's parent, alive but not the process that sends the hook.
+    const parent = { pid: process.ppid, start: procStart(process.ppid)!, bootId: bootId()! };
+    refreshTokenIdentity(project.store, token, { holder: parent });
+    const sid = await session(daemon, project.root, token);
+    const response = await post(daemon, project.root, token, "tools/call", { name: "lease_acquire", arguments: { command: "npm test" } }, sid);
+    const result = ((await response.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+    assert.ok(!result.isError, result.content[0]?.text);
+    const { port } = await daemon.listen(0);
+    const decision = await fetch(`http://127.0.0.1:${port}/hooks/lease`, { method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer ", "x-maestro-checkout": "" },
+      body: JSON.stringify({ cwd: project.root, tool_name: "Bash", tool_input: { command: "npm test" } }) });
+    assert.equal(((await decision.json()) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny");
+  } finally { await daemon.close(); }
+});
+
 function liveWorker(project: ReturnType<typeof makeProject>, id: string) {
   project.store.insertRun({ ...run(id, project.root), status: "running" });
   project.store.insertAttempt({ run_id: id, n: 1, tier: "sonnet", runtime: "claude", model: "m", argv: [], env: {},

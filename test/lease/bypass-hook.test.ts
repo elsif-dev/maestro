@@ -579,3 +579,13 @@ test("#335 review: a heavy command redirected with &> is denied when uncovered a
   assert.equal(covered.kind, "rewrite");
   if (covered.kind === "rewrite") assert.ok(covered.json.includes("--attach"), covered.json);
 });
+
+test("#383 a controller grant covers the hook when its live holder sent the request, and only then", () => {
+  const grant = { ownerKey: "controller-key", runId: null, holderPid: 42, holderStart: "start-42", bootId: "boot-a" };
+  assert.notEqual(decide({ readGrants: () => [grant], callerHolds: pid => pid === 42 }).kind, "deny");
+  assert.equal(decide({ readGrants: () => [grant], callerHolds: () => false }).kind, "deny");
+  assert.equal(decide({ readGrants: () => [{ ...grant, holderStart: "reused" }], callerHolds: () => true }).kind, "deny",
+    "a reused pid is not the holder");
+  assert.equal(decide({ env: { MAESTRO_RUN_ID: "r1" }, readGrants: () => [grant], callerHolds: () => true }).kind, "deny",
+    "a worker run never borrows a controller's grant through the peer check");
+});

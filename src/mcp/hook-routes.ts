@@ -12,6 +12,8 @@ export type HookRouteOptions = {
   runId?: string;
   /** Processes whose granted leases cover the caller; defaults to the hook process's own ancestors. */
   ancestors?: Array<{ pid: number; start: string }>;
+  /** True when a live grant holder is the process that sent this hook request (#383). */
+  callerHolds?: (pid: number) => boolean;
   paths: { main: string; toplevel: string };
 };
 
@@ -26,6 +28,7 @@ export async function handleHookRequest(request: Request, options: HookRouteOpti
       checkout: options.paths.toplevel,
       loadConfig: () => options.ctx.cfg,
       ...(options.ancestors ? { ancestors: options.ancestors } : {}),
+      ...(options.callerHolds ? { callerHolds: options.callerHolds } : {}),
     }).stdout;
   } else if (path.pathname === "/hooks/inbox-pending") {
     const event = path.searchParams.get("event");

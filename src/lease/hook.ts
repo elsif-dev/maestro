@@ -57,6 +57,8 @@ function hookJson(decision: "deny" | "allow", reason?: string, input?: Record<st
 export function decideLeaseHook(input: {
   payload: unknown; strategy: LeaseHookStrategy; configured: ConfiguredCommand[]; env: Record<string, string>;
   readGrants: HeldLeaseReader; ancestors: Array<{ pid: number; start: string }>; procStart: (pid: number) => string | null; bootId: string | null;
+  /** True when live holder `pid` is the process that sent this hook (the daemon's peer check, #383). */
+  callerHolds?: (pid: number) => boolean;
   execPath: string; scriptPath: string; checkout?: string; now?: number;
 }): HookDecision {
   const fields = commandFields(input.payload);
@@ -72,7 +74,8 @@ export function decideLeaseHook(input: {
     const belongsToCaller = runId
       ? row.ownerKey === `run:${runId}` && row.runId === runId
       : input.ancestors.some(a => a.pid === row.holderPid && a.start === row.holderStart);
-    return live && belongsToCaller;
+    // Checked after liveness, so a matching pid is the very holder process, not a reused one.
+    return live && (belongsToCaller || (!runId && input.callerHolds?.(row.holderPid) === true));
   });
   const grantsByCommand = bootId === null ? [] : commands.map(command => coveringGrant(command));
   const covered = bootId !== null && grantsByCommand.every(grant => grant !== undefined);
@@ -131,6 +134,7 @@ type HookOptions = {
   loadConfig?: (cwd: string, env?: Record<string, string>) => Config;
   readGrants?: HeldLeaseReader; now?: () => number; deadlineMs?: number;
   ancestors?: Array<{ pid: number; start: string }>; procStart?: (pid: number) => string | null;
+  callerHolds?: (pid: number) => boolean;
   bootId?: string | null; execPath?: string; scriptPath?: string;
   appendEvent?: (event: BypassEvent) => void; homedir?: () => string;
   openStore?: typeof openStore;
@@ -194,7 +198,7 @@ export function runLeaseHook(options: HookOptions): { exitCode: number; stdout: 
       const rows = reader(pathCheckout, command);
       if ((options.now ?? Date.now)() - started > (options.deadlineMs ?? 500)) throw new Error("snapshot deadline exceeded");
       return rows;
-    }, ancestors: walk,
+    }, ancestors: walk, ...(options.callerHolds ? { callerHolds: options.callerHolds } : {}),
       bootId: currentBoot, procStart: proc, execPath: options.execPath ?? process.execPath,
       scriptPath, checkout,
       now: (options.now ?? Date.now)() });

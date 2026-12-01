@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { createDaemon, parseProcNetTcpUid } from "../../src/mcp/daemon.ts";
+import { createDaemon, parseProcNetTcpPeer, parseProcNetTcpUid } from "../../src/mcp/daemon.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import { controllerRecipient } from "../../src/inbox/inbox.ts";
 import { runLeaseHook } from "../../src/lease/hook.ts";
@@ -34,6 +34,8 @@ test("/proc TCP parser finds loopback IPv4 and IPv6 peer UIDs by hex ports", () 
   assert.equal(parseProcNetTcpUid(mapped, 50000, 47990, "::ffff:127.0.0.1", "::ffff:127.0.0.1"), 1003);
   assert.equal(parseProcNetTcpUid(mapped, 50000, 47990, "127.0.0.1", "127.0.0.1"), 1003);
   assert.equal(parseProcNetTcpUid(ipv4, 50000, 47990, "::ffff:127.0.0.1", "::ffff:127.0.0.1"), 1001);
+  assert.deepEqual(parseProcNetTcpPeer(ipv4, 50000, 47990, "127.0.0.1", "127.0.0.1"), { uid: 1001, inode: "42" },
+    "the peer row also names the client socket inode (#383)");
 });
 
 function fixture(peerUid: (remotePort: number, localPort: number, remoteAddress: string, localAddress: string) => number | undefined = () => process.getuid?.()) {
