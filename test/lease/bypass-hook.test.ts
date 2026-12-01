@@ -19,7 +19,8 @@
  * `readLeaseSummary` filters), so a dead holder, a queued row, and a prefix row never appear in its result.
  * A worker (`MAESTRO_RUN_ID`) passes on a matching `ownerKey` of `run:<id>`, `runId`, checkout, and
  * `command_key`, plus a live holder verified with `procStart` and boot id; worker grants do not require an
- * ancestor walk. A controller passes only when its live holder is a walked ancestor.
+ * ancestor walk. A controller passes only when its live holder is a walked ancestor, or (daemon HTTP hook, #383)
+ * when `callerHolds` says that holder sent the hook request.
  * The lease database path is resolved with `leaseDbPath(env, homedir)`.
  *
  * `runLeaseHook` (the CLI adapter Task 8 exports alongside `decideLeaseHook`) is not specified down to its

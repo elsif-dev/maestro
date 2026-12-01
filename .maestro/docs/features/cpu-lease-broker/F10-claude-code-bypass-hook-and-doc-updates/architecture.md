@@ -220,6 +220,7 @@ Boundaries: the hook sees Claude Code Bash tool calls only. It does not see Code
 - `f6-build.md`, `f8-finish.md`, and `agents/qa.md` still tell agents to run the test command. Under `deny` the hook blocks them and the message points at F5. This slice does not edit those files.
 - Absolute `execPath` in the rewritten command must be executable from Claude's Bash sandbox. The hook uses the Node binary that is already running the hook so the wrapper is the same installation. If the sandbox refuses that binary, the rewritten command fails before admission; the test uses an injected path and does not claim a live sandbox result.
 - A controller grant whose holder is alive but is not an ancestor of the hook is invisible to the plugin. The command is denied or wrapped. That is safer than honoring an unrelated pid that happens to share the checkout.
+- Amended by #383: the plugin's lease hook is an HTTP hook judged in the daemon, whose ancestors are never Claude. There a controller grant covers the hook when its live holder is the hook token's recorded holder, or (Linux) is the process that owns the client socket the hook request arrived on. The daemon's own ancestors never count.
 
 ## Test strategy
 

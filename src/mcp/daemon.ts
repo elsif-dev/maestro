@@ -63,12 +63,16 @@ function procPeer(remotePort: number, localPort: number, remoteAddress: string, 
   return undefined;
 }
 
+const MAX_HOLDER_FDS = 4096;
+
 /** True when process `pid` has the socket with this inode open: it is the process that sent the request. */
 export function processOwnsSocket(pid: number, inode: string): boolean {
   if (!inode || !Number.isInteger(pid) || pid <= 0) return false;
   const target = `socket:[${inode}]`;
   let fds: string[];
   try { fds = readdirSync(`/proc/${pid}/fd`); } catch { return false; }
+  // Bounded: a Claude process has a few hundred descriptors; never stall the daemon's event loop on a huge table.
+  if (fds.length > MAX_HOLDER_FDS) return false;
   for (const fd of fds) {
     try { if (readlinkSync(`/proc/${pid}/fd/${fd}`) === target) return true; } catch { /* closed while scanning */ }
   }

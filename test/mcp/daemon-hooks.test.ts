@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { createDaemon, parseProcNetTcpPeer, parseProcNetTcpUid } from "../../src/mcp/daemon.ts";
+import { createDaemon, parseProcNetTcpPeer, parseProcNetTcpUid, processOwnsSocket } from "../../src/mcp/daemon.ts";
 import { mintToken } from "../../src/inbox/tokens.ts";
 import { controllerRecipient } from "../../src/inbox/inbox.ts";
 import { runLeaseHook } from "../../src/lease/hook.ts";
@@ -308,4 +308,27 @@ test("#351: plugin hooks from a worker session leave the decision to the worker'
     assert.equal((await denied.json() as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision, "deny",
       "an empty run id is a controller session and keeps the lease guard");
   } finally { await f.daemon.close(); }
+});
+
+test("#383 processOwnsSocket finds this process's client socket and fails closed otherwise", { skip: process.platform !== "linux" }, async () => {
+  const { createServer } = await import("node:net");
+  const { readFileSync } = await import("node:fs");
+  const server = createServer(() => {});
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  const { connect } = await import("node:net");
+  const client = connect(port, "127.0.0.1");
+  await new Promise<void>(resolve => client.once("connect", resolve));
+  try {
+    const peer = parseProcNetTcpPeer(readFileSync("/proc/net/tcp", "utf8"), client.localPort!, port, "127.0.0.1", "127.0.0.1");
+    assert.ok(peer?.inode, "the client row has an inode");
+    assert.equal(processOwnsSocket(process.pid, peer!.inode), true);
+    assert.equal(processOwnsSocket(process.pid, "1"), false, "an inode this process does not hold");
+    assert.equal(processOwnsSocket(process.pid, ""), false);
+    assert.equal(processOwnsSocket(0, peer!.inode), false);
+    assert.equal(processOwnsSocket(2 ** 30, peer!.inode), false, "a missing process");
+  } finally {
+    client.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
