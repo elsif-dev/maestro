@@ -1722,3 +1722,75 @@ test("#397: a retest qa that ends on the driver's first wait poll is resolved wi
   // Poll 1 is the continuation's liveness check; poll 2 is the driver's first wait.
   await retestAfterRemoval(t, 2);
 });
+
+// #397 review: a member reviewer that rejects while the driver waits on the batch's retest qa must
+// be removed then, not after that qa (for a stack that already has to change) concludes.
+test("#397: a reviewer rejection during the retest wait removes the member and retests the rest", async t => {
+  const p = makeProject();
+  const ctx = p.ctx();
+  const root = ctx.cfg.mainCheckout;
+  let stackPath: string | undefined;
+  t.after(() => {
+    try { if (stackPath && existsSync(stackPath)) gitAt(root, "worktree", "remove", "--force", stackPath); } catch { /* temp-dir cleanup owns a leftover worktree */ }
+    p.store.close();
+  });
+  const { baseTree, sources } = prepareRemovalRepo(root, ["a", "b", "c"]);
+  const a = p.store.mergeQueue.insert({ pr: 3971, branch: "a", worktree: root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 3972, branch: "b", worktree: root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const c = p.store.mergeQueue.insert({ pr: 3973, branch: "c", worktree: root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: baseTree, entry_ids: [a.id, b.id, c.id], at: 4 });
+  const stacked = stackExpectedTrees(root, batch.id, sources);
+  stackPath = stacked.stackPath;
+  const trees = [
+    { entry_id: a.id, expected_tree: stacked.trees[0]! },
+    { entry_id: b.id, expected_tree: stacked.trees[1]! },
+    { entry_id: c.id, expected_tree: stacked.trees[2]! },
+  ];
+  assert.equal(p.store.mergeQueue.batches.setStack(batch.id, { stack_worktree: stackPath, base_tree: baseTree, updated_at: 5 }), true);
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 5), true);
+  for (const [i, entry] of [a, b, c].entries()) assert.equal(p.store.mergeQueue.batches.recordSourceSha(batch.id, entry.id, sources[i]!, 5), true);
+  const liveQa = "qa-397-live";
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, liveQa, 6), true);
+  for (const [runId, entry, verdict] of [["rr-397-a", a, "approve"], ["rr-397-b", b, "changes"], ["rr-397-c", c, "approve"]] as const) {
+    p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: { queue_child_of: "fix-397-reject" },
+      brief_path: "r.md", checkout: root, cwd: root, timeout_s: 3600, created_at: 6, status: verdict === "approve" ? "done" : "running" });
+    assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, runId, 6), true);
+  }
+  p.store.mergeQueue.setLock({ driver_id: "fix-397-reject", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+
+  let polls = 0;
+  const dispatched: { role: string; bState?: string }[] = [];
+  const stopped: string[] = [];
+  await runQueueDriver(ctx, { driverId: "fix-397-reject" }, {
+    dispatch: async (_inner: unknown, options: { role: string }) => {
+      dispatched.push({ role: options.role, bState: p.store.mergeQueue.get(b.id)?.state });
+      if (options.role === "qa") {
+        // The retest is out: end the run as an operator stop would.
+        const lock = p.store.mergeQueue.lock()!;
+        p.store.mergeQueue.setLock({ ...lock, driver_id: "fix-397-reject-ended" });
+        return { run_id: "qa-397-retest" };
+      }
+      if (options.role === "reviewer") return { run_id: `rr-397-retest-${dispatched.length}` };
+      throw new Error(`#397 test stub: unexpected ${options.role} dispatch`);
+    },
+    wait: async (_ctx: unknown, ids: readonly string[]) => {
+      // B's reviewer concludes not-approve on the driver's third poll; the old qa never ends.
+      if (++polls === 3) {
+        assert.equal(p.store.casRun("rr-397-b", { status: "running" },
+          { status: "done", concluded_at: 7, report: { result: "verdict: changes\nbreaks the parser" } } as never), true);
+      }
+      const live = ids.filter(id => id === liveQa || (id === "rr-397-b" && polls < 3));
+      return { reports: ids.filter(id => !live.includes(id)).map(run_id => ({ run_id, status: "done" })), pending: live } as never;
+    },
+    stop: async (ids: readonly string[]) => { stopped.push(...ids); return { stopped: [...ids], unknown: [], already_ended: [], alive: [] }; },
+    resolve: async () => { throw new Error("#397 test stub: no verdict to resolve"); },
+    out: () => {}, sleep: async () => {},
+  } as never);
+
+  assert.equal(p.store.mergeQueue.get(b.id)?.state, "bounced", "the rejected member is bounced during the wait");
+  assert.ok(stopped.includes(liveQa), "the qa of the stale stack is stopped");
+  assert.equal(dispatched.filter(d => d.role === "merge-queue").length, 0, "no role drain is dispatched");
+  assert.equal(dispatched.filter(d => d.role === "qa").length, 1, "one retest qa is dispatched");
+  assert.ok(dispatched.every(d => d.bState === "bounced"), "the retest follows the removal");
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined);
+});

@@ -919,36 +919,64 @@ function generationRejections(ctx: Ctx, batch: MergeQueueBatch, generationRunId:
  * behind when it ended. A role drain cannot claim that batch (its members are integrating), so
  * dispatching one only counts as a drain without progress (#397).
  */
-function batchChildren(ctx: Ctx): { ids: string[]; qa: Set<string> } {
+function batchChildren(ctx: Ctx): { ids: string[]; qa: Set<string>; batches: MergeQueueBatch[] } {
   const ids: string[] = [];
   const qa = new Set<string>();
+  const batches: MergeQueueBatch[] = [];
   for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
     if (ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) < 2 || !batch.qa_run_id || batch.qa_class) continue;
     if (batch.aborted_at !== undefined || batch.resolve_cursor || removalPending(batch) || (batch.needs_retest ?? 0) === 1) continue;
+    batches.push(batch);
     ids.push(batch.qa_run_id);
     qa.add(batch.qa_run_id);
     for (const member of batch.members) {
       if (member.review_run_id && !settledStates.includes(ctx.store.mergeQueue.get(member.entry_id)?.state ?? "")) ids.push(member.review_run_id);
     }
   }
-  return { ids: ids.filter(id => ctx.store.getRun(id)?.concluded_at === undefined), qa };
+  return { ids: ids.filter(id => ctx.store.getRun(id)?.concluded_at === undefined), qa, batches };
+}
+
+/**
+ * A concluded member reviewer that did not approve. The continuation only adopts rejections from
+ * a predecessor role run, and a retest this driver dispatched is tagged with the driver id, so the
+ * wait itself must not sit on a qa run for a stack that already has to change.
+ */
+function waitedRejection(ctx: Ctx, batches: readonly MergeQueueBatch[]): { batch: MergeQueueBatch; entryId: number; reason: string } | undefined {
+  for (const batch of batches) {
+    for (const member of batch.members) {
+      const entry = ctx.store.mergeQueue.get(member.entry_id);
+      if (!member.review_run_id || !entry || settledStates.includes(entry.state)) continue;
+      const reason = reviewerRejection(ctx.store, batch, entry);
+      if (reason) return { batch, entryId: entry.id, reason };
+    }
+  }
+  return undefined;
 }
 
 /**
  * Waits, with a fresh heartbeat, until those runs conclude. `settled` sends the driver back to the
  * top of its loop, where the continuation adopts the qa verdict and the bisect takeover resolves
- * it. `none` falls through to the role dispatch as before: nothing was live on the first poll and
+ * it, or where the early drain dispatches the retest after a rejection removed a member here.
+ * `none` falls through to the role dispatch as before: nothing was live on the first poll and
  * no batch qa concluded in it (returning `settled` for a run the wait only reports gone would loop
- * without end, because nothing at the top of the loop changes the batch).
+ * without end, because nothing at the top of the loop changes the batch). `exit` leaves the driver:
+ * the lock moved, or a removal's checkout is left pending for the next run.
  */
 async function awaitBatchChildren(
-  ctx: Ctx, deps: DriverDeps, driverId: string, generation: number, writeLine: (line: string) => void,
+  ctx: Ctx, deps: DriverDeps, o: { driverId: string; generation: number; paths: readonly string[]; writeLine: (line: string) => void },
 ): Promise<"none" | "settled" | "exit"> {
-  const beating = withHeartbeat(ctx, deps, driverId, generation);
+  const beating = withHeartbeat(ctx, deps, o.driverId, o.generation);
   for (let polls = 0; ; polls++) {
     const lock = ctx.store.mergeQueue.lock();
-    if (lock?.driver_id !== driverId || lock.generation !== generation) return "exit";
-    const { ids, qa } = batchChildren(ctx);
+    if (lock?.driver_id !== o.driverId || lock.generation !== o.generation) return "exit";
+    const { ids, qa, batches } = batchChildren(ctx);
+    const rejection = waitedRejection(ctx, batches);
+    if (rejection) {
+      const removal = buildRemovalDeps(ctx, deps, o.paths, o.driverId, o.generation)(rejection.batch);
+      const result = await removeMemberAndRetest(rejection.batch, rejection.entryId, { kind: "bounced", reason: rejection.reason }, removal);
+      o.writeLine(`[REMOVAL] batch ${rejection.batch.id}: PR rejection during qa wait (${result.kind})`);
+      return result.kind === "pending" || result.kind === "refused" ? "exit" : "settled";
+    }
     if (!ids.length) return polls ? "settled" : "none";
     const result = await beating.wait(ctx, ids, BATCH_CHILD_POLL_SECONDS);
     const live = ids.filter(id => qaWaitStatus(result, id) === "live");
@@ -956,7 +984,7 @@ async function awaitBatchChildren(
     // concluded row then keeps it out of this wait. A run the wait reports gone is not settled on
     // the first poll, since the continuation may record nothing for it and the loop would repeat.
     if (!live.length) return polls || ids.some(id => qa.has(id) && qaWaitStatus(result, id) === "concluded") ? "settled" : "none";
-    if (!polls) writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
+    if (!polls) o.writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
     if (result.pending.length === ids.length) await beating.sleep(250);
   }
 }
@@ -1299,7 +1327,7 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
       }
     }
     if (!prepareNextDispatch) {
-      const children = await awaitBatchChildren(ctx, deps, o.driverId, generation, writeLine);
+      const children = await awaitBatchChildren(ctx, deps, { driverId: o.driverId, generation, paths, writeLine });
       if (children === "exit") return;
       if (children === "settled") continue driverLoop;
     }
