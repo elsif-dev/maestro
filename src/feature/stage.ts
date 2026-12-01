@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { planTasks } from './check.ts';
 import { parseDoc, section, tableIn, type Doc, type DocType, type Status } from './doc.ts';
-import { changedSinceApproval, taskCommits } from './history.ts';
+import { changedSinceApproval, primeApprovedBlobs, taskCommits, type StageCache } from './history.ts';
 import { isIssueRef, type FeatureRef } from './ref.ts';
 import { readReadinessState, readSignoff, scenarios, signoffGate } from './signoff.ts';
 import { UsageError } from '../dispatch/launch.ts';
@@ -26,7 +26,32 @@ export type StageReport = {
   mockupDrift?: { added: string[]; changed: string[]; removed: string[] };
 };
 
-export function deriveStage(root: string, ref: FeatureRef, base: string, env: Record<string, string>, reader?: GateEventsReader): StageReport {
+export function primeStageCache(root: string, refs: FeatureRef[], env: Record<string, string>, cache: StageCache): void {
+  const entries: Array<{ type: DocType; path: string; key: string }> = [];
+  const add = (ref: FeatureRef, path: string, type: DocType) => {
+    if (!existsSync(path)) return;
+    const relPath = relative(root, path);
+    if (parseDoc(relPath, readFileSync(path, 'utf8')).status === 'Approved') entries.push({ type, path: relPath, key: ref.key });
+  };
+  for (const ref of refs) {
+    if (ref.kind === 'prd') {
+      add(ref, ref.prdPath.replace(/\.md$/, '.notes.md'), 'notes');
+      add(ref, ref.prdPath, 'prd');
+    } else if (ref.folder) {
+      const folder = join(root, ref.folder);
+      if (!(ref.id?.toUpperCase().startsWith('T') ?? false)) {
+        add(ref, join(folder, 'architecture.md'), 'architecture');
+        add(ref, join(folder, 'ux.md'), 'ux');
+      }
+      add(ref, join(folder, 'qa-plan.md'), 'qa-plan');
+      add(ref, join(folder, 'plan.md'), 'plan');
+      add(ref, join(folder, 'signoff.md'), 'signoff');
+    }
+  }
+  primeApprovedBlobs(cache, root, env, entries);
+}
+
+export function deriveStage(root: string, ref: FeatureRef, base: string, env: Record<string, string>, reader?: GateEventsReader, cache?: StageCache): StageReport {
   const docs: DocState[] = [];
   const isTask = ref.kind === 'feature' && (ref.id?.toUpperCase().startsWith('T') ?? false);
   const report: StageReport = { ref, track: ref.kind, stage: ref.kind === 'prd' ? 'discover' : isTask ? 'qa-plan' : 'design', docs, userVisible: isTask ? false : null, openTasks: [], blocking: [], reason: '' };
@@ -37,7 +62,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
       return null;
     }
     const doc = parseDoc(relPath, readFileSync(path, 'utf8'));
-    docs.push({ type, path: relPath, status: doc.status, changed: changedSinceApproval(root, relPath, type, ref.key, env) });
+    docs.push({ type, path: relPath, status: doc.status, changed: changedSinceApproval(root, relPath, type, ref.key, env, cache) });
     return doc;
   };
   const ready = (type: DocType) => docs.find((doc) => doc.type === type)?.status === 'Approved'
@@ -122,7 +147,7 @@ export function deriveStage(root: string, ref: FeatureRef, base: string, env: Re
   if (!ready('qa-plan')) return stop('qa-plan', reason('qa-plan'));
   const plan = read(join(folder, 'plan.md'), 'plan');
   if (!ready('plan')) return stop('plan', reason('plan'));
-  const completed = taskCommits(root, base, env);
+  const completed = taskCommits(root, base, env, cache);
   report.openTasks = planTasks(plan!).map((task) => task.n).filter((n) => !completed.has(n));
   if (report.openTasks.length) return stop('build', `Plan tasks ${report.openTasks.join(', ')} need commits.`, report.openTasks.map(String));
   const signoff = read(join(folder, 'signoff.md'), 'signoff');

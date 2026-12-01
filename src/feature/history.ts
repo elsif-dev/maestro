@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { ClassificationError, checkHistoricalDoc, type SnapshotReader } from './check.ts';
@@ -14,6 +15,45 @@ export type GitHistory = {
 };
 
 export type HistoryCommit = { sha: string; at: number; text: string; read: SnapshotReader };
+
+export type ApprovalIndex = Map<string, string>;
+export type StageCache = { approvals?: ApprovalIndex; approvedBlobs?: Map<string, string | null>; taskCommits: Map<string, Set<number>>; diffs: number };
+export function createStageCache(): StageCache { return { taskCommits: new Map(), diffs: 0 }; }
+
+export function buildApprovalIndex(root: string, env: Record<string, string>): ApprovalIndex {
+  const subjects = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', "--grep=: approve "], { encoding: 'utf8', env });
+  const index: ApprovalIndex = new Map();
+  for (const line of subjects.split('\n')) {
+    const separator = line.indexOf('\0');
+    if (separator < 0) continue;
+    const sha = line.slice(0, separator);
+    const subject = line.slice(separator + 1);
+    if (!index.has(subject)) index.set(subject, sha);
+  }
+  return index;
+}
+
+export function primeApprovedBlobs(cache: StageCache, root: string, env: Record<string, string>, entries: Array<{ type: DocType; path: string; key: string }>): void {
+  cache.approvals ??= buildApprovalIndex(root, env);
+  cache.approvedBlobs ??= new Map();
+  const pending: Array<{ cacheKey: string; object: string }> = [];
+  for (const entry of entries) {
+    const sha = cache.approvals.get(approvalMessage(entry.type, entry.key));
+    if (!sha) continue;
+    const cacheKey = `${sha}:${entry.path}`;
+    if (!cache.approvedBlobs.has(cacheKey)) pending.push({ cacheKey, object: cacheKey });
+  }
+  if (!pending.length) return;
+  const result = spawnSync('git', ['-C', root, 'cat-file', "--batch-check=%(objectname) %(objecttype)"], {
+    input: pending.map(({ object }) => object).join('\n') + '\n', encoding: 'utf8', env,
+  });
+  if (result.error || result.status !== 0) gitFailure('cat-file --batch-check', result);
+  const lines = result.stdout.split('\n');
+  for (let index = 0; index < pending.length; index += 1) {
+    const line = lines[index] ?? '';
+    cache.approvedBlobs.set(pending[index]!.cacheKey, line.endsWith(' missing') ? null : line.split(' ')[0] ?? null);
+  }
+}
 
 function gitFailure(operation: string, result: { error?: Error; status: number | null; stderr?: string | Buffer }): never {
   const detail = result.error?.message ?? result.stderr?.toString().trim() ?? String(result.status);
@@ -92,8 +132,12 @@ export function earliestReadyCommit(root: string, relPath: string, env: Record<s
 }
 
 // Not path-limited: re-approving already committed content leaves an empty marker commit.
-export function approvalCommit(root: string, relPath: string, type: DocType, key: string, env: Record<string, string>): string | null {
+export function approvalCommit(root: string, relPath: string, type: DocType, key: string, env: Record<string, string>, cache?: StageCache): string | null {
   const message = approvalMessage(type, key);
+  if (cache) {
+    cache.approvals ??= buildApprovalIndex(root, env);
+    return cache.approvals.get(message) ?? null;
+  }
   const commits = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', `--grep=${message}`], { encoding: 'utf8', env });
   for (const line of commits.split('\n')) {
     const separator = line.indexOf('\0');
@@ -102,11 +146,24 @@ export function approvalCommit(root: string, relPath: string, type: DocType, key
   return null;
 }
 
-export function changedSinceApproval(root: string, relPath: string, type: DocType, key: string, env: Record<string, string>): boolean {
+export function changedSinceApproval(root: string, relPath: string, type: DocType, key: string, env: Record<string, string>, cache?: StageCache): boolean {
   const doc = parseDoc(relPath, readFileSync(join(root, relPath), 'utf8'));
   if (doc.status !== 'Approved') return false;
-  const sha = approvalCommit(root, relPath, type, key, env);
+  const sha = approvalCommit(root, relPath, type, key, env, cache);
   if (!sha) return true;
+  const approvedBlobs = cache?.approvedBlobs;
+  const blobKey = `${sha}:${relPath}`;
+  if (approvedBlobs?.has(blobKey)) {
+    const approvedOid = approvedBlobs.get(blobKey);
+    if (approvedOid !== null && approvedOid !== undefined) {
+      const bytes = readFileSync(join(root, relPath));
+      const hash = createHash(approvedOid.length === 64 ? 'sha256' : 'sha1');
+      hash.update(`blob ${bytes.length}\0`);
+      hash.update(bytes);
+      if (hash.digest('hex') === approvedOid) return false;
+    }
+  }
+  if (cache) cache.diffs += 1;
   const result = spawnSync('git', ['-C', root, 'diff', '--quiet', sha, '--', relPath], { env });
   if (result.error) throw result.error;
   if (result.status === 0) return false;
@@ -114,11 +171,14 @@ export function changedSinceApproval(root: string, relPath: string, type: DocTyp
   throw new Error(`git diff failed: ${result.stderr?.toString().trim() || result.status}`);
 }
 
-export function taskCommits(root: string, base: string, env: Record<string, string>): Set<number> {
+export function taskCommits(root: string, base: string, env: Record<string, string>, cache?: StageCache): Set<number> {
+  const cached = cache?.taskCommits.get(base);
+  if (cached) return cached;
   const subjects = execFileSync('git', ['-C', root, 'log', '--format=%s', `${base}..HEAD`], { encoding: 'utf8', env });
   const tasks = new Set<number>();
   for (const subject of subjects.split('\n')) {
     for (const match of subject.matchAll(/\bplan task (\d+)\b/gi)) tasks.add(Number(match[1]));
   }
+  cache?.taskCommits.set(base, tasks);
   return tasks;
 }
