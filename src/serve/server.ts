@@ -32,7 +32,8 @@ const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 // image nor a folder full of screenshots counts against these limits (#371).
 // A request reads its documents one at a time and keeps only small rows, so
 // the per-document cap bounds what it buffers whatever the tree's size;
-// there is no whole-tree entry or byte total (#388).
+// there is no whole-tree entry or byte total (#388). Stage checks on `/`
+// hash mockups in fixed chunks (hashRenderables), so they buffer nothing.
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
 
@@ -62,8 +63,9 @@ function readBounded(path: string): string {
  * nested deeper than `MAX_WALK_DEPTH` and, when the route buffers every
  * document in it (`'documents'`), no markdown or `.jsonl` file is over
  * `MAX_DOCUMENT_BYTES`. A route that only lists paths passes `'depth'`.
- * Other files (svg, fonts, html, css, images) are streamed or read on their
- * own request, so they never count (#371, #388).
+ * Other files (svg, fonts, html, css, images) are streamed, hashed in
+ * chunks, or read through `readBounded` on their own request, so they never
+ * count (#371, #388).
  */
 function boundTree(root: string, reads: 'documents' | 'depth' = 'documents'): void {
   if (!existsSync(root)) return;

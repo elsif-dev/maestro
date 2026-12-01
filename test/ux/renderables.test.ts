@@ -77,3 +77,25 @@ test('#297 a missing mockups root hashes as zero renderables', async () => {
   assert.deepEqual(missing.files, []);
   assert.equal(missing.digest, hashRenderables(empty).digest);
 });
+
+test('#388 hashRenderables streams each file in chunks instead of reading it whole', async () => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const { hashRenderables } = await import('../../src/ux/renderables.ts');
+  const root = tempDir('maestro-renderables-stream-');
+  const mockups = join(root, 'mockups');
+  mkdirSync(mockups, { recursive: true });
+  const big = Buffer.alloc(3 * 1024 * 1024 + 17, 'ab');
+  writeFileSync(join(mockups, 'big.html'), big);
+  const original = fs.readFileSync;
+  fs.readFileSync = (() => { throw new Error('readFileSync must not buffer a renderable'); }) as typeof fs.readFileSync;
+  syncBuiltinESMExports();
+  try {
+    const result = hashRenderables(mockups);
+    assert.deepEqual(result.files, [{ path: 'big.html', sha256: createHash('sha256').update(big).digest('hex') }]);
+  } finally {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
