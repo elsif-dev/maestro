@@ -39,6 +39,7 @@ import { readQueueProcedure } from "./procedure.ts";
 type Alive = boolean | "unknown";
 type StopSeam = (ids: readonly string[], reason?: string) => Promise<{ stopped: string[]; unknown: string[]; already_ended: string[]; alive?: string[] }>;
 const TRANSCRIPT_POLL_SECONDS = 1;
+const BATCH_CHILD_POLL_SECONDS = 10;
 // A live QA row is re-resolved on this short, injected sleep so the same `dispatched` memo row is
 // waited on in this process, rather than concluding a generation and starting another driver.
 const BISECT_POLL_MS = 250;
@@ -912,6 +913,47 @@ function generationRejections(ctx: Ctx, batch: MergeQueueBatch, generationRunId:
   return found;
 }
 
+/**
+ * Runs attached to an open, unclassified batch that no role run owns between generations: the
+ * retest qa (and reviewers) this driver dispatched after a removal, or children a role run left
+ * behind when it ended. A role drain cannot claim that batch (its members are integrating), so
+ * dispatching one only counts as a drain without progress (#397).
+ */
+function batchChildren(ctx: Ctx): string[] {
+  const ids: string[] = [];
+  for (const batch of ctx.store.mergeQueue.batches.listOpen()) {
+    if (ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) < 2 || !batch.qa_run_id || batch.qa_class) continue;
+    if (batch.aborted_at !== undefined || batch.resolve_cursor || removalPending(batch) || (batch.needs_retest ?? 0) === 1) continue;
+    ids.push(batch.qa_run_id);
+    for (const member of batch.members) {
+      if (member.review_run_id && !settledStates.includes(ctx.store.mergeQueue.get(member.entry_id)?.state ?? "")) ids.push(member.review_run_id);
+    }
+  }
+  return ids.filter(id => ctx.store.getRun(id)?.concluded_at === undefined);
+}
+
+/**
+ * Waits, with a fresh heartbeat, until those runs conclude. `settled` sends the driver back to the
+ * top of its loop, where the continuation adopts the qa verdict and the bisect takeover resolves
+ * it. `none` (nothing live on the first poll) falls through to the role dispatch as before.
+ */
+async function awaitBatchChildren(
+  ctx: Ctx, deps: DriverDeps, driverId: string, generation: number, writeLine: (line: string) => void,
+): Promise<"none" | "settled" | "exit"> {
+  const beating = withHeartbeat(ctx, deps, driverId, generation);
+  for (let polls = 0; ; polls++) {
+    const lock = ctx.store.mergeQueue.lock();
+    if (lock?.driver_id !== driverId || lock.generation !== generation) return "exit";
+    const ids = batchChildren(ctx);
+    if (!ids.length) return polls ? "settled" : "none";
+    const result = await beating.wait(ctx, ids, BATCH_CHILD_POLL_SECONDS);
+    const live = ids.filter(id => qaWaitStatus(result, id) === "live");
+    if (!live.length) return polls ? "settled" : "none";
+    if (!polls) writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
+    if (result.pending.length === ids.length) await beating.sleep(250);
+  }
+}
+
 function retestReady(ctx: Ctx, batch: MergeQueueBatch): boolean {
   const current = ctx.store.mergeQueue.batches.readOpen({ id: batch.id });
   if (!current || current.aborted_at !== undefined || current.qa_run_id) return false;
@@ -1248,6 +1290,11 @@ export async function runQueueDriver(driverCtx: Ctx, o: { driverId: string; reco
         concludeIdleGeneration(ctx, o.driverId, generation);
         continue driverLoop;
       }
+    }
+    if (!prepareNextDispatch) {
+      const children = await awaitBatchChildren(ctx, deps, o.driverId, generation, writeLine);
+      if (children === "exit") return;
+      if (children === "settled") continue driverLoop;
     }
     // Dispatch allocates the run ID internally, so use a fresh driver generation directory.
     const runtimeRoot = join(runsDir(ctx.cfg), "merge-queue", "runtime");

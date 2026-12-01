@@ -79,8 +79,14 @@ function boundedDriverSeams(liveRunId: string, dispatchedRoles: string[], stopCa
       }
       throw new Error("F7 test stub: bounded dispatch — only the live role run and its retest dispatch(es) are modeled");
     },
-    wait: async (_ctx: unknown, ids: readonly string[]) => {
+    wait: async (ctx: { store: Project["store"] }, ids: readonly string[]) => {
       waitCalls++;
+      // The driver waits on a live retest qa (#397); this fixture never concludes it, so hand the
+      // lock away once the driver settles into that wait, as an operator stop would.
+      if (waitCalls > 40 && ids.some(id => unclassifiedQaRunIds.has(id))) {
+        const lock = ctx.store.mergeQueue.lock();
+        if (lock) ctx.store.mergeQueue.setLock({ ...lock, driver_id: "bounded-fixture-ended" });
+      }
       if (waitCalls > 20) {
         return {
           reports: ids.filter(id => !unclassifiedQaRunIds.has(id)).map(id => ({ run_id: id, status: "done" })),
@@ -1633,4 +1639,77 @@ test("#395: a bisect takeover waiting on a long QA run keeps the lock heartbeat 
     },
   } as never);
   assert.deepEqual(seen, [0, 0, 0], "each QA wait poll inside the takeover refreshes heartbeat_at");
+});
+
+// #397: after a member removal the driver itself dispatches the retest qa. A role drain cannot
+// claim that batch (its members are integrating), so each role run ended with nothing claimed and
+// the second one stalled the driver with "repeated drain without progress" while the retest was
+// still running. The driver must wait for the batch's live runs and let the continuation adopt
+// the verdict instead.
+test("#397: a batch restacked after a removal is retested and resolved, not stalled behind fruitless drains", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  const ctx = p.ctx();
+  const a = p.store.mergeQueue.insert({ pr: 1550, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "integrating", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 1558, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "integrating", updated_at: 2 });
+  const c = p.store.mergeQueue.insert({ pr: 1566, branch: "c", worktree: p.root, report_to: "owner", enqueued_at: 3, state: "integrating", updated_at: 3 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id, c.id], at: 4 });
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, [
+    { entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }, { entry_id: c.id, expected_tree: "tc" },
+  ], 5), true);
+  for (const [entry, runId] of [[a, "rr-a"], [b, "rr-b"]] as const) {
+    p.store.insertRun({ id: runId, role: "reviewer", requested_tier: "free-cloud", label: "rev", tags: {},
+      brief_path: "r.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: 5, status: "done",
+      concluded_at: 5, report: { result: "verdict: approve" } });
+    assert.equal(p.store.mergeQueue.batches.attachReviewRun(batch.id, entry.id, runId, 5), true);
+  }
+  // The removal of PR #1566 already restacked the survivors: needs_retest 1, no qa yet.
+  assert.equal(p.store.mergeQueue.cas(c.id, { state: "integrating" }, { state: "dequeued", updated_at: 6 }), true);
+  assert.equal(p.store.mergeQueue.batches.removeMember(batch.id, c.id, 6), true);
+  assert.equal(p.store.mergeQueue.batches.commitRestack(batch.id, "base", "base", [
+    { entry_id: a.id, expected_tree: "ta" , merged_diff_id: "da" }, { entry_id: b.id, expected_tree: "tb", merged_diff_id: "db" },
+  ], [], 7, true), true);
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id })?.needs_retest, 1);
+  p.store.mergeQueue.setLock({ driver_id: "fix-397", generation: 1, state: "launching", heartbeat_at: ctx.now() } as never);
+
+  const retestQa = "retest-qa-397";
+  let qaPolls = 0;
+  let qaConcluded = false;
+  const roleDispatches: { qaLive: boolean }[] = [];
+  const dispatched: string[] = [];
+  const resolveCalls: unknown[][] = [];
+  await runQueueDriver(ctx, { driverId: "fix-397" }, {
+    dispatch: async (_inner: unknown, options: { role: string }) => {
+      dispatched.push(options.role);
+      if (options.role === "qa") return { run_id: retestQa };
+      if (options.role === "merge-queue") {
+        roleDispatches.push({ qaLive: !qaConcluded });
+        if (roleDispatches.length > 4) throw new Error("#397 test stub: too many role drains");
+        return { run_id: `role-397-${roleDispatches.length}` };
+      }
+      throw new Error(`#397 test stub: unexpected ${options.role} dispatch`);
+    },
+    wait: async (_ctx: unknown, ids: readonly string[]) => {
+      if (ids.includes(retestQa) && !qaConcluded && ++qaPolls >= 6) {
+        qaConcluded = true;
+        p.store.insertRun({ id: retestQa, role: "qa", requested_tier: "free-cloud", label: "qa", tags: {},
+          brief_path: "qa.md", checkout: p.root, cwd: p.root, timeout_s: 3600, created_at: 8, status: "done", concluded_at: 8 });
+        p.store.recordRunQaResult(retestQa, { class: "green", tests_run: 3, failures: 0 } as never, 8);
+      }
+      const live = ids.filter(id => id === retestQa && !qaConcluded);
+      return { reports: ids.filter(id => !live.includes(id)).map(run_id => ({ run_id, status: "done" })), pending: live } as never;
+    },
+    stop: async (ids: readonly string[]) => ({ stopped: [...ids], unknown: [], already_ended: [], alive: [] }),
+    resolve: async (...args: unknown[]) => {
+      resolveCalls.push(args);
+      settleF6Batch(p, batch.id, [a.id, b.id]);
+      return { kind: "done" };
+    },
+    out: () => {}, sleep: async () => {},
+  } as never);
+
+  assert.equal(dispatched.filter(role => role === "qa").length, 1, "the driver dispatches exactly one retest qa");
+  assert.equal(p.store.mergeQueue.lock()?.stalled_reason, undefined, "the driver must not stall while the retest qa runs");
+  assert.deepEqual(roleDispatches.filter(d => d.qaLive), [], "no role drain is dispatched while the batch's retest qa is live");
+  assert.equal(resolveCalls.length, 1, "the concluded retest verdict is adopted and resolved by the driver");
+  assert.equal(p.store.mergeQueue.batches.readOpen({ id: batch.id }), undefined, "the batch is settled");
 });
