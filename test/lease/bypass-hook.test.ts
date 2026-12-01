@@ -19,7 +19,8 @@
  * `readLeaseSummary` filters), so a dead holder, a queued row, and a prefix row never appear in its result.
  * A worker (`MAESTRO_RUN_ID`) passes on a matching `ownerKey` of `run:<id>`, `runId`, checkout, and
  * `command_key`, plus a live holder verified with `procStart` and boot id; worker grants do not require an
- * ancestor walk. A controller passes only when its live holder is a walked ancestor.
+ * ancestor walk. A controller passes only when its live holder is a walked ancestor, or (daemon HTTP hook, #383)
+ * when `callerHolds` says that holder sent the hook request.
  * The lease database path is resolved with `leaseDbPath(env, homedir)`.
  *
  * `runLeaseHook` (the CLI adapter Task 8 exports alongside `decideLeaseHook`) is not specified down to its
@@ -578,4 +579,14 @@ test("#335 review: a heavy command redirected with &> is denied when uncovered a
   const covered = decide({ payload: basePayload(command), env: coveredEnv, ancestors: coveredAncestors, readGrants: () => [{ ...coveredGrant, leaseId: 5 }] });
   assert.equal(covered.kind, "rewrite");
   if (covered.kind === "rewrite") assert.ok(covered.json.includes("--attach"), covered.json);
+});
+
+test("#383 a controller grant covers the hook when its live holder sent the request, and only then", () => {
+  const grant = { ownerKey: "controller-key", runId: null, holderPid: 42, holderStart: "start-42", bootId: "boot-a" };
+  assert.notEqual(decide({ readGrants: () => [grant], callerHolds: pid => pid === 42 }).kind, "deny");
+  assert.equal(decide({ readGrants: () => [grant], callerHolds: () => false }).kind, "deny");
+  assert.equal(decide({ readGrants: () => [{ ...grant, holderStart: "reused" }], callerHolds: () => true }).kind, "deny",
+    "a reused pid is not the holder");
+  assert.equal(decide({ env: { MAESTRO_RUN_ID: "r1" }, readGrants: () => [grant], callerHolds: () => true }).kind, "deny",
+    "a worker run never borrows a controller's grant through the peer check");
 });

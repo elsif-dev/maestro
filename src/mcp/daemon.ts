@@ -1,6 +1,6 @@
 import { createServer as createHttpServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findMainCheckout } from "../config/checkout.ts";
 import { buildCtx } from "../cli/context.ts";
@@ -32,8 +32,9 @@ function procAddressMatches(address: string, socketAddress: string): boolean {
   return address === "00000000000000000000000001000000" && normalized === "::1";
 }
 
-export function parseProcNetTcpUid(contents: string, remotePort: number, localPort: number,
-  remoteAddress: string, localAddress: string): number | undefined {
+/** The peer (client) side of a loopback TCP connection to the daemon: its owner's uid and its socket inode. */
+export function parseProcNetTcpPeer(contents: string, remotePort: number, localPort: number,
+  remoteAddress: string, localAddress: string): { uid: number; inode: string } | undefined {
   for (const line of contents.split("\n").slice(1)) {
     const columns = line.trim().split(/\s+/);
     const [address, port] = (columns[1] ?? "").split(":");
@@ -42,19 +43,40 @@ export function parseProcNetTcpUid(contents: string, remotePort: number, localPo
     if (Number.parseInt(port ?? "", 16) !== remotePort || Number.parseInt(destinationPort ?? "", 16) !== localPort) continue;
     if (columns[3] !== "01") continue;
     const uid = Number(columns[7]);
-    if (Number.isSafeInteger(uid) && uid >= 0) return uid;
+    if (Number.isSafeInteger(uid) && uid >= 0) return { uid, inode: /^[1-9]\d*$/.test(columns[9] ?? "") ? columns[9]! : "" };
   }
   return undefined;
 }
 
-function procPeerUid(remotePort: number, localPort: number, remoteAddress: string, localAddress: string): number | undefined {
+export function parseProcNetTcpUid(contents: string, remotePort: number, localPort: number,
+  remoteAddress: string, localAddress: string): number | undefined {
+  return parseProcNetTcpPeer(contents, remotePort, localPort, remoteAddress, localAddress)?.uid;
+}
+
+function procPeer(remotePort: number, localPort: number, remoteAddress: string, localAddress: string): { uid: number; inode: string } | undefined {
   for (const path of ["/proc/net/tcp", "/proc/net/tcp6"]) {
     try {
-      const uid = parseProcNetTcpUid(readFileSync(path, "utf8"), remotePort, localPort, remoteAddress, localAddress);
-      if (uid !== undefined) return uid;
+      const peer = parseProcNetTcpPeer(readFileSync(path, "utf8"), remotePort, localPort, remoteAddress, localAddress);
+      if (peer !== undefined) return peer;
     } catch { /* Missing or unreadable proc tables deny unauthenticated hooks. */ }
   }
   return undefined;
+}
+
+const MAX_HOLDER_FDS = 4096;
+
+/** True when process `pid` has the socket with this inode open: it is the process that sent the request. */
+export function processOwnsSocket(pid: number, inode: string): boolean {
+  if (!inode || !Number.isInteger(pid) || pid <= 0) return false;
+  const target = `socket:[${inode}]`;
+  let fds: string[];
+  try { fds = readdirSync(`/proc/${pid}/fd`); } catch { return false; }
+  // Bounded: a Claude process has a few hundred descriptors; never stall the daemon's event loop on a huge table.
+  if (fds.length > MAX_HOLDER_FDS) return false;
+  for (const fd of fds) {
+    try { if (readlinkSync(`/proc/${pid}/fd/${fd}`) === target) return true; } catch { /* closed while scanning */ }
+  }
+  return false;
 }
 
 type PeerConnection = { remotePort: number; localPort: number; remoteAddress: string; localAddress: string };
@@ -364,11 +386,17 @@ export function createDaemon(_o: DaemonOptions): Daemon {
       let cwd: string;
       try { cwd = realpathSync((payload as { cwd: string }).cwd); }
       catch { return Response.json({ error: "hook cwd does not exist" }, { status: 400 }); }
+      // The client side of this connection: Claude sends HTTP hooks from its own process (#383).
+      let peerSocket: { uid: number; inode: string } | undefined;
+      if (process.platform === "linux" && peer && (!auth || url.pathname === "/hooks/lease")) {
+        try { peerSocket = procPeer(peer.remotePort, peer.localPort, peer.remoteAddress, peer.localAddress); }
+        catch { /* No peer socket: only the token's recorded holder can match a grant. */ }
+      }
       if (!auth) {
         const ownUid = _o.ownUid ?? process.getuid?.();
         let uid: number | undefined;
         if (process.platform === "linux" && peer && ownUid !== undefined) {
-          try { uid = (_o.peerUid ?? procPeerUid)(peer.remotePort, peer.localPort, peer.remoteAddress, peer.localAddress); }
+          try { uid = _o.peerUid ? _o.peerUid(peer.remotePort, peer.localPort, peer.remoteAddress, peer.localAddress) : peerSocket?.uid; }
           catch { /* A failed peer lookup denies the hook. */ }
         }
         if (uid === undefined || uid !== ownUid) return new Response(UNAUTHENTICATED_HOOKS_DENIED, { status: 403 });
@@ -393,9 +421,13 @@ export function createDaemon(_o: DaemonOptions): Daemon {
         ctx: project.ctx, env, now: _o.clock?.now ?? Date.now, paths,
         ...(auth?.identity.kind === "worker" ? { runId: auth.identity.runId } : {}),
         // The hook runs in the daemon, so its own ancestors are never the Claude process holding the
-        // controller's lease; match grants against the caller's recorded holder instead (#307).
-        ...(auth?.identity.kind === "controller" && auth.identity.holder
-          ? { ancestors: [{ pid: auth.identity.holder.pid, start: auth.identity.holder.start }] } : {}) });
+        // controller's lease (#307). A controller's grant covers the hook when its holder is the token's
+        // recorded holder, or is the process that sent this request (#383): the hook token is the
+        // launcher's env token, which the headers helper may never have refreshed, or there is none.
+        ...(auth?.identity.kind !== "worker" ? {
+          ancestors: auth?.identity.holder ? [{ pid: auth.identity.holder.pid, start: auth.identity.holder.start }] : [],
+          ...(peerSocket?.inode ? { callerHolds: (pid: number) => processOwnsSocket(pid, peerSocket!.inode) } : {}),
+        } : {}) });
     }
     return new Response("Not found", { status: 404 });
   };
