@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { createDaemon } from "../../src/mcp/daemon.ts";
@@ -99,4 +99,35 @@ test("queue worker cwd reaches handler for a sibling, but not another project", 
   assert.match(await outsideResponse.text(), /scope violation/);
   const ordinaryResponse = await call("inbox", sibling);
   assert.equal(ordinaryResponse.status, 403, "ordinary worker tools remain bound to their own checkout");
+});
+
+test("#378: a worktree controller dispatches with its own branch's config over MCP", async t => {
+  const f = fixture(true);
+  t.after(async () => { await f.daemon.close(); });
+  commitInit(f.project.root);
+  const worktree = join(tempDir("maestro-branch-config-"), "branch");
+  execFileSync("git", ["-C", f.project.root, "worktree", "add", "-q", worktree, "-b", "branch-config"]);
+  const real = realpathSync(worktree);
+  const config = join(real, ".maestro", "config.yml");
+  writeFileSync(config, readFileSync(config, "utf8").replace("    prompt: You explore.\n",
+    "    prompt: You explore.\n    prompt_append: BRANCH-ONLY-APPEND\n"));
+  const token = (mintToken as any)(f.project.store, "branch-controller", Date.now(), [], { checkout: real, kind: "controller", scope: "worktree" });
+  const post = (method: string, params: unknown, sessionId?: string) => f.daemon.handle(new Request("http://localhost/mcp", { method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`,
+      ...(sessionId ? { "mcp-session-id": sessionId } : {}), "x-maestro-checkout": real },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
+  const init = await post("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+  const sid = init.headers.get("mcp-session-id"); assert.ok(sid);
+  const response = await post("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "branch config", cwd: real } }, sid);
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { result?: { isError?: boolean; structuredContent?: { run_id?: string } } };
+  assert.notEqual(payload.result?.isError, true, JSON.stringify(payload));
+  const runId = payload.result?.structuredContent?.run_id; assert.ok(runId, JSON.stringify(payload));
+  const attempt = f.project.store.getAttempt(runId, 1); assert.ok(attempt);
+  assert.match(JSON.stringify(attempt.argv), /BRANCH-ONLY-APPEND/, "the worker prompt carries the branch's prompt_append");
+  writeFileSync(config, readFileSync(config, "utf8").replace("BRANCH-ONLY-APPEND", "BRANCH-EDITED-APPEND"));
+  const later = new Date(Date.now() + 5_000); utimesSync(config, later, later);
+  const again = await post("tools/call", { name: "dispatch", arguments: { role: "explorer", brief: "edited config", cwd: real } }, sid);
+  const rerun = (await again.json() as { result?: { structuredContent?: { run_id?: string } } }).result?.structuredContent?.run_id; assert.ok(rerun);
+  assert.match(JSON.stringify(f.project.store.getAttempt(rerun, 1)?.argv), /BRANCH-EDITED-APPEND/, "a later config edit in the worktree takes effect");
 });
