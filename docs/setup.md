@@ -595,7 +595,7 @@ workflow:
 
 An opt-in does not take a gate already open with a person away from them; see [Critic-approved plan gates](#critic-approved-plan-gates).
 
-`${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error.
+`${NAME}` in `signoff_url` resolves from the worktree's `.env.worktree`; an unset name is an error. `maestro ports` owns only the `*_PORT` lines in that file and keeps every other line, so add non-port variables (for example `QA_HOST=127.0.0.1`) to `.env.worktree` directly. Do not give your own variables names ending in `_PORT`, because the next `maestro ports` run removes any `*_PORT` line it did not assign.
 
 ### Critic-approved plan gates
 
