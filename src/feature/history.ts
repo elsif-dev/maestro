@@ -36,22 +36,22 @@ export function buildApprovalIndex(root: string, env: Record<string, string>): A
 export function primeApprovedBlobs(cache: StageCache, root: string, env: Record<string, string>, entries: Array<{ type: DocType; path: string; key: string }>): void {
   cache.approvals ??= buildApprovalIndex(root, env);
   cache.approvedBlobs ??= new Map();
-  const pending: Array<{ cacheKey: string; object: string }> = [];
+  const pending: string[] = [];
   for (const entry of entries) {
     const sha = cache.approvals.get(approvalMessage(entry.type, entry.key));
     if (!sha) continue;
     const cacheKey = `${sha}:${entry.path}`;
-    if (!cache.approvedBlobs.has(cacheKey)) pending.push({ cacheKey, object: cacheKey });
+    if (!cache.approvedBlobs.has(cacheKey)) pending.push(cacheKey);
   }
   if (!pending.length) return;
   const result = spawnSync('git', ['-C', root, 'cat-file', "--batch-check=%(objectname) %(objecttype)"], {
-    input: pending.map(({ object }) => object).join('\n') + '\n', encoding: 'utf8', env,
+    input: pending.join('\n') + '\n', encoding: 'utf8', env,
   });
   if (result.error || result.status !== 0) gitFailure('cat-file --batch-check', result);
   const lines = result.stdout.split('\n');
   for (let index = 0; index < pending.length; index += 1) {
     const line = lines[index] ?? '';
-    cache.approvedBlobs.set(pending[index]!.cacheKey, line.endsWith(' missing') ? null : line.split(' ')[0] ?? null);
+    cache.approvedBlobs.set(pending[index]!, line.endsWith(' missing') ? null : line.split(' ')[0] ?? null);
   }
 }
 

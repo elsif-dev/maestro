@@ -35,6 +35,7 @@ const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 // hash mockups in fixed chunks (hashRenderables), so they buffer nothing.
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
+const STAGE_WORKER_TIMEOUT_MS = 60_000;
 
 /** A served limit was hit; the response names the limit, its value and the path. */
 class ServeLimitError extends Error {
@@ -437,9 +438,11 @@ export function createDocsServer(o: ServerOpts): Server {
     } catch { resolveStages(refs.map(() => 'unknown')); return; }
     stageWorkers.add(worker);
     let settled = false;
+    const timeout = setTimeout(() => finish(refs.map(() => 'unknown')), STAGE_WORKER_TIMEOUT_MS);
     const finish = (stages: string[]) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
       response.off('close', disconnected);
       stageWorkers.delete(worker);
       void worker.terminate();
