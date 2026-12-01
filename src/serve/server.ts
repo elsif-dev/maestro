@@ -1,4 +1,5 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
+import { Worker } from 'node:worker_threads';
 import { createReadStream, existsSync, fstatSync, lstatSync, opendirSync, readFileSync, readdirSync, realpathSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renderMarkdown } from './markdown.ts';
@@ -10,8 +11,6 @@ import { buildDocsIndex, listDocPaths, listRepoDocPaths, resolveRepoDocPath, saf
 import { breadcrumb, docUrl, resolveRelativeLink, siblings, type Crumb, type DocsBase, type SiblingEntry } from './docs-nav.ts';
 import { parseDoc } from '../feature/doc.ts';
 import { listFeatures, listPrds, resolveRef, type FeatureRef } from '../feature/ref.ts';
-import { deriveStage } from '../feature/stage.ts';
-import { gateReaderFromStore } from '../feature/ux-gate.ts';
 import { openStore } from '../store/sqlite.ts';
 import { featureRoot } from '../feature/surface.ts';
 import { featureCredentialsKey, readSignoff, rebuildSignoff, renderSignoff, scenarios, setVerdict, signoffHeading, type SignoffRow } from '../feature/signoff.ts';
@@ -36,6 +35,7 @@ const csp = "default-src 'self' 'unsafe-inline'; connect-src 'self'";
 // hash mockups in fixed chunks (hashRenderables), so they buffer nothing.
 const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 const MAX_WALK_DEPTH = 16;
+const STAGE_WORKER_TIMEOUT_MS = 60_000;
 
 /** A served limit was hit; the response names the limit, its value and the path. */
 class ServeLimitError extends Error {
@@ -428,6 +428,32 @@ export function createDocsServer(o: ServerOpts): Server {
   };
   let stageStore: ReturnType<typeof openStore> | undefined;
   try { stageStore = openStore(join(findMainCheckout(o.root), '.maestro', 'maestro.db')); } catch { /* Status displays unknown if the shared store cannot open. */ }
+  const stageWorkers = new Set<Worker>();
+  const deriveStages = (base: string, refs: FeatureRef[], response: ServerResponse): Promise<string[]> => new Promise((resolveStages) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL(import.meta.url.endsWith('.ts') ? './stage-worker.ts' : './stage-worker.js', import.meta.url), {
+        workerData: { root: o.root, base, refs, env: o.env, storePath: join(findMainCheckout(o.root), '.maestro', 'maestro.db') },
+      });
+    } catch { resolveStages(refs.map(() => 'unknown')); return; }
+    stageWorkers.add(worker);
+    let settled = false;
+    const timeout = setTimeout(() => finish(refs.map(() => 'unknown')), STAGE_WORKER_TIMEOUT_MS);
+    const finish = (stages: string[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      response.off('close', disconnected);
+      stageWorkers.delete(worker);
+      void worker.terminate();
+      resolveStages(stages);
+    };
+    const disconnected = () => finish(refs.map(() => 'unknown'));
+    response.once('close', disconnected);
+    worker.once('message', (stages: string[]) => finish(Array.isArray(stages) ? stages : refs.map(() => 'unknown')));
+    worker.once('error', () => finish(refs.map(() => 'unknown')));
+    worker.once('exit', (code) => { if (code !== 0) finish(refs.map(() => 'unknown')); });
+  });
   const streams = new Set<import('node:http').ServerResponse>();
   const navigateWaiters = new Map<string, { settle: (acked: boolean) => void; timeout: ReturnType<typeof setTimeout> }>();
   let watcher: FSWatcher | undefined;
@@ -442,7 +468,7 @@ export function createDocsServer(o: ServerOpts): Server {
       debounce = undefined;
     }, 100);
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const address = server.address();
       const port = address && typeof address !== 'string' ? address.port : 0;
@@ -594,12 +620,9 @@ export function createDocsServer(o: ServerOpts): Server {
         boundTree(join(docs, 'features'));
         const info = featureRoot(o.root, o.env);
         const refs = [...listPrds(o.root).flatMap(({ prd }) => { try { return [resolveRef(o.root, prd)]; } catch { return []; } }), ...listFeatures(o.root)];
-        const entries = refs.map((ref) => {
-          let stage = 'unknown';
-          try {
-            if (!stageStore) throw new Error('shared store unavailable');
-            stage = deriveStage(o.root, ref, info.base, o.env, gateReaderFromStore(stageStore)).stage;
-          } catch { /* unresolved workflow state or unavailable gate store is shown as unknown */ }
+        const stages = stageStore ? await deriveStages(info.base, refs, res) : refs.map(() => 'unknown');
+        const entries = refs.map((ref, index) => {
+          const stage = stages[index] ?? 'unknown';
           const folder = ref.folder;
           const featurePath = folder?.replace(/^\.maestro\/docs\/features\//, '') ?? '';
           const docHref = ref.kind === 'prd' ? `/docs/prd/${basename(ref.prdPath)}` : `/docs/${folder!.replace(/^\.maestro\/docs\//, '')}/architecture.md`;
@@ -805,6 +828,8 @@ export function createDocsServer(o: ServerOpts): Server {
     try { stageStore?.close(); }
     catch (error) { process.stderr.write(`[${o.root}] docs store close failed: ${String(error)}\n`); }
     stageStore = undefined;
+    for (const worker of stageWorkers) void worker.terminate();
+    stageWorkers.clear();
     watcher?.close();
     watcher = undefined;
     for (const repoWatcher of repoWatchers.values()) repoWatcher.close();

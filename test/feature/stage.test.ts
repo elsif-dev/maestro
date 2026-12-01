@@ -6,9 +6,9 @@ import test from 'node:test';
 import { commitInit } from '../helpers/project.ts';
 import { initRepo } from '../helpers/git.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
-import { deriveStage } from '../../src/feature/stage.ts';
+import { deriveStage, primeStageCache } from '../../src/feature/stage.ts';
 import { featureStage } from '../../src/feature/surface.ts';
-import { approvalCommit } from '../../src/feature/history.ts';
+import { approvalCommit, buildApprovalIndex, createStageCache } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -160,6 +160,47 @@ test('non-user-visible feature skips UX; stale or unrecorded approval falls back
     report = deriveStage(f.root, ref, f.base, env);
     assert.equal(report.stage, 'hld');
     assert.match(report.reason, /architecture\.md.*changed since approval/);
+  } finally { f.cleanup(); }
+});
+
+test('stage cache reuses one approval index and matches uncached approval drift results', () => {
+  const f = fixture();
+  try {
+    const ref = feature(f.root);
+    const path = `${folder}/architecture.md`;
+    const approved = '# Architecture\n**Status:** Approved\n**User-visible:** no — internal only.\n';
+    approve(f.root, path, 'architecture', ref.key, approved);
+    const cache = createStageCache();
+    const uncached = deriveStage(f.root, ref, f.base, env);
+    primeStageCache(f.root, [ref], env, cache);
+    const cached = deriveStage(f.root, ref, f.base, env, undefined, cache);
+    assert.deepEqual(cached, uncached);
+    assert.ok(cache.approvedBlobs?.size);
+    assert.equal(cache.diffs, 0);
+    const index = cache.approvals;
+    assert.ok(index);
+    assert.deepEqual(deriveStage(f.root, ref, f.base, env, undefined, cache), uncached);
+    assert.equal(cache.approvals, index);
+    write(f.root, path, approved + 'Edited after approval\n');
+    assert.deepEqual(deriveStage(f.root, ref, f.base, env, undefined, cache), deriveStage(f.root, ref, f.base, env));
+    assert.equal(deriveStage(f.root, ref, f.base, env, undefined, cache).docs.find((doc) => doc.type === 'architecture')?.changed, true);
+    assert.ok(cache.diffs > 0);
+    approve(f.root, path, 'architecture', ref.key, approved + 'Edited after approval\n');
+    assert.deepEqual(deriveStage(f.root, ref, f.base, env, undefined, createStageCache()), deriveStage(f.root, ref, f.base, env));
+    const reapproved = createStageCache();
+    primeStageCache(f.root, [ref], env, reapproved);
+    assert.equal(deriveStage(f.root, ref, f.base, env, undefined, reapproved).docs.find((doc) => doc.type === 'architecture')?.changed, false);
+    assert.equal(reapproved.diffs, 0);
+    git(f.root, 'rm', path);
+    commit(f.root, approvalMessage('architecture', ref.key));
+    write(f.root, path, approved);
+    commit(f.root, 'restore doc after empty marker');
+    const missingBlob = createStageCache();
+    primeStageCache(f.root, [ref], env, missingBlob);
+    const approval = approvalCommit(f.root, path, 'architecture', ref.key, env, missingBlob)!;
+    assert.equal(missingBlob.approvedBlobs?.get(`${approval}:${path}`), null);
+    assert.equal(deriveStage(f.root, ref, f.base, env, undefined, missingBlob).docs.find((doc) => doc.type === 'architecture')?.changed, true);
+    assert.ok(missingBlob.diffs > 0);
   } finally { f.cleanup(); }
 });
 
@@ -425,4 +466,19 @@ test('F13 S6 a throwing stage reader blocks at UX with the store-unavailable rea
     assert.equal(report.ready, false);
     assert.equal(report.reason, 'UX gate store unavailable');
   } finally { f.cleanup(); }
+});
+
+test('approval index scan handles git output larger than the default exec buffer', () => {
+  const dir = tempDir('approval-index-');
+  try {
+    // 20k approval subjects ≈ 1.8 MiB of output, past execFileSync's 1 MiB default.
+    const lines = Array.from({ length: 20_000 }, (_, n) => `${n.toString(16).padStart(40, '0')}\0plan: approve demo/F${n}-feature`).join('\n');
+    writeFileSync(join(dir, 'log.txt'), `${lines}\n`);
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\ncat '${join(dir, 'log.txt')}'\n`, { mode: 0o755 });
+    const index = buildApprovalIndex(dir, { PATH: `${dir}:${env.PATH}` });
+    assert.equal(index.size, 20_000);
+    assert.equal(index.get('plan: approve demo/F19999-feature'), (19_999).toString(16).padStart(40, '0'));
+    // The uncached per-doc scan returns the newest match even when its output exceeds 1 MiB.
+    assert.equal(approvalCommit(dir, 'unused.md', 'plan', 'demo/F19999-feature', { PATH: `${dir}:${env.PATH}` }), (19_999).toString(16).padStart(40, '0'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

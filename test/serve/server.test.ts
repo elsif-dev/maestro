@@ -62,7 +62,7 @@ test('F10 S8-S9 both indexes list recursive renderables and .htm has HTML protec
   assert.equal(page.headers.get('content-security-policy'), csp);
 });
 
-test('serve status keeps the legacy stage for an approved UX doc before gateEvents exists', async (t) => {
+test('serve status keeps the legacy UX stage and derives it without blocking other requests', async (t) => {
   const project = makeProject();
   const folder = '.maestro/docs/features/demo/F1-feature';
   mkdirSync(join(project.root, '.maestro/docs/prd'), { recursive: true });
@@ -75,11 +75,27 @@ test('serve status keeps the legacy stage for an approved UX doc before gateEven
   writeFileSync(join(project.root, folder, 'ux.md'), '# UX\n**Status:** Approved\n');
   execFileSync('git', ['-C', project.root, 'add', '-A']);
   execFileSync('git', ['-C', project.root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ux: approve demo/F1-feature']);
-  const server = createDocsServer({ root: project.root, env: {} });
+  const bin = join(project.root, 'fake-bin');
+  mkdirSync(bin);
+  const marker = join(project.root, 'git-paused');
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in\n  *": approve "*) touch '${marker}'; sleep 1.5;;\nesac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const server = createDocsServer({ root: project.root, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` } });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); project.store.close(); });
   const port = (server.address() as AddressInfo).port;
-  const response = await fetch(`http://127.0.0.1:${port}/`);
+  let rootDone = false;
+  const rootRequest = fetch(`http://127.0.0.1:${port}/`).then(async (response) => {
+    rootDone = true;
+    return response;
+  });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(marker) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(fs.existsSync(marker), 'approval git command reached the delay');
+  const health = await fetch(`http://127.0.0.1:${port}/__maestro`);
+  assert.equal(health.status, 200);
+  assert.equal(rootDone, false, 'root response remains pending during stage derivation');
+  const response = await rootRequest;
   assert.equal(response.status, 200);
   assert.match(await response.text(), /<span>qa-plan<\/span>/);
 });
