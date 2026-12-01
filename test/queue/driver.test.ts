@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { queueStop, queueWait } from "../../src/queue/ops.ts";
-import { ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
+import { DRIVER_STALE_HEARTBEAT_MS, ensureQueueDriver, queueDriverHealth, runQueueDriver } from "../../src/queue/driver.ts";
 import { CONFIG, makeProject, seedFullCohort, type Project } from "../helpers/project.ts";
 import { leaseDbPath } from "../../src/config/home.ts";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -1601,4 +1601,36 @@ test("S13: a depth-1 entry is requeued at the generation deadline while a multi-
   assert.equal(p.store.mergeQueue.get(b.id)?.state, "testing");
   const lock = p.store.mergeQueue.lock();
   assert.equal(lock?.stalled_reason, undefined, "a deadline restart is not a stall");
+});
+
+// #395: a drain blocked in a bisect QA wait calls no queue tool, so the driver itself must keep
+// the lock heartbeat fresh, or status reports the live driver as hung after 10 minutes.
+test("#395: a bisect takeover waiting on a long QA run keeps the lock heartbeat fresh", async t => {
+  const p = makeProject(); t.after(() => p.store.close());
+  let clock = p.ctx().now();
+  const ctx = { ...p.ctx(), now: () => clock };
+  const a = p.store.mergeQueue.insert({ pr: 3951, branch: "a", worktree: p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  const b = p.store.mergeQueue.insert({ pr: 3952, branch: "b", worktree: p.root, report_to: "owner", enqueued_at: 2, state: "testing", updated_at: 2 });
+  const batch = p.store.mergeQueue.batches.open({ base_tree: "base", entry_ids: [a.id, b.id], at: 3 });
+  const trees = [{ entry_id: a.id, expected_tree: "ta" }, { entry_id: b.id, expected_tree: "tb" }];
+  assert.equal(p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, 4), true);
+  assert.equal(p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-f4", 4), true);
+  assert.equal(p.store.mergeQueue.batches.recordQa(batch.id, { qa_class: "real_red", tested_tree: "tb", qa_run_id: "qa-f4", updated_at: 5 }), true);
+  p.store.mergeQueue.setLock({ driver_id: "hb-395", generation: 1, state: "launching", heartbeat_at: clock } as never);
+  const seen: number[] = [];
+  await runQueueDriver(ctx, { driverId: "hb-395" }, {
+    dispatch: throwingDispatchStub([]), out: () => {}, sleep: async () => {},
+    wait: async () => ({ reports: [], pending: ["qa-bisect"] } as never),
+    stop: async (ids: readonly string[]) => ({ stopped: [...ids], unknown: [], already_ended: [], alive: [] }),
+    resolve: async (_batch: unknown, _ids: unknown, _base: unknown, ports: { wait: (id: string) => Promise<unknown> }) => {
+      for (let i = 0; i < 3; i++) {
+        clock += DRIVER_STALE_HEARTBEAT_MS / 2;
+        await ports.wait("qa-bisect");
+        seen.push(clock - p.store.mergeQueue.lock()!.heartbeat_at);
+      }
+      settleF6Batch(p, batch.id, [a.id, b.id]);
+      return { kind: "done" };
+    },
+  } as never);
+  assert.deepEqual(seen, [0, 0, 0], "each QA wait poll inside the takeover refreshes heartbeat_at");
 });

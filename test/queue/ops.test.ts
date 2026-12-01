@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { UsageError } from "../../src/dispatch/launch.ts";
+import { procStart } from "../../src/runner/procs.ts";
+import { DRIVER_STALE_HEARTBEAT_MS } from "../../src/queue/driver.ts";
 import { ON_DECK, QUEUED, reconcile } from "../../src/queue/labels.ts";
 import { QueueError, resetActive } from "../../src/queue/queue.ts";
 import { prClient } from "../../src/pr/github-pr.ts";
@@ -1626,4 +1628,28 @@ test("queueNext (A1 recovery) fetches an absent origin/main instead of failing",
   assert.equal(result.batch_id, `batch-${batch.id}`);
   const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
   assert.equal(reopened?.base_tree, remoteTree, "recovery must fetch origin/main and advance the base to it rather than failing");
+});
+
+// #395: a stale heartbeat on a confirmed-alive driver is a busy driver, not a hung one. Telling
+// controllers to resume it could start a competing driver.
+test("#395: wait never advises merge_queue_resume while the driver process is alive", async t => {
+  const f = fixture(t);
+  f.p.store.mergeQueue.insert({ pr: 395, branch: "b395", worktree: f.p.root, report_to: "owner", enqueued_at: 1, state: "testing", updated_at: 1 });
+  f.p.store.insertRun({
+    id: "qa-bisect-395", role: "qa", requested_tier: "sonnet", label: "qa", tags: { queue_batch_id: "38" },
+    brief_path: "qa.md", checkout: f.p.root, cwd: f.p.root, timeout_s: 3600, created_at: f.clock.now(), status: "running",
+  });
+  f.p.store.mergeQueue.setLock({ heartbeat_at: f.clock.now(), state: "running", generation: 543, driver_id: "driver-395",
+    driver_pid: process.pid, driver_start: procStart(process.pid)! });
+  f.clock.advance(DRIVER_STALE_HEARTBEAT_MS + 1);
+  const result = await queueWait(f, 395, 0);
+  assert.equal(result.pending, true);
+  assert.equal(result.driver?.status, "busy");
+  assert.match(result.driver?.diagnostic ?? "", /qa-bisect-395/);
+  assert.doesNotMatch(JSON.stringify(result.driver), /(?<!not )run merge_queue_resume|maestro queue resume/);
+  assert.match(result.driver?.next_step ?? "", /do not run merge_queue_resume/);
+  const health = (await queueStatus(f.ctx)).driver;
+  assert.equal(health.state, "busy");
+  assert.doesNotMatch(JSON.stringify(health), /(?<!not )run merge_queue_resume|maestro queue resume/);
+  assert.equal(f.p.store.mergeQueue.lock()?.generation, 543, "no competing driver is claimed");
 });

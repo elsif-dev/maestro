@@ -108,7 +108,7 @@ test("S4: queueDequeue leaves the restack pending while a live driver owns the s
   const { f, batch, stackPath, removed, survivor, trees } = stackedPair(t);
   const headBefore = f.git(stackPath, "rev-parse", "HEAD");
   const seen: { pid: number; start: string }[] = [];
-  // A stale heartbeat with a confirmed-alive pid is hung, and that process can still be in git.
+  // A stale heartbeat with a confirmed-alive pid is busy, and that process can still be in git.
   f.p.store.mergeQueue.setLock({
     driver_id: "f7-driver", generation: 3, state: "running", run_id: "queue-run",
     heartbeat_at: 1, driver_pid: 4242, driver_start: "start-4242",

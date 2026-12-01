@@ -17,7 +17,7 @@ import { buildStackAsync, canonicalPath } from "./stack.ts";
 import { effectiveWindow, hasSoloLabel } from "./window.ts";
 import { createStackGitBoundary } from "./stack-git.ts";
 import { assignBatches, claimedBatchId, etaSeconds, projectedBatchId, RETAINED_DURATION_CAP, type LiveEntry } from "./eta.ts";
-import { continueGeneration, DRIVER_STALE_HEARTBEAT_MS, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
+import { BUSY_NEXT_STEP, continueGeneration, DRIVER_STALE_HEARTBEAT_MS, driverProcessAlive, ensureQueueDriver, hasLiveBisectSurvivor, queueDriverHealth, type DriverDeps } from "./driver.ts";
 import { recordQaVerdict } from "./verdict.ts";
 import { procStart } from "../runner/procs.ts";
 
@@ -73,7 +73,7 @@ function removalMainRef(ctx: Ctx, entries: readonly QueueEntry[]): string {
 
 /**
  * Same process check as queueDriverHealth: a confirmed-alive pid owns the stack even when the
- * heartbeat is stale (hung). An unknown identity owns it only while the heartbeat is fresh.
+ * heartbeat is stale (busy). An unknown identity owns it only while the heartbeat is fresh.
  */
 async function liveDriverOwnsStack(ctx: Ctx, processAlive: DriverDeps["processAlive"]): Promise<boolean> {
   const lock = ctx.store.mergeQueue.lock();
@@ -519,14 +519,15 @@ export async function queueWait(ctx: Ctx, o: { pr: number; for?: number }): Prom
   const deadline = ctx.now() + duration;
   for (;;) {
     let driver: { status: string; reason?: string; diagnostic?: string; next_step?: string; command?: string } | undefined;
-    let uncertain: { status: string; diagnostic: string } | undefined;
+    let uncertain: { status: string; diagnostic: string; next_step?: string } | undefined;
     if (["queued", "integrating", "testing", "reviewing", "merging"].includes(ctx.store.mergeQueue.get(selected.id)?.state ?? "")) {
       const ensured = await ensureQueueDriver(ctx);
       if (ensured.status === "stalled") driver = { status: ensured.status, reason: ensured.reason, next_step: ensured.next_step };
       else if (ensured.status === "manual") driver = { status: ensured.status, command: ensured.command, ...("diagnostic" in ensured ? { diagnostic: ensured.diagnostic } : {}) };
       else if (ensured.status === "configuration_error") driver = { status: ensured.status, diagnostic: ensured.diagnostic };
       else if (ensured.status === "pending" && "diagnostic" in ensured && ensured.diagnostic) uncertain = { status: "pending", diagnostic: ensured.diagnostic };
-      else if (ensured.status === "running" && ensured.diagnostic) driver = { status: "hung", diagnostic: ensured.diagnostic, next_step: "check the queue tab/log, then run merge_queue_resume (maestro queue resume)" };
+      // A live driver with a stale heartbeat is busy (#395): keep waiting, never advise a resume.
+      else if (ensured.status === "running" && ensured.diagnostic) uncertain = { status: "busy", diagnostic: ensured.diagnostic, next_step: BUSY_NEXT_STEP };
     }
     const entry = ctx.store.mergeQueue.get(selected.id)!;
     if (entry.state === "merged") return { entry_id: entry.id, pr: entry.pr, state: "merged", merge_sha: entry.merge_sha! };
