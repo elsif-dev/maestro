@@ -222,7 +222,7 @@ test("main checkout with no services returns empty ports and header-only file", 
   const out = await assignPorts(ctx(), { path: p.root, branch: "main" });
   assert.deepEqual(out.ports, {});
   assert.deepEqual(p.store.ports.list(), []);
-  assert.equal(readFileSync(out.env_file, "utf8"), "# maestro ports rewrites the *_PORT lines on each run; other lines are kept.\n");
+  assert.equal(readFileSync(out.env_file, "utf8"), "# maestro ports rewrites the *_PORT lines on each run; other variables and comments are kept.\n");
 });
 
 test("portsFor resolves cwd and branch and rejects an unknown branch", async () => {
