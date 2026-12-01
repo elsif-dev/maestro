@@ -937,9 +937,9 @@ function batchChildren(ctx: Ctx): { ids: string[]; qa: Set<string> } {
 /**
  * Waits, with a fresh heartbeat, until those runs conclude. `settled` sends the driver back to the
  * top of its loop, where the continuation adopts the qa verdict and the bisect takeover resolves
- * it. `none` falls through to the role dispatch as before: nothing was live, or only a reviewer run
- * the wait no longer tracks (returning `settled` for that would loop without end, because nothing
- * at the top of the loop changes the batch).
+ * it. `none` falls through to the role dispatch as before: nothing was live on the first poll and
+ * no batch qa concluded in it (returning `settled` for a run the wait only reports gone would loop
+ * without end, because nothing at the top of the loop changes the batch).
  */
 async function awaitBatchChildren(
   ctx: Ctx, deps: DriverDeps, driverId: string, generation: number, writeLine: (line: string) => void,
@@ -952,9 +952,10 @@ async function awaitBatchChildren(
     if (!ids.length) return polls ? "settled" : "none";
     const result = await beating.wait(ctx, ids, BATCH_CHILD_POLL_SECONDS);
     const live = ids.filter(id => qaWaitStatus(result, id) === "live");
-    // A qa run that ended in this very poll is a verdict for the continuation to adopt (or to
-    // vanish as lost); either way that batch then leaves this wait.
-    if (!live.length) return polls || ids.some(id => qa.has(id)) ? "settled" : "none";
+    // A qa run that concluded in this very poll is a verdict for the continuation to adopt; its
+    // concluded row then keeps it out of this wait. A run the wait reports gone is not settled on
+    // the first poll, since the continuation may record nothing for it and the loop would repeat.
+    if (!live.length) return polls || ids.some(id => qa.has(id) && qaWaitStatus(result, id) === "concluded") ? "settled" : "none";
     if (!polls) writeLine(`[QUEUE WAIT] batch runs still live: ${live.join(", ")}`);
     if (result.pending.length === ids.length) await beating.sleep(250);
   }
