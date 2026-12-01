@@ -178,7 +178,7 @@ test("stale heartbeat recovers unknown liveness but reports a live process as hu
   const live = deps({ processAlive: async () => true });
   const hung = await ensureQueueDriver(ctx, live);
   assert.equal(hung.status, "running");
-  assert.match("diagnostic" in hung ? hung.diagnostic : "", /heartbeat.*41.*queue tab\/log/i);
+  assert.match("diagnostic" in hung ? hung.diagnostic : "", /driver busy.*heartbeat.*41/i);
   assert.equal(live.launches.length, 0);
   const unknown = deps({ processAlive: async () => "unknown" });
   assert.equal((await ensureQueueDriver(ctx, unknown)).status, "started");

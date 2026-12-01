@@ -306,8 +306,7 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
       return observed(prior, "pending", "driver launch identity is not yet disproved");
     }
     if (prior.state === "running" && alive !== false) return observed(prior, "running",
-      heartbeatAge > DRIVER_STALE_HEARTBEAT_MS && processAlive === true
-        ? `heartbeat ${heartbeatAge}ms old for pid ${prior.driver_pid}; check the queue tab/log` : undefined);
+      heartbeatAge > DRIVER_STALE_HEARTBEAT_MS && processAlive === true ? busyReason(ctx, prior, heartbeatAge) : undefined);
   }
   if (ctx.mux.name === "none" && !options.foreground && !injected?.spawnDriver) {
     return { status: "manual" as const, command: manualCommand(ctx) };
@@ -393,8 +392,23 @@ export async function ensureQueueDriver(ctx: Ctx, injected?: Partial<DriverDeps>
   }
 }
 
+export const BUSY_NEXT_STEP = "keep waiting; the driver process is alive, so do not run merge_queue_resume (check the queue tab/log if it never moves)";
+
+/**
+ * A stale heartbeat on a proven-live driver process means the driver is busy, usually blocked on
+ * its own long QA or review run (#395). Resuming would start a competing driver, so this names
+ * the live queue run instead of suggesting a resume.
+ */
+function busyReason(ctx: Ctx, lock: QueueLock, heartbeatAge: number): string {
+  const live = ctx.store.listRuns({ active: true })
+    .filter(run => run.id === lock.run_id || run.tags.queue_batch_id !== undefined)
+    .map(run => run.id);
+  const waiting = live.length ? `waiting on run ${live.join(", ")}` : "no live queue run found; check the queue tab/log";
+  return `driver busy (${waiting}): heartbeat ${heartbeatAge}ms old for live pid ${lock.driver_pid}`;
+}
+
 export async function queueDriverHealth(ctx: Ctx, injected?: Partial<DriverDeps>): Promise<{
-  state: "idle" | "launching" | "running" | "dead" | "stalled" | "hung";
+  state: "idle" | "launching" | "running" | "dead" | "stalled" | "busy";
   heartbeat_age_ms?: number; driver_pid?: number; reason?: string; next_step?: string;
 }> {
   const lock = ctx.store.mergeQueue.lock();
@@ -417,7 +431,7 @@ export async function queueDriverHealth(ctx: Ctx, injected?: Partial<DriverDeps>
     return { state: "dead", ...detail, reason: alive === false ? "process gone" : "stale heartbeat", next_step: STALLED_NEXT_STEP };
   }
   if (alive === true && heartbeat_age_ms > DRIVER_STALE_HEARTBEAT_MS) {
-    return { state: "hung", ...detail, reason: `heartbeat ${heartbeat_age_ms}ms old for pid ${driver_pid}; check the queue tab/log` };
+    return { state: "busy", ...detail, reason: busyReason(ctx, lock, heartbeat_age_ms), next_step: BUSY_NEXT_STEP };
   }
   return { state: lock.state === "launching" ? "launching" : "running", ...detail };
 }
@@ -612,9 +626,35 @@ function hasLiveBisectQa(ctx: Ctx, batchId: number): boolean {
     ctx.store.mergeQueue.batches.qaFor(batchId, key, base, phase).some(row => row.state === "dispatched" && Boolean(row.qaRunId)));
 }
 
+/**
+ * Refreshes this generation's lock heartbeat. A takeover blocks in QA waits and poll sleeps
+ * without calling any queue tool, and a bisect QA run routinely outlasts
+ * DRIVER_STALE_HEARTBEAT_MS, so without this a live driver reads as hung (#395).
+ */
+function beat(ctx: Ctx, driverId: string, generation: number): void {
+  ctx.store.tx(() => {
+    const current = ctx.store.mergeQueue.lock();
+    if (current?.driver_id !== driverId || current.generation !== generation) return;
+    ctx.store.mergeQueue.setLock({ ...current, heartbeat_at: ctx.now() });
+  });
+}
+
+/** Deps whose `wait` and `sleep` refresh the heartbeat after each poll. */
+function withHeartbeat(ctx: Ctx, deps: DriverDeps, driverId: string, generation: number): DriverDeps {
+  return {
+    ...deps,
+    wait: async (c, ids, seconds) => {
+      try { return await deps.wait(c, ids, seconds); } finally { beat(ctx, driverId, generation); }
+    },
+    sleep: async ms => {
+      try { await deps.sleep(ms); } finally { beat(ctx, driverId, generation); }
+    },
+  };
+}
+
 async function takeOverBisect(
   ctx: Ctx,
-  deps: DriverDeps,
+  rawDeps: DriverDeps,
   batch: MergeQueueBatch,
   lock: QueueLock,
   generation: number,
@@ -622,6 +662,7 @@ async function takeOverBisect(
   writeLine: (line: string) => void,
   driverId: string,
 ): Promise<TakeOverDecision> {
+  const deps = withHeartbeat(ctx, rawDeps, driverId, generation);
   const liveRunId = lock.run_id;
   const liveRun = liveRunId ? ctx.store.getRun(liveRunId) : undefined;
   // One fresh budget for this generation. Spending it continues the generation (never legacy,
