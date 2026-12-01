@@ -7,6 +7,7 @@ import { prClient } from "../pr/github-pr.ts";
 import { resolveRepo } from "../pr/repo.ts";
 import { readPr, worktreeOf } from "../pr/state.ts";
 import type { MergeQueueBatch, QueueEntry, QueueLock, QueueState, Store } from "../store/store.ts";
+import { batchAttemptFingerprint } from "./retest-dispatch.ts";
 import { classifyQa, type StackBoundary } from "./boundaries.ts";
 import { mirror } from "./labels.ts";
 import { gitMergedDiff } from "./merged-diff.ts";
@@ -348,9 +349,18 @@ export async function queueNext(
     const members = current.members.map(member => ctx.store.mergeQueue.get(member.entry_id)).filter((entry): entry is QueueEntry => Boolean(entry));
     return { entry: null, batch_id: `batch-${batch.id}`, members: members.map(({ pr, worktree, branch }) => ({ pr, worktree, branch })), stack_worktree: result.path } as BatchClaimResult;
   };
+  // A built stack that no QA was ever dispatched or recorded for (the drain died between the
+  // claim and its qa dispatch, #392). Nothing else picks it up: the continuation only adopts a
+  // recorded or tagged qa run, and a pending retest or removal belongs to the driver drain.
+  const awaitingFirstQa = (batch: MergeQueueBatch) => Boolean(batch.stack_worktree)
+    && batch.members.every(member => member.expected_tree)
+    && !batch.qa_run_id && !batch.qa_class && !batch.resolve_cursor
+    && batch.aborted_at === undefined && batch.removal_entry_id == null && (batch.needs_retest ?? 0) === 0
+    && !ctx.store.listRuns({ tags: { queue_batch_id: String(batch.id), queue_attempt: batchAttemptFingerprint(batch) } })
+      .some(run => run.role === "qa" && run.concluded_at === undefined);
   const open = ctx.store.mergeQueue.batches.listOpen();
   const incomplete = open.filter(batch => ctx.store.mergeQueue.batches.claimedMemberCount(batch.id) >= 2
-    && !batch.members.some(member => member.expected_tree)
+    && (!batch.members.some(member => member.expected_tree) || awaitingFirstQa(batch))
     && !batch.members.some(member => ctx.store.mergeQueue.get(member.entry_id)?.state === "merged")
     && batch.members.every(member => ctx.store.mergeQueue.get(member.entry_id)?.state === "integrating"));
   if (incomplete.length > 1) throw new Error("merge queue: multiple incomplete batches need recovery");

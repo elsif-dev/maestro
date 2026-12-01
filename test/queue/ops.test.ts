@@ -9,6 +9,7 @@ import { ON_DECK, QUEUED, reconcile } from "../../src/queue/labels.ts";
 import { QueueError, resetActive } from "../../src/queue/queue.ts";
 import { prClient } from "../../src/pr/github-pr.ts";
 import { resolveRepo } from "../../src/pr/repo.ts";
+import { batchAttemptFingerprint } from "../../src/queue/retest-dispatch.ts";
 import { queueDequeue, queueEnqueue, queueNext, queueStatus, queueStop, queueUpdate } from "../../src/queue/ops.ts";
 import * as queueOps from "../../src/queue/ops.ts";
 import type { StackBoundary } from "../../src/queue/boundaries.ts";
@@ -1408,6 +1409,76 @@ test("A1: an incomplete batch that already has expected trees is left for a late
   assert.equal(result.entry, null);
   assert.equal("batch_id" in result, false);
   assert.equal(fake.calls.length, 0, "a batch with complete expected trees is not re-prepared");
+});
+
+function seedBuiltBatch(f: ReturnType<typeof fixture>, prs: readonly number[], opts: { baseTree?: string } = {}): { entries: QueueEntry[]; batch: MergeQueueBatch } {
+  const { entries, batch } = seedIncompleteBatch(f, prs, { stackWorktree: "/tmp/built-merge-queue-stack", ...opts });
+  const trees = entries.map(e => ({ entry_id: e.id, expected_tree: `tree-${e.id}` }));
+  assert.equal(f.p.store.mergeQueue.batches.setExpectedTrees(batch.id, trees, f.clock.now()), true);
+  return { entries, batch: f.p.store.mergeQueue.batches.readOpen({ id: batch.id })! };
+}
+
+test("#392: a built batch whose drain died before QA is handed back to the next drain", async t => {
+  const f = fixture(t);
+  const { entries, batch } = seedBuiltBatch(f, [721, 722]);
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  fake.markExists("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`, "the stranded batch is claimed again");
+  assert.deepEqual(result.members?.map(m => m.pr), entries.map(e => e.pr));
+  assert.equal(result.stack_worktree, "/tmp/built-merge-queue-stack");
+  assert.ok(fake.calls.some(c => c.op === "reprepare"), "the existing stack is reprepared on current main");
+  assert.equal(fake.calls.some(c => c.op === "prepare"), false);
+  const reopened = f.p.store.mergeQueue.batches.readOpen({ id: batch.id });
+  assert.deepEqual(reopened?.members.map(m => m.expected_tree), entries.map(e => `tree-${e.id}`));
+  assert.equal(reopened?.resolve_cursor, undefined, "the recovery cursor is released");
+  assert.equal(f.p.store.mergeQueue.batches.listOpen().length, 1, "no second batch is opened");
+});
+
+test("#392: a built batch whose base fell behind main is restacked on the new main", async t => {
+  const f = fixture(t);
+  const { batch } = seedBuiltBatch(f, [723, 724]);
+  seedRunningLock(f);
+  const fake = fakeStack("moved-main");
+  fake.markExists("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.batch_id, `batch-${batch.id}`);
+  assert.equal(f.p.store.mergeQueue.batches.readOpen({ id: batch.id })?.base_tree, "moved-main");
+  assert.ok(fake.calls.some(c => c.op === "apply"), "the members are reapplied on the new base");
+});
+
+test("#392: a built batch with an attached QA run is not handed back", async t => {
+  const f = fixture(t);
+  const { entries, batch } = seedBuiltBatch(f, [725, 726]);
+  const trees = entries.map(e => ({ entry_id: e.id, expected_tree: `tree-${e.id}` }));
+  assert.equal(f.p.store.mergeQueue.batches.attachQaRun(batch.id, trees, "qa-attached", f.clock.now()), true);
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.entry, null);
+  assert.equal("batch_id" in result, false, "the continuation owns a batch whose QA is recorded");
+  assert.equal(fake.calls.length, 0);
+});
+
+test("#392: a built batch with a live QA run for its attempt is not handed back", async t => {
+  const f = fixture(t);
+  const { batch } = seedBuiltBatch(f, [727, 728]);
+  f.p.store.insertRun({
+    id: "qa-in-flight", role: "qa", requested_tier: "t", label: "", brief_path: "b",
+    tags: { queue_batch_id: String(batch.id), queue_attempt: batchAttemptFingerprint(batch) },
+    checkout: "/tmp/built-merge-queue-stack", cwd: "/tmp/built-merge-queue-stack", timeout_s: 60, created_at: 1, status: "running",
+  });
+  seedRunningLock(f);
+  const fake = fakeStack("recover-base");
+  const result = await callQueueNext(f, { labels: async () => [], stack: fake.stack });
+
+  assert.equal(result.entry, null);
+  assert.equal("batch_id" in result, false, "a QA launch still in flight is not duplicated");
+  assert.equal(fake.calls.length, 0);
 });
 
 test("A1: an overlapping recovery of the same incomplete batch takes one owner", async t => {
