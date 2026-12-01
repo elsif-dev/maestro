@@ -20,8 +20,11 @@ export type ApprovalIndex = Map<string, string>;
 export type StageCache = { approvals?: ApprovalIndex; approvedBlobs?: Map<string, string | null>; taskCommits: Map<string, Set<number>>; diffs: number };
 export function createStageCache(): StageCache { return { taskCommits: new Map(), diffs: 0 }; }
 
+// Whole-history scans can far exceed execFileSync's 1 MiB default (one approval line is ~90 bytes).
+const HISTORY_SCAN_MAX_BUFFER = 512 * 1024 * 1024;
+
 export function buildApprovalIndex(root: string, env: Record<string, string>): ApprovalIndex {
-  const subjects = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', "--grep=: approve "], { encoding: 'utf8', env });
+  const subjects = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', "--grep=: approve "], { encoding: 'utf8', env, maxBuffer: HISTORY_SCAN_MAX_BUFFER });
   const index: ApprovalIndex = new Map();
   for (const line of subjects.split('\n')) {
     const separator = line.indexOf('\0');
@@ -45,7 +48,7 @@ export function primeApprovedBlobs(cache: StageCache, root: string, env: Record<
   }
   if (!pending.length) return;
   const result = spawnSync('git', ['-C', root, 'cat-file', "--batch-check=%(objectname) %(objecttype)"], {
-    input: pending.join('\n') + '\n', encoding: 'utf8', env,
+    input: pending.join('\n') + '\n', encoding: 'utf8', env, maxBuffer: HISTORY_SCAN_MAX_BUFFER,
   });
   if (result.error || result.status !== 0) gitFailure('cat-file --batch-check', result);
   const lines = result.stdout.split('\n');
@@ -138,7 +141,7 @@ export function approvalCommit(root: string, relPath: string, type: DocType, key
     cache.approvals ??= buildApprovalIndex(root, env);
     return cache.approvals.get(message) ?? null;
   }
-  const commits = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', `--grep=${message}`], { encoding: 'utf8', env });
+  const commits = execFileSync('git', ['-C', root, 'log', '--format=%H%x00%s', '--fixed-strings', `--grep=${message}`], { encoding: 'utf8', env, maxBuffer: HISTORY_SCAN_MAX_BUFFER });
   for (const line of commits.split('\n')) {
     const separator = line.indexOf('\0');
     if (separator >= 0 && line.slice(separator + 1) === message) return line.slice(0, separator);
@@ -174,7 +177,7 @@ export function changedSinceApproval(root: string, relPath: string, type: DocTyp
 export function taskCommits(root: string, base: string, env: Record<string, string>, cache?: StageCache): Set<number> {
   const cached = cache?.taskCommits.get(base);
   if (cached) return cached;
-  const subjects = execFileSync('git', ['-C', root, 'log', '--format=%s', `${base}..HEAD`], { encoding: 'utf8', env });
+  const subjects = execFileSync('git', ['-C', root, 'log', '--format=%s', `${base}..HEAD`], { encoding: 'utf8', env, maxBuffer: HISTORY_SCAN_MAX_BUFFER });
   const tasks = new Set<number>();
   for (const subject of subjects.split('\n')) {
     for (const match of subject.matchAll(/\bplan task (\d+)\b/gi)) tasks.add(Number(match[1]));

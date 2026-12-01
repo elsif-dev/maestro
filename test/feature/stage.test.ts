@@ -8,7 +8,7 @@ import { initRepo } from '../helpers/git.ts';
 import { resolveRef } from '../../src/feature/ref.ts';
 import { deriveStage, primeStageCache } from '../../src/feature/stage.ts';
 import { featureStage } from '../../src/feature/surface.ts';
-import { approvalCommit, createStageCache } from '../../src/feature/history.ts';
+import { approvalCommit, buildApprovalIndex, createStageCache } from '../../src/feature/history.ts';
 import { approvalMessage } from '../../src/feature/stages.ts';
 import type { DocType } from '../../src/feature/doc.ts';
 import { tempDir } from '../helpers/tmp.ts';
@@ -466,4 +466,19 @@ test('F13 S6 a throwing stage reader blocks at UX with the store-unavailable rea
     assert.equal(report.ready, false);
     assert.equal(report.reason, 'UX gate store unavailable');
   } finally { f.cleanup(); }
+});
+
+test('approval index scan handles git output larger than the default exec buffer', () => {
+  const dir = tempDir('approval-index-');
+  try {
+    // 20k approval subjects ≈ 1.8 MiB of output, past execFileSync's 1 MiB default.
+    const lines = Array.from({ length: 20_000 }, (_, n) => `${n.toString(16).padStart(40, '0')}\0plan: approve demo/F${n}-feature`).join('\n');
+    writeFileSync(join(dir, 'log.txt'), `${lines}\n`);
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\ncat '${join(dir, 'log.txt')}'\n`, { mode: 0o755 });
+    const index = buildApprovalIndex(dir, { PATH: `${dir}:${env.PATH}` });
+    assert.equal(index.size, 20_000);
+    assert.equal(index.get('plan: approve demo/F19999-feature'), (19_999).toString(16).padStart(40, '0'));
+    // The uncached per-doc scan returns the newest match even when its output exceeds 1 MiB.
+    assert.equal(approvalCommit(dir, 'unused.md', 'plan', 'demo/F19999-feature', { PATH: `${dir}:${env.PATH}` }), (19_999).toString(16).padStart(40, '0'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
